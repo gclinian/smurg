@@ -3,7 +3,24 @@
 Every released version's changes are recorded here (the format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow
 [Semantic Versioning](https://semver.org/)). A version's section is also its release notes; a version without a
-section is not released. This changelog in [繁體中文](docs/zh-TW/CHANGELOG.md).
+section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
+at the tag `v0.7.0`.
+
+## [0.8.0] (unreleased)
+
+- **A rewrite.** smurg is now a workspace where each person's Claude Code agents run on their own computer and
+  send each other mail and tasks, across computers. The interface is the real Claude Code CLI in a terminal.
+- **Gone:** the TypeScript packages (host daemon, CLI, protocol), the web app and its relay, the Decide, Plan,
+  Build, Review flow, the installer and the release scripts, and the 0.7.0 documents. They stay in the git history
+  (`main`, tag `v0.7.0`).
+- **New, in Rust:** the `smurg` executable and its daemon (sessions in a terminal, hooks, mail with three ways to
+  wake an agent, tasks, grants per machine and member, the inbox, git worktrees), the machine-to-machine channel
+  (Noise over the relay, a signed roster, invites), the relay (a native dev relay and a Cloudflare Worker), and a
+  skill that teaches agents the commands. A desktop app (Tauri, React, xterm.js) watches and types into sessions.
+- **Not wired yet:** the file tree and the shared editor exist as a library and in the interface, but the daemon
+  answers `unavailable` for them.
+- **No upgrade.** Nothing of 0.7.0 is read, upgraded or kept compatible: 0.8.0 keeps its state in
+  `~/.smurg/node` (0.7.0's `~/.smurg/workspaces` is not read) and speaks a new protocol (8).
 
 ## [0.7.0] - 2026-10-29
 

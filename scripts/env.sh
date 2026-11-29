@@ -1,11 +1,11 @@
 # shellcheck shell=sh
-# Development environment for the smurg monorepo. SOURCE it (bash or zsh), do not execute it:
+# Development environment for the smurg repository (the desktop interface's Node tooling). SOURCE it (bash or zsh), do not execute it:
 #
 #   source scripts/env.sh            # silent on success
 #   SMURG_ENV_VERBOSE=1 source scripts/env.sh
 #
 # It puts a supported Node (22 LTS >= 22.18, else 24 LTS) and the repo-local pnpm (.tools) first on PATH, keeps
-# tool state inside the repo (ARCHITECTURE §0 rule 4) and returns non-zero, loudly, when no supported Node exists.
+# tool state inside the repo (docs/DEVELOPMENT.md, working rules: nothing global) and returns non-zero, loudly, when no supported Node exists.
 # Written for bash 3.2 (macOS /bin/bash) and zsh: no arrays, no globs that may not match, no `local` at top level,
 # and everything it defines is prefixed `_smurg_` and unset again.
 
@@ -122,20 +122,16 @@ _smurg_path_remove "$_smurg_tools_bin"
 PATH="$_smurg_tools_bin:$_smurg_node_bin:$PATH"
 export PATH
 
-# Tool state stays in the repo: wrangler writes metrics/logs/caches under $XDG_CONFIG_HOME (relay.md gotcha 16);
+# Tool state stays in the repo: wrangler writes metrics/logs/caches under $XDG_CONFIG_HOME;
 # pnpm keeps its store and metadata cache under .tools (pnpm-workspace.yaml).
 export XDG_CONFIG_HOME="$SMURG_ROOT/.xdg"
 export WRANGLER_SEND_METRICS=false
 # A stray `npm` / `npx` (instead of pnpm) keeps its cache and debug logs in the repo too: npm's log rotation would
-# otherwise delete the user's own logs in ~/.npm/_logs (build-quality review F4).
+# otherwise delete the user's own logs in ~/.npm/_logs.
 export npm_config_cache="$SMURG_ROOT/.tools/npm-cache"
 export npm_config_update_notifier=false
 # Non-interactive tools: vitest never enters watch mode, wrangler never prompts, pnpm skips its update check.
 export CI=true
-# `smurg` started from this shell (a test, a review, the dev stack) never opens the developer's own browser for a relay
-# login: it prints the URL instead (packages/cli/src/cli/io.ts browserBlock). A developer who wants the browser to
-# open for a real login runs that one command with SMURG_NO_BROWSER=0 (CI=true blocks it too: add CI=false).
-export SMURG_NO_BROWSER=1
 
 if [ ! -x "$_smurg_tools_bin/pnpm" ] && [ -z "${SMURG_ENV_SKIP_PNPM_CHECK:-}" ]; then
   echo "scripts/env.sh: ERROR: repo-local pnpm missing; run  scripts/bootstrap-tools.sh  (installs it into .tools/)" >&2
@@ -147,7 +143,7 @@ if [ "${SMURG_ENV_VERBOSE:-}" = 1 ]; then
   echo "smurg env: root=$SMURG_ROOT"
   echo "smurg env: node $(node --version) ($_smurg_node_bin/node)"
   if [ -x "$_smurg_tools_bin/pnpm" ]; then echo "smurg env: pnpm $("$_smurg_tools_bin/pnpm" --version) ($_smurg_tools_bin/pnpm)"; fi
-  echo "smurg env: XDG_CONFIG_HOME=$XDG_CONFIG_HOME WRANGLER_SEND_METRICS=$WRANGLER_SEND_METRICS CI=$CI npm_config_cache=$npm_config_cache SMURG_NO_BROWSER=$SMURG_NO_BROWSER"
+  echo "smurg env: XDG_CONFIG_HOME=$XDG_CONFIG_HOME WRANGLER_SEND_METRICS=$WRANGLER_SEND_METRICS CI=$CI npm_config_cache=$npm_config_cache"
 fi
 
 _smurg_cleanup

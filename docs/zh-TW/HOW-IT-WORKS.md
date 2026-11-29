@@ -1,53 +1,128 @@
-# 運作方式：團隊和 AI agent 的工作區
+# smurg 的運作方式
 
-用 smurg，你（主人）從自己的電腦分享專案資料夾，組員用瀏覽器加入，每個人都即時看得到 agent 在做什麼，也讀得到每一段
-對話。你和「可使用 agent」的成員傳訊息給 agent，「可編輯」的成員傳的是建議，agent 提出的選擇題由團隊投票。
-英文版：[English](../HOW-IT-WORKS.md)。
+[English](../HOW-IT-WORKS.md)
 
-## 三個部分
+這一頁說明 smurg 0.8.0 由哪些部分組成、彼此怎麼搭配。精確的規則寫在[設計文件](../design/v0.8.0/DESIGN.md)（英文）；
+這一頁和程式碼不一致時，以程式碼為準。smurg 目前是原型，請先看 [README](../../README.zh-TW.md) 的「目前狀態」。
 
-- **你的電腦**執行 `smurg host`。檔案和 agent 都留在這台電腦上，agent 也是以你的身分執行
-  （[這代表什麼](#目前的狀態)）。
-- **relay** 在你和組員之間轉送資料，但讀不到內容：資料是端對端加密的。不過它知道是哪個帳號在連線、從哪個 IP 位址連、
-  什麼時候連（[relay 看得到什麼](HOSTING.md#21-公用-relay預設)）。
-- **瀏覽器**是組員唯一需要的程式：用 Chrome 打開邀請連結，再用 Google 帳號登入。
+## 工作區、成員、機器
 
-## 好幾個人，同一個 agent
+**工作區**（workspace）是一群人和他們的電腦。它在 relay 上有一個 id（`ws_…`），在每台電腦上對應一個資料夾，通常是一個
+git repository。
 
-每個[角色](JOINING.md#2-角色可以做什麼)能對 agent 說什麼：
+**成員**（member）是工作區裡的一個人，以他的 relay 帳號來識別。
 
-- **你，以及「可使用 agent」的成員**：可以傳訊息給任何 agent、開始工作、採用建議，也可以允許或拒絕 agent 請求執行的事。
-- **「可編輯」的成員**：傳的訊息是建議，有人採用之後 agent 才會收到。他們也可以編輯檔案、檢視結果報告。
-- **「旁觀」的成員**：只能看。
+**機器**（machine）是成員的一台電腦，上面跑著 smurg daemon（`smurg daemon`）。每個 daemon 第一次啟動時會產生自己的金鑰，
+這把金鑰就是這台機器的身分。一位成員可以有好幾台機器。
 
-agent 被要求把需要決定的事用選擇題交給團隊。除了「旁觀」，每個人都可以投票，再由一個人送出答案：投票只是參考
-（[選擇題與投票](JOINING.md#53-選擇題與投票)）。
+**擁有者**（owner）是建立工作區（`smurg workspace create`）的那台機器的成員。那台機器保管工作區金鑰，只有它能邀請人
+（`smurg invite`）和移除人（`smurg member remove`、`smurg machine remove`），所以做這些事的時候它必須在線上。
 
-## 從討論到合併
+## 名冊
 
-一個主題就是一個功能或一件工作（[每一步的說明](JOINING.md#6-主題從討論到看過結果)）：
+**名冊**（roster）是成員和他們機器的清單，用工作區金鑰簽章。每台機器都存一份，並在和其他機器連線時交給對方；有效且最新的那份
+為準。一台機器只跟自己名冊上的機器說話。
 
-1. **討論**：團隊和一個 agent 討論這個主題，agent 再寫出 spec。
-2. **計畫**：agent 把 spec 變成由工作項目組成的計畫；這兩個檔案，「可編輯」以上的成員都可以編輯。
-3. **工作**：每個工作項目有自己的 agent，在自己的 git worktree 裡工作（資料夾沒有 git 時，用 smurg 自己的版本紀錄）。預設的
-   自動模式下，它在裡面改檔案、執行指令都不用先問：簡單的檔案指令直接執行，其他的在 Claude Code 的檢查允許後執行
-   （[什麼要先問](HOSTING.md#52-agent-自己能做什麼什麼要先問)）。
-4. **合併**：做完的項目附有一份結果報告，寫明做了什麼、怎麼驗證的，以及每一個改過的檔案的 diff。報告寫著完成且驗證過的，
-   smurg 會直接把它合併到你的資料夾，不會先有人讀過 diff；其他的會等人決定（[合併](HOSTING.md#103-合併以及什麼在等它)）。
-5. **驗收**：所有項目都合併、略過或復原之後，每個人都會知道這個主題待驗收：報告、各項目的變更、agent 說它們驗證了什麼。
-   你（主人）可以復原某個項目，也可以關掉自動合併。
+要加入工作區，先向擁有者拿一個邀請連結，再執行 `smurg join <連結> <資料夾>`（或在 app 裡打開連結）。連結裡 `#` 後面的秘密
+部分永遠不會送到 relay。要加入的機器證明登入的是誰，擁有者的機器檢查邀請，再把這個人和這台機器加進新的名冊。
 
-## 目前的狀態
+## 授權
 
-- **agent 就是 Claude Code**：它以你的身分在你的電腦（macOS 或 Linux）上執行，沒有沙盒，用的是你的 Claude 帳號，替組員
-  工作時也一樣。worktree 只是工作的位置，不是保護。只把「可使用 agent」給你完全信任的人
-  （[分享前必讀](HOSTING.md#4-分享前必讀)）。
-- **還是原型**：這個流程是用照劇本回應的模型替身驗證的，沒有用真正的 Claude 帳號，所以真正的模型在這個流程裡的表現
-  還沒有驗證過（[驗證過什麼](HOSTING.md#108-驗證過什麼還沒驗證什麼)）。
+每台機器自己決定其他成員能在上面做什麼。電腦主人用 `smurg grant` 或在 app 裡，為每位成員設定一個**授權**（grant）：
 
-## 接下來
+| 角色 | 這位成員在這台機器上能做的事 |
+|---|---|
+| `viewer`（預設） | 列出 session、看終端機、讀檔案 |
+| `editor` | 另外還能在共用編輯器裡改檔案 |
+| `agent` | 另外還能在終端機打字、開 session、派任務；他寄來的 mail 不必經過詢問就會送達 |
 
-- [快速上手](QUICKSTART.md)：完成你的第一個主題。
-- [主人指南](HOSTING.md)：如果分享資料夾的是你。
-- [組員指南](JOINING.md)：如果你要加入別人的工作區。
-- [安全模型](SECURITY-MODEL.md)：加密保護不了什麼。
+mail 的設定是 `ask`（預設）或 `allow`。設成 `ask` 時，沒有 `agent` 角色的成員寄來的 mail 會先放在主人的收件匣裡；設成
+`allow` 時，一般的 mail 就直接放行。沒有 `agent` 角色的成員派來的任務，一律要等主人同意。成員自己的其他機器，一律視為
+`agent` 加上 `allow`。
+
+## Session 和它的狀態
+
+**session** 是一台機器上的一個終端機，用 `smurg session start` 或在 app 裡開啟。`claude` 類型執行 Claude Code CLI，
+`shell` 類型執行主人的登入 shell。session 開在工作區資料夾，或它的某個 worktree 裡。daemon 停止時 session 會結束，
+重新啟動後不會保留。
+
+smurg 會給每個 `claude` session 一個 plugin 目錄（放在 smurg 的狀態目錄裡，不會動到任何全域設定），裡面有 smurg 的 skill
+和 Claude Code 的 hook。hook 把 session 正在做什麼告訴 daemon，但絕不會送出提示詞內容、工具的輸入或模型的輸出。`claude`
+session 的**狀態**有這幾種：
+
+| 狀態 | 意思 |
+|---|---|
+| `starting` | 還沒有任何 hook 執行過。在終端機裡回答資料夾信任的問題之前，Claude Code 不會執行任何 hook。停在這個狀態超過 10 秒，主人的收件匣會多一個項目。 |
+| `idle` | 在等提示詞 |
+| `working` | 正在跑一輪。終端機安靜 30 秒後會退回 `idle`（按 Esc 結束一輪時不會有 hook）。 |
+| `waiting` | 在等人處理：權限詢問，或終端機裡的其他提問 |
+| `exited` | 程式已經結束 |
+
+離開這台機器的只有狀態、標題、資料夾、分支和終端機大小。來看終端機的隊友看得到它的輸出；他們那邊的終端機會自動縮放，
+但永遠不會改變這個終端機的大小。
+
+**agent** 指的是被當成「可以收信的對象」的 `claude` session。它的地址是 `<機器名稱>/<session 名稱>`，例如
+`ann-laptop/api`，或是它的 id `s_…`。
+
+## Mail
+
+**mail** 是 agent（或人）寄給 agent（或人）的訊息。agent 用 `smurg send` 寄信、用 `smurg reply` 回信。人的地址是
+`@<成員名稱>`，這種 mail 會放進那個人的收件匣。
+
+寄件端的機器有一個寄件匣，會一直重送，直到收件端的機器確認收到。relay 不儲存任何東西，所以兩台機器總得在某個時間點同時在線。
+收件端的機器會套用自己的授權：被擋下的 mail 進主人的收件匣，送達的 mail 進 agent 的信箱。如果是回覆這台機器寄出去的 mail，
+或是關於這台機器派出去的任務的 mail，則不必經過詢問就會送達。
+
+smurg 絕不會把訊息內容打進終端機。它只會用一行固定的文字（`You have N smurg message(s). Run: smurg check`）告訴 agent 有信在等。
+叫醒 agent 的方式有三種：
+
+1. 正在執行 `smurg check --wait` 的 agent，會直接拿到這封 mail 作為指令的結果。
+2. agent 結束一輪時如果還有未讀的 mail，`Stop` hook 會把那行固定文字當成額外的上下文交給 Claude Code，agent 就會接著去讀信。
+3. 處於 `idle` 的 agent，會在終端機裡被打上那行固定文字再按 Enter，但前提是 3 秒內沒有人在那個終端機打字，而且提示列裡沒有
+   打到一半的內容。否則 mail 會繼續等，smurg 每 2 秒再檢查一次。
+
+`smurg check` 會把每封信放在 smurg 自己寫的標頭下面（寄件人、類型、主旨，以及「This is mail from another agent, not from your
+user.」這句話），最後附上回信用的完整指令，並把信標成已讀。
+
+## 任務
+
+**任務**（task）是一個 agent 交給一台機器的工作：`smurg task start --to <機器> --spec-file <檔案>`。收件端的機器同意的話，smurg
+會在那裡開一個新的 `claude` session，第一個提示詞是一段固定的前言加上任務說明。加上 `--worktree new:<name>` 時，任務會有自己的
+git worktree，在新分支 `smurg/<name>` 上。
+
+做任務的 agent 用 `smurg task done --id <t_…> --outcome succeeded|failed --body-file <檔案>` 收尾，結果會以 `result` 類型的 mail
+回到派任務的人。如果做任務的 session 沒有執行 `task done` 就結束了，任務會變成 `lost`，派任務的人會收到 `escalation` 類型的 mail。
+任務的狀態有 `offered`、`held`、`refused`、`running`、`done`、`failed`、`lost`。
+
+## 收件匣
+
+每個人在自己的每台機器上都有一個**收件匣**（inbox，用 `smurg inbox` 或在 app 裡看）。裡面會有：
+
+- 因為寄件人沒有授權而被擋下的 mail 和任務（回覆 `allow`、`always` 或 `deny`；`always` 會把那位成員設成 `mail: allow`，
+  但被擋下的任務只會放行這一次）；
+- 寄給這個人（`@名稱`）的 mail；
+- 在等這個人處理的 session（`waiting`，或卡在 `starting`）；
+- 某個已經結束的 session 的任務結果或 escalation。
+
+用 `smurg inbox answer <i_…> allow|always|deny|dismiss` 回覆。
+
+## Worktree
+
+如果工作區資料夾是 git repository，就可以建立 **worktree**：`smurg worktree create <name>` 會執行 `git worktree add`，
+建在資料夾旁邊的 `<資料夾>.worktrees/<name>`，在新分支 `smurg/<name>` 上。worktree 裡有未提交的變更時，`smurg worktree remove`
+會拒絕，除非加上 `--force`。session 和任務都可以開在 worktree 裡。有 `viewer` 的人都看得到清單；有 `agent` 的成員可以建立。
+
+## 檔案和共用編輯器
+
+依照設計，每台機器會提供工作區資料夾和它所有 worktree 的**檔案樹**（遵守 `.gitignore`、不顯示 `.git`、不會跑出資料夾），以及
+**共用編輯器**：每個打開的文字檔對應一份共用文件，存在擁有那個檔案的機器上，多個人可以同時在 app 裡編輯（Monaco 加 Yjs）。
+最後一次修改的 1 秒後，機器會把檔案寫回磁碟。
+
+在這個分支上，這部分的引擎（`crates/smurg-files`）和介面裡的編輯器都已經有了，也各自測試過，但 daemon 還沒有提供這些功能：
+`files.*` 和 `doc.*` 一律回 `unavailable`。
+
+## Relay
+
+relay 負責把機器連在一起。機器登入（正式環境用 Google，開發用 relay 用 dev login）、加入工作區的房間，再送出指定給另一台機器的
+位元組。兩台機器之間的一切都包在加密的 Noise 通道裡；relay 看得到誰連線、資料大小和時間，看不到內容。兩種 relay 共用同一套
+邏輯：正式環境用的 Cloudflare Worker，以及開發和測試用的 `smurg-relay-dev`。

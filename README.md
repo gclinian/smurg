@@ -1,129 +1,285 @@
 <h1 align="center">
-  <a href="https://smurg.ai/"><img src=".github/assets/smurg-mark.svg" width="64" height="64" alt="smurg.ai"></a>
+  <img src=".github/assets/smurg-mark.svg" width="64" height="64" alt="">
   <br>
   smurg
 </h1>
 
-<p align="center"><b>A real-time workspace for your team and coding&nbsp;agents.</b></p>
+<p align="center"><b>Claude Code agents on each person's own computer, sending each other mail and tasks.</b></p>
 
 <p align="center">
-  <a href="https://smurg.ai/">Website</a> ·
-  <a href="https://smurg.ai/docs/quick-start/">Quick start</a> ·
-  <a href="https://smurg.ai/docs/">Docs</a> ·
+  <a href="docs/HOW-IT-WORKS.md">How it works</a> ·
+  <a href="docs/SECURITY-MODEL.md">Security model</a> ·
+  <a href="docs/AGENTS-GUIDE.md">Agents guide</a> ·
+  <a href="docs/DEVELOPMENT.md">Development</a> ·
   <a href="README.zh-TW.md">繁體中文</a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/gclinian/smurg/actions/workflows/ci.yml"><img src="https://github.com/gclinian/smurg/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/gclinian/smurg/releases/latest"><img src="https://img.shields.io/github/v/release/gclinian/smurg?label=release" alt="Latest release"></a>
-  <a href="docs/HOSTING.md#108-what-was-verified-and-what-was-not"><img src="https://img.shields.io/badge/status-prototype-orange.svg" alt="Status: prototype"></a>
-</p>
+## What smurg is
 
-<p align="center">
-  <a href="https://smurg.ai/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme-picture-dark.svg">
-      <img src=".github/assets/readme-picture-light.svg" width="830" alt="Illustration of a smurg workspace in a browser, in four scenes. Decide: Claude asks where the cart should be kept; Ian, Amy and Ben vote, and Ian submits the leading answer. Plan: Claude writes a spec and a plan with three work items, and Ian starts them. Build: three agents work side by side, one per work item, each in its own worktree; one runs the project's tests, and the first item, its report complete and verified, is merged by itself. Review: Amy reads the result report of the first item, already in the main workspace, and marks it as reviewed.">
-    </picture>
-  </a>
-</p>
+smurg is a workspace for a small team that works with Claude Code.
 
-<p align="center"><sub>An illustration of the app, not a screenshot. The topic and the people are made up.</sub></p>
+- Each person runs their own Claude Code sessions on their own computer. The interface is the real Claude Code
+  CLI (`claude`) in a terminal.
+- The agents in those sessions can send each other mail and give each other tasks through smurg, on the same
+  computer or across computers. They learn how from a skill that smurg gives every session.
+- Teammates can watch each other's Claude Code sessions. Typing into someone else's session needs a grant from
+  the owner of that computer.
+- Each computer also offers git worktrees, a personal inbox, and (planned for this version) a file tree with a
+  shared editor.
 
-## Quick start
+A small relay connects the computers. It passes encrypted bytes between them and never sees their content.
 
-1. On the computer that has your project (macOS or Linux, with Claude Code installed and logged in), install smurg:
+## Status
+
+**Prototype. Not released.** Version 0.8.0 is a rewrite in Rust on the branch `v0.8.0`; nothing of 0.7.0 is read,
+upgraded or kept compatible. What was and was not verified while it was built:
+
+Verified
+
+- The `smurg` executable, the daemon and the dev relay, by automated tests: one machine, and two or three daemons
+  with a relay in one test (a hostile peer included). The tests use a stand-in program for Claude Code
+  (`smurg-test-claude`) and the dev relay's dev login.
+- The real Claude Code CLI was started once by hand inside a smurg session. Nothing else ran against the real
+  `claude`.
+- The Cloudflare Worker ran under `wrangler dev` against the same smoke test as the native dev relay.
+- The desktop interface (React) by its unit tests, against an in-memory mock of the daemon.
+
+Not verified
+
+- The desktop window never opened: the build session had no display. The Tauri shell compiles and has unit
+  tests; the window, the `smurg://` invite links and the packaged app were not tried.
+- Cloudflare's Durable Object hibernation and the Google login were not exercised. TLS to a real relay was not
+  exercised. No 0.8.0 relay is known to run at the default address `https://relay.smurg.ai`: use a dev relay.
+- The file tree and the shared editor: the engine (`crates/smurg-files`) and the editor in the interface exist and
+  are tested on their own, but the daemon on this branch answers `unavailable` for `files.*` and `doc.*`.
+- Only Unix (Linux; macOS is expected to work but was not run during the build). There is no Windows support.
+- There is no installer and no release build.
+
+## Try it from source
+
+You need Rust (the toolchain in `rust-toolchain.toml`), git, and a Unix computer. The steps below run two
+"machines" on one computer, each with its own state directory, and a dev relay. Keep the state paths short: a
+Unix socket path is limited to about 100 bytes.
+
+1. Build:
 
    ```sh
-   curl -fsSL https://smurg.ai/install.sh | sh
+   cargo build --workspace
+   export PATH="$PWD/target/debug:$PATH"
    ```
 
-2. Share a project folder:
+2. Start the dev relay (terminal 1). It listens on `http://127.0.0.1:8787` and has a dev login without a browser:
 
    ```sh
-   smurg host ~/projects/my-app
+   smurg-relay-dev
    ```
 
-   The first time, it asks you to log in with Google. Then it prints two links: one for you, the host, and one for
-   your teammates.
+3. Start the first machine's daemon (terminal 2). `SMURG_HOME` is its state directory (the default is
+   `~/.smurg/node`):
 
-3. Send your teammates their link in a private message. They open it in Chrome and log in with Google: nothing to
-   install, no Claude account.
+   ```sh
+   SMURG_HOME=/tmp/sm-ann smurg daemon
+   ```
 
-4. Open your own link, press "New topic", and the team's discussion with the agent starts.
+   Sessions of kind `claude` run the `claude` on your `PATH`, with your own Claude Code login. To try smurg
+   without it, start the daemon with `SMURG_CLAUDE_BIN=$PWD/target/debug/smurg-test-claude` (the test stand-in;
+   it never talks to a model).
 
-Every step, up to a first topic whose work is merged and checked: [Quick start](https://smurg.ai/docs/quick-start/).
+4. Log in, create a workspace and make an invite (terminal 3):
 
-> [!WARNING]
-> **Status: prototype.** Developed and tested on macOS (Apple silicon). The topics flow was verified against a
-> scripted stand-in for the model, not with a real Claude account
-> ([what was verified](docs/HOSTING.md#108-what-was-verified-and-what-was-not)). Agents run on the host's computer as
-> the host, with no sandbox, on the host's Claude account: read [Before you share](docs/HOSTING.md#4-before-you-share)
-> and [the Agent access role](docs/HOSTING.md#51-the-agent-access-role-read-this-first) first.
+   ```sh
+   export SMURG_HOME=/tmp/sm-ann
+   smurg login --relay http://127.0.0.1:8787 --dev-name Ann --dev-email ann@example.com
+   smurg workspace create ~/code/myproject --name demo
+   smurg invite
+   ```
 
-## What it does
+   `smurg invite` prints a link like `http://127.0.0.1:8787/join/ws_…#k=…&s=…`.
 
-- **Decide together.** Claude asks a multiple-choice question; the team votes, and one person submits the answer.
-- **A spec and plan, as files.** Claude writes `SPEC.md` and `PLAN.md` into your project; people edit them together.
-- **One agent per work item.** Every work item gets its own Claude Code session and git worktree; Claude Code's auto
-  mode decides which of its commands run.
-- **Merged by itself, then checked.** Each finished item comes with a result report; smurg merges what its report says
-  is complete and verified, and you check the result.
+5. The second machine (terminal 4 for its daemon, terminal 5 for commands):
 
-Also: an inbox for each person, up to four columns side by side, three roles (Viewer, Editor, Agent access), and a
-code mode with a shared editor and terminals. The interface is in English or Traditional Chinese. The
-[guide for teammates](docs/JOINING.md) explains each.
+   ```sh
+   SMURG_HOME=/tmp/sm-bo smurg daemon
+   ```
+
+   ```sh
+   export SMURG_HOME=/tmp/sm-bo
+   smurg login --relay http://127.0.0.1:8787 --dev-name Bo --dev-email bo@example.com
+   smurg join '<the link>' ~/code/myproject-bo --machine-name bo-box
+   smurg members
+   ```
+
+   Both daemons take the computer's host name as their machine name, so give the second one another name with
+   `--machine-name`.
+
+6. Start sessions and watch one:
+
+   ```sh
+   smurg session start --name web           # a claude session named web
+   smurg session list
+   smurg attach web                         # Ctrl-] detaches
+   ```
+
+7. Inside a session, the agent uses the agent commands. The skill teaches them; you normally just ask Claude
+   ("ask the agent on bo-box which port the API uses"). They work only inside a session that smurg started:
+
+   ```sh
+   smurg agents
+   smurg send --to <machine>/<session> --kind question --subject "Which port?" --body "Which port does the API use?"
+   smurg check
+   smurg reply --id m_… --body "8080"
+   smurg task start --to <machine> --spec-file spec.md --title "Run the tests" --worktree new:tests
+   smurg task done --id t_… --outcome succeeded --body-file result.md
+   ```
+
+8. Mail from a member without a grant waits in the receiving owner's inbox. On that machine:
+
+   ```sh
+   smurg inbox
+   smurg inbox answer i_… allow             # or always, deny, dismiss
+   smurg grant Bo --role agent              # let Bo type, start sessions and give tasks here
+   ```
+
+9. Stop a daemon with `smurg stop` (its sessions end) and the relay with Ctrl-C.
+
+### The desktop interface
+
+The interface is in `apps/desktop/ui`. It needs Node.js and pnpm through the repository's own setup (nothing is
+installed globally):
+
+```sh
+scripts/bootstrap-tools.sh
+source scripts/env.sh
+pnpm install
+```
+
+Against a running daemon, in a browser:
+
+```sh
+SMURG_HOME=/tmp/sm-ann smurg daemon --ui-bridge 8790
+pnpm --filter @smurg/desktop-ui dev
+```
+
+Then open `http://localhost:5174/?bridge=8790&token=<token>`, where `<token>` is the content of
+`$SMURG_HOME/run/owner.token`. `pnpm --filter @smurg/desktop-ui dev:mock` runs the interface against a built-in
+mock without a daemon.
+
+As the desktop app (Tauri 2; on Linux it needs the system libraries listed in
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)):
+
+```sh
+SMURG_BIN=$PWD/target/debug/smurg pnpm --filter @smurg/desktop-ui tauri dev
+```
+
+The shell connects to the daemon's socket and starts `smurg daemon` when none runs. This path was not tried with a
+display (see Status).
 
 ## How it is built
 
-- **Your computer** runs `smurg host`. The files, the agents and their worktrees stay there.
-- **The relay** forwards the data between you and your teammates and cannot read it: it is end-to-end encrypted
-  ([what the relay can see](docs/HOSTING.md#21-the-shared-relay-default)). Use the shared one, <https://app.smurg.ai>,
-  or [run your own](apps/relay/README.md#self-hosting-on-workersdev).
-- **The browser** is the only program a teammate needs.
+```
+crates/
+  smurg-proto/          ids, wire types, the Noise channel, the signed roster, invites, relay frames, local API types
+  smurg-relay-core/     the relay's room logic and tokens, no I/O (runs natively and as WASM)
+  smurg-relay-dev/      a native relay for development and tests: smurg-relay-dev
+  smurg-relay-worker/   the Cloudflare Worker (workers-rs, Durable Objects) around smurg-relay-core
+  smurg-daemon/         the daemon: state, sessions, hooks, mail, tasks, peers, roster, worktrees, inbox, local API
+  smurg-files/          the file tree and the shared editor's documents (Yjs), not yet wired into the daemon
+  smurg-cli/            the smurg executable: daemon, people and agent commands, hook entry, the skill
+apps/
+  desktop/              the desktop app: src-tauri/ (Tauri 2 shell) and ui/ (React, xterm.js, Monaco)
+  site/                 smurg.ai, still describing 0.7.0 until it is rewritten
+```
 
-The trust model on one page: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#2-trust-model-in-one-page).
+The daemon starts each session in a pseudo-terminal and gives it a plugin directory with the smurg skill and
+Claude Code hooks. The hooks tell the daemon the session's status. Machines talk to each other over Noise channels
+carried by the relay. The app and the `smurg` command talk to the daemon over a Unix socket. The design is in
+[docs/design/v0.8.0/DESIGN.md](docs/design/v0.8.0/DESIGN.md).
 
-## Documentation
+## Trust model, in short
 
-- [Quick start](docs/QUICKSTART.md): step by step, from installing to a first topic whose work is merged and checked
-- [How it works](docs/HOW-IT-WORKS.md): one page on how several people work with coding agents in one workspace
-- [Host guide](docs/HOSTING.md): installing, sharing, before you share, what agents may do, troubleshooting, updating
-- [Guide for teammates](docs/JOINING.md): roles, the inbox, talking to agents, topics from discussion to a checked result
-- [Security model](docs/SECURITY-MODEL.md): what the relay sees, what teammates can do, what encryption does not protect
-- [Changelog](CHANGELOG.md): what changed in each version
-- [Architecture](docs/ARCHITECTURE.md): how smurg is built, and its known limits (§12)
-- [Security](SECURITY.md): how to report a vulnerability, and what is by design
+- **Each computer decides for itself.** Its daemon checks every request from another machine against the grant
+  its owner gave that member. No workspace role lets one member act on another member's computer.
+- **Grants** are per machine and per member: `viewer` (the default: list sessions, watch terminals, read files),
+  `editor` (also edit files), `agent` (also type into terminals, start sessions and tasks). Mail is `ask` (the
+  default: it waits in the owner's inbox) or `allow`. A task from a member without `agent` always asks.
+- **The workspace owner's key** decides who is a member and which machines are theirs (the signed roster). It
+  does not decide what happens on anyone's computer.
+- **The relay** sees workspace ids, machine ids, accounts, sizes and timing, never content.
+- **Mail is never typed into a terminal.** smurg only tells an agent that mail waits; the agent reads it with
+  `smurg check`, framed with who sent it.
 
-The same guides, easier to read: <https://smurg.ai/docs/>. Every document of the repository is listed in
-[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md#documents).
+Known limits: a session runs as the computer owner's OS account, with their Claude Code and Claude account; a
+member with `agent` is trusted like the owner on that computer; mail from another agent is text a model reads, and
+Claude Code's own permission mode is the guard against what it asks for; the workspace owner's computer must be
+online to invite or remove people; a removed member is refused by each machine once that machine has seen the new
+roster. Details: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 
-<details>
-<summary>The <code>smurg</code> command</summary>
+## Commands
+
+From `smurg --help` and each command's `--help` (`--json` and `--workspace <ID>` work with every command).
+
+For people
 
 | Command | What it does |
 |---|---|
-| `smurg host <folder>` | Shares a folder (in the foreground) and prints two links: yours and the teammates' |
-| `smurg attach [session]` | Attaches a terminal session to this terminal (lists every session when you name none); Ctrl-] detaches |
-| `smurg status` / `smurg stop` | Shows or stops the workspaces this computer is sharing |
-| `smurg login` / `smurg logout` | Logs in to a relay with a code, or forgets the login |
-| `smurg update` | Updates the installed executable to the newest version (`--check` only checks) |
-| `smurg uninstall` | Removes smurg from this computer after listing what it will remove |
-| `smurg licenses` | Prints smurg's license and the notices of the third-party software in the executable |
+| `smurg daemon [--ui-bridge <PORT>]` | Run the daemon in the foreground; `--ui-bridge` also serves the local API as a WebSocket on 127.0.0.1 (development and tests) |
+| `smurg status` | The daemon's state: this machine, the account and the workspaces |
+| `smurg stop` | Stop the daemon (its sessions end) |
+| `smurg login [--relay <RELAY>] [--dev-name <N> --dev-email <E>]` | Log in at a relay (a browser page confirms the code), or at a dev relay with `--dev-name` and `--dev-email` |
+| `smurg logout` | Forget the relay account |
+| `smurg workspace create <FOLDER> [--name <NAME>]` | Create a workspace in a folder (the name is the folder's name when left out) |
+| `smurg workspace list` | The workspaces of this machine |
+| `smurg invite [--uses <N>] [--days <N>]` | Make an invite link (the owner's machine only) |
+| `smurg invite list` | The invites this machine keeps |
+| `smurg invite revoke <ID>` | Revoke an invite |
+| `smurg join <LINK> <FOLDER> [--machine-name <NAME>]` | Join a workspace with an invite link |
+| `smurg members` | The members, their machines and the grants this machine gives them |
+| `smurg member remove <MEMBER>` | Remove a member and all their machines (the owner's machine only) |
+| `smurg machine remove <MACHINE>` | Remove one machine (the owner's machine only) |
+| `smurg grant <MEMBER> [--role viewer\|editor\|agent] [--mail ask\|allow]` | Set what a member may do on this machine |
+| `smurg inbox` | The inbox: held mail and tasks, mail to you, sessions that need you |
+| `smurg inbox answer <ITEM> allow\|always\|deny\|dismiss` | Answer an item |
+| `smurg session start [--kind claude\|shell] [--name <N>] [--worktree <W>] [--title <T>] [--prompt-file <FILE>]` | Start a session (`claude` by default; names are `claude-1` … when left out) |
+| `smurg session list` | The sessions of this machine |
+| `smurg session close <SESSION>` | End a session |
+| `smurg attach <SESSION>` | Watch and type into a session's terminal on this machine (Ctrl-] detaches) |
+| `smurg worktree create <NAME>` | Create a worktree (branch `smurg/<NAME>`) |
+| `smurg worktree list` | The workspace folder and its worktrees |
+| `smurg worktree remove <NAME> [--force]` | Remove a worktree (refused with uncommitted changes unless `--force`) |
+| `smurg version` | Print the version |
 
-`smurg <command> --help` prints every option of a command.
+For agents (inside a session started by smurg)
 
-</details>
+| Command | What it does |
+|---|---|
+| `smurg agents` | Every agent you can send mail to |
+| `smurg send --to <TO> [--kind status\|question] [--subject <S>] (--body <B> \| --body-file <FILE>) [--task <ID>] [--request-id <ID>]` | Send mail to an agent (`<machine>/<session>` or `s_…`) or a person (`@<member name>`) |
+| `smurg check [--wait [--timeout <SECONDS>]] [--peek]` | Read your unread mail and mark it read |
+| `smurg reply --id <ID> (--body <B> \| --body-file <FILE>) [--request-id <ID>]` | Reply to a mail |
+| `smurg task start --to <TO> (--spec <S> \| --spec-file <FILE>) [--title <T>] [--worktree current\|new:<name>] [--request-id <ID>]` | Give a task to a machine (a new `claude` session there) |
+| `smurg task list` | The tasks you gave or work on |
+| `smurg task show <ID>` | One task |
+| `smurg task done --id <ID> --outcome succeeded\|failed (--body <B> \| --body-file <FILE>)` | Finish the task you work on |
+| `smurg skills get <NAME> [--reference <FILE>]` | Print a guide built into the executable (`smurg`) |
+| `smurg skills list` | The guides |
+| `smurg hook <EVENT>` | The Claude Code hook entry (used by the smurg plugin) |
 
-## Contributing
+Errors are one line `error: <code>: <message>` on stderr with exit code 1; usage errors exit 2; "daemon not
+running" exits 3.
 
-Bugs and ideas: [open an issue](https://github.com/gclinian/smurg/issues). The rules for a change are in
-[`CONTRIBUTING.md`](CONTRIBUTING.md). [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) covers building from source, the
-checks, and a local stack that needs no account when it is started with `--stand-in-claude` (its agents are then a
-scripted stand-in). Security problems: [`SECURITY.md`](SECURITY.md), never a public issue.
+## Documents
+
+- [How smurg works](docs/HOW-IT-WORKS.md): workspaces, members, machines, grants, sessions, mail, tasks, the inbox.
+- [Security model](docs/SECURITY-MODEL.md): who can do what, what the relay sees, what smurg does not protect
+  against.
+- [Agents guide](docs/AGENTS-GUIDE.md): what your agents can do with the smurg skill, with examples.
+- [Development](docs/DEVELOPMENT.md): building, testing, the checks, the working rules.
+- [Design of 0.8.0](docs/design/v0.8.0/DESIGN.md), [changelog](CHANGELOG.md), [contributing](CONTRIBUTING.md),
+  [security policy](SECURITY.md).
+
+The 0.7.0 product (a host daemon, a web app, the Decide/Plan/Build/Review flow) is in the git history: the branch
+`main` and the tag `v0.7.0`.
 
 ## License
 
-smurg is open source under the MIT License: see [`LICENSE`](LICENSE). The third-party software in the executable and
-the web app keeps its own licenses: [`packages/cli/THIRD-PARTY-NOTICES.txt`](packages/cli/THIRD-PARTY-NOTICES.txt) and
-[`apps/web/public/third-party-notices.txt`](apps/web/public/third-party-notices.txt).
+MIT: see [LICENSE](LICENSE) and [NOTICE](NOTICE).

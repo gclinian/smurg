@@ -1,111 +1,266 @@
 <h1 align="center">
-  <a href="https://smurg.ai/zh-TW/"><img src=".github/assets/smurg-mark.svg" width="64" height="64" alt="smurg.ai"></a>
+  <img src=".github/assets/smurg-mark.svg" width="64" height="64" alt="">
   <br>
   smurg
 </h1>
 
-<p align="center"><b>給團隊和 AI&nbsp;agent 用的即時協作工作區。</b></p>
+<p align="center"><b>每個人的 Claude Code agent 都在自己的電腦上跑，彼此可以互寄訊息、互派任務。</b></p>
 
 <p align="center">
-  <a href="https://smurg.ai/zh-TW/">網站</a> ·
-  <a href="https://smurg.ai/zh-TW/docs/quick-start/">快速上手</a> ·
-  <a href="https://smurg.ai/zh-TW/docs/">文件</a> ·
+  <a href="docs/zh-TW/HOW-IT-WORKS.md">運作方式</a> ·
+  <a href="docs/zh-TW/SECURITY-MODEL.md">安全模型</a> ·
+  <a href="docs/AGENTS-GUIDE.md">Agents guide（英文）</a> ·
+  <a href="docs/DEVELOPMENT.md">開發（英文）</a> ·
   <a href="README.md">English</a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/gclinian/smurg/actions/workflows/ci.yml"><img src="https://github.com/gclinian/smurg/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/gclinian/smurg/releases/latest"><img src="https://img.shields.io/github/v/release/gclinian/smurg?label=release" alt="最新版本"></a>
-  <a href="docs/zh-TW/HOSTING.md#108-驗證過什麼還沒驗證什麼"><img src="https://img.shields.io/badge/status-prototype-orange.svg" alt="狀態：原型"></a>
-</p>
+## smurg 是什麼
 
-<p align="center">
-  <a href="https://smurg.ai/zh-TW/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme-picture-dark.zh-TW.svg">
-      <img src=".github/assets/readme-picture-light.zh-TW.svg" width="830" alt="smurg 工作區在瀏覽器裡的示意圖，分成四個場景。決定：Claude 問購物車要存在哪裡；Ian、Amy 和 Ben 投票，Ian 送出領先的答案。計畫：Claude 寫出 spec 和一份有三個工作項目的計畫，Ian 按下開始。實作：三個 agent 並排工作，每個工作項目一個，各自在自己的 worktree；其中一個執行了專案的測試，第一個項目的報告寫著完成且驗證過，自動合併了。檢視：Amy 讀完第一個項目的結果報告（它已經在主工作區裡），標成已看過。">
-    </picture>
-  </a>
-</p>
+smurg 是給用 Claude Code 工作的小團隊用的工作區。
 
-<p align="center"><sub>依網頁版繪製的示意圖，不是截圖；主題和人物是虛構的。</sub></p>
+- 每個人在自己的電腦上跑自己的 Claude Code session。操作介面就是真正的 Claude Code CLI（`claude`），開在終端機裡。
+- 這些 session 裡的 agent 可以透過 smurg 互寄訊息（mail）、互派任務（task），同一台電腦或跨電腦都行。smurg
+  會給每個 session 一個 skill，agent 從裡面學會怎麼做。
+- 隊友可以看彼此的 Claude Code session。要在別人的 session 裡打字，必須先拿到那台電腦主人給的授權（grant）。
+- 每台電腦另外提供 git worktree、個人收件匣（inbox），以及這個版本預計要有的檔案樹和共用編輯器。
 
-## 快速上手
+電腦之間靠一個小小的 relay 連線。relay 只轉送加密過的位元組，看不到內容。
 
-1. 在放專案的那台電腦上（macOS 或 Linux，已經安裝並登入 Claude Code）安裝 smurg：
+## 目前狀態
+
+**原型，尚未發行。** 0.8.0 是在 `v0.8.0` 分支上用 Rust 重寫的版本；0.7.0 的任何資料都不會讀取、升級，也不保持相容。
+開發過程中驗證過和沒驗證過的部分如下：
+
+驗證過
+
+- `smurg` 執行檔、daemon 和開發用 relay，都有自動化測試：單機的情況，以及在同一個測試裡跑一個 relay 加兩到三個
+  daemon（包含一個惡意的對端）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的
+  dev login。
+- 真正的 Claude Code CLI 只在 smurg session 裡手動啟動過一次。除此之外沒有任何東西對真正的 `claude` 跑過。
+- Cloudflare Worker 在 `wrangler dev` 底下跑過，用的是和原生開發用 relay 同一套 smoke test。
+- 桌面介面（React）有單元測試，對象是記憶體裡模擬的 daemon。
+
+沒驗證過
+
+- 桌面視窗從來沒打開過：開發環境沒有螢幕。Tauri shell 可以編譯，也有單元測試；但視窗本身、`smurg://` 邀請連結
+  和打包後的 app 都沒試過。
+- Cloudflare Durable Object 的休眠（hibernation）和 Google 登入都沒實際跑過，連到真正 relay 的 TLS 也沒有。預設的
+  relay 位址 `https://relay.smurg.ai` 上目前並沒有確定在跑的 0.8.0 relay：請用開發用 relay。
+- 檔案樹和共用編輯器：引擎（`crates/smurg-files`）和介面裡的編輯器都已經有了，也各自測試過，但這個分支上的
+  daemon 對 `files.*` 和 `doc.*` 一律回 `unavailable`。
+- 只支援 Unix（Linux；macOS 應該可以，但開發時沒跑過）。不支援 Windows。
+- 沒有安裝程式，也沒有正式的發行版本。
+
+## 從原始碼試用
+
+需要 Rust（版本見 `rust-toolchain.toml`）、git 和一台 Unix 電腦。下面的步驟在同一台電腦上跑兩台「機器」，各自有
+自己的狀態目錄，再加一個開發用 relay。狀態目錄的路徑請保持簡短：Unix socket 的路徑上限大約是 100 個位元組。
+
+1. 編譯：
 
    ```sh
-   curl -fsSL https://smurg.ai/install.sh | sh
+   cargo build --workspace
+   export PATH="$PWD/target/debug:$PATH"
    ```
 
-2. 分享一個專案資料夾：
+2. 啟動開發用 relay（終端機 1）。它聽在 `http://127.0.0.1:8787`，有不需要瀏覽器的 dev login：
 
    ```sh
-   smurg host ~/projects/my-app
+   smurg-relay-dev
    ```
 
-   第一次執行時，它會先請你用 Google 帳號登入，接著印出兩個連結：一個給你自己（分享資料夾的人，以下叫主人），一個給組員。
+3. 啟動第一台機器的 daemon（終端機 2）。`SMURG_HOME` 是它的狀態目錄（預設是 `~/.smurg/node`）：
 
-3. 把組員的連結私訊給他們，他們用 Chrome 打開、用 Google 帳號登入就能加入，不需要安裝任何東西，也不需要 Claude 帳號。
+   ```sh
+   SMURG_HOME=/tmp/sm-ann smurg daemon
+   ```
 
-4. 打開你自己的連結，按「新增主題」，團隊就可以開始和 agent 討論。
+   `claude` 類型的 session 會執行你 `PATH` 上的 `claude`，用的是你自己的 Claude Code 登入。不想用它的話，啟動
+   daemon 時加上 `SMURG_CLAUDE_BIN=$PWD/target/debug/smurg-test-claude`（測試用的替身，不會連到任何模型）。
 
-每一步怎麼做，一直到第一個主題的成果合併、由你驗收：[快速上手](https://smurg.ai/zh-TW/docs/quick-start/)。
+4. 登入、建立工作區、產生邀請連結（終端機 3）：
 
-> [!WARNING]
-> **狀態：原型**。在 macOS（Apple Silicon）上開發和測試。主題的流程是用照劇本回應的模型替身驗證的，沒有用真正的 Claude 帳號（[驗證過什麼](docs/zh-TW/HOSTING.md#108-驗證過什麼還沒驗證什麼)）。agent 在主人的電腦上、以主人的身分執行，沒有沙盒，用的是主人的 Claude 帳號：請先讀[分享前必讀](docs/zh-TW/HOSTING.md#4-分享前必讀)和[「可使用 agent」角色](docs/zh-TW/HOSTING.md#51-可使用-agent角色請先讀)。
+   ```sh
+   export SMURG_HOME=/tmp/sm-ann
+   smurg login --relay http://127.0.0.1:8787 --dev-name Ann --dev-email ann@example.com
+   smurg workspace create ~/code/myproject --name demo
+   smurg invite
+   ```
 
-## 能做什麼
+   `smurg invite` 會印出像 `http://127.0.0.1:8787/join/ws_…#k=…&s=…` 這樣的連結。
 
-- **一起決定**：Claude 用選擇題請團隊決定；大家投票，再由一個人送出答案。
-- **spec 和計畫都是檔案**：Claude 把 `SPEC.md` 和 `PLAN.md` 寫進你的專案，大家一起編輯。
-- **每個工作項目一個 agent**：每個工作項目有自己的 Claude Code session 和 git worktree；由 Claude Code 的自動模式決定它的哪些指令可以執行。
-- **自動合併，最後驗收**：完成的項目附有一份結果報告；報告寫著完成且驗證過的，由 smurg 自動合併，最後再由你們驗收成果。
+5. 第二台機器（終端機 4 跑 daemon，終端機 5 下指令）：
 
-除此之外，每個人有自己的收件夾，畫面最多可以並排四欄，角色有三種（「旁觀」「可編輯」「可使用 agent」），還有手寫 code 模式（共同編輯器和終端機）；介面有英文和繁體中文。這些在[組員指南](docs/zh-TW/JOINING.md)裡都有說明。
+   ```sh
+   SMURG_HOME=/tmp/sm-bo smurg daemon
+   ```
 
-## 怎麼運作
+   ```sh
+   export SMURG_HOME=/tmp/sm-bo
+   smurg login --relay http://127.0.0.1:8787 --dev-name Bo --dev-email bo@example.com
+   smurg join '<邀請連結>' ~/code/myproject-bo --machine-name bo-box
+   smurg members
+   ```
 
-- **你的電腦**執行 `smurg host`。檔案、agent 和它們的 worktree 都留在這台電腦上。
-- **relay** 在你和組員之間轉送資料，但讀不到內容：資料是端對端加密的（[relay 看得到什麼](docs/zh-TW/HOSTING.md#21-公用-relay預設)）。可以用公用的 <https://app.smurg.ai>，也可以[自己架設](apps/relay/README.md#self-hosting-on-workersdev)（英文）。
-- **瀏覽器**是組員唯一需要的程式。
+   兩個 daemon 都會拿電腦的主機名稱當機器名稱，所以第二台要用 `--machine-name` 取另一個名字。
 
-一頁看懂信任模型：[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#2-trust-model-in-one-page)（英文）。
+6. 開 session，並看其中一個：
+
+   ```sh
+   smurg session start --name web           # 開一個叫 web 的 claude session
+   smurg session list
+   smurg attach web                         # 按 Ctrl-] 離開
+   ```
+
+7. 在 session 裡，agent 用的是 agent 指令。skill 會教它；平常你只要跟 Claude 說「去問 bo-box 上的 agent，API
+   用哪個 port」就好。這些指令只能在 smurg 啟動的 session 裡使用：
+
+   ```sh
+   smurg agents
+   smurg send --to <machine>/<session> --kind question --subject "Which port?" --body "Which port does the API use?"
+   smurg check
+   smurg reply --id m_… --body "8080"
+   smurg task start --to <machine> --spec-file spec.md --title "Run the tests" --worktree new:tests
+   smurg task done --id t_… --outcome succeeded --body-file result.md
+   ```
+
+8. 沒有授權的成員寄來的 mail，會先放在收件那台電腦主人的收件匣裡。在那台機器上：
+
+   ```sh
+   smurg inbox
+   smurg inbox answer i_… allow             # 也可以是 always、deny、dismiss
+   smurg grant Bo --role agent              # 讓 Bo 在這台機器上打字、開 session、派任務
+   ```
+
+9. 用 `smurg stop` 停掉 daemon（它的 session 會跟著結束），relay 則按 Ctrl-C 停止。
+
+### 桌面介面
+
+介面的程式在 `apps/desktop/ui`。它需要 Node.js 和 pnpm，透過 repo 自己的設定取得（不會在系統上安裝任何全域工具）：
+
+```sh
+scripts/bootstrap-tools.sh
+source scripts/env.sh
+pnpm install
+```
+
+在瀏覽器裡連到正在跑的 daemon：
+
+```sh
+SMURG_HOME=/tmp/sm-ann smurg daemon --ui-bridge 8790
+pnpm --filter @smurg/desktop-ui dev
+```
+
+接著打開 `http://localhost:5174/?bridge=8790&token=<token>`，`<token>` 是 `$SMURG_HOME/run/owner.token` 檔案的內容。
+`pnpm --filter @smurg/desktop-ui dev:mock` 則是不需要 daemon，改用內建的模擬資料。
+
+當成桌面 app 跑（Tauri 2；在 Linux 上需要的系統函式庫列在 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)）：
+
+```sh
+SMURG_BIN=$PWD/target/debug/smurg pnpm --filter @smurg/desktop-ui tauri dev
+```
+
+這個 shell 會連到 daemon 的 socket，沒有 daemon 在跑時會自己啟動 `smurg daemon`。這條路還沒在有螢幕的環境試過（見「目前狀態」）。
+
+## 架構
+
+```
+crates/
+  smurg-proto/          id、傳輸格式、Noise 通道、簽章過的名冊、邀請、relay 封包、本機 API 的型別
+  smurg-relay-core/     relay 的房間邏輯和 token，不做 I/O（原生和 WASM 都能跑）
+  smurg-relay-dev/      開發和測試用的原生 relay：smurg-relay-dev
+  smurg-relay-worker/   包住 smurg-relay-core 的 Cloudflare Worker（workers-rs、Durable Objects）
+  smurg-daemon/         daemon：狀態、session、hook、mail、task、對端、名冊、worktree、收件匣、本機 API
+  smurg-files/          檔案樹和共用編輯器的文件（Yjs），還沒接進 daemon
+  smurg-cli/            smurg 執行檔：daemon、給人和給 agent 用的指令、hook 入口、skill
+apps/
+  desktop/              桌面 app：src-tauri/（Tauri 2 shell）和 ui/（React、xterm.js、Monaco）
+  site/                 smurg.ai，改寫之前內容仍然是 0.7.0
+```
+
+daemon 把每個 session 開在一個虛擬終端機（PTY）裡，並給它一個 plugin 目錄，裡面有 smurg 的 skill 和 Claude Code
+的 hook。hook 會把 session 的狀態告訴 daemon。機器之間透過 relay 轉送的 Noise 通道溝通。app 和 `smurg` 指令則透過
+Unix socket 跟 daemon 溝通。設計文件在 [docs/design/v0.8.0/DESIGN.md](docs/design/v0.8.0/DESIGN.md)（英文）。
+
+## 信任模型（摘要）
+
+- **每台電腦自己做主。** 別台機器送來的每個請求，daemon 都會對照這台電腦主人給那位成員的授權來檢查。沒有任何
+  工作區層級的角色能讓一個成員在別人的電腦上做事。
+- **授權**以「每台機器 × 每位成員」為單位：`viewer`（預設：列出 session、看終端機、讀檔案）、`editor`（還能改檔案）、
+  `agent`（還能在終端機打字、開 session、派任務）。mail 的設定是 `ask`（預設：先放進主人的收件匣）或 `allow`。
+  沒有 `agent` 角色的成員派來的任務，一律要先問過。
+- **工作區擁有者的金鑰**決定誰是成員、哪些機器屬於誰（簽章過的名冊），但不決定任何人電腦上發生的事。
+- **relay** 看得到工作區 id、機器 id、帳號、資料大小和時間，看不到內容。
+- **mail 絕不會被當成文字打進終端機。** smurg 只會告訴 agent 有信在等；agent 用 `smurg check` 讀信，每封信都標明是誰寄的。
+
+已知的限制：session 是用電腦主人的作業系統帳號、他的 Claude Code 和 Claude 帳號在跑；有 `agent` 角色的成員，在那台
+電腦上被信任的程度等同主人；別的 agent 寄來的 mail 是模型會讀的文字，對信裡要求的事，把關的是 Claude Code 自己的權限
+模式；邀請或移除成員時，工作區擁有者的電腦必須在線上；被移除的成員，要等每台機器各自收到新名冊後才會被拒絕。
+詳見 [docs/zh-TW/SECURITY-MODEL.md](docs/zh-TW/SECURITY-MODEL.md)。
+
+## 指令
+
+整理自 `smurg --help` 和各指令的 `--help`（每個指令都可以加 `--json` 和 `--workspace <ID>`）。
+
+給人用的
+
+| 指令 | 用途 |
+|---|---|
+| `smurg daemon [--ui-bridge <PORT>]` | 在前景跑 daemon；`--ui-bridge` 另外在 127.0.0.1 上用 WebSocket 提供本機 API（開發和測試用） |
+| `smurg status` | daemon 的狀態：這台機器、帳號和工作區 |
+| `smurg stop` | 停掉 daemon（它的 session 會結束） |
+| `smurg login [--relay <RELAY>] [--dev-name <N> --dev-email <E>]` | 登入 relay（在瀏覽器頁面確認代碼），或用 `--dev-name`、`--dev-email` 登入開發用 relay |
+| `smurg logout` | 忘掉 relay 帳號 |
+| `smurg workspace create <FOLDER> [--name <NAME>]` | 在一個資料夾建立工作區（沒給名稱就用資料夾名稱） |
+| `smurg workspace list` | 這台機器的工作區 |
+| `smurg invite [--uses <N>] [--days <N>]` | 產生邀請連結（只能在擁有者的機器上） |
+| `smurg invite list` | 這台機器保存的邀請 |
+| `smurg invite revoke <ID>` | 撤銷一個邀請 |
+| `smurg join <LINK> <FOLDER> [--machine-name <NAME>]` | 用邀請連結加入工作區 |
+| `smurg members` | 成員、他們的機器，以及這台機器給他們的授權 |
+| `smurg member remove <MEMBER>` | 移除一位成員和他所有的機器（只能在擁有者的機器上） |
+| `smurg machine remove <MACHINE>` | 移除一台機器（只能在擁有者的機器上） |
+| `smurg grant <MEMBER> [--role viewer\|editor\|agent] [--mail ask\|allow]` | 設定一位成員在這台機器上能做什麼 |
+| `smurg inbox` | 收件匣：被擋下的 mail 和任務、寄給你的 mail、需要你處理的 session |
+| `smurg inbox answer <ITEM> allow\|always\|deny\|dismiss` | 回覆收件匣裡的一個項目 |
+| `smurg session start [--kind claude\|shell] [--name <N>] [--worktree <W>] [--title <T>] [--prompt-file <FILE>]` | 開一個 session（預設是 `claude`；沒給名稱就叫 `claude-1` …） |
+| `smurg session list` | 這台機器的 session |
+| `smurg session close <SESSION>` | 結束一個 session |
+| `smurg attach <SESSION>` | 看這台機器上某個 session 的終端機並在裡面打字（Ctrl-] 離開） |
+| `smurg worktree create <NAME>` | 建立 worktree（分支 `smurg/<NAME>`） |
+| `smurg worktree list` | 工作區資料夾和它的 worktree |
+| `smurg worktree remove <NAME> [--force]` | 移除 worktree（有未提交的變更時會拒絕，除非加 `--force`） |
+| `smurg version` | 印出版本 |
+
+給 agent 用的（在 smurg 啟動的 session 裡）
+
+| 指令 | 用途 |
+|---|---|
+| `smurg agents` | 所有你可以寄 mail 的 agent |
+| `smurg send --to <TO> [--kind status\|question] [--subject <S>] (--body <B> \| --body-file <FILE>) [--task <ID>] [--request-id <ID>]` | 寄 mail 給 agent（`<machine>/<session>` 或 `s_…`）或某個人（`@<成員名稱>`） |
+| `smurg check [--wait [--timeout <SECONDS>]] [--peek]` | 讀未讀的 mail 並標成已讀 |
+| `smurg reply --id <ID> (--body <B> \| --body-file <FILE>) [--request-id <ID>]` | 回覆一封 mail |
+| `smurg task start --to <TO> (--spec <S> \| --spec-file <FILE>) [--title <T>] [--worktree current\|new:<name>] [--request-id <ID>]` | 派任務給一台機器（在那裡開一個新的 `claude` session） |
+| `smurg task list` | 你派出去或正在做的任務 |
+| `smurg task show <ID>` | 查看一個任務 |
+| `smurg task done --id <ID> --outcome succeeded\|failed (--body <B> \| --body-file <FILE>)` | 完成你正在做的任務 |
+| `smurg skills get <NAME> [--reference <FILE>]` | 印出執行檔內建的指南（`smurg`） |
+| `smurg skills list` | 列出指南 |
+| `smurg hook <EVENT>` | Claude Code 的 hook 入口（給 smurg plugin 用） |
+
+錯誤訊息是 stderr 上的一行 `error: <code>: <message>`，結束碼為 1；用法錯誤是 2；「daemon 沒在跑」是 3。
 
 ## 文件
 
-- [快速上手](docs/zh-TW/QUICKSTART.md)：一步一步，從安裝到第一個主題的成果合併、由你驗收
-- [運作方式](docs/zh-TW/HOW-IT-WORKS.md)：用一頁說明好幾個人怎麼在同一個工作區和 AI agent 一起工作
-- [主人指南](docs/zh-TW/HOSTING.md)：安裝、分享、分享前必讀、agent 能做什麼、疑難排解、更新
-- [組員指南](docs/zh-TW/JOINING.md)：角色、收件夾、和 agent 對話、主題從討論到驗收成果
-- [安全模型](docs/zh-TW/SECURITY-MODEL.md)：relay 看得到什麼、組員能做什麼、加密保護不了什麼
-- [變更紀錄](docs/zh-TW/CHANGELOG.md)：每個版本的變更
-- [架構](docs/ARCHITECTURE.md)（英文）：smurg 內部是怎麼設計的，以及已知的限制（§12）
-- [安全性](SECURITY.md)（英文）：怎麼回報漏洞，以及哪些行為是刻意這樣設計的
+- [運作方式](docs/zh-TW/HOW-IT-WORKS.md)：工作區、成員、機器、授權、session、mail、任務、收件匣。
+- [安全模型](docs/zh-TW/SECURITY-MODEL.md)：誰能做什麼、relay 看得到什麼、smurg 不防範什麼。
+- [Agents guide](docs/AGENTS-GUIDE.md)（英文）：你的 agent 透過 smurg skill 能做哪些事，附範例。
+- [Development](docs/DEVELOPMENT.md)（英文）：編譯、測試、檢查項目、工作守則。
+- [0.8.0 設計文件](docs/design/v0.8.0/DESIGN.md)、[變更紀錄](CHANGELOG.md)、[貢獻指南](CONTRIBUTING.md)、
+  [安全政策](SECURITY.md)（皆為英文）。
 
-同樣的指南，在網站上比較好讀：<https://smurg.ai/zh-TW/docs/>。這個儲存庫所有的文件，都列在 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md#documents)（英文）。
-
-<details>
-<summary><code>smurg</code> 指令</summary>
-
-| 指令 | 作用 |
-|---|---|
-| `smurg host <資料夾>` | 分享資料夾（在前景執行），印出兩個連結：你自己的和給組員的 |
-| `smurg attach [session]` | 把終端機 session 接到這個終端機（不指定時列出所有 session）；按 Ctrl-] 離開 |
-| `smurg status` / `smurg stop` | 顯示或停止這台電腦正在分享的工作區 |
-| `smurg login` / `smurg logout` | 用代碼登入 relay，或登出 |
-| `smurg update` | 把安裝的執行檔更新到最新版本（`--check` 只檢查） |
-| `smurg uninstall` | 先列出會移除什麼，再從這台電腦移除 smurg |
-| `smurg licenses` | 顯示 smurg 的授權條款，以及執行檔裡第三方軟體的授權聲明 |
-
-`smurg <指令> --help` 會印出那個指令的所有選項。
-
-</details>
-
-## 貢獻
-
-回報問題或提出想法：請[開 issue](https://github.com/gclinian/smurg/issues)。送出修改之前要遵守的規則，寫在 [`CONTRIBUTING.md`](CONTRIBUTING.md)。怎麼從原始碼建置、執行檢查，以及在自己的電腦上把整套系統跑起來（加上 `--stand-in-claude` 就不需要帳號：agent 由照劇本回應的替身執行），都寫在 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)。安全性問題請看 [`SECURITY.md`](SECURITY.md)，不要開公開的 issue。這三份文件都是英文。
+0.7.0 的產品（主機 daemon、網頁 app、Decide/Plan/Build/Review 流程）保留在 git 歷史裡：`main` 分支和 `v0.7.0` 標籤。
 
 ## 授權
 
-smurg 是開放原始碼軟體，以 MIT 授權條款釋出：見 [`LICENSE`](LICENSE)。執行檔與網頁版包含的第三方軟體，各自依照它們自己的授權：[`packages/cli/THIRD-PARTY-NOTICES.txt`](packages/cli/THIRD-PARTY-NOTICES.txt) 與 [`apps/web/public/third-party-notices.txt`](apps/web/public/third-party-notices.txt)。
+MIT：見 [LICENSE](LICENSE) 和 [NOTICE](NOTICE)。
