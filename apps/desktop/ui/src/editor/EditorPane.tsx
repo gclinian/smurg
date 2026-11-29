@@ -6,6 +6,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { fromBase64 } from '../api/base64.ts';
 import type { FileRef, MachineId } from '../api/generated/index.ts';
+import { refusalKey } from '../api/refusals.ts';
 import { toTransportError } from '../api/transport.ts';
 import { useApp } from '../app/context.tsx';
 import { useT } from '../i18n/i18n.ts';
@@ -69,7 +70,7 @@ export function EditorPane({ machine, file, writable, revision, onDirty }: Edito
     if (check && check.kind !== 'text') onDirty?.(false);
   }, [check, onDirty]);
 
-  if (error) return <p className="panel-error">{error.code === 'forbidden' ? t('editor.notShared') : t('code.readFailed', { message: error.message })}</p>;
+  if (error) return <p className="panel-error">{error.code === 'forbidden' ? (refusalKey(error.code, error.message) === 'refusal.toolConfig' ? t('editor.toolConfig') : t('editor.notShared')) : t('code.readFailed', { message: error.message })}</p>;
   if (!check) return <p className="panel-note">{t('common.loading')}</p>;
   if (check.kind !== 'text') {
     return (

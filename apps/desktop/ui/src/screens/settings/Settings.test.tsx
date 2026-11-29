@@ -2,11 +2,19 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withApp } from '../../testing/render.tsx';
-import { Settings, settingsTab } from './Settings.tsx';
+import { TransportError } from '../../api/transport.ts';
+import { notices } from '../../state/notices.ts';
+import { JoinSection, Settings, removedMachines, settingsTab } from './Settings.tsx';
+
+/** The texts of the notices the app shows (the Notices list is part of App, not of Settings). */
+const said = (text: string): Promise<void> => waitFor(() => expect(notices.get().map((n) => n.text)).toContain(text));
 
 afterEach(() => {
+  notices.set([]);
   vi.restoreAllMocks();
+  vi.useRealTimers();
   settingsTab.set('grants');
+  removedMachines.set([]);
 });
 
 describe('settings: invites and removals (the owner’s machine)', () => {
@@ -39,5 +47,78 @@ describe('settings: invites and removals (the owner’s machine)', () => {
     await user.click(button);
     await waitFor(() => expect(mock.log.find((l) => l.op === 'member.remove')?.params).toMatchObject({ member: first.user_id }));
     await waitFor(() => expect(services.model.roster.get().members.some((m) => m.user_id === first.user_id)).toBe(false));
+  });
+
+  it('says how many open invites a member removal revoked', async () => {
+    const user = userEvent.setup();
+    const { renderApp, services } = await withApp();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const ws = services.model.workspaceId.get() as string;
+    await services.model.transport.request('invite.create', { workspace: ws, uses: 2, days: 3 });
+    await services.model.transport.request('invite.create', { workspace: ws, uses: 1, days: 3 });
+    renderApp(<Settings />);
+    await user.click(await screen.findByRole('button', { name: 'Remove Mei from the workspace' }));
+    await said('Mei was removed from the workspace, and 2 open invite(s) were revoked with it.');
+  });
+
+  it('a removed computer is remembered and can be forgiven, from the list or by its name', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock } = await withApp();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderApp(<Settings />);
+    await user.click(await screen.findByRole('button', { name: 'Remove ian-desktop' }));
+    await said('ian-desktop was removed. smurg remembers its key: forgive it below to let it join again.');
+    expect(mock.removedKeys.map((k) => k.name)).toEqual(['ian-desktop']);
+    await user.click(screen.getByRole('button', { name: 'Forgive ian-desktop' }));
+    await waitFor(() => expect(mock.log.find((l) => l.op === 'machine.forgive')?.params).toMatchObject({ machine: 'a1b2c3d4e5f60718293a4b5c6d7e8f91' }));
+    await said('ian-desktop was forgiven: it may join again with an invite.');
+    expect(mock.removedKeys).toEqual([]);
+    // One removed before this window opened: typed by name.
+    mock.removedKeys.push({ id: 'ffffffffffffffffffffffffffffffff', name: 'old-box', user: 'u_ravi' });
+    await user.type(screen.getByRole('textbox', { name: 'Computer name or id' }), 'old-box');
+    await user.click(screen.getByRole('button', { name: 'Forgive' }));
+    await said('old-box was forgiven: it may join again with an invite.');
+    // An unknown one: the daemon's refusal is shown.
+    await user.type(screen.getByRole('textbox', { name: 'Computer name or id' }), 'nope');
+    await user.click(screen.getByRole('button', { name: 'Forgive' }));
+    await said('Could not forgive: no removed machine "nope"');
+  });
+});
+
+describe('settings: joining', () => {
+  const LINK = 'https://relay.smurg.ai/join/ws_Q2hlY2tvdXRBcHBEZW1vMQ#k=abc&s=def';
+
+  it('while the owner has to approve this computer the form says so and counts the seconds', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock } = await withApp();
+    let finish: (v: never) => void = () => {};
+    const original = mock.request.bind(mock);
+    vi.spyOn(mock, 'request').mockImplementation(((op: string, params: unknown) => (op === 'join' ? new Promise((r) => (finish = r as (v: never) => void)) : original(op as never, params as never))) as typeof mock.request);
+    renderApp(<JoinSection />);
+    await user.type(screen.getByRole('textbox', { name: 'Invite link' }), LINK);
+    await user.type(screen.getByRole('textbox', { name: 'Folder on this computer' }), '/home/me/p');
+    await user.click(screen.getByRole('button', { name: 'Join' }));
+    await screen.findByText(/^Joining… 0 s$/);
+    expect(screen.getByText(/the owner must allow this computer in their inbox/)).toBeTruthy();
+    await screen.findByText(/^Waiting for the owner’s approval… [4-9] s$/, undefined, { timeout: 8000 });
+    finish({ workspace: { id: 'ws_Q2hlY2tvdXRBcHBEZW1vMQ', name: 'x', folder: '/home/me/p', owner: false, roster_version: 1, online: true } } as never);
+    await said('You joined the workspace.');
+  }, 15000);
+
+  it('a join the owner did not approve in time is said plainly', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock } = await withApp();
+    const original = mock.request.bind(mock);
+    vi.spyOn(mock, 'request').mockImplementation(((op: string, params: unknown) =>
+      op === 'join'
+        ? Promise.reject(new TransportError('timeout', "waiting for the owner's approval: pending. Not approved within 100 s; run join again after the owner allowed it"))
+        : original(op as never, params as never)) as typeof mock.request);
+    renderApp(<JoinSection />);
+    await user.type(screen.getByRole('textbox', { name: 'Invite link' }), LINK);
+    await user.type(screen.getByRole('textbox', { name: 'Folder on this computer' }), '/home/me/p');
+    await user.click(screen.getByRole('button', { name: 'Join' }));
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'The owner has not allowed this computer yet (smurg waited about 100 seconds). Ask them to allow it in their inbox, then join again with the same link.',
+    );
   });
 });

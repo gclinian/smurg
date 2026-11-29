@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { addressOf } from '../api/adapters.ts';
 import type { MailId, MailKind, MailView, SessionInfo } from '../api/generated/index.ts';
+import { explainError, explainText } from '../api/refusals.ts';
 import { toTransportError } from '../api/transport.ts';
 import { useApp } from '../app/context.tsx';
 import { useT, type Key } from '../i18n/i18n.ts';
@@ -159,21 +160,35 @@ function ThreadView({ thread, me, onBack }: { thread: Thread; me: string | null;
         <h3>{thread.subject || t('mail.noSubject')}</h3>
       </div>
       <ol className="thread-messages">
-        {thread.messages.map((view) => (
-          <li key={view.mail.id} className="message">
-            <header className="message-head">
-              <span className="message-from">
-                <span className="mono">{view.mail.from}</span>
-                <span className="muted"> · {view.from_member}</span>
-              </span>
-              <Badge>{t(KIND[view.mail.kind])}</Badge>
-              {view.held && <Badge tone="warn">{t('mail.held')}</Badge>}
-              <time className="message-time">{formatTime(view.mail.created_at)}</time>
-            </header>
-            <p className="message-to">{t('mail.toWho', { who: view.mail.to })}</p>
-            <pre className="message-body">{view.mail.body}</pre>
-          </li>
-        ))}
+        {thread.messages.map((view) => {
+          // smurg's own notice about mail that did not arrive (refused, denied, its reader gone): said plainly too.
+          const notice = view.mail.kind === 'escalation' ? explainText(view.mail.body) : null;
+          return (
+            <li key={view.mail.id} className="message">
+              <header className="message-head">
+                <span className="message-from">
+                  <span className="mono">{view.mail.from}</span>
+                  <span className="muted">
+                    {' '}
+                    · {view.from_member}
+                    {view.from_email && <span className="message-email"> &lt;{view.from_email}&gt;</span>}
+                  </span>
+                </span>
+                <Badge>{t(KIND[view.mail.kind])}</Badge>
+                {notice && <Badge tone="warn">{t('mail.notDelivered')}</Badge>}
+                {view.held && <Badge tone="warn">{t('mail.held')}</Badge>}
+                <time className="message-time">{formatTime(view.mail.created_at)}</time>
+              </header>
+              <p className="message-to">{t('mail.toWho', { who: view.mail.to })}</p>
+              {notice && (
+                <p className="message-notice" role="note">
+                  {notice}
+                </p>
+              )}
+              <pre className="message-body">{view.mail.body}</pre>
+            </li>
+          );
+        })}
       </ol>
       {answerable && <ReplyBox mailId={answerable.mail.id} to={answerable.mail.from} />}
     </div>
@@ -198,7 +213,7 @@ function ReplyBox({ mailId, to }: { mailId: MailId; to: string }) {
             setText('');
             notify(t('mail.replySent'));
           })
-          .catch((error: unknown) => notify(t('mail.replyFailed', { message: toTransportError(error).message }), 'error'))
+          .catch((error: unknown) => notify(t('mail.replyFailed', { message: explainError(error) }), 'error'))
           .finally(() => setBusy(false));
       }}
     >

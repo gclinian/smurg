@@ -317,8 +317,10 @@ pub const TOOL_CONFIG_FOLDERS: [&str; 7] = [
 ];
 
 /// The file names that configure tools or shells that run code as the machine's owner, in lower
-/// case (see [`is_tool_config_name`]). `.gitignore` is not in it: it runs nothing.
-pub const TOOL_CONFIG_FILES: [&str; 22] = [
+/// case (see [`is_tool_config_name`]). `.gitignore` is not in it: it runs nothing. The git hook
+/// managers' files (`.pre-commit-config.yaml`, `lefthook.yml`, `.lefthook.yml`) are: they name commands
+/// git runs at each commit.
+pub const TOOL_CONFIG_FILES: [&str; 25] = [
     ".gitattributes",
     ".gitmodules",
     ".gitconfig",
@@ -341,6 +343,9 @@ pub const TOOL_CONFIG_FILES: [&str; 22] = [
     ".bash_login",
     ".zprofile",
     ".claude.json",
+    ".pre-commit-config.yaml",
+    "lefthook.yml",
+    ".lefthook.yml",
 ];
 
 /// True for a name that holds tool configuration: a folder of [`TOOL_CONFIG_FOLDERS`] (`.claude`,
@@ -349,7 +354,7 @@ pub const TOOL_CONFIG_FILES: [&str; 22] = [
 /// [`crate::Access::protect_tool_config`] (every peer below the `agent` role) a path that names or
 /// resolves through one may be read but not written, created, renamed (either end), deleted or edited
 /// as a document: changing them would let an `editor` run code as the owner (a Claude Code hook, a
-/// VS Code task, a git filter, a shell startup file).
+/// VS Code task, a git filter, a git hook manager's commands, a shell startup file).
 ///
 /// This does not cover build files and package scripts (`Makefile`, `package.json`, `build.rs`,
 /// `Cargo.toml`, test files): they run when the owner builds or tests, and no list can tell them from

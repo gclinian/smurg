@@ -24,7 +24,7 @@ describe('AppModel', () => {
     expect(model.status.get()?.machine_name).toBe('ian-laptop');
     expect(model.workspaceId.get()).toBe(WORKSPACE.id);
     expect(model.roster.get().members.map((m) => m.name)).toEqual(['Ian', 'Mei', 'Ravi', 'Sofia']);
-    expect(model.inbox.get()).toHaveLength(5);
+    expect(model.inbox.get()).toHaveLength(9);
     expect(model.tasks.get().length).toBeGreaterThan(0);
     // This machine and the online machines of others; offline ones are not asked.
     expect(Object.keys(model.sessions.get()).sort()).toEqual([M.ianLaptop, M.mei, M.ravi].sort());
@@ -41,7 +41,7 @@ describe('AppModel', () => {
     model.handle({ event: 'sessions', data: { workspace: WORKSPACE.id, machine: M.mei, sessions: [] } });
     expect(model.sessions.get()[M.mei]).toEqual([]);
     model.handle({ event: 'inbox', data: { workspace: 'ws_other_other_other_other', items: [] } });
-    expect(model.inbox.get()).toHaveLength(5);
+    expect(model.inbox.get()).toHaveLength(9);
     model.handle({ event: 'inbox', data: { workspace: WORKSPACE.id, items: [] } });
     expect(model.inbox.get()).toHaveLength(0);
     const task = { ...model.tasks.get()[0]!, state: 'done' as const };

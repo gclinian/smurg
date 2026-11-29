@@ -1093,6 +1093,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
             let read_cap = Duration::from_secs(timeout.unwrap_or(0) + 30);
             let mut c = Client::connect()?;
             let rid = RequestId::Str(new_request_id());
+            // The mail is fetched without marking it read (`ack: false`) and acknowledged with
+            // `mail.ack` only after its text was written, so a failed write loses nothing.
             let r = c.call_id(
                 rid,
                 MailCheckParams {
@@ -1100,28 +1102,37 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     wait: a.wait,
                     timeout_secs: timeout,
                     peek: a.peek,
-                    ack: true,
+                    ack: false,
                 },
                 read_cap,
             )?;
-            if json {
-                return print_json(&r);
-            }
-            // The whole text is built first and written in one go. The daemon has marked the mail
-            // read already (at `mail.check`): when the text cannot be written, the ids go to stderr
-            // so the mail is not lost without a trace.
-            let text = render::check(&r, timeout, a.peek, &render::boundary_token());
+            let ids: Vec<MailId> = r.messages.iter().map(|m| m.mail.id).collect();
+            let text = if json {
+                let s = serde_json::to_string_pretty(&r)
+                    .map_err(|e| CliError::new(ErrorCode::Encode, e.to_string()))?;
+                format!("{s}\n")
+            } else {
+                // The whole text is built first and written in one go.
+                render::check(&r, timeout, a.peek, &render::boundary_token())
+            };
             if let Err(e) = out::write_all(&text) {
-                use std::io::Write as _;
-                let ids: Vec<String> = r.messages.iter().map(|m| m.mail.id.to_string()).collect();
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "error: internal: the mail could not be printed ({e}); {} marked read: {}",
-                    if a.peek { "not" } else { "it was" },
-                    ids.join(" ")
+                esay!(
+                    "error: internal: the mail could not be printed ({e}); it stays unread and `smurg check` shows it again"
                 );
                 std::process::exit(1);
             }
+            if a.peek || ids.is_empty() {
+                return Ok(());
+            }
+            c.call(MailAckParams { session: None, ids }).map_err(|e| {
+                CliError::new(
+                    e.code,
+                    format!(
+                        "the mail was printed but could not be marked read ({}); `smurg check` shows it again",
+                        e.message
+                    ),
+                )
+            })?;
             Ok(())
         }
         Cmd::Reply(a) => {

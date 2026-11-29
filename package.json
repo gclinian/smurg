@@ -20,7 +20,8 @@
     "check:ui": "pnpm run typecheck && pnpm --filter @smurg/desktop-ui run test && pnpm --filter @smurg/desktop-ui run build",
     "check:e2e": "pnpm --filter @smurg/desktop-e2e test",
     "check:rust": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo check -p smurg-relay-worker --target wasm32-unknown-unknown",
-    "check": "pnpm run check:ui && pnpm run check:rust"
+    "check:shell": "cd apps/desktop/src-tauri && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo test",
+    "check": "pnpm run check:ui && pnpm run check:rust && pnpm run check:shell"
   },
   "devDependencies": {
     "@types/node": "22.20.4",

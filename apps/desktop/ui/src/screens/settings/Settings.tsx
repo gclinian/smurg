@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { isInviteLink } from '../../api/adapters.ts';
 import type { InviteCreateResult, InviteView, LoginStartResult, MachineView, MemberView } from '../../api/generated/index.ts';
+import { explainError } from '../../api/refusals.ts';
 import { toTransportError } from '../../api/transport.ts';
 import { useApp } from '../../app/context.tsx';
 import { SHORTCUTS, shortcutText } from '../../app/shortcuts.ts';
@@ -18,6 +19,12 @@ export type SettingsTab = 'grants' | 'invites' | 'join' | 'account' | 'preferenc
 export const settingsTab = createStore<SettingsTab>('grants');
 /** An invite link handed to the app (smurg:// link), waiting in the join form. */
 export const pendingInvite = createStore<string | null>(null);
+/**
+ * Machines removed while the app runs (name and id), offered for `machine.forgive`. The daemon remembers every
+ * removed key in the signed roster, but `members` does not list them, so a key removed before this run is forgiven
+ * by typing its name or id.
+ */
+export const removedMachines = createStore<readonly { readonly id: string; readonly name: string }[]>([]);
 
 export async function copyText(text: string): Promise<boolean> {
   try {
@@ -107,6 +114,7 @@ function GrantsSection() {
           );
         })}
       </ul>
+      {isOwner && <ForgiveMachines />}
       {isOwner && otherOwnMachines.length > 0 && me && (
         <div className="remove-box">
           <h4 className="field-label">{t('remove.ownMachinesTitle')}</h4>
@@ -136,9 +144,11 @@ function RemoveMember({ member, workspaceName }: { member: MemberView; workspace
       const ws = model.workspaceId.get();
       const result = await model.transport.request('member.remove', { ...(ws ? { workspace: ws } : {}), member: member.user_id });
       model.roster.set({ version: result.roster_version, members: result.members });
-      notify(t('remove.memberDone', { member: member.name }));
+      removedMachines.set((all) => [...all.filter((x) => !member.machines.some((m) => m.machine_id === x.id)), ...member.machines.map((m) => ({ id: m.machine_id, name: m.name }))]);
+      const n = result.invites_revoked ?? 0;
+      notify(n > 0 ? t('remove.memberDoneInvites', { member: member.name, n }) : t('remove.memberDone', { member: member.name }));
     } catch (error) {
-      notify(t('remove.failed', { message: toTransportError(error).message }), 'error');
+      notify(t('remove.failed', { message: explainError(error) }), 'error');
     } finally {
       setBusy(false);
     }
@@ -173,9 +183,10 @@ function RemoveMachineButton({ member, machine, workspaceName }: { member: Membe
       const ws = model.workspaceId.get();
       const result = await model.transport.request('machine.remove', { ...(ws ? { workspace: ws } : {}), machine: machine.machine_id });
       model.roster.set({ version: result.roster_version, members: result.members });
-      notify(t('remove.machineDone', { machine: machine.name }));
+      removedMachines.set((all) => [...all.filter((x) => x.id !== machine.machine_id), { id: machine.machine_id, name: machine.name }]);
+      notify(t('remove.machineDoneForgive', { machine: machine.name }));
     } catch (error) {
-      notify(t('remove.failed', { message: toTransportError(error).message }), 'error');
+      notify(t('remove.failed', { message: explainError(error) }), 'error');
     } finally {
       setBusy(false);
     }
@@ -184,6 +195,64 @@ function RemoveMachineButton({ member, machine, workspaceName }: { member: Membe
     <Button variant="ghost" size="sm" disabled={busy} onClick={() => void remove()}>
       {t('remove.machine', { machine: machine.name })}
     </Button>
+  );
+}
+
+/** `machine.forgive`: a removed machine key may join again (with an invite, and the owner's approval). */
+function ForgiveMachines() {
+  const { model } = useApp();
+  const t = useT();
+  const removed = useStore(removedMachines);
+  const [typed, setTyped] = useState('');
+  const [busy, setBusy] = useState(false);
+  const forgive = async (machine: string, label: string): Promise<void> => {
+    setBusy(true);
+    try {
+      const ws = model.workspaceId.get();
+      const result = await model.transport.request('machine.forgive', { ...(ws ? { workspace: ws } : {}), machine });
+      model.roster.set({ version: result.roster_version, members: result.members });
+      removedMachines.set((all) => all.filter((x) => x.id !== machine && x.name !== machine));
+      setTyped('');
+      notify(t('forgive.done', { machine: label }));
+    } catch (error) {
+      notify(t('forgive.failed', { message: explainError(error) }), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="remove-box" aria-labelledby="forgive-title">
+      <h4 id="forgive-title" className="field-label">
+        {t('forgive.title')}
+      </h4>
+      <p className="field-hint">{t('forgive.lead')}</p>
+      {removed.length > 0 && (
+        <ul className="forgive-list">
+          {removed.map((m) => (
+            <li key={m.id}>
+              {m.name} <span className="mono muted">{m.id.slice(0, 12)}…</span>{' '}
+              <Button size="sm" disabled={busy} onClick={() => void forgive(m.id, m.name)}>
+                {t('forgive.button', { machine: m.name })}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="form form-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (typed.trim()) void forgive(typed.trim(), typed.trim());
+        }}
+      >
+        <Field label={t('forgive.machine')} hint={t('forgive.gap')}>
+          {(id, d) => <TextInput id={id} aria-describedby={d} value={typed} onChange={(e) => setTyped(e.target.value)} spellCheck={false} />}
+        </Field>
+        <Button type="submit" disabled={busy || !typed.trim()}>
+          {t('forgive.submit')}
+        </Button>
+      </form>
+    </section>
   );
 }
 
@@ -324,6 +393,16 @@ export function JoinSection({ onJoined }: { onJoined?: () => void }) {
   const [machineName, setMachineName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Seconds since the join started: a machine for an account that is already a member waits for the owner's approval
+  // (the daemon asks again every 10 s, up to about 100 s), and the form says so instead of looking frozen.
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (!busy) return;
+    const started = Date.now();
+    setElapsed(0);
+    const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [busy]);
   if (pending && pending !== link && link === '') setLink(pending);
   const linkOk = isInviteLink(link);
   const folderOk = folder.startsWith('/') || /^[A-Za-z]:[\\/]/.test(folder);
@@ -337,11 +416,13 @@ export function JoinSection({ onJoined }: { onJoined?: () => void }) {
       await model.reload();
       onJoined?.();
     } catch (err) {
-      setError(toTransportError(err).message);
+      setError(explainError(err));
     } finally {
       setBusy(false);
     }
   };
+  // A first attempt answers within a few seconds; past that the owner's machine has said "pending".
+  const waitingApproval = busy && elapsed >= 4;
   return (
     <section aria-labelledby="join-title">
       <h3 id="join-title" className="section-title">
@@ -368,6 +449,12 @@ export function JoinSection({ onJoined }: { onJoined?: () => void }) {
           <p className="form-error" role="alert">
             {error}
           </p>
+        )}
+        {busy && (
+          <div className="join-progress" role="status" aria-live="polite">
+            <p className="field-label">{waitingApproval ? t('join.waitingApproval', { seconds: elapsed }) : t('join.trying', { seconds: elapsed })}</p>
+            <p className="field-hint">{t('join.waitingHint')}</p>
+          </div>
         )}
         <div>
           <Button variant="primary" type="submit" disabled={!linkOk || !folderOk || busy}>

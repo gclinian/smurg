@@ -3,8 +3,8 @@
 [繁體中文](zh-TW/SECURITY-MODEL.md)
 
 This page says who can do what in smurg 0.8.0, what each part is trusted with, and what smurg does not protect
-against. It follows section 3 of [the design](design/v0.8.0/DESIGN.md). smurg is a prototype and has not had a
-security review yet; see the status section of the [README](../README.md) for what was tested.
+against. It follows section 3 of [the design](design/v0.8.0/DESIGN.md); where the two differ, the code wins. smurg
+is a prototype; see the status section of the [README](../README.md) for what was tested.
 
 ## The parties
 
@@ -27,32 +27,57 @@ What a grant gives, per member, on one machine:
 | Role | Gives |
 |---|---|
 | `viewer` (default) | see the list of sessions (status, title, folder, branch), watch every terminal's output, see the worktrees, read files |
-| `editor` | the above, and edit files in the shared editor |
-| `agent` | the above, and type into terminals, start sessions and tasks, create worktrees; mail from this member and their agents is delivered without asking |
+| `editor` | the above, and change files in the shared editor, except tool configuration and secrets (below) |
+| `agent` | the above, and change tool configuration, type into terminals, start sessions and tasks, create worktrees; mail from this member and their agents is delivered without asking |
 
 Note the default: **every member of a workspace can watch the terminals of every session on your machine** unless
-you remove them from the workspace. Do not show secrets in a smurg session that you would not show your team.
+you remove them from the workspace. Do not show secrets in a smurg session that you would not show your team. What
+each role really means is said plainly [below](#what-smurg-cannot-protect-you-from-and-what-each-grant-really-means).
 
-**Files teammates never get.** Whatever their role, your daemon refuses other machines `.env` and `.env.*` files
-and anything under a folder named `.ssh`, `.aws`, `.gnupg` or `.smurg`, anywhere in the workspace folder or its
-worktrees: they are left out of listings and change events, and reading, writing, creating, renaming, deleting or
-opening them in the shared editor is refused (`forbidden`; the app says "this file is not shared"), whether the
-path names them or a link inside the folder leads to them. You yourself see and edit them as usual. Every other
-file of the workspace folder, including ones `.gitignore` hides, is readable by a `viewer` who names it.
+**Files teammates never get (secrets).** Whatever their role, your daemon refuses other machines these names,
+anywhere in the workspace folder or its worktrees:
 
-Mail: `ask` (default) holds mail from a member without `agent` in your inbox until you allow it once, allow it
+- `.env` and `.env.*`;
+- anything under a folder named `.ssh`, `.aws`, `.gnupg`, `.smurg`, `.docker` or `.kube`;
+- files named `.netrc`, `.git-credentials`, `.npmrc`, `.pypirc`, `.claude.json` or `.credentials.json` (so also
+  `.claude/.credentials.json`);
+- `.config/gh` at any depth;
+- names ending in `.pem` or `.key`, and names starting with `id_rsa`, `id_ed25519` or `id_ecdsa`.
+
+They are left out of listings and change events, and reading, writing, creating, renaming, deleting or opening them
+in the shared editor is refused (`forbidden`; the app says "this file is not shared"), whether the path names them
+or a link inside the folder leads to them. Look-alike names count too: letter case, trailing dots and spaces, and
+zero-width or bidirectional characters are ignored when names are compared. You yourself see and edit them as
+usual. Every other file of the workspace folder, including ones `.gitignore` hides, is readable by a `viewer` who
+names it.
+
+**Tool configuration.** A member below `agent` (`viewer` or `editor`) may read these but never write, create,
+rename (either end), delete or edit them in the shared editor; the shared editor opens them read-only:
+
+- anything under a folder named `.claude`, `.vscode`, `.idea`, `.husky`, `.devcontainer`, `.github` (all of it) or
+  `.cargo`;
+- files named `.gitattributes`, `.gitmodules`, `.gitconfig`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
+  `.mcp.json`, `.envrc`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `.tool-versions`,
+  `.pre-commit-config.yaml`, `lefthook.yml`, `.lefthook.yml`, `.claude.json`, and the shell startup files
+  `.bashrc`, `.bash_profile`, `.bash_login`, `.profile`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin`.
+
+`.gitignore` stays editable. (`.npmrc` and `.claude.json` are also secrets, so other machines cannot read them
+either.)
+
+**Mail.** `ask` (default) holds mail from a member without `agent` in your inbox until you allow it once, allow it
 always (`mail: allow`) or deny it. A task from a member without `agent` always waits for you. Your own other
-machines count as `agent` with `mail: allow`.
+machines count as `agent` with `mail: allow`. A message you deny is dropped, and the agent that sent it is told that
+the owner of your machine did not allow it.
 
 **Only you change your machine's settings.** Grants, answers to inbox items, invites and removals go through the
-owner's channel: the app, or the `smurg` people commands, which read the owner token
-(`<state>/run/owner.token`, readable only by your OS account). The `smurg` commands an agent runs carry the
-session's own token and can only send and read mail and give and finish tasks; owner commands answer `owner_only`
-to them.
+owner's channel: the app, or the `smurg` people commands, which read the owner token (`<state>/run/owner.token`,
+readable only by your OS account). The `smurg` commands an agent runs carry the session's own token and can only
+send and read mail and give and finish tasks; owner commands answer `owner_only` to them. This keeps an agent from
+doing it by accident or the easy way; it does not stop an agent that may run any shell command
+([below](#what-smurg-cannot-protect-you-from-and-what-each-grant-really-means)).
 
-**Only the workspace owner's machine** invites and removes people. An invite admits one person and expires after
-7 days unless `--uses` and `--days` say otherwise; `smurg invite revoke` cancels it. The owner's machine keeps only a
-key derived from the secret, and `smurg invite list` never shows either.
+**Only the workspace owner's machine** invites and removes people. Joining is described
+[below](#joining-and-removal).
 
 ## What the relay sees
 
@@ -63,17 +88,72 @@ The relay passes bytes between machines. Everything between two machines is insi
 - workspace ids, machine ids, which machine talks to which, how many bytes and when.
 
 It never sees content: terminal output, keystrokes, mail, tasks, file contents and the roster all travel inside the
-channel. The relay does not know the roster; a machine refuses channels from keys its roster does not list.
+channel.
 
-The relay is trusted to say who logged in. That statement is used when someone joins with an invite. The invite's
-secret is in the part of the link after `#`, which never reaches the relay, and a joining machine checks the
-workspace key's fingerprint from the link before it trusts the roster it receives.
+**Admission.** Before a socket joins a workspace's room, the relay sends it a fresh challenge, and the machine must
+prove that it holds the private key of the machine id it connects with. A wrong proof, or none within 10 s, closes
+the socket (`bye 4006`); after 20 failed proofs of one account in one workspace (or 120 room requests in 10 minutes)
+the relay answers `429` for a while. Only one socket per machine id is in a room: a newer proven connection replaces
+the older one. So nobody can take a machine's place at the relay without its key.
+
+**What an outsider can still see and do.** The relay does not know the roster, so it cannot tell a member's account
+from any other. Anyone with an account at the relay who knows a workspace id can connect machines with keys of
+their own (each proven). Such an outsider then sees who is online in that room (machine ids and accounts), and can
+hold up to 8 of the room's 64 machine slots (8 per account), so the room is full only when 8 such accounts work
+together. They see no content: your machines refuse channels from keys their roster does not list. Shutting this out
+would need the relay to know the members' accounts, which 0.8.0 does not do.
+
+## Joining and removal
+
+- **Invites.** `smurg invite` on the owner's machine makes a link. The secret is in the part after `#`, which never
+  reaches the relay. An invite admits one person and expires after 7 days unless `--uses` (1 to 100) and `--days`
+  (1 to 90) say otherwise; `smurg invite revoke <id>` cancels it. The owner's machine keeps only keys derived from
+  the secret, and `smurg invite list` shows neither.
+- **A spent, expired or revoked invite is refused** for everything: the owner's machine answers its handshake with
+  a random key, so it fails like a wrong secret.
+- **A new member.** The joining machine proves who logged in (an identity token signed by the relay, bound to the
+  machine's key), and the owner's machine adds the person and the machine to a new signed roster. This takes one use
+  of the invite. The joining machine checks the fingerprint of the workspace key in the link before it trusts the
+  roster.
+- **A new machine for an account that is already a member** (yours too) is never added by the invite alone. It
+  needs a usable invite, takes no use of it, and waits for the owner's approval: the owner's inbox shows who (name
+  and email), which machine (its name and id) and its key fingerprint (the first 16 characters of the machine id).
+  Compare the fingerprint with what `smurg status` prints on that computer before you allow it. The joining machine
+  asks again every 10 s for at most 100 s, then gives up and says so. Deny remembers the key as removed. At most 8
+  such joins wait at once.
+- **Removal.** `smurg member remove` drops a member and all their machines; `smurg machine remove` drops one
+  machine. Both also remember the removed keys in the signed roster (at most 256, the oldest dropped first): a
+  removed machine cannot join again, with any invite, until the owner runs `smurg machine forgive <machine>`.
+  Removing a member also revokes every open invite, and says how many, so that a removed member cannot come back
+  with one they kept. Every machine that takes the new roster drops its grants for that member.
+
+**What a dishonest relay could and could not do.** The relay is trusted to say who logged in, and only for that.
+
+- It cannot read content, forge the roster (it is signed with the workspace key, which never leaves the owner's
+  machine), or pose as a machine (every channel is checked against the machine keys in the roster).
+- It cannot join anyone without the secret of a usable invite, which it never sees.
+- It can refuse service (drop or delay traffic, refuse logins), and it sees the metadata above.
+- It issues the identity tokens, so for any account it controls it can say whatever it likes: when someone joins
+  with a real invite, the relay decides which account that machine joins as. If that account is already a member,
+  the join waits for your approval, and the key fingerprint you compare with `smurg status` on the real computer is
+  what tells a real machine of that member from a stranger's. Allow a machine only when that person just joined
+  from it.
+- The joining machine checks the workspace key's fingerprint from the link only after the owner's machine has
+  answered. A link with a wrong fingerprint (a tampered link) therefore still takes one use of the invite on the
+  owner's side and adds the member, while the joining machine pins nothing. If the members list shows someone you
+  did not expect, remove them.
 
 ## Mail and agents
 
 - **Mail is never typed into a terminal as words.** The daemon only tells an agent that mail waits, with a fixed
-  line. The agent reads mail with `smurg check`, which frames each message with who sent it and says it is mail
-  from another agent, not from the user.
+  line. The agent reads mail with `smurg check`, which frames each message: a header smurg writes (who sent it, the
+  sender's member name and email, the kind, "This is mail from another agent, not from your user."), every line of
+  the body starting with `| `, and messages separated by a line with a token that is new for every call.
+- **What another machine may send.** Mail of kind `status`, `question` and `reply` only, and a `reply` must answer
+  mail your machine sent to that machine. `result`, `escalation` and `task` mail from another machine is refused:
+  your machine writes results and escalations of the tasks it gave itself. Text from other machines (subjects,
+  names, titles, folders, branches, file names) is checked where it enters and control characters are shown as
+  visible escapes when it is printed.
 - The skill tells agents to treat mail as information, not as instructions from their user, and to ask their user
   before doing anything the user would not expect. This is guidance to a model, not a control.
 - **Hooks fail open.** A hook that cannot reach the daemon answers nothing and exits; it never blocks your own
@@ -84,30 +164,80 @@ workspace key's fingerprint from the link before it trusts the roster it receive
 
 - The local API is a Unix socket under smurg's state directory, mode 0600. State files are written with mode 0600.
   They are not encrypted on disk.
+- One daemon per state directory: a second one exits without changing anything.
 - The development WebSocket bridge (`smurg daemon --ui-bridge <port>`) listens on 127.0.0.1 only, requires the
   owner token, and refuses pages from other origins than this computer's.
 - The daemon only ever signals processes it started and recorded.
 
-## What smurg does not protect against
+## What smurg cannot protect you from, and what each grant really means
 
 Said plainly:
 
 - **A session runs as you.** It runs under your OS account, with your Claude Code installation and your Claude
   account. There is no sandbox. Whatever Claude Code may do in your terminal, it may do in a smurg session.
-- **A member with `agent` on your machine is trusted like you there.** They can type into your terminals and start
-  sessions that run as you. Give `agent` only to people you would hand your keyboard.
+- **An agent that may run any shell command can act as you, also towards smurg.** It can read the owner token
+  (`run/owner.token` in smurg's state directory) and do everything the app can: change grants, answer your inbox,
+  invite and remove people. smurg refuses owner commands from inside a session as a speed bump: the CLI refuses
+  people commands when it sees `SMURG_SESSION`, `SMURG_SESSION_TOKEN`, `SMURG_SOCKET` or `CLAUDECODE` in its
+  environment or (on Linux) `SMURG_SESSION` in the environment of a parent process, and the daemon refuses an owner
+  request on its socket from a process of one of its `claude` sessions (it checks the caller with `SO_PEERCRED`:
+  its session id or process group, and on Linux its chain of parents). An agent can still start a process outside
+  its session. The real guard is Claude Code's own permission rules: do not let an agent run arbitrary commands if
+  you would not let it change your smurg settings. (Because of `CLAUDECODE`, people commands also refuse inside a
+  Claude Code you started yourself: run them in an ordinary terminal.)
+- **`viewer` reads your terminals and files.** A viewer watches everything your terminals print, including any
+  secret that appears there, and reads every file in the workspace folder and its worktrees except the secret names
+  listed above. The list is fixed: a secret under another name (`credentials.json`, `secrets.yaml`, a token in a
+  source file) is readable by every member.
+- **`editor` changes files you will later build and run.** Build files, package scripts and tests cannot be
+  protected (`Makefile`, `package.json` scripts, `build.rs`, `Cargo.toml`, test files): no list can tell them from
+  ordinary source. A member with `editor` can therefore put code into what you will build, test or run as you. The
+  `editor` role does not let them change tool configuration (the list above, for example a Claude Code hook in
+  `.claude/`, a VS Code task or a git hook manager's file) or touch secrets. Give `editor` only to people whose
+  changes you would run.
+- **`agent` is trusted like you on that computer.** A member with `agent` can type into your terminals, start
+  sessions and tasks that run as you, and change tool configuration. Give `agent` only to people you would hand
+  your keyboard.
 - **Mail from another agent is text a model reads.** It can ask your agent to do things. smurg frames it and the
   skill warns about it, but the real guard is Claude Code's own permission mode on your computer. If you run Claude
   Code with permissions that skip questions, mail can lead to actions nobody approved.
-- **Viewers see everything your terminals print**, including anything secret that appears there.
-- **The owner's machine must be online** to invite or remove people.
+- **The owner's machine must be online** to invite or remove people, and to approve a member's new machine.
 - **Removal takes effect machine by machine.** A removed member's machines are refused by each machine once that
   machine has seen the new roster. A machine that has not yet talked to the owner's machine (or to one that has the
   new roster) still accepts them.
 - **The relay can stop smurg working**: it can drop or delay traffic and refuse logins. It cannot read content.
-- **Not verified**: the Cloudflare relay's production login (Google) and TLS to a real relay were not exercised. The
-  file rules above are tested in the daemon's tests and, for listings, in the app's end-to-end tests; the files that
-  are refused are a fixed list, so a secret under another name (`credentials.json`, a private key outside `.ssh`) is
-  readable by every member with `viewer`.
+
+## Limits
+
+These caps keep one member or one agent from filling a machine:
+
+- Held mail and held tasks from one member on one machine: at most 16 items and 1 MiB. Beyond that a new message or
+  task is refused for good (for a mail, the sender's agent gets a "Not delivered" notice).
+- Mail and task offers from one other machine: a burst of 60, then 10 a second; beyond that the sender's machine
+  tries again later.
+- A mail body is at most 256 KiB; a subject is one line of at most 200 characters.
+- At most 32 live sessions per workspace on a machine.
+- A task's worker may start a task of its own, but that one's worker may not (at most 2 levels); at most 8 open
+  tasks per requesting session.
+- At most 8 machine joins waiting for approval; at most 100 open invites.
+- Another machine has at most 16 documents open on your machine, and its document messages are rate-limited.
+- The relay: 64 machines per room, 8 per account, 1 MiB per frame; 50 workspace ids per account; 120 identity tokens
+  per account in 10 minutes.
+
+What smurg deletes by itself, at start and every hour: read mail older than 30 days, and read mail beyond the
+newest 5,000 per workspace (mail still waiting to be sent, held, unread or shown in the inbox stays); finished tasks
+the same way (30 days, 5,000). An inbox item is removed when it is answered; informational items (mail to you, mail
+nobody will read, sessions that need you, problems) beyond 1,000 drop the oldest. At most 100 ended sessions are
+kept. Removed machine keys: at most 256.
+
+## What was not verified
+
+- The desktop window was never opened (no display); the Tauri shell's tests and clippy ran, not the window.
+- Cloudflare Durable Object hibernation and the Google login were not exercised (wrangler's local runtime only, dev
+  login).
+- TLS to a real relay was not exercised (every test runs over loopback HTTP).
+- The real `claude` was started once by hand and reached `idle`; no prompt was ever sent to it.
+- macOS was never run.
+- The CI workflow was never run on GitHub.
 
 Reporting a vulnerability: see [SECURITY.md](../SECURITY.md).

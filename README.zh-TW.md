@@ -33,38 +33,41 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 
 驗證過
 
-- `smurg` 執行檔、daemon 和開發用 relay，都有自動化測試：單機的情況，以及在同一個測試裡跑一個 relay 加兩到三個
-  daemon（包含一個惡意的對端）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的
-  dev login。
-- 檔案樹和共用編輯器，在 daemon 裡單機和跨機器都測過（Rust 測試；Yjs 文件也和 JavaScript 版 yjs 產生的位元組比對過）。
-- 桌面介面（React）有單元測試，對象是記憶體裡模擬的 daemon；另外有端對端測試（`pnpm check:e2e`，見
-  [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)），對象是真的東西：一個開發用 relay、兩個用
-  Claude Code 替身的 daemon，以及在無頭（headless）Chrome 裡跑的建置後介面，每個 daemon 一個頁面。涵蓋的範圍：新
-  daemon 的第一個畫面；建立工作區、邀請（以及撤銷邀請）和加入，兩個頁面都顯示同樣在線上的成員和機器；從對話框開
-  session，在它的終端機打一個提示就跑一輪（先 working 再 idle）；隊友以主人的終端機尺寸唯讀觀看，主人給了 agent
-  權限後就能打字；兩個 agent 之間的 mail 先被擋在收件匣、允許一次、得到回覆，兩邊的 mail 面板都看得到這串對話；
-  一個 task 先被擋住，從收件匣在新的 worktree 裡執行，結果出現在發出者的 tasks 面板；以 viewer 身分讀隊友的檔案
-  （看不到 `.env`）、有 editor 權限後一起編輯同一個檔案（兩邊都看到彼此的文字和游標名字、磁碟上是合併後的內容、
-  直接在磁碟上的修改兩個編輯器都收到）；以及一個 daemon 停掉再啟動（另一頁顯示那台機器離線，終端機和編輯器變唯讀
-  並附說明，之後恢復，並說明被重新啟動結束的 session）。
-- 真正的 Claude Code CLI 只在 smurg session 裡手動啟動過一次，並且到了 `idle`。從來沒有送過任何提示給它，除此之外
-  也沒有任何東西對真正的 `claude` 跑過。
-- Cloudflare Worker 在 `wrangler dev` 底下跑過，用的是和原生開發用 relay 同一套 smoke test。
-- Tauri shell 的單元測試，以及它的 Linux 套件：`tauri build --debug --bundles deb` 會做出一個 `.deb`，`smurg` 裝在
-  app 旁邊（`/usr/bin/smurg`）。shell 只會啟動自稱 0.8 的 `smurg`（`PATH` 上較舊的會被跳過，找不到其他的時候 app
-  會說「找不到 smurg 0.8」）。
+- Rust workspace（`cargo test --workspace`）：237 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
+  smoke test）。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
+  `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
+  產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
+  其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
+- 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：20 個檔案、136 個測試通過。
+- Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：18 個測試通過，clippy 沒有警告。沒有打開過視窗。
+- 端對端（`pnpm check:e2e`，見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)）：10 個情境，對象是
+  一個開發用 relay 和真的 daemon（先兩個，後來三個，都用 Claude Code 替身），以及在無頭（headless）系統 Chrome 裡跑的
+  建置後介面，每個 daemon 一個頁面。連續跑三次，全部通過：
+  1. 初次設定：新的 daemon 顯示歡迎畫面；建立工作區、邀請、加入之後，兩個頁面顯示同樣的成員和機器，都在線上；
+  2. Claude session：從對話框開啟，打一個提示就跑一輪；B 先唯讀觀看，拿到 agent 權限後就能打字；
+  3. mail：B 的 agent 問 A 的 agent；A 在收件匣允許一次；A 的 agent 回覆；兩邊的 mail 面板都看得到這串對話；
+  4. 任務：B 的 agent 派給 A 的機器一個在新 worktree 裡做的任務；A 從收件匣執行；結果出現在 B 的 tasks 面板；
+  5. 程式碼模式：B 以 viewer 身分讀 A 的檔案；有 editor 權限後兩人一起打字、看得到彼此，磁碟上的檔案是合併後的內容；
+     直接在磁碟上的修改兩邊都收到；
+  6. A 的 daemon 停掉：B 顯示 A 離線，它的終端機和編輯器變唯讀；重新啟動後恢復，並說明被結束的 session；
+  7. 既有成員的第二台電腦：加入表單會等擁有者核准；擁有者在收件匣看到是誰、哪台電腦和它的金鑰，然後允許；不會用掉
+     邀請的次數；
+  8. 程式碼模式：editor 可以改一般檔案，但不能改工具設定（`.claude/settings.json`）；頁面會說明原因；
+  9. 被擋下的 mail：沒有 agent 權限的成員最多只能有 16 封信在等；第 17 封會被拒絕，B 的頁面會說明原因；
+  10. 損壞的狀態檔：A 的 daemon 重新啟動後，A 的頁面列出它已被移到一旁、什麼都沒刪除，工作區照常運作。
 
 沒驗證過
 
-- 桌面視窗從來沒打開過：開發環境沒有螢幕（也沒有 `xvfb-run`）。介面只透過 daemon 的 WebSocket bridge 在 Chrome
-  裡跑過；視窗本身、真正 webview 裡的 shell bridge、`smurg://` 邀請連結，以及安裝或啟動那個 `.deb`，都沒試過。
-  AppImage 和正式（release）建置也沒做過。
-- Cloudflare Durable Object 的休眠（hibernation）和 Google 登入都沒實際跑過，連到真正 relay 的 TLS 也沒有。預設的
-  relay 位址 `https://relay.smurg.ai` 上目前並沒有確定在跑的 0.8.0 relay：請用開發用 relay。
-- 介面裡只有上面端對端測試做過的事情對 daemon 跑過。沒有在那裡跑過的：移除成員或機器、在程式碼模式裡建立
-  worktree、重新命名或刪除檔案、文件衝突或存檔失敗、超過兩台機器，以及繁體中文的文字（這些最多只有對模擬 daemon 的單元測試）。
-- 只支援 Unix（Linux；macOS 應該可以，但開發時沒跑過）。不支援 Windows。
-- 沒有安裝程式，也沒有正式的發行版本。
+- 桌面視窗從來沒打開過（沒有螢幕）；跑過的是 Tauri shell 的測試和 clippy，不是視窗本身。
+- Cloudflare Durable Object 的休眠（hibernation）和 Google 登入都沒實際跑過（只用了 wrangler 的本機執行環境和 dev
+  login）。
+- 連到真正 relay 的 TLS 沒有實際跑過（所有測試都走 loopback 上的 HTTP）。
+- 真正的 `claude` 只手動啟動過一次並到了 `idle`；從來沒有送過任何提示給它。
+- 從來沒在 macOS 上跑過。
+- CI workflow 從來沒在 GitHub 上跑過。
+
+另外：smurg 只能在 Unix（Linux 和 macOS）上跑，不支援 Windows。沒有安裝程式，也沒有正式的發行版本。預設的 relay 位址
+`https://relay.smurg.ai` 上目前並沒有確定在跑的 0.8.0 relay：請用開發用 relay。
 
 ## 從原始碼試用
 
@@ -118,6 +121,15 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
    ```
 
    兩個 daemon 都會拿電腦的主機名稱當機器名稱，所以第二台要用 `--machine-name` 取另一個名字。
+
+   Bo 在這裡是新成員，所以邀請會直接讓他加入。如果是已經是成員的帳號的另一台電腦（Ann 自己的，或 Bo 的另一台），
+   光有邀請不會把它加進來：它的 `smurg join` 會等待（每 10 秒再問一次，最多 100 秒），而在擁有者的機器上，
+   `smurg inbox` 會列出是誰在問、那台電腦的名稱和它的金鑰指紋（機器 id 的前 16 個十六進位字元，在那台電腦上用
+   `smurg status` 可以看到）。`smurg inbox answer i_… allow` 會把它加進來，不會用掉邀請的次數；`deny` 則拒絕它，
+   並把它的金鑰記為已移除（`smurg machine forgive` 可以再忘掉）。
+
+   這些給人用的指令請在一般的終端機裡執行。在 Claude Code session（或 smurg 啟動的 session）裡執行會被拒絕，錯誤代碼
+   是 `owner_only`（「this command is for the person, not for an agent」）。
 
 6. 開 session，並看其中一個：
 
@@ -211,7 +223,7 @@ Unix socket 跟 daemon 溝通。設計文件在 [docs/design/v0.8.0/DESIGN.md](d
 
 已知的限制：session 是用電腦主人的作業系統帳號、他的 Claude Code 和 Claude 帳號在跑；有 `agent` 角色的成員，在那台
 電腦上被信任的程度等同主人；別的 agent 寄來的 mail 是模型會讀的文字，對信裡要求的事，把關的是 Claude Code 自己的權限
-模式；邀請或移除成員時，工作區擁有者的電腦必須在線上；被移除的成員，要等每台機器各自收到新名冊後才會被拒絕。
+模式；邀請或移除成員、允許成員的新電腦時，工作區擁有者的電腦必須在線上；被移除的成員，要等每台機器各自收到新名冊後才會被拒絕。
 詳見 [docs/zh-TW/SECURITY-MODEL.md](docs/zh-TW/SECURITY-MODEL.md)。
 
 ## 指令
@@ -236,17 +248,19 @@ Unix socket 跟 daemon 溝通。設計文件在 [docs/design/v0.8.0/DESIGN.md](d
 | `smurg members` | 成員、他們的機器，以及這台機器給他們的授權 |
 | `smurg member remove <MEMBER>` | 移除一位成員和他所有的機器（只能在擁有者的機器上） |
 | `smurg machine remove <MACHINE>` | 移除一台機器（只能在擁有者的機器上） |
+| `smurg machine forgive <MACHINE>` | 忘掉一台已移除機器的金鑰（用它的 id 或原本的名稱），讓它可以再加入：要有邀請，而如果它的帳號已經是成員，還要你核准 |
 | `smurg grant <MEMBER> [--role viewer\|editor\|agent] [--mail ask\|allow]` | 設定一位成員在這台機器上能做什麼 |
-| `smurg inbox` | 收件匣：被擋下的 mail 和任務、寄給你的 mail、需要你處理的 session |
-| `smurg inbox answer <ITEM> allow\|always\|deny\|dismiss` | 回覆收件匣裡的一個項目 |
-| `smurg session start [--kind claude\|shell] [--name <N>] [--worktree <W>] [--title <T>] [--prompt-file <FILE>]` | 開一個 session（預設是 `claude`；沒給名稱就叫 `claude-1` …） |
+| `smurg inbox` | 收件匣：被擋下的 mail 和任務、寄給你的 mail、需要你處理的 session（太長的內文和任務說明會截短） |
+| `smurg inbox show <ITEM>` | 完整顯示一個項目 |
+| `smurg inbox answer <ITEM> allow\|always\|deny\|dismiss` | 回覆收件匣裡的一個項目：`allow`、`always`、`deny`（被擋下的 mail 和任務、機器加入）或 `dismiss` |
+| `smurg session start [--kind claude\|shell] [--name <N>] [--worktree <W>] [--title <T>] [--prompt-file <FILE>]` | 開一個 session（預設是 `claude`；沒給名稱就叫 `claude-1` …；標題就是 `claude --name`） |
 | `smurg session list` | 這台機器的 session |
 | `smurg session close <SESSION>` | 結束一個 session |
-| `smurg attach <SESSION>` | 看這台機器上某個 session 的終端機並在裡面打字（Ctrl-] 離開） |
+| `smurg attach <SESSION> [--machine <MACHINE>] [--allow-clipboard]` | 看某個 session 的終端機並在裡面打字（Ctrl-] 離開）。`--machine`：另一台機器上的 session，它的輸出會經過過濾（剪貼簿、標題和裝置控制序列都不會傳到你的終端機）。`--allow-clipboard`：讓這台機器上的 session 設定你的剪貼簿（OSC 52） |
 | `smurg worktree create <NAME>` | 建立 worktree（分支 `smurg/<NAME>`） |
 | `smurg worktree list` | 工作區資料夾和它的 worktree |
 | `smurg worktree remove <NAME> [--force]` | 移除 worktree（有未提交的變更時會拒絕，除非加 `--force`） |
-| `smurg files list [PATH] [--recursive] [--machine <MACHINE>] [--worktree <NAME>]` | 列出工作區裡的一個資料夾（沒給路徑就是工作區資料夾），本機或另一台機器上的都行 |
+| `smurg files list [PATH] [-r\|--recursive] [--machine <MACHINE>] [--worktree <NAME>]` | 列出工作區裡的一個資料夾（沒給路徑就是工作區資料夾），本機或另一台機器上的都行 |
 | `smurg files read <PATH> [--machine <MACHINE>] [--worktree <NAME>]` | 印出工作區裡的一個檔案，本機或另一台機器上的都行 |
 | `smurg version` | 印出版本 |
 
@@ -255,10 +269,10 @@ Unix socket 跟 daemon 溝通。設計文件在 [docs/design/v0.8.0/DESIGN.md](d
 | 指令 | 用途 |
 |---|---|
 | `smurg agents` | 所有你可以寄 mail 的 agent |
-| `smurg send --to <TO> [--kind status\|question] [--subject <S>] (--body <B> \| --body-file <FILE>) [--task <ID>] [--request-id <ID>]` | 寄 mail 給 agent（`<machine>/<session>` 或 `s_…`）或某個人（`@<成員名稱>`） |
-| `smurg check [--wait [--timeout <SECONDS>]] [--peek]` | 讀未讀的 mail 並標成已讀 |
+| `smurg send --to <TO> [--kind status\|question] [--subject <S>] (--body <B> \| --body-file <FILE>) [--task <ID>] [--request-id <ID>]` | 寄 mail 給 agent（`<machine>/<session>` 或 session id）或某個人（`@<成員名稱>`） |
+| `smurg check [--wait [--timeout <SECONDS>]] [--peek]` | 讀未讀的 mail 並標成已讀（印出來之後才標；`--peek` 什麼都不標；預設最多等 300 秒） |
 | `smurg reply --id <ID> (--body <B> \| --body-file <FILE>) [--request-id <ID>]` | 回覆一封 mail |
-| `smurg task start --to <TO> (--spec <S> \| --spec-file <FILE>) [--title <T>] [--worktree current\|new:<name>] [--request-id <ID>]` | 派任務給一台機器（在那裡開一個新的 `claude` session） |
+| `smurg task start --to <TO> (--spec <S> \| --spec-file <FILE>) [--title <T>] [--worktree current\|new:<name>] [--request-id <ID>]` | 派任務給一台機器（機器名稱，或用 `<machine>/<session>` 指那個 agent 所在的機器；在那裡開一個新的 `claude` session） |
 | `smurg task list` | 你派出去或正在做的任務 |
 | `smurg task show <ID>` | 查看一個任務 |
 | `smurg task done --id <ID> --outcome succeeded\|failed (--body <B> \| --body-file <FILE>)` | 完成你正在做的任務 |

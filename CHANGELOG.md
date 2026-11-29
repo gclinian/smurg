@@ -18,11 +18,37 @@ at the tag `v0.7.0`.
   (Noise over the relay, a signed roster, invites), the relay (a native dev relay and a Cloudflare Worker), and a
   skill that teaches agents the commands. A desktop app (Tauri, React, xterm.js) watches and types into sessions.
 - **Files and the shared editor:** each machine serves its workspace's file tree and one shared document per open
-  text file (Yjs), here and to teammates (`viewer` reads, `editor` edits); `.env` files and anything under `.ssh`,
-  `.aws`, `.gnupg` and `.smurg` are never served to teammates. `smurg files list|read` reads them from a terminal.
+  text file (Yjs), here and to teammates (`viewer` reads, `editor` edits). Secrets are never served to teammates:
+  `.env` and `.env.*`; the folders `.ssh`, `.aws`, `.gnupg`, `.smurg`, `.docker`, `.kube`; `.netrc`,
+  `.git-credentials`, `.npmrc`, `.pypirc`, `.claude.json`, `.credentials.json`; `.config/gh`; names ending in
+  `.pem` or `.key`, or starting with `id_rsa`, `id_ed25519`, `id_ecdsa`. Tool configuration (`.claude`, `.vscode`,
+  `.github`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, git and package manager settings, pre-commit and lefthook
+  configuration, shell startup files and more) stays readable, but only the owner and members with `agent` change
+  it. `smurg files list|read` reads files from a terminal.
 - **The desktop app** lists and revokes invites, removes members and machines (on the owner's machine), and starts
-  only a `smurg` 0.8; its Linux package carries `smurg`. End-to-end tests drive it in Chrome against two real
-  daemons (`pnpm check:e2e`).
+  only a `smurg` 0.8; its Linux package carries `smurg`. End-to-end tests drive it in Chrome against two, then
+  three, real daemons (`pnpm check:e2e`, 10 scenarios).
+- **After review (fixes in the daemon, the relay and the CLI):** one daemon per state directory (a second one
+  exits); running tasks become `lost` after a restart; mail to an agent that exited is refused, its unread mail
+  goes to the inbox and the senders of unread questions are told; a denied held mail is dropped and the sender's
+  agent told; at most 16 held items (1 MiB) per sender; a spent, expired or revoked invite is never accepted; a
+  new computer of an account that is already a member waits for the owner's approval in the inbox (no invite use
+  taken); removed machines' keys are remembered until `smurg machine forgive`; `member remove` revokes every open
+  invite; a machine proves to the relay that it holds its key; mail from another machine may only be a status, a
+  question or a reply; text from other machines is checked at entry and escaped when printed; `smurg check` frames each body
+  (every line starts with `| `, messages between `==== smurg mail <token> i of n ====` lines); members below
+  `agent` cannot change tool configuration; people commands are refused inside a session (a speed bump, not a
+  boundary). New: `smurg inbox show`, long inbox items shortened in `smurg inbox`, `smurg attach --machine` and
+  `--allow-clipboard`.
+- **`smurg check` loses no mail:** it marks mail read only after its whole output was written; when the write
+  fails the mail stays unread and shows again (exit 1).
+- **The desktop app** shows a computer that asks to join (who, which computer, its key; Allow once or Deny), problems
+  smurg found and a damaged workspace, mail that was not delivered and why, the sender's email next to a member's
+  name, whole inbox items on "Show all", and in Settings the removed computers with Forgive and how many invites a
+  removal revoked; the join form counts the seconds while it waits for approval. Refusals are said in plain words,
+  in English and Traditional Chinese.
+- **Development:** `pnpm check` also runs `check:shell` (the Tauri shell's fmt, clippy and tests), and CI has a
+  `shell` job.
 - **No upgrade.** Nothing of 0.7.0 is read, upgraded or kept compatible: 0.8.0 keeps its state in
   `~/.smurg/node` (0.7.0's `~/.smurg/workspaces` is not read) and speaks a new protocol (8).
 

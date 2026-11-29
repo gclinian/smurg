@@ -36,44 +36,52 @@ upgraded or kept compatible. What was and was not verified while it was built:
 
 Verified
 
-- The `smurg` executable, the daemon and the dev relay, by automated tests: one machine, and two or three daemons
-  with a relay in one test (a hostile peer included). The tests use a stand-in program for Claude Code
-  (`smurg-test-claude`) and the dev relay's dev login.
-- The file tree and the shared editor, in the daemon on one machine and across machines (the Rust tests, with the
-  Yjs documents checked against bytes made by the JavaScript yjs).
-- The desktop interface (React) by its unit tests against an in-memory mock of the daemon, and by end-to-end tests
-  (`pnpm check:e2e`, [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)) against the real thing: a
-  dev relay, two daemons with the stand-in for Claude Code, and the built interface in headless Chrome, one page per
-  daemon. They cover: the first screen of a new daemon; creating a workspace, inviting (and revoking an invite) and
-  joining, with both pages showing the same members and machines online; starting a session from the dialog, a
-  prompt typed into its terminal running a turn (working, then idle); a teammate watching it read-only at the
-  owner's terminal size, then typing into it after the owner gives the agent role; mail between two agents held in
-  the inbox, allowed once, answered, and the thread in both mail panels; a task held, run in a new worktree from the
-  inbox, and its result in the requester's tasks panel; reading a teammate's files as a viewer (`.env` not listed),
-  editing one file together with the editor role (both texts and both cursor names on both sides, the merged text
-  on disk, a change made on disk reaching both editors); and a daemon that stops and starts again (its machine
-  offline on the other page, the terminal and the editor read-only with a note, then back, and the session that the
-  restart ended said so).
-- The real Claude Code CLI was started once by hand inside a smurg session and reached `idle`. No prompt was ever
-  sent to it, and nothing else ran against the real `claude`.
-- The Cloudflare Worker ran under `wrangler dev` against the same smoke test as the native dev relay.
-- The Tauri shell's unit tests, and its Linux package: `tauri build --debug --bundles deb` builds a `.deb` with
-  `smurg` installed next to the app (`/usr/bin/smurg`). The shell starts only a `smurg` that says it is 0.8 (an
-  older one on `PATH` is skipped, and the app says "smurg 0.8 was not found" when there is no other).
+- The Rust workspace (`cargo test --workspace`): 237 tests pass, none fail, and one is ignored (the relay smoke
+  test against a relay that is already running). They run the `smurg` executable, the daemon and the dev relay on
+  one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
+  and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
+  JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
+  One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
+- The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 136 pass, in 20
+  files.
+- The Tauri shell (`cargo test` in `apps/desktop/src-tauri`): 18 tests pass, and clippy is clean. No window was
+  opened.
+- End to end (`pnpm check:e2e`, [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)): 10 scenarios
+  against a dev relay and real daemons (two, then three) with the stand-in for Claude Code, and the built
+  interface in headless system Chrome, one page per daemon. All of them pass, in three runs in a row:
+  1. onboarding: a fresh daemon shows the welcome; after create, invite and join both pages show the same members
+     and machines, online;
+  2. a Claude session: started from the dialog, a typed prompt runs a turn; B watches read-only, then types with
+     the agent role;
+  3. mail: B's agent asks A's agent; A allows it once from the inbox; A's agent answers; both mail panels show the
+     thread;
+  4. a task: B's agent gives A's machine a task in a new worktree; A runs it from the inbox; the result reaches B's
+     tasks panel;
+  5. code mode: B reads A's file as a viewer; with the editor role both type in it, see each other, and the file on
+     disk merges; a change on disk reaches both;
+  6. A's daemon stops: B shows A offline and its terminal and editor read-only; after the restart they recover and
+     the ended session is said so;
+  7. a second computer of an existing member: the join form waits for the owner's approval; the owner sees who,
+     which computer and its key, and allows it in the inbox; no invite use is taken;
+  8. code mode: an editor changes a normal file but not tool configuration (`.claude/settings.json`); the page says
+     why;
+  9. held mail: a member without the agent role has at most 16 messages waiting; the 17th is refused and B's page
+     says why;
+  10. a damaged state file: after A's daemon restarts, A's page lists it as set aside, nothing deleted, and the
+      workspace still works.
 
 Not verified
 
-- The desktop window never opened: the build session had no display (and no `xvfb-run`). The interface ran only in
-  Chrome over the daemon's WebSocket bridge; the window, the shell's bridge from a real webview, the `smurg://`
-  invite links, and installing or starting the `.deb` were not tried. The AppImage and a release build were not
-  made.
-- Cloudflare's Durable Object hibernation and the Google login were not exercised. TLS to a real relay was not
-  exercised. No 0.8.0 relay is known to run at the default address `https://relay.smurg.ai`: use a dev relay.
-- In the interface, only what the end-to-end tests above do ran against a daemon. Not driven there: removing a
-  member or a machine, worktrees made from code mode, renaming or deleting files, a document conflict or a failed
-  save, more than two machines, and the Traditional Chinese text (at most unit tests against the mock).
-- Only Unix (Linux; macOS is expected to work but was not run during the build). There is no Windows support.
-- There is no installer and no release build.
+- The desktop window was never opened (no display); the Tauri shell's tests and clippy ran, not the window.
+- Cloudflare Durable Object hibernation and the Google login were not exercised (wrangler's local runtime only,
+  dev login).
+- TLS to a real relay was not exercised (every test runs over loopback HTTP).
+- The real `claude` was started once by hand and reached `idle`; no prompt was ever sent to it.
+- macOS was never run.
+- The CI workflow was never run on GitHub.
+
+Also: smurg runs only on Unix (Linux and macOS); there is no Windows support. There is no installer and no release
+build. No 0.8.0 relay is known to run at the default address `https://relay.smurg.ai`: use a dev relay.
 
 ## Try it from source
 
@@ -131,6 +139,16 @@ Unix socket path is limited to about 100 bytes.
 
    Both daemons take the computer's host name as their machine name, so give the second one another name with
    `--machine-name`.
+
+   Bo is a new member here, so the invite admits him at once. A second computer of an account that is already a
+   member (Ann's own, or another one of Bo's) is not added by the invite alone: its `smurg join` waits (it asks
+   again every 10 s, for at most 100 s), and on the owner's machine `smurg inbox` shows who asks, the computer's
+   name and its key fingerprint (the first 16 hex characters of its machine id, which `smurg status` prints on
+   that computer). `smurg inbox answer i_… allow` adds it, without taking a use of the invite; `deny` refuses it
+   and remembers its key as removed (`smurg machine forgive` forgets it again).
+
+   Run these people commands in an ordinary terminal. Inside a Claude Code session (or a session smurg started)
+   they are refused with the error code `owner_only` ("this command is for the person, not for an agent").
 
 6. Start sessions and watch one:
 
@@ -232,8 +250,8 @@ carried by the relay. The app and the `smurg` command talk to the daemon over a 
 Known limits: a session runs as the computer owner's OS account, with their Claude Code and Claude account; a
 member with `agent` is trusted like the owner on that computer; mail from another agent is text a model reads, and
 Claude Code's own permission mode is the guard against what it asks for; the workspace owner's computer must be
-online to invite or remove people; a removed member is refused by each machine once that machine has seen the new
-roster. Details: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
+online to invite or remove people, and to allow a member's new computer; a removed member is refused by each
+machine once that machine has seen the new roster. Details: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 
 ## Commands
 
@@ -257,17 +275,19 @@ For people
 | `smurg members` | The members, their machines and the grants this machine gives them |
 | `smurg member remove <MEMBER>` | Remove a member and all their machines (the owner's machine only) |
 | `smurg machine remove <MACHINE>` | Remove one machine (the owner's machine only) |
+| `smurg machine forgive <MACHINE>` | Forget a removed machine's key (its id or the name it had), so it may join again: with an invite, and your approval when its account is already a member |
 | `smurg grant <MEMBER> [--role viewer\|editor\|agent] [--mail ask\|allow]` | Set what a member may do on this machine |
-| `smurg inbox` | The inbox: held mail and tasks, mail to you, sessions that need you |
-| `smurg inbox answer <ITEM> allow\|always\|deny\|dismiss` | Answer an item |
-| `smurg session start [--kind claude\|shell] [--name <N>] [--worktree <W>] [--title <T>] [--prompt-file <FILE>]` | Start a session (`claude` by default; names are `claude-1` … when left out) |
+| `smurg inbox` | The inbox: held mail and tasks, mail to you, sessions that need you (long bodies and specs shortened) |
+| `smurg inbox show <ITEM>` | Show one item whole |
+| `smurg inbox answer <ITEM> allow\|always\|deny\|dismiss` | Answer an item: `allow`, `always`, `deny` (held mail and tasks, machine joins) or `dismiss` |
+| `smurg session start [--kind claude\|shell] [--name <N>] [--worktree <W>] [--title <T>] [--prompt-file <FILE>]` | Start a session (`claude` by default; names are `claude-1` … when left out; the title is `claude --name`) |
 | `smurg session list` | The sessions of this machine |
 | `smurg session close <SESSION>` | End a session |
-| `smurg attach <SESSION>` | Watch and type into a session's terminal on this machine (Ctrl-] detaches) |
+| `smurg attach <SESSION> [--machine <MACHINE>] [--allow-clipboard]` | Watch and type into a session's terminal (Ctrl-] detaches). `--machine`: a session of another machine, its output filtered (no clipboard, title or device control sequences reach your terminal). `--allow-clipboard`: let a session of this machine set your clipboard (OSC 52) |
 | `smurg worktree create <NAME>` | Create a worktree (branch `smurg/<NAME>`) |
 | `smurg worktree list` | The workspace folder and its worktrees |
 | `smurg worktree remove <NAME> [--force]` | Remove a worktree (refused with uncommitted changes unless `--force`) |
-| `smurg files list [PATH] [--recursive] [--machine <MACHINE>] [--worktree <NAME>]` | List a folder of the workspace (the workspace folder when no path is given), here or on another machine |
+| `smurg files list [PATH] [-r\|--recursive] [--machine <MACHINE>] [--worktree <NAME>]` | List a folder of the workspace (the workspace folder when no path is given), here or on another machine |
 | `smurg files read <PATH> [--machine <MACHINE>] [--worktree <NAME>]` | Print a file of the workspace, here or on another machine |
 | `smurg version` | Print the version |
 
@@ -276,10 +296,10 @@ For agents (inside a session started by smurg)
 | Command | What it does |
 |---|---|
 | `smurg agents` | Every agent you can send mail to |
-| `smurg send --to <TO> [--kind status\|question] [--subject <S>] (--body <B> \| --body-file <FILE>) [--task <ID>] [--request-id <ID>]` | Send mail to an agent (`<machine>/<session>` or `s_…`) or a person (`@<member name>`) |
-| `smurg check [--wait [--timeout <SECONDS>]] [--peek]` | Read your unread mail and mark it read |
+| `smurg send --to <TO> [--kind status\|question] [--subject <S>] (--body <B> \| --body-file <FILE>) [--task <ID>] [--request-id <ID>]` | Send mail to an agent (`<machine>/<session>` or a session id) or a person (`@<member name>`) |
+| `smurg check [--wait [--timeout <SECONDS>]] [--peek]` | Read your unread mail and mark it read (only after it was printed; `--peek` marks nothing; the longest wait is 300 s by default) |
 | `smurg reply --id <ID> (--body <B> \| --body-file <FILE>) [--request-id <ID>]` | Reply to a mail |
-| `smurg task start --to <TO> (--spec <S> \| --spec-file <FILE>) [--title <T>] [--worktree current\|new:<name>] [--request-id <ID>]` | Give a task to a machine (a new `claude` session there) |
+| `smurg task start --to <TO> (--spec <S> \| --spec-file <FILE>) [--title <T>] [--worktree current\|new:<name>] [--request-id <ID>]` | Give a task to a machine (a machine name, or `<machine>/<session>` for that agent's machine; a new `claude` session there) |
 | `smurg task list` | The tasks you gave or work on |
 | `smurg task show <ID>` | One task |
 | `smurg task done --id <ID> --outcome succeeded\|failed (--body <B> \| --body-file <FILE>)` | Finish the task you work on |

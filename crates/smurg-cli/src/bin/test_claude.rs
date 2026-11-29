@@ -1,6 +1,6 @@
 //! `smurg-test-claude`: a stand-in for the Claude Code CLI in tests. It never talks to a model.
 //!
-//! It takes `--plugin-dir <dir>`, `--name <title>` and a first prompt (after `--`, or positional),
+//! It takes `--plugin-dir <dir>`, `--name <title>` (or `--name=<title>`, as the daemon passes it) and a first prompt (after `--`, or positional),
 //! loads `<dir>/hooks/hooks.json` and runs the hook commands the way Claude Code does: each command
 //! with its `args`, the hook JSON on stdin (`session_id`, `hook_event_name`, `cwd`, …), the JSON it
 //! prints read back. `SessionStart` runs at start; every submitted prompt runs `UserPromptSubmit`, a
@@ -253,6 +253,13 @@ fn main() {
         match a.as_str() {
             "--plugin-dir" => plugin_dir = args.next().unwrap_or_default(),
             "--name" => name = args.next().unwrap_or_default(),
+            // The daemon passes the title as one argument, `--name=<title>`, like Claude Code takes it.
+            other if other.starts_with("--name=") => {
+                name = other.trim_start_matches("--name=").to_string();
+            }
+            other if other.starts_with("--plugin-dir=") => {
+                plugin_dir = other.trim_start_matches("--plugin-dir=").to_string();
+            }
             "--" => {
                 prompt = args.next();
                 break;

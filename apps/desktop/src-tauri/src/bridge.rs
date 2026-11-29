@@ -193,11 +193,21 @@ mod tests {
     use tokio::net::UnixListener;
     use tokio::sync::mpsc;
 
-    fn temp_socket(name: &str) -> std::path::PathBuf {
+    /// Removes the test's folder when the test ends (also when it fails).
+    struct RemoveOnDrop(std::path::PathBuf);
+
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_socket(name: &str) -> (RemoveOnDrop, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("smurg-desktop-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir.join("daemon.sock")
+        let path = dir.join("daemon.sock");
+        (RemoveOnDrop(dir), path)
     }
 
     fn collecting_sink() -> (EventSink, mpsc::UnboundedReceiver<Value>) {
@@ -207,7 +217,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn requests_match_responses_out_of_order_and_events_flow() {
-        let path = temp_socket("order");
+        let (_dir, path) = temp_socket("order");
         let listener = UnixListener::bind(&path).unwrap();
         // The fake daemon: reads two requests, checks their envelope, answers the second first, sends an event
         // in between, then answers the first.
@@ -267,7 +277,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn errors_pass_through_and_a_closed_socket_fails_waiting_requests() {
-        let path = temp_socket("close");
+        let (_dir, path) = temp_socket("close");
         let listener = UnixListener::bind(&path).unwrap();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
@@ -307,7 +317,7 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_bad_op_names_before_writing() {
-        let path = temp_socket("badop");
+        let (_dir, path) = temp_socket("badop");
         let listener = UnixListener::bind(&path).unwrap();
         let accept = tokio::spawn(async move { listener.accept().await.map(|_| ()) });
         let (sink, _events) = collecting_sink();

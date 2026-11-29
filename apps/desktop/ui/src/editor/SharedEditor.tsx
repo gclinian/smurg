@@ -4,6 +4,7 @@
 // notices of the document (closed by its machine, changed on disk, a conflict).
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { findMachine, roleOn } from '../api/adapters.ts';
+import { refusalKey } from '../api/refusals.ts';
 import type { FileRef, MachineId } from '../api/generated/index.ts';
 import { useApp } from '../app/context.tsx';
 import { isAppShortcut } from '../app/shortcuts.ts';
@@ -73,9 +74,14 @@ export default function SharedEditor({ machine, file, writable, onDirty }: Share
   const access = editorAccess({ role: writable ? role : 'viewer', isThisMachine: isThisMachine && writable, daemonWritable: status.writable, online: machineOnline && connected, phase: status.phase });
   const reason: ReadOnlyReason | null = access.canEdit ? null : access.reason;
   const offlineWhy = !connected ? t('editor.disconnected') : t('editor.offline');
+  // The role would allow writing, but the machine said no: tool configuration (`.claude`, `CLAUDE.md`, …), which
+  // only the owner or a member with the agent role may change.
+  const protectedFile = reason === 'viewer' && roleAllows && !isThisMachine && status.writable === false;
   const readOnlyText =
     reason === 'viewer'
-      ? t('editor.viewer', { owner: owner || t('editor.theOwner') })
+      ? protectedFile
+        ? t('editor.toolConfig')
+        : t('editor.viewer', { owner: owner || t('editor.theOwner') })
       : reason === 'offline'
         ? status.error?.code === 'unavailable' && machineOnline && connected
           ? t('editor.busy')
@@ -85,7 +91,7 @@ export default function SharedEditor({ machine, file, writable, onDirty }: Share
           : reason === 'closed'
             ? t('editor.closed')
             : null;
-  const failure = status.error ? (status.error.code === 'forbidden' ? t('editor.notShared') : status.error.code === 'too_large' ? t('editor.tooMany') : t('editor.openFailed', { message: status.error.message })) : null;
+  const failure = status.error ? (status.error.code === 'forbidden' ? (refusalKey('forbidden', status.error.message) === 'refusal.toolConfig' ? t('editor.toolConfig') : t('editor.notShared')) : status.error.code === 'too_large' ? t('editor.tooMany') : t('editor.openFailed', { message: status.error.message })) : null;
 
   const dirty = status.unsent || status.save === 'saving';
   useEffect(() => onDirty?.(dirty), [onDirty, dirty]);

@@ -102,11 +102,14 @@ export class MockTransport extends BaseTransport {
   private loginPending = false;
   private rosterVersion = fx.WORKSPACE.roster_version;
   private invites: InviteView[] = [];
+  /** Removed machine keys the roster remembers (`machine.forgive` lets one join again). */
+  readonly removedKeys: { id: string; name: string; user: string }[] = [];
 
   constructor(options: MockOptions = {}) {
     super();
     this.options = options;
-    this.workspaces = options.empty ? [] : [{ ...fx.WORKSPACE }];
+    // dev:mock also shows a workspace whose roster file is damaged and a problem of the demo workspace.
+    this.workspaces = options.empty ? [] : options.live ? [{ ...fx.WORKSPACE, problems: [...fx.DEMO_PROBLEMS] }, { ...fx.DAMAGED_WORKSPACE }] : [{ ...fx.WORKSPACE }];
     if (options.empty) this.account = null;
     this.roster = fx.members();
     this.sessions = fx.sessions();
@@ -408,7 +411,7 @@ export class MockTransport extends BaseTransport {
   }
 
   private emitInbox(): void {
-    this.emit({ event: 'inbox', data: { workspace: fx.WORKSPACE.id, items: [...this.inbox] } });
+    this.emit({ event: 'inbox', data: { workspace: fx.WORKSPACE.id, items: this.inbox.map(fx.previewItem) } });
   }
 
   private emitRoster(): void {
@@ -542,8 +545,12 @@ export class MockTransport extends BaseTransport {
         if (!member) throw new TransportError('not_found', 'no such member');
         if (member.you) throw new TransportError('bad_request', 'the owner cannot remove themselves');
         this.roster = this.roster.filter((m) => m !== member);
+        for (const m of member.machines) this.removedKeys.push({ id: m.machine_id, name: m.name, user: member.user_id });
+        // As the daemon: every open invite is revoked with it, and the count is said.
+        const revoked = this.invites.filter((i) => !i.spent).length;
+        this.invites = [];
         this.emitRoster();
-        return { roster_version: this.rosterVersion, members: structuredClone(this.roster) };
+        return { roster_version: this.rosterVersion, members: structuredClone(this.roster), invites_revoked: revoked };
       }
       case 'machine.remove': {
         if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine removes machines');
@@ -551,12 +558,27 @@ export class MockTransport extends BaseTransport {
         const member = this.roster.find((m) => m.machines.some((x) => x.machine_id === wanted || x.name === wanted));
         if (!member) throw new TransportError('not_found', 'no such machine');
         if (member.machines.some((x) => (x.machine_id === wanted || x.name === wanted) && x.this_machine)) throw new TransportError('bad_request', 'this machine cannot be removed');
+        for (const x of member.machines) if (x.machine_id === wanted || x.name === wanted) this.removedKeys.push({ id: x.machine_id, name: x.name, user: member.user_id });
         member.machines = member.machines.filter((x) => x.machine_id !== wanted && x.name !== wanted);
         this.emitRoster();
         return { roster_version: this.rosterVersion, members: structuredClone(this.roster) };
       }
+      case 'machine.forgive': {
+        if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine forgives machines');
+        const wanted = String(params['machine'] ?? '');
+        const index = this.removedKeys.findIndex((k) => k.id === wanted || k.name === wanted);
+        if (index < 0) throw new TransportError('not_found', `no removed machine "${wanted}"`);
+        this.removedKeys.splice(index, 1);
+        this.emitRoster();
+        return { roster_version: this.rosterVersion, members: structuredClone(this.roster) };
+      }
       case 'inbox.list':
-        return { items: [...this.inbox] };
+        return { items: this.inbox.map(fx.previewItem) };
+      case 'inbox.show': {
+        const item = this.inbox.find((i) => i.id === params['item']);
+        if (!item) throw new TransportError('not_found', `no inbox item ${String(params['item'])}`);
+        return { item: structuredClone(item) };
+      }
       case 'inbox.answer':
         return this.answer(String(params['item']), String(params['answer']));
       case 'session.list': {
@@ -665,6 +687,7 @@ export class MockTransport extends BaseTransport {
             created_at: Date.now(),
           },
           from_member: this.me().name,
+          from_email: this.me().email,
           read: false,
           held: false,
           reply_command: '',
@@ -770,8 +793,18 @@ export class MockTransport extends BaseTransport {
     const item = this.inbox.find((i) => i.id === itemId);
     if (!item) throw new TransportError('not_found', 'no such inbox item');
     const k = item.item;
-    if ((answer === 'allow' || answer === 'always' || answer === 'deny') && k.kind !== 'held_mail' && k.kind !== 'held_task') {
-      throw new TransportError('bad_request', 'only held mail and tasks are allowed or denied');
+    if ((answer === 'allow' || answer === 'always' || answer === 'deny') && k.kind !== 'held_mail' && k.kind !== 'held_task' && k.kind !== 'machine_join') {
+      throw new TransportError('bad_request', 'only held mail, held tasks and machine joins are allowed or denied');
+    }
+    if (k.kind === 'machine_join') {
+      if (answer !== 'allow' && answer !== 'deny') throw new TransportError('bad_request', 'a machine join is allowed or denied');
+      const member = this.roster.find((m) => m.user_id === k.user_id);
+      if (!member) throw new TransportError('conflict', 'that account is no longer a member');
+      // As the daemon: allowed, the machine is added (its next join attempt gets the roster); denied, its key is
+      // remembered as removed.
+      if (answer === 'allow') member.machines.push({ machine_id: k.machine_id, name: k.machine_name, online: false, this_machine: false, grants_for_you: null });
+      else this.removedKeys.push({ id: k.machine_id, name: k.machine_name, user: k.user_id });
+      this.emitRoster();
     }
     // As the daemon: a task from a member without the agent role always asks, so "always" means nothing for it.
     if (answer === 'always' && k.kind === 'held_task') throw new TransportError('bad_request', 'a held task is allowed once or denied');

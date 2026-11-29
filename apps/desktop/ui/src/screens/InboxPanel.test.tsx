@@ -5,26 +5,31 @@ import { setLocale } from '../i18n/i18n.ts';
 import { withApp } from '../testing/render.tsx';
 import { InboxPanel } from './InboxPanel.tsx';
 
+const RAVI_MAIL = 'Mail from Ravi waiting for your allow';
+/** The held mail about the staging restart (Ravi has two held mails in the demo). */
+const staging = (): HTMLElement => screen.getAllByRole('article', { name: RAVI_MAIL }).find((a) => a.textContent?.includes('Staging database')) as HTMLElement;
+
 const answers = (log: { op: string; params: unknown }[]) => log.filter((l) => l.op === 'inbox.answer').map((l) => l.params as { item: string; answer: string });
 
 describe('the inbox', () => {
   it('lists every kind of item', async () => {
     const { renderApp } = await withApp();
     renderApp(<InboxPanel />);
-    expect(screen.getByRole('article', { name: 'Mail from Ravi waiting for your allow' })).toBeTruthy();
+    expect(screen.getAllByRole('article', { name: RAVI_MAIL })).toHaveLength(2);
     expect(screen.getByRole('article', { name: 'Task from Ravi waiting for your allow' })).toBeTruthy();
     expect(screen.getByRole('article', { name: 'Mail for you from Mei' })).toBeTruthy();
     expect(screen.getByRole('article', { name: 'A session needs you' })).toBeTruthy();
-    expect(screen.getByRole('article', { name: 'A result for an ended session' })).toBeTruthy();
+    expect(screen.getAllByRole('article', { name: 'Mail for an ended session' })).toHaveLength(2);
+    expect(screen.getByRole('article', { name: 'Mei asks to add the computer mei-desktop' })).toBeTruthy();
+    expect(screen.getByRole('article', { name: 'A problem smurg could not solve by itself' })).toBeTruthy();
   });
 
   it('Allow once, Always allow and Deny send the matching answer and the item goes', async () => {
     const user = userEvent.setup();
     const { renderApp, mock } = await withApp();
     renderApp(<InboxPanel />);
-    const mail = screen.getByRole('article', { name: 'Mail from Ravi waiting for your allow' });
-    await user.click(within(mail).getByRole('button', { name: 'Always allow' }));
-    await waitFor(() => expect(screen.queryByRole('article', { name: 'Mail from Ravi waiting for your allow' })).toBeNull());
+    await user.click(within(staging()).getByRole('button', { name: 'Always allow' }));
+    await waitFor(() => expect(screen.getAllByRole('article', { name: RAVI_MAIL })).toHaveLength(1));
     expect(answers(mock.log)).toEqual([{ workspace: expect.any(String), item: 'i_0000000000000001', answer: 'always' }]);
     // Always allow changed Ravi's grant on this machine.
     await waitFor(() => expect(mock.roster.find((m) => m.name === 'Ravi')?.grant?.mail).toBe('allow'));
@@ -67,6 +72,67 @@ describe('the inbox', () => {
     expect(screen.getByRole('heading', { name: '收件匣' })).toBeTruthy();
     expect(screen.getAllByRole('button', { name: '允許這次' }).length).toBeGreaterThan(0);
     // A Latin name next to Chinese text gets a space.
-    expect(screen.getByRole('article', { name: 'Ravi 寄來的郵件，等你允許' })).toBeTruthy();
+    expect(screen.getAllByRole('article', { name: 'Ravi 寄來的郵件，等你允許' })).toHaveLength(2);
+    expect(screen.getByRole('article', { name: 'Mei 要求加入電腦 mei-desktop' })).toBeTruthy();
+  });
+
+  it('a computer of an existing member: who asks, which computer, its key, what allowing means; allow adds it', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock } = await withApp();
+    renderApp(<InboxPanel />);
+    const card = screen.getByRole('article', { name: 'Mei asks to add the computer mei-desktop' });
+    expect(card.textContent).toContain('Mei (mei@example.com) asks to add the computer “mei-desktop” to this workspace.');
+    expect(within(card).getByText('7d3a91c04be25f68')).toBeTruthy();
+    expect(card.textContent).toContain('this computer will count as one of Mei’s own');
+    expect(card.textContent).toContain('Arrived with: invite 3f9c2a71…');
+    // allow or deny only
+    expect(within(card).queryByRole('button', { name: 'Always allow' })).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'Dismiss' })).toBeNull();
+    await user.click(within(card).getByRole('button', { name: 'Allow once' }));
+    await waitFor(() => expect(answers(mock.log).at(-1)).toMatchObject({ item: 'i_0000000000000006', answer: 'allow' }));
+    expect(mock.roster.find((m) => m.name === 'Mei')?.machines.map((m) => m.name)).toContain('mei-desktop');
+  });
+
+  it('denying a computer remembers its key as removed', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock } = await withApp();
+    renderApp(<InboxPanel />);
+    const card = screen.getByRole('article', { name: 'Mei asks to add the computer mei-desktop' });
+    await user.click(within(card).getByRole('button', { name: 'Deny' }));
+    await waitFor(() => expect(mock.removedKeys.map((k) => k.name)).toEqual(['mei-desktop']));
+    expect(mock.roster.find((m) => m.name === 'Mei')?.machines.map((m) => m.name)).not.toContain('mei-desktop');
+  });
+
+  it('a problem is only dismissed', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock } = await withApp();
+    renderApp(<InboxPanel />);
+    const card = screen.getByRole('article', { name: 'A problem smurg could not solve by itself' });
+    expect(card.textContent).toContain('The relay refused to register this workspace');
+    expect(within(card).queryByRole('button', { name: 'Allow once' })).toBeNull();
+    await user.click(within(card).getByRole('button', { name: 'Dismiss' }));
+    await waitFor(() => expect(answers(mock.log).at(-1)).toMatchObject({ item: 'i_0000000000000007', answer: 'dismiss' }));
+  });
+
+  it('a shortened item shows its preview and fetches the whole text with inbox.show', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock } = await withApp();
+    renderApp(<InboxPanel />);
+    const card = screen.getAllByRole('article', { name: RAVI_MAIL }).find((a) => a.textContent?.includes('Connection pool')) as HTMLElement;
+    expect(card.textContent).toContain('This is the start of a longer text.');
+    expect(card.textContent).not.toContain('statement timeout of 5 s');
+    await user.click(within(card).getByRole('button', { name: 'Show all' }));
+    await waitFor(() => expect(card.textContent).toContain('statement timeout of 5 s'));
+    expect(mock.log.find((l) => l.op === 'inbox.show')?.params).toMatchObject({ item: 'i_0000000000000008' });
+    expect(within(card).queryByRole('button', { name: 'Show all' })).toBeNull();
+  });
+
+  it('mail an agent never read before it ended says so', async () => {
+    const { renderApp } = await withApp();
+    renderApp(<InboxPanel />);
+    const cards = screen.getAllByRole('article', { name: 'Mail for an ended session' });
+    const unread = cards.find((c) => c.textContent?.includes('Which branch')) as HTMLElement;
+    expect(unread.textContent).toContain('This mail was for ian-laptop/api-old, which ended before it read it.');
+    expect(within(unread).getByText('Never read')).toBeTruthy();
   });
 });

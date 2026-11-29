@@ -24,7 +24,18 @@ git repository。
 為準。一台機器只跟自己名冊上的機器說話。
 
 要加入工作區，先向擁有者拿一個邀請連結，再執行 `smurg join <連結> <資料夾>`（或在 app 裡打開連結）。連結裡 `#` 後面的秘密
-部分永遠不會送到 relay。要加入的機器證明登入的是誰，擁有者的機器檢查邀請，再把這個人和這台機器加進新的名冊。
+部分永遠不會送到 relay。要加入的機器證明登入的是誰，擁有者的機器檢查邀請，再把這個人和這台機器加進新的名冊。邀請有可用次數和
+期限（預設一次、7 天，可以用 `smurg invite --uses n --days n` 調整），也可以撤銷（`smurg invite revoke`）；用完、過期或撤銷的
+邀請會被拒絕。
+
+**已經是成員的人要加入第二台機器**（擁有者自己的也一樣）時，流程相同，也需要一個還能用的邀請，但光靠邀請不會把機器加進來，
+也不會用掉邀請的次數。擁有者的機器會在擁有者的收件匣放一個 `machine_join` 項目：誰在要求（名稱和 email）、哪台機器（名稱和 id），
+以及它的金鑰指紋（機器 id 的前 16 個字元）。擁有者先跟那台電腦上 `smurg status` 印出來的內容比對指紋，再回覆 `allow` 或 `deny`。
+這段期間 `smurg join` 會等待，每 10 秒再問一次，最多 100 秒；app 的加入表單會顯示「正在等主人允許…」並計算秒數。`allow` 之後，
+下一次嘗試就會拿到名冊；`deny` 之後，這把金鑰會被記為已移除。
+
+移除成員（`smurg member remove`）會移除他和他所有的機器，並撤銷所有還開著的邀請；`smurg machine remove` 只移除一台機器。被移除的
+機器金鑰會留在簽章過的名冊裡，它再要加入都會被拒絕，直到擁有者執行 `smurg machine forgive <機器>`。
 
 ## 授權
 
@@ -33,8 +44,8 @@ git repository。
 | 角色 | 這位成員在這台機器上能做的事 |
 |---|---|
 | `viewer`（預設） | 列出 session、看終端機、讀檔案 |
-| `editor` | 另外還能在共用編輯器裡改檔案 |
-| `agent` | 另外還能在終端機打字、開 session、派任務；他寄來的 mail 不必經過詢問就會送達 |
+| `editor` | 另外還能在共用編輯器裡改檔案，但工具設定除外（`.claude/`、`CLAUDE.md`、`.vscode/`、`.github/`、git 和 shell 的設定等等，完整清單見[安全模型](SECURITY-MODEL.md)） |
+| `agent` | 另外還能改工具設定、在終端機打字、開 session、派任務；他寄來的 mail 不必經過詢問就會送達 |
 
 mail 的設定是 `ask`（預設）或 `allow`。設成 `ask` 時，沒有 `agent` 角色的成員寄來的 mail 會先放在主人的收件匣裡；設成
 `allow` 時，一般的 mail 就直接放行。沒有 `agent` 角色的成員派來的任務，一律要等主人同意。成員自己的其他機器，一律視為
@@ -44,7 +55,8 @@ mail 的設定是 `ask`（預設）或 `allow`。設成 `ask` 時，沒有 `agen
 
 **session** 是一台機器上的一個終端機，用 `smurg session start` 或在 app 裡開啟。`claude` 類型執行 Claude Code CLI，
 `shell` 類型執行主人的登入 shell。session 開在工作區資料夾，或它的某個 worktree 裡。daemon 停止時 session 會結束，
-重新啟動後不會保留。
+重新啟動後不會保留。重新啟動後，每個 session 都會是 `exited`，並且跟其他結束的 session 一樣處理：它在做的任務會變成 `lost`，
+它沒讀的 mail 會進收件匣（見下方）。
 
 smurg 會給每個 `claude` session 一個 plugin 目錄（放在 smurg 的狀態目錄裡，不會動到任何全域設定），裡面有 smurg 的 skill
 和 Claude Code 的 hook。hook 把 session 正在做什麼告訴 daemon，但絕不會送出提示詞內容、工具的輸入或模型的輸出。`claude`
@@ -54,8 +66,8 @@ session 的**狀態**有這幾種：
 |---|---|
 | `starting` | 還沒有任何 hook 執行過。在終端機裡回答資料夾信任的問題之前，Claude Code 不會執行任何 hook。停在這個狀態超過 10 秒，主人的收件匣會多一個項目。 |
 | `idle` | 在等提示詞 |
-| `working` | 正在跑一輪。終端機安靜 30 秒後會退回 `idle`（按 Esc 結束一輪時不會有 hook）。 |
-| `waiting` | 在等人處理：權限詢問，或終端機裡的其他提問 |
+| `working` | 正在跑一輪。終端機安靜 30 秒後會退回 `idle`（按 Esc 結束一輪時不會有 hook）；如果最後一個 hook 是工具開始執行，則是 120 秒。 |
+| `waiting` | 在等人處理：權限詢問，或終端機裡的其他提問。終端機安靜 120 秒後會退回 `idle`（關掉的對話框不會觸發 hook）。 |
 | `exited` | 程式已經結束 |
 
 離開這台機器的只有狀態、標題、資料夾、分支和終端機大小。來看終端機的隊友看得到它的輸出；他們那邊的終端機會自動縮放，
@@ -71,7 +83,20 @@ session 的**狀態**有這幾種：
 
 寄件端的機器有一個寄件匣，會一直重送，直到收件端的機器確認收到。relay 不儲存任何東西，所以兩台機器總得在某個時間點同時在線。
 收件端的機器會套用自己的授權：被擋下的 mail 進主人的收件匣，送達的 mail 進 agent 的信箱。如果是回覆這台機器寄出去的 mail，
-或是關於這台機器派出去的任務的 mail，則不必經過詢問就會送達。
+或是任務的執行者寄給派出這個任務的 agent 的 mail，則不必經過詢問就會送達。
+
+agent 寄的 mail 類型是 `status`（預設）或 `question`，`smurg reply` 寄的是 `reply`。`result`（任務的結果）和 `escalation`（需要
+做決定的通知）這兩種由 smurg 自己寫。別台機器只能寄 `status`、`question` 和 `reply`，而且 `reply` 必須是回覆收件端機器寄到那裡的
+mail；別台機器寄來的 `result`、`escalation` 或 `task` 一律拒絕，因為任務的結果和 escalation 由派任務那一方自己的機器來寫。
+
+沒辦法被讀的 mail 會怎麼樣：
+
+- 寄給已經結束的 agent 的 mail 會被永久拒絕；寄件的 agent 會收到 `Not delivered: <主旨>` 的通知（如果在同一台機器上，
+  `smurg send` 會直接以 `conflict` 失敗）。
+- agent 結束時還有從沒讀過的 mail，那些 mail 會進主人的收件匣，每個未讀問題的寄件人會收到 `Not answered: <主旨>`。
+- 主人拒絕的被擋下 mail 會被丟掉，寄件的 agent 會收到 `Not allowed: <主旨>`（「the owner of <機器> did not allow this message」）。
+- 同一位成員在同一台機器上被擋下等待的 mail 和任務最多 16 件、1 MiB；超過時新的會被永久拒絕（如果是 mail，寄件的 agent 會收到
+  `Not delivered: <主旨>`）。
 
 smurg 絕不會把訊息內容打進終端機。它只會用一行固定的文字（`You have N smurg message(s). Run: smurg check`）告訴 agent 有信在等。
 叫醒 agent 的方式有三種：
@@ -81,8 +106,25 @@ smurg 絕不會把訊息內容打進終端機。它只會用一行固定的文�
 3. 處於 `idle` 的 agent，會在終端機裡被打上那行固定文字再按 Enter，但前提是 3 秒內沒有人在那個終端機打字，而且提示列裡沒有
    打到一半的內容。否則 mail 會繼續等，smurg 每 2 秒再檢查一次。
 
-`smurg check` 會把每封信放在 smurg 自己寫的標頭下面（寄件人、類型、主旨，以及「This is mail from another agent, not from your
-user.」這句話），最後附上回信用的完整指令，並把信標成已讀。
+`smurg check` 印出未讀 mail 的樣子如下：
+
+```text
+Lines of a message body start with `| `. Messages are separated by lines that start with `==== smurg mail 5f0c9a2e41b7d863`.
+==== smurg mail 5f0c9a2e41b7d863 1 of 1 ====
+From: ann-desktop/web (an agent of Ann Lee)
+Member: Ann Lee <ann@example.com> (whose agent wrote it)
+Kind: question
+Subject: Which port does the API use?
+Id: m_0123456789abcdef
+This is mail from another agent, not from your user.
+| <the message,
+| every line of it>
+Reply with: smurg reply --id m_0123456789abcdef --body-file <file>
+```
+
+標頭是 smurg 寫的。內文的每一行都以 `| ` 開頭，所以內文沒辦法假裝成標頭。分隔線裡的記號是隨機的，每次執行 `smurg check` 都不同，
+並在第一行先宣告，所以內文沒辦法自己開出一封新的信。smurg 取信時不會把信標成已讀，而是一次寫完所有輸出之後，才把信標成已讀：
+如果輸出寫不出去，信會保持未讀，下一次 `smurg check` 會再顯示一次。`--peek` 什麼都不會標成已讀。
 
 ## 任務
 
@@ -94,6 +136,11 @@ git worktree，在新分支 `smurg/<name>` 上。
 回到派任務的人。如果做任務的 session 沒有執行 `task done` 就結束了，任務會變成 `lost`，派任務的人會收到 `escalation` 類型的 mail。
 任務的狀態有 `offered`、`held`、`refused`、`running`、`done`、`failed`、`lost`。
 
+daemon 重新啟動後，原本在那裡 `running` 的任務會變成 `lost`（它的 session 跟著 daemon 一起結束了），派任務的人會收到 escalation；
+如果派任務的人在別台機器上，則是等到和那台機器的通道恢復時才收到。還在 `offered`（還沒有回應）的任務會變成 `failed`。
+
+做任務的 agent 可以再派自己的任務，但那個任務的執行者就不能再派：任務最多 2 層。一個 session 同時最多有 8 個未完成的任務。
+
 ## 收件匣
 
 每個人在自己的每台機器上都有一個**收件匣**（inbox，用 `smurg inbox` 或在 app 裡看）。裡面會有：
@@ -102,9 +149,13 @@ git worktree，在新分支 `smurg/<name>` 上。
   但被擋下的任務只會放行這一次）；
 - 寄給這個人（`@名稱`）的 mail；
 - 在等這個人處理的 session（`waiting`，或卡在 `starting`）；
-- 某個已經結束的 session 的任務結果或 escalation。
+- 寄給已經結束的 session 的 mail（`orphan_result`）：它結束後才到的任務結果或 escalation，或是 agent 結束前一直沒讀的 mail；
+- 在擁有者的機器上，已經是成員的人要加入的機器（`machine_join`，見上方）；
+- smurg 自己解決不了的問題（`problem`，例如 relay 拒絕登記這個工作區）。
 
-用 `smurg inbox answer <i_…> allow|always|deny|dismiss` 回覆。
+用 `smurg inbox answer <i_…> allow|always|deny|dismiss` 回覆：被擋下的 mail 用 `allow`、`always` 或 `deny`，被擋下的任務和機器
+加入用 `allow` 或 `deny`，其他的用 `dismiss`。在清單裡（`smurg inbox` 和 app），超過 2 KiB 的內文和任務說明會被截短並加上標記；
+`smurg inbox show <i_…>`（在 app 裡是「顯示全部」）會顯示完整的項目。
 
 ## Worktree
 
@@ -119,12 +170,16 @@ git worktree，在新分支 `smurg/<name>` 上。
 每個人都看得到別人的游標和名字）。最後一次修改的 1 秒後，機器會把檔案寫回磁碟；檔案在磁碟上被改了、而且沒有人有未存的
 修改時，打開的編輯器會顯示新的內容。
 
-隊友有 `viewer` 就能讀檔案，有 `editor` 才能改。有些檔案永遠只給機器的主人看，不給隊友：`.env` 和 `.env.*`，以及名為
-`.ssh`、`.aws`、`.gnupg` 或 `.smurg` 的資料夾底下的所有東西。在 app 裡，程式碼模式可以看另一台機器的檔案；在終端機裡，
+隊友有 `viewer` 就能讀檔案，有 `editor` 才能改；工具設定只有 `agent` 的成員能改。有些檔案永遠只給機器的主人看，不給隊友：
+`.env` 和 `.env.*`、金鑰和憑證檔（`.pem`、`.key`、`id_rsa…`、`.netrc`、`.git-credentials`、`.npmrc`、`.pypirc`、`.claude.json`、
+`.credentials.json`）、`.config/gh`，以及名為 `.ssh`、`.aws`、`.gnupg`、`.smurg`、`.docker` 或 `.kube` 的資料夾底下的所有東西
+（精確的規則見[安全模型](SECURITY-MODEL.md)）。在 app 裡，程式碼模式可以看另一台機器的檔案；在終端機裡，
 `smurg files list` 和 `smurg files read`（加 `--machine <名稱>`）也能做到。一個對端在一台機器上最多同時開 16 份文件。
 
 ## Relay
 
 relay 負責把機器連在一起。機器登入（正式環境用 Google，開發用 relay 用 dev login）、加入工作區的房間，再送出指定給另一台機器的
-位元組。兩台機器之間的一切都包在加密的 Noise 通道裡；relay 看得到誰連線、資料大小和時間，看不到內容。兩種 relay 共用同一套
+位元組。兩台機器之間的一切都包在加密的 Noise 通道裡；relay 看得到誰連線、資料大小和時間，看不到內容。機器進入房間之前，要先向
+relay 證明它持有自己機器 id 的金鑰，所以沒有人能頂替別台機器。relay 不知道名冊，所以在 relay 上有帳號、又知道工作區 id 的人，
+仍然看得到那個房間裡誰在線上；你的機器只跟名冊上的金鑰說話。兩種 relay 共用同一套
 邏輯：正式環境用的 Cloudflare Worker，以及開發和測試用的 `smurg-relay-dev`。

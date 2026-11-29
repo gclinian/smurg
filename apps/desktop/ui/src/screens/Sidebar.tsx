@@ -36,7 +36,7 @@ export function Sidebar() {
           <Select aria-label={t('sidebar.workspace')} value={workspaceId ?? ''} onChange={(e) => void model.selectWorkspace(e.target.value)}>
             {workspaces.map((w) => (
               <option key={w.id} value={w.id}>
-                {w.name}
+                {w.damaged ? t('workspace.damagedOption', { name: w.name }) : w.name}
               </option>
             ))}
           </Select>

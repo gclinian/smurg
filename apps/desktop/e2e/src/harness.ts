@@ -68,9 +68,17 @@ async function stopProcess(p: Started, graceMs = 10_000): Promise<void> {
   }
 }
 
+/**
+ * The environment of everything the stack starts: without smurg's variables and without Claude Code's. The `smurg`
+ * people commands refuse to run inside an agent's session (`CLAUDECODE` marks one), so a test run started from a
+ * Claude Code terminal must not pass it on.
+ */
 function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) if (!key.startsWith('SMURG_') && value !== undefined) env[key] = value;
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.startsWith('SMURG_') || key === 'CLAUDECODE' || key.startsWith('CLAUDE_CODE_') || value === undefined) continue;
+    env[key] = value;
+  }
   env['PATH'] = `${join(REPO, 'target', 'debug')}:${process.env['PATH'] ?? '/usr/bin:/bin'}`;
   return { ...env, ...extra };
 }
@@ -203,6 +211,8 @@ export class Stack {
   readonly root: string;
   readonly a: Daemon;
   readonly b: Daemon;
+  /** A third machine, Bo's second computer, started by startThird() for the scenarios that need it. */
+  c: Daemon | null = null;
   /** A's workspace folder (a git repository) and B's. */
   readonly projectA: string;
   readonly projectB: string;
@@ -211,16 +221,18 @@ export class Stack {
   browser: Browser | null = null;
   pageA!: Page;
   pageB!: Page;
+  pageC: Page | null = null;
   private contexts: BrowserContext[] = [];
   private readonly processes: Started[] = [];
   private server: Server | null = null;
   private savedTmp: string | undefined;
 
+  private readonly track = (p: Started): void => void this.processes.push(p);
+
   private constructor(root: string, bridgeA: number, bridgeB: number) {
     this.root = root;
-    const track = (p: Started): void => void this.processes.push(p);
-    this.a = new Daemon('a', join(root, 'a'), bridgeA, track);
-    this.b = new Daemon('b', join(root, 'b'), bridgeB, track);
+    this.a = new Daemon('a', join(root, 'a'), bridgeA, this.track);
+    this.b = new Daemon('b', join(root, 'b'), bridgeB, this.track);
     this.projectA = join(root, 'proj');
     this.projectB = join(root, 'proj-bo');
   }
@@ -282,6 +294,21 @@ export class Stack {
     this.pageB = await this.openPage(this.b);
   }
 
+  /**
+   * A third daemon (machine C, its own SMURG_HOME and UI bridge) logged in as `person`, with a page of its own: a
+   * second computer of an existing member. Its folder for the workspace is `projectC`.
+   */
+  async startThird(person: Person): Promise<{ daemon: Daemon; page: Page; folder: string }> {
+    const daemon = new Daemon('c', join(this.root, 'c'), await freePort(), this.track);
+    this.c = daemon;
+    await daemon.start();
+    await daemon.cli(['login', '--relay', this.relayUrl, '--dev-name', person.name, '--dev-email', person.email]);
+    const folder = join(this.root, 'proj-c');
+    mkdirSync(folder, { recursive: true });
+    this.pageC = await this.openPage(daemon);
+    return { daemon, page: this.pageC, folder };
+  }
+
   pageUrl(d: Daemon): string {
     return `${this.uiUrl}?bridge=${d.bridgePort}&token=${d.token()}`;
   }
@@ -299,12 +326,13 @@ export class Stack {
 
   /** After a daemon restart (it has a new owner token): load the page again with the new address. */
   async reloadPage(d: Daemon): Promise<void> {
-    const page = d === this.a ? this.pageA : this.pageB;
-    await page.goto(this.pageUrl(d));
+    const page = d === this.a ? this.pageA : d === this.b ? this.pageB : this.pageC;
+    await page?.goto(this.pageUrl(d));
   }
 
   logs(): string {
-    return [`--- daemon a (${this.a.log})`, this.a.tail(), `--- daemon b (${this.b.log})`, this.b.tail()].join('\n');
+    const c = this.c ? [`--- daemon c (${this.c.log})`, this.c.tail()] : [];
+    return [`--- daemon a (${this.a.log})`, this.a.tail(), `--- daemon b (${this.b.log})`, this.b.tail(), ...c].join('\n');
   }
 
   async stop(): Promise<void> {
@@ -315,7 +343,7 @@ export class Stack {
     else process.env['TMPDIR'] = this.savedTmp;
     await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
     // The daemons first (they end their own sessions), then the relay; each by the pid recorded at start.
-    for (const d of [this.a, this.b]) if (d.running()) await d.stop().catch(() => {});
+    for (const d of [this.a, this.b, this.c]) if (d?.running()) await d.stop().catch(() => {});
     for (const p of this.processes.splice(0).reverse()) await stopProcess(p);
     rmSync(this.root, { recursive: true, force: true });
   }

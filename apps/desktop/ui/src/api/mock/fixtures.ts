@@ -144,9 +144,12 @@ export function sessions(): Record<MachineId, SessionInfo[]> {
   };
 }
 
+const EMAILS: Record<string, string> = { Ian: 'ian@example.com', Mei: 'mei@example.com', Ravi: 'ravi@example.com', Sofia: 'sofia@example.com' };
+
 const view = (mail: MailView['mail'], from_member: string, extra: Partial<MailView> = {}): MailView => ({
   mail,
   from_member,
+  from_email: EMAILS[from_member] ?? '',
   read: true,
   held: false,
   reply_command: `smurg reply --id ${mail.id} --body-file <file>`,
@@ -243,7 +246,57 @@ export function mail(): MailView[] {
       },
       'Ian',
     ),
+    view(
+      {
+        id: 'm_0000000000000007',
+        workspace: ws,
+        from: 'ravi-linux/infra',
+        from_user: 'u_ravi',
+        to: 'ian-laptop/api',
+        kind: 'question',
+        subject: 'Connection pool settings for the API',
+        body: LONG_BODY,
+        reply_to: null,
+        thread: null,
+        task: null,
+        created_at: min(4),
+      },
+      'Ravi',
+      { held: true, read: false },
+    ),
+    view(
+      {
+        id: 'm_0000000000000008',
+        workspace: ws,
+        from: 'ian-laptop',
+        from_user: 'u_ian',
+        to: 'ian-laptop/api',
+        kind: 'escalation',
+        subject: 'Not delivered: Retry budget for the webhook worker',
+        body: 'smurg could not deliver your mail m_00000000000000c1 to sofia-air/webhooks on sofia-air: the owner of sofia-air has not answered your earlier held messages and tasks yet (16 waiting, at most 16 and 1 MiB): this one was refused, wait until they answer. It will not be sent again.',
+        reply_to: null,
+        thread: null,
+        task: null,
+        created_at: min(12),
+      },
+      'Ian',
+      { read: false },
+    ),
   ];
+}
+
+/** A body longer than the inbox preview (2 KiB): the item says `truncated`, and `inbox.show` gives it whole. */
+export const LONG_BODY = [
+  'Before the load test on Thursday I would like to agree on the pool settings. What I measured on staging:',
+  ...Array.from({ length: 40 }, (_, i) => `- run ${i + 1}: ${20 + (i % 7) * 5} connections, p95 ${110 + ((i * 37) % 90)} ms, ${i % 9 === 0 ? 'two timeouts' : 'no errors'}`),
+  'My proposal: max 40 connections, idle timeout 30 s, and a statement timeout of 5 s for the checkout queries. Does the API agree?',
+].join('\n');
+
+/** The inbox preview cut: at most 2 KiB of a body or spec (DESIGN.md section 11). */
+export function preview(text: string): { text: string; cut: boolean } {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length <= 2048) return { text, cut: false };
+  return { text: new TextDecoder().decode(bytes.slice(0, 2048)).replace(/\uFFFD+$/, ''), cut: true };
 }
 
 export function tasks(): Task[] {
@@ -335,6 +388,7 @@ export function inbox(all: MailView[], allTasks: Task[], allSessions: Record<Mac
           spec: held.spec,
           worktree: held.worktree,
           created_at: held.created_at,
+          depth: 1,
         },
       },
     },
@@ -362,8 +416,81 @@ export function inbox(all: MailView[], allTasks: Task[], allSessions: Record<Mac
         },
       },
     },
+    {
+      id: 'i_0000000000000006',
+      workspace: ws,
+      created_at: min(1),
+      item: {
+        kind: 'machine_join',
+        user_id: 'u_mei',
+        name: 'Mei',
+        email: 'mei@example.com',
+        machine_id: '7d3a91c04be25f68a0c1d2e3f4a5b6c7',
+        machine_name: 'mei-desktop',
+        key_fingerprint: '7d3a91c04be25f68',
+        via: 'invite 3f9c2a71…',
+      },
+    },
+    {
+      id: 'i_0000000000000007',
+      workspace: ws,
+      created_at: min(30),
+      item: { kind: 'problem', message: 'The relay refused to register this workspace: 403 the account has claimed 50 workspace ids. Teammates cannot reach this computer until it is registered.' },
+    },
+    { id: 'i_0000000000000008', workspace: ws, created_at: min(4), item: { kind: 'held_mail', mail: byId('m_0000000000000007').mail, from_member: 'Ravi' } },
+    {
+      id: 'i_0000000000000009',
+      workspace: ws,
+      created_at: min(15),
+      item: {
+        kind: 'orphan_result',
+        mail: {
+          id: 'm_0000000000000009',
+          workspace: ws,
+          from: 'mei-mbp/checkout',
+          from_user: 'u_mei',
+          to: 'ian-laptop/api-old',
+          kind: 'question',
+          subject: 'Which branch has the refund fix?',
+          body: 'I want to test the refund flow against your fix. Is it on smurg/refunds or already on main?',
+          reply_to: null,
+          thread: null,
+          task: null,
+          created_at: min(16),
+        },
+      },
+    },
   ];
 }
+
+/** An item as `inbox.list` shows it: bodies and specs cut to the preview, `truncated` when anything was cut. */
+export function previewItem(item: InboxItem): InboxItem {
+  const k = item.item;
+  if (k.kind === 'held_mail' || k.kind === 'person_mail' || k.kind === 'orphan_result') {
+    const p = preview(k.mail.body);
+    return p.cut ? { ...item, truncated: true, item: { ...k, mail: { ...k.mail, body: p.text } } } : item;
+  }
+  if (k.kind === 'held_task') {
+    const p = preview(k.task.spec);
+    return p.cut ? { ...item, truncated: true, item: { ...k, task: { ...k.task, spec: p.text } } } : item;
+  }
+  return item;
+}
+
+/** A second workspace whose roster file is damaged (dev:mock): listed, never usable, nothing deleted. */
+export const DAMAGED_WORKSPACE: WorkspaceInfo = {
+  id: 'ws_T2xkUHJvdG90eXBlRGVtbzE',
+  name: 'old-prototype',
+  folder: '/home/ian/src/old-prototype',
+  owner: true,
+  roster_version: 3,
+  online: false,
+  damaged: 'roster.bin: the signature does not verify against the workspace key',
+  problems: [],
+};
+
+/** What the demo's workspace reports (dev:mock): a damaged file that was set aside. */
+export const DEMO_PROBLEMS: string[] = ['grants.json was damaged and set aside as grants.json.damaged-1764460800000: every member has the default grant (viewer, ask) until you set it again'];
 
 export function worktrees(): WorktreeInfo[] {
   return [

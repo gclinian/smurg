@@ -142,12 +142,40 @@ function ConnectionPill() {
   );
 }
 
-function ConnectionBanner() {
+export function ConnectionBanner() {
   const { model } = useApp();
   const t = useT();
   const c = useStore(model.connection);
   const load = useStore(model.load);
+  const workspace = useStore(model.status, (s) => s?.workspaces.find((w) => w.id === model.workspaceId.get()) ?? null);
+  const [seenProblems, setSeenProblems] = useState<string | null>(null);
   if (c.state === 'connected') {
+    if (load.state !== 'error' && workspace?.damaged) {
+      return (
+        <div className="banner banner-error banner-warn" role="alert">
+          <strong>{t('workspace.damagedTitle', { name: workspace.name })}</strong>
+          <span>{t('workspace.damagedBody', { what: workspace.damaged })}</span>
+        </div>
+      );
+    }
+    const problems = workspace?.problems ?? [];
+    const problemsKey = `${workspace?.id ?? ''}:${problems.join('\n')}`;
+    if (load.state !== 'error' && workspace && problems.length > 0 && seenProblems !== problemsKey) {
+      return (
+        <div className="banner banner-warn" role="status">
+          <strong>{t('workspace.problemsTitle', { name: workspace.name })}</strong>
+          <ul className="banner-list">
+            {problems.map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ul>
+          <span>{t('workspace.problemsNote')}</span>
+          <Button size="sm" onClick={() => setSeenProblems(problemsKey)}>
+            {t('common.dismiss')}
+          </Button>
+        </div>
+      );
+    }
     if (load.state !== 'error') return null;
     return (
       <div className="banner banner-error" role="alert">

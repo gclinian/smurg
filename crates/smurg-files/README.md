@@ -22,7 +22,8 @@ let watcher = FileWatcher::start(&tree.roots(), files_tx, WatchOptions::default(
   named or reached through a link; hidden in listings) and, below the `agent` role, makes tool configuration
   read-only (`.claude`, `.vscode`, `.idea`, `.husky`, `.devcontainer`, `.github`, `.cargo`, `.gitattributes`,
   `.gitmodules`, `.gitconfig`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json`, `.envrc`, `.npmrc`,
-  `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `.tool-versions`, shell startup files; documents of them open
+  `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `.tool-versions`, `.pre-commit-config.yaml`, `lefthook.yml`,
+  `.lefthook.yml`, shell startup files; documents of them open
   with `writable: false`). See the crate docs (`lib.rs`) for the exact lists. The local app (owner auth):
   `Role::Agent` (a `Role` converts into an `Access` without either rule). A session auth may not call
   `files.*`/`doc.*` (owner ops in `local.rs`).

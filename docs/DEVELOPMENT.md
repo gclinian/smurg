@@ -26,7 +26,7 @@ How to build smurg 0.8.0, run its checks and tests, and the rules for working on
   sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev
   ```
 
-  Nothing else in the repository needs them.
+  Only the Tauri shell needs them (`pnpm check:shell`, and so `pnpm check`).
 
 You do not need Claude Code or a Claude account to build or to run the tests.
 
@@ -49,7 +49,7 @@ The rest:
 | Path | What it is |
 |---|---|
 | `apps/desktop/ui` | the interface: React, Vite, TypeScript, xterm.js, Monaco with Yjs (`@smurg/desktop-ui`) |
-| `apps/desktop/e2e` | the end-to-end tests of the interface against two real daemons (`@smurg/desktop-e2e`, playwright-core driving the system Chrome) |
+| `apps/desktop/e2e` | the end-to-end tests of the interface against two or three real daemons (`@smurg/desktop-e2e`, playwright-core driving the system Chrome) |
 | `apps/desktop/src-tauri` | the Tauri 2 shell (`smurg-desktop`), its own Cargo workspace with its own `Cargo.lock` |
 | `apps/site` | smurg.ai. It still describes 0.7.0 and is kept unchanged until it is rewritten. Its tests depend on 0.7.0 packages that were removed, so they do not pass, and no default check (`pnpm check`, `pnpm test`, CI) runs them. |
 | `docs/design/v0.8.0` | the design |
@@ -61,9 +61,10 @@ The rest:
 | Command | What it runs |
 |---|---|
 | `pnpm check:rust` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo check -p smurg-relay-worker --target wasm32-unknown-unknown` |
-| `pnpm check:ui` | the root `tsc -p tsconfig.json` and the interface's type check, its tests (vitest) and its build |
-| `pnpm check` | both |
-| `pnpm check:e2e` | the end-to-end tests (below); not part of `pnpm check`, they need Chrome and take about a minute with warm builds |
+| `pnpm check:ui` | the root `typecheck` script (the root `tsc -p tsconfig.json`, the interface's type check and the end-to-end tests' type check), the interface's tests (vitest) and its build |
+| `pnpm check:shell` | in `apps/desktop/src-tauri`: `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (needs the WebKitGTK libraries above; no window is opened) |
+| `pnpm check` | `check:ui`, then `check:rust`, then `check:shell` |
+| `pnpm check:e2e` | the end-to-end tests (below); not part of `pnpm check`, they need Chrome |
 
 One at a time:
 
@@ -74,13 +75,26 @@ cargo check -p smurg-relay-worker --target wasm32-unknown-unknown
 pnpm --filter @smurg/desktop-ui typecheck
 pnpm --filter @smurg/desktop-ui test
 pnpm --filter @smurg/desktop-ui build
+pnpm --filter @smurg/desktop-e2e typecheck
 pnpm --filter @smurg/desktop-e2e test                       # = pnpm check:e2e
+(cd apps/desktop/src-tauri && cargo test)                    # the Tauri shell
 ```
 
-CI (`.github/workflows/ci.yml`) runs the Rust checks on `ubuntu-24.04` and `macos-15` (formatting, the WASM check
-and the TypeScript drift check on Linux only), the interface checks on `ubuntu-24.04`, and the end-to-end tests on
-`ubuntu-24.04` with the runner's Google Chrome. The Tauri shell is not in
-CI; test it with `cargo test` in `apps/desktop/src-tauri` (needs the system libraries above).
+CI (`.github/workflows/ci.yml`) has four jobs: `rust`, the Rust checks on `ubuntu-24.04` and `macos-15`
+(formatting, the WASM check and the TypeScript drift check on Linux only); `ui`, the interface checks on
+`ubuntu-24.04` (the root `typecheck` script, the interface's tests and its build); `shell`, the Tauri shell on
+`ubuntu-24.04` (apt installs the WebKitGTK libraries, then `cargo fmt -- --check`, `cargo clippy --all-targets --
+-D warnings` and `cargo test` in `apps/desktop/src-tauri`; no window is opened); and `e2e`, the end-to-end tests
+on `ubuntu-24.04` with the runner's Google Chrome. The workflow has not yet run on GitHub.
+
+What was verified at the time of writing (README, Status): `pnpm check` passes. In it, `cargo test --workspace`:
+237 passed, 0 failed, 1 ignored (the relay smoke test against an already running relay;
+`check_acknowledges_only_after_the_output_was_written` writes to `/dev/full` and runs on Linux only); the
+interface's unit tests: 136 passed in 20 files; the Tauri shell's `cargo test`: 18 passed, clippy clean. The 10
+end-to-end scenarios (below) pass. Not verified: the desktop window (no display), Durable Object hibernation and the
+Google login (wrangler's local runtime only, dev login), TLS to a real relay (every test runs over loopback HTTP),
+a prompt sent to the real `claude` (it was started once by hand and reached `idle`), macOS, and the CI workflow on
+GitHub.
 
 ## How the tests work
 
@@ -88,7 +102,9 @@ CI; test it with `cargo test` in `apps/desktop/src-tauri` (needs the system libr
   tests point it at `smurg-test-claude`, a stand-in that never talks to a model. It loads the plugin's
   `hooks/hooks.json` and runs the hooks the way Claude Code does, and its "turns" are scripted by the prompt text:
   `run: <command>`, `task-done: <outcome> <text>`, `hook: <Event>`, `hold: <seconds>`, `exit-now` and more (the
-  list is at the top of `crates/smurg-cli/src/bin/test_claude.rs`).
+  list is at the top of `crates/smurg-cli/src/bin/test_claude.rs`). It takes the arguments the daemon passes to
+  `claude`: `--plugin-dir <dir>` (or `--plugin-dir=<dir>`), `--name=<title>` (or `--name <title>`) and a first
+  prompt.
 - **No real relay or account.** The tests start the dev relay in the same process (`smurg_relay_dev::spawn`) and
   log in with its dev login (`POST /api/dev/login`). `crates/smurg-cli/tests/peers.rs` runs two or three daemons
   against one relay, a hostile peer included.
@@ -107,17 +123,23 @@ CI; test it with `cargo test` in `apps/desktop/src-tauri` (needs the system libr
 smurg-cli -p smurg-relay-dev`: `smurg`, `smurg-test-claude`, `smurg-relay-dev`) once, then its harness
 (`src/harness.ts`):
 
-- makes one short temporary folder (`/tmp/sme…`) holding everything: two state directories (`SMURG_HOME`), A's
-  project (a git repository with a commit, a `src/app.ts` and a `.env`), B's empty folder, the logs, Chrome's temp
-  files;
-- starts `smurg-relay-dev` on a free port and two daemons, `smurg daemon --ui-bridge <free port>`, with
-  `SMURG_CLAUDE_BIN` set to `target/debug/smurg-test-claude`, and logs them in as two people with
-  `smurg login --relay <url> --dev-name … --dev-email …`;
+- makes one short temporary folder (`/tmp/sme…`) holding everything: the state directories (`SMURG_HOME`:
+  `<root>/a`, `<root>/b`, and `<root>/c` when the third daemon starts), A's project `<root>/proj` (a git repository
+  with a commit, a `src/app.ts`, a `README.md` and a `.env`), B's empty folder `<root>/proj-bo`, C's
+  `<root>/proj-c`, the logs (`relay.log`, `daemon-a.log`, …), Chrome's temp files;
+- starts `smurg-relay-dev` on a free port and two daemons A and B, `smurg daemon --ui-bridge <free port>`, with
+  `SMURG_CLAUDE_BIN` set to `target/debug/smurg-test-claude`, and logs them in as two people (Ann on A, Bo on B)
+  with `smurg login --relay <url> --dev-name … --dev-email …`;
+- starts a third daemon C on demand (`startThird`): Bo's second computer, with its own state directory, UI bridge
+  and page, logged in as Bo;
+- gives every process it starts (the relay, the daemons, the CLI) the test's environment without `SMURG_*`,
+  `CLAUDECODE` and `CLAUDE_CODE_*` (the people commands refuse to run inside a Claude Code session, so a run
+  started from a Claude Code terminal must not pass them on), with `target/debug` first on `PATH`;
 - serves `apps/desktop/ui/dist` on 127.0.0.1 and opens it in headless system Chrome (playwright-core, which
   downloads no browser; `SMURG_TEST_CHROME=<absolute path>` names another Chrome), one browser context per daemon,
   at `?bridge=<port>&token=<owner token>`. Chrome resolves no name but the loopback ones;
-- stops everything it started by its pid (the daemons with `smurg stop`, then SIGTERM and SIGKILL to the same pid
-  if needed) and removes the temporary folder in `afterAll`, also when a scenario fails.
+- stops everything it started by its pid (the daemons, C too, with `smurg stop`, then SIGTERM and SIGKILL to the
+  same pid if needed) and removes the temporary folder in `afterAll`, also when a scenario fails.
 
 The scenarios (`tests/team.e2e.test.ts`) run in order on that one stack, with clicks and keys in the pages and
 checks on what the pages show; they wait for visible conditions with timeouts, never for a fixed time:
@@ -135,9 +157,22 @@ checks on what the pages show; they wait for visible conditions with timeouts, n
    role (both texts, both cursor names, the merged file on disk, a change on disk reaching both editors);
 6. A's daemon stops and starts again: B shows A offline, the terminal and the editor read-only with their notes,
    then back, with the session the restart ended said so. A's page is loaded again: the bridge's owner token is
-   new at every start.
+   new at every start;
+7. a second computer of an existing member: C (Bo's second computer) joins with a fresh invite; its join form says
+   it waits for the owner's approval and counts the seconds; A's inbox shows who asks (name and email), the
+   computer's name, its key (the first 16 hex characters of C's machine id) and no "Always allow"; A allows it
+   once; C enters the workspace, all three pages show `bo-laptop` online, and the invite still has its use;
+8. code mode: B, an editor, opens A's `.claude/settings.json`: read-only with the tool configuration note, typing
+   changes nothing, a new file in `.claude` is refused with a notice saying why; `src/app.ts` stays editable and
+   B's edit reaches the disk;
+9. held mail: B's agent sends 17 messages to a new agent on A while Bo has `ask` there; A's inbox holds 16, the
+   17th is refused, and B's mail panel shows it "Not delivered" with smurg's notice and the plain reason;
+10. a damaged state file: A's daemon stops, its `invites.json` is overwritten with bad JSON, and A starts again;
+    A's page shows a problems banner (the file set aside as `invites.json.damaged-<time>`, nothing deleted), the
+    set-aside file keeps the bad bytes, the members and machines are there with B online, the invites list starts
+    empty, and the banner can be dismissed.
 
-When a scenario fails, the test prints the end of both daemons' logs and the text of both pages; the later
+When a scenario fails, the test prints the end of every daemon's log and the text of every page; the later
 scenarios are skipped (`bail`). The stand-in for Claude Code is driven through the terminal: a typed line
 `run: <command>` runs the command (for example `smurg send …`), and mail whose body has a line `reply: <text>` is
 answered by `smurg check` and `smurg reply` (`crates/smurg-cli/src/bin/test_claude.rs`).

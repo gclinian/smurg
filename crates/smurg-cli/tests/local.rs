@@ -2334,3 +2334,76 @@ async fn agents_see_only_their_tasks_and_chains_are_bounded() {
     e.wait_output(&c.id, "neither gave nor work on").await;
     assert!(e.output(&c.id).contains("not_found"), "{}", e.output(&c.id));
 }
+
+/// `smurg check` fetches with `ack: false` and sends `mail.ack` only after its output was written: a
+/// failed write (stdout is `/dev/full`) leaves the mail unread, `--peek` acknowledges nothing, `--wait`
+/// follows the same rule. (`/dev/full` makes the write fail; it is a Linux device.)
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn check_acknowledges_only_after_the_output_was_written() {
+    let e = env().await;
+    let b = e
+        .start(
+            "b",
+            Some(
+                "run: smurg check --wait --timeout 60 >/dev/full; echo rc-wait=$?\n\
+                 run: smurg check --json >/dev/full; echo rc-plain=$?\n\
+                 run: smurg check --peek; echo rc-peek=$?\n\
+                 run: smurg check; echo rc-check=$?\n\
+                 run: smurg check; echo rc-again=$?",
+            ),
+        )
+        .await;
+    e.wait_status(&b.id, SessionStatus::Working).await;
+    let a = e
+        .start(
+            "a",
+            Some(&format!(
+                "run: smurg send --to {} --kind status --subject ack-test --body hello",
+                Env::addr("b")
+            )),
+        )
+        .await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    e.wait_output(&b.id, "rc-again=").await;
+    let out = e.output(&b.id);
+    assert!(out.contains("rc-wait=1"), "{out}");
+    assert!(out.contains("rc-plain=1"), "{out}");
+    assert!(out.contains("it stays unread"), "{out}");
+    assert!(out.contains("rc-peek=0") && out.contains("rc-check=0"), "{out}");
+    // shown by --peek and by the plain check, then acknowledged: the last check finds nothing
+    assert_eq!(out.matches("Subject: ack-test").count(), 2, "{out}");
+    assert!(out.contains("No unread smurg mail."), "{out}");
+    let m = e.mail().await;
+    let mail = m.iter().find(|m| m.mail.subject == "ack-test").expect("the mail");
+    assert!(mail.read);
+}
+
+/// The daemon starts `claude --name=<title>`; the stand-in takes it as the title, not as a prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_title_reaches_claude_as_one_name_argument() {
+    let e = env().await;
+    let s = e
+        .api(SessionStartParams {
+            workspace: None,
+            machine: None,
+            kind: SessionKind::Claude,
+            name: Some("t".into()),
+            worktree: None,
+            title: Some("Fix the login page".into()),
+            prompt: None,
+            cols: Some(200),
+            rows: Some(50),
+        })
+        .await
+        .unwrap()
+        .session;
+    e.wait_output(&s.id, "fake-claude ready (Fix the login page)")
+        .await;
+    e.wait_status(&s.id, SessionStatus::Idle).await;
+    let out = e.output(&s.id);
+    assert!(
+        !out.contains("[prompt]"),
+        "the title was taken as a prompt: {out}"
+    );
+}

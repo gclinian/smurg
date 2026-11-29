@@ -34,6 +34,7 @@ fn setup() -> (tempfile::TempDir, PathBuf, Arc<FileTree>) {
         (".gitattributes", "* text=auto\n"),
         ("src/main.rs", "fn main() {}"),
         ("Makefile", "all:\n"),
+        ("lefthook.yml", "pre-commit:\n"),
     ] {
         std::fs::write(root.join(p), c).unwrap();
     }
@@ -100,6 +101,11 @@ fn tool_config_names_are_folded() {
         ".gitattributes",
         ".gitmodules",
         ".gitconfig",
+        ".pre-commit-config.yaml",
+        ".Pre-Commit-Config.YAML",
+        "lefthook.yml",
+        "LEFTHOOK.yml",
+        ".lefthook.yml",
     ] {
         assert!(is_tool_config_name(OsStr::new(n)), "{n:?}");
     }
@@ -111,6 +117,8 @@ fn tool_config_names_are_folded() {
         "src",
         "github",
         "README.md",
+        "pre-commit-config.yaml.txt",
+        "lefthook.yaml.bak",
     ] {
         assert!(!is_tool_config_name(OsStr::new(n)), "{n:?}");
     }
@@ -186,6 +194,9 @@ async fn editor_cannot_change_tool_configuration() {
         ".gitattributes",
         ".husky/pre-commit",
         ".cargo/config.toml",
+        ".pre-commit-config.yaml",
+        "lefthook.yml",
+        "pkg/.lefthook.yml",
         "src/cfg/settings.json",
         "notes.md",
     ] {
@@ -212,6 +223,8 @@ async fn editor_cannot_change_tool_configuration() {
         (".claude/hooks.sh", false),
         ("AGENTS.md", false),
         ("x/.zshrc", false),
+        (".pre-commit-config.yaml", false),
+        ("sub/.lefthook.yml", false),
     ] {
         let e = tree.create(editor, f(p), dir).await.unwrap_err();
         assert_tool(e, &format!("create {p}"));

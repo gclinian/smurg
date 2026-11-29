@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { findMachine, machinesOf, roleOn } from '../api/adapters.ts';
 import type { FileEntry, FileRef, MachineId, WorktreeInfo } from '../api/generated/index.ts';
+import { explainError } from '../api/refusals.ts';
 import { toTransportError } from '../api/transport.ts';
 import { useApp } from '../app/context.tsx';
 import { matchShortcut, shortcutText } from '../app/shortcuts.ts';
@@ -195,7 +196,7 @@ function Worktrees({ machine, canCreate, canRemove, selected, onSelect }: { mach
         load();
         onSelect(r.worktree.name);
       })
-      .catch((e: unknown) => notify(toTransportError(e).message, 'error'));
+      .catch((e: unknown) => notify(explainError(e), 'error'));
   };
   const remove = (w: WorktreeInfo): void => {
     const force = w.dirty;
@@ -206,7 +207,7 @@ function Worktrees({ machine, canCreate, canRemove, selected, onSelect }: { mach
         if (selected === w.name) onSelect(null);
         load();
       })
-      .catch((e: unknown) => notify(toTransportError(e).message, 'error'));
+      .catch((e: unknown) => notify(explainError(e), 'error'));
   };
 
   return (
@@ -286,7 +287,7 @@ function FileTree({ machine, worktree, canWrite, selected, onOpen, onRenamed, on
         after();
         setReload((n) => n + 1);
       },
-      (e: unknown) => notify(toTransportError(e).message, 'error'),
+      (e: unknown) => notify(explainError(e), 'error'),
     );
   };
 

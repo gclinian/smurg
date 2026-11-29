@@ -139,7 +139,9 @@ export class AppModel {
       const stored = readStored(WORKSPACE_KEY);
       const chosen = status.workspaces.find((w) => w.id === this.workspaceId.get()) ?? status.workspaces.find((w) => w.id === stored) ?? status.workspaces[0] ?? null;
       this.workspaceId.set(chosen?.id ?? null);
-      if (chosen) await this.loadWorkspace(chosen.id, run);
+      // A damaged workspace refuses every op: nothing to load; the banner says which file and that nothing was deleted.
+      if (chosen && !chosen.damaged) await this.loadWorkspace(chosen.id, run);
+      else if (chosen) this.clearWorkspace();
       if (run === this.loads) this.load.set({ state: 'ready' });
     } catch (error) {
       if (run === this.loads) this.load.set({ state: 'error', error: toTransportError(error).message });
@@ -161,6 +163,14 @@ export class AppModel {
     this.mail.set(mail.messages);
     this.tasks.set(tasks.tasks);
     await this.refreshAllSessions();
+  }
+
+  private clearWorkspace(): void {
+    this.roster.set({ version: 0, members: [] });
+    this.inbox.set([]);
+    this.mail.set([]);
+    this.tasks.set([]);
+    this.sessions.set({});
   }
 
   async selectWorkspace(id: WorkspaceId): Promise<void> {
@@ -334,7 +344,8 @@ export class AppModel {
 
   async replyMail(id: MailId, body: string): Promise<void> {
     const { mail } = await this.transport.request('mail.reply', { id, body });
-    this.mail.set((all) => upsert(all, { mail, from_member: this.status.get()?.account?.name ?? '', read: false, held: false, reply_command: '' }, (m) => m.mail.id === mail.id));
+    const account = this.status.get()?.account;
+    this.mail.set((all) => upsert(all, { mail, from_member: account?.name ?? '', from_email: account?.email ?? '', read: false, held: false, reply_command: '' }, (m) => m.mail.id === mail.id));
   }
 }
 

@@ -30,7 +30,8 @@
 //!   deleted or edited as a document. The folders `.claude`, `.vscode`, `.idea`, `.husky`,
 //!   `.devcontainer`, `.github` (all of it), `.cargo`; the files `.gitattributes`, `.gitmodules`,
 //!   `.gitconfig`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json`, `.envrc`, `.npmrc`,
-//!   `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `.tool-versions`, and the shell startup files
+//!   `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `.tool-versions`, the git hook managers' files
+//!   `.pre-commit-config.yaml`, `lefthook.yml`, `.lefthook.yml`, and the shell startup files
 //!   `.bashrc`, `.bash_profile`, `.bash_login`, `.profile`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin`.
 //!   `.gitignore` stays editable.
 //!

@@ -392,10 +392,22 @@ The skill
 - **Files.** A tree of the workspace folder and its worktrees (respecting `.gitignore`, never following links out
   of the folder, never showing `.git`), read (`viewer`), write/create/rename/delete (`editor`). Every path is
   resolved and checked to stay inside the folder before any file call. Files hidden by ignore rules stay
-  readable when named directly. For other machines (never for the owner) the daemon refuses `.env` and
-  `.env.*` and anything under a folder named `.ssh`, `.aws`, `.gnupg` or `.smurg`: in listings, reads, writes,
-  creates, renames, deletes, document opens and `FilesChanged` events, whether the path names it or a link
-  inside the folder leads to it.
+  readable when named directly. Two rules apply to other machines, never to the owner; the lists are kept in
+  `crates/smurg-files` (its README has them in full), and names are compared with letter case, trailing dots
+  and spaces, and invisible characters folded away, on the path as named and again on the path a link leads to.
+  - **Secrets** are refused for every role, in listings, reads, writes, creates, renames, deletes, document
+    opens and `FilesChanged` events: `.env` and `.env.*`; the folders `.ssh`, `.aws`, `.gnupg`, `.docker`,
+    `.kube`, `.smurg` and `.config/gh`; the files `.netrc`, `.git-credentials`, `.npmrc`, `.pypirc`,
+    `.claude.json`, `.credentials.json`; names that end in `.pem` or `.key`; names that start with `id_rsa`,
+    `id_ed25519` or `id_ecdsa`.
+  - **Tool configuration** can be read but not written, created, renamed, deleted or edited as a document by a
+    member below the `agent` role: the folders `.claude`, `.vscode`, `.idea`, `.husky`, `.devcontainer`,
+    `.github` and `.cargo`; the files `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json`, `.envrc`,
+    `.gitattributes`, `.gitmodules`, `.gitconfig`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`,
+    `.tool-versions`, `.pre-commit-config.yaml`, `lefthook.yml`, `.lefthook.yml`, and the shell start files
+    (`.bashrc`, `.bash_profile`, `.bash_login`, `.profile`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin`).
+    This does not make `editor` harmless: an editor can still change build files, package scripts and tests,
+    which run when the owner builds or tests. No list can cover those.
 - **Shared editor.** One Yjs document per open text file on the machine that has the file (`yrs`); peers and the
   machine's own app sync with the y-protocols sync messages over `Doc*` requests and events; the daemon writes
   the file 1 s after the last change and reloads when the file changes on disk and no one has unsaved edits.

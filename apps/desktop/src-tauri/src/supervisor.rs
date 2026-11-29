@@ -593,11 +593,27 @@ mod tests {
         }
     }
 
-    fn dir(name: &str) -> PathBuf {
+    /// A test's state folder, removed when the test ends (also when it fails).
+    struct TestDir(PathBuf);
+
+    impl std::ops::Deref for TestDir {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn dir(name: &str) -> TestDir {
         let dir = std::env::temp_dir().join(format!("smurg-desktop-sup-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("run")).unwrap();
-        dir
+        TestDir(dir)
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

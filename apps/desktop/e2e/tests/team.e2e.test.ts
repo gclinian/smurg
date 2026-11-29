@@ -4,7 +4,7 @@
 // on what a page shows (the CLI only sets up a starting state and reads the file on disk).
 //
 // The scenarios build on each other, in order: the workspace of the first is the one of all the others.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -35,7 +35,9 @@ async function step(run: () => Promise<void>): Promise<void> {
     await run();
   } catch (error) {
     console.error(stack.logs());
-    for (const [label, page] of [['A', A], ['B', B]] as const) {
+    const pages: [string, Page | null][] = [['A', A], ['B', B], ['C', stack.pageC]];
+    for (const [label, page] of pages) {
+      if (!page) continue;
       const text = await page.locator('body').innerText().catch(() => '(no page)');
       console.error(`--- page ${label}\n${text.slice(0, 4000)}`);
     }
@@ -80,8 +82,10 @@ const machineRow = (page: Page, machine: string): Locator => page.locator('li.tr
 const sessionButton = (page: Page, machine: string, name: string | RegExp): Locator =>
   machineRow(page, machine).locator('button.tree-session', { has: page.locator('.tree-session-name', { hasText: name }) });
 
+/** The editor of the open tab (the other tabs' editors stay in the page, hidden). */
+const activeEditor = (page: Page): Locator => page.locator('.code-editor-slot:not([hidden])');
 /** The shared editor's text as Monaco renders it. */
-const editorText = async (page: Page): Promise<string> => (await page.locator('.editor .view-lines').innerText()).replace(/ /g, ' ');
+const editorText = async (page: Page): Promise<string> => (await activeEditor(page).locator('.editor .view-lines').innerText()).replace(/ /g, ' ');
 
 async function setGrantInUi(page: Page, member: string, role: 'Viewer' | 'Editor' | 'Agent'): Promise<void> {
   await view(page, 'Settings');
@@ -302,5 +306,151 @@ describe('the desktop interface against two real daemons', () => {
       await gone(B.locator('.editor-note', { hasText: 'This computer is offline.' }), 'B’s editor back online', 60_000);
       await until('B’s editor shows the file again', async () => (await editorText(B)).includes('external-77'), 30_000);
       await gone(B.locator('.editor-head .badge', { hasText: 'Read-only' }), 'B’s editor writable again', 30_000);
+    }));
+
+  it('a second computer of an existing member: the join form waits for the owner’s approval; the owner sees who, which computer and its key, and allows it in the inbox; no invite use is taken', () =>
+    step(async () => {
+      const third = await stack.startThird(BO);
+      const C = third.page;
+      const cId = (await third.daemon.json<{ machine_id: string }>(['status'])).machine_id;
+      await visible(C.getByRole('heading', { name: 'Welcome to smurg' }), 'the onboarding screen on C');
+      // A fresh invite.
+      await view(A, 'Settings');
+      await settingsTab(A, 'Invites');
+      await A.getByRole('button', { name: 'Create link' }).click();
+      const linkBox = A.locator('.invite-result code.copy-text').first();
+      await visible(linkBox, 'the invite link');
+      const link = (await linkBox.innerText()).trim();
+      await visible(A.locator('.invite-row', { hasText: '1 join(s) left' }), 'the new invite in the list');
+      // Bo's second computer joins with it: Bo is already a member, so it waits.
+      await C.getByLabel('Invite link').fill(link);
+      await C.getByLabel('Folder on this computer').fill(third.folder);
+      await C.getByLabel('Name of this computer').fill('bo-laptop');
+      await C.getByRole('button', { name: 'Join', exact: true }).click();
+      const progress = C.locator('.join-progress');
+      await visible(progress.filter({ hasText: 'Waiting for the owner’s approval…' }), 'C says it waits for the owner', 20_000);
+      await visible(progress.filter({ hasText: 'the owner must allow this computer in their inbox' }), 'C says where the owner allows it');
+      // The seconds go on: the form does not look frozen.
+      const shown = await progress.locator('.field-label').innerText();
+      await until('the waiting seconds count up on C', async () => (await progress.locator('.field-label').innerText()) !== shown, 5_000);
+
+      await drawer(A, 'Inbox');
+      const card = A.getByRole('article', { name: `${BO.name} asks to add the computer bo-laptop` });
+      await visible(card, 'the machine join in A’s inbox');
+      const text = await card.innerText();
+      expect(text).toContain(`${BO.name} (${BO.email}) asks to add the computer “bo-laptop” to this workspace.`);
+      expect(text).toContain(cId.slice(0, 16)); // the key fingerprint: the start of C's machine id (smurg status there)
+      expect(text).toContain(`this computer will count as one of ${BO.name}’s own`);
+      expect(await card.getByRole('button', { name: 'Always allow' }).count()).toBe(0);
+      await card.getByRole('button', { name: 'Allow once' }).click();
+      await gone(card, 'the machine join answered');
+
+      // C's next attempt gets the roster; every page shows Bo's second computer, online.
+      await visible(C.locator('.ws-name', { hasText: 'demo' }), 'C in the workspace', 40_000);
+      for (const page of [A, B, C]) await visible(machineRow(page, 'bo-laptop').locator('.online-on'), 'bo-laptop online in the tree', 30_000);
+      await closeDrawer(A);
+      // The join took no use of the invite.
+      await settingsTab(A, 'People on this computer');
+      await settingsTab(A, 'Invites');
+      await visible(A.locator('.invite-row', { hasText: '1 join(s) left' }), 'the invite still has its use');
+    }));
+
+  it('code mode: an editor changes a normal file but not tool configuration (.claude/settings.json); the page says why', () =>
+    step(async () => {
+      mkdirSync(join(stack.projectA, '.claude'), { recursive: true });
+      const settings = join(stack.projectA, '.claude', 'settings.json');
+      writeFileSync(settings, '{ "hooks": {} }\n');
+      await view(B, 'Code');
+      await B.getByLabel('Computer').selectOption({ label: `${aName} (${ANN.name})` });
+      await B.getByRole('button', { name: 'Refresh the files' }).click();
+      const dir = B.locator('.file-row', { hasText: /^\.claude$/ });
+      await visible(dir, 'the .claude folder on B');
+      await dir.click();
+      await B.locator('.file-row', { hasText: 'settings.json' }).click();
+      await until('B’s editor shows .claude/settings.json', async () => (await editorText(B)).includes('"hooks"'));
+      const why = 'Read-only: this file is tool configuration. Only the owner of this computer or a member with the agent role can change it.';
+      await visible(activeEditor(B).locator('.editor-note', { hasText: why }), 'the tool configuration note');
+      await visible(activeEditor(B).locator('.editor-head .badge', { hasText: 'Read-only' }), 'the read-only badge');
+      await activeEditor(B).locator('.editor .view-lines').click();
+      await B.keyboard.type('pwned', { delay: 5 });
+      expect(await editorText(B)).not.toContain('pwned');
+      expect(readFileSync(settings, 'utf8')).toBe('{ "hooks": {} }\n');
+      // A new file in it is refused, and the notice says why.
+      await B.getByRole('button', { name: 'New file' }).click();
+      const dialog = B.locator('dialog');
+      await dialog.getByLabel('Name').fill('hook.sh');
+      await dialog.getByRole('button', { name: 'Create' }).click();
+      await visible(B.locator('.notice', { hasText: 'This path holds tool configuration' }), 'the refusal notice on B');
+      await visible(B.locator('.notice', { hasText: 'only the owner or a member with the agent role can change it' }), 'who may change it');
+      expect(existsSync(join(stack.projectA, '.claude', 'hook.sh'))).toBe(false);
+      if ((await dialog.count()) > 0 && (await dialog.isVisible())) await dialog.getByRole('button', { name: 'Cancel' }).click();
+      // A normal file stays editable (its tab is still open from the code mode scenario).
+      await B.getByRole('tab', { name: 'app.ts' }).click();
+      await until('B’s editor shows app.ts', async () => (await editorText(B)).includes('export const port = 8080;'));
+      await gone(activeEditor(B).locator('.editor-head .badge', { hasText: 'Read-only' }), 'app.ts writable on B');
+      await activeEditor(B).locator('.editor .view-lines').click();
+      await B.keyboard.press('Control+End');
+      await B.keyboard.type('\n// editor-ok-5', { delay: 5 });
+      await until('the edit of app.ts on disk', () => readFileSync(join(stack.projectA, 'src', 'app.ts'), 'utf8').includes('editor-ok-5'));
+    }));
+
+  it('held mail: a member without the agent role has at most 16 messages waiting; the 17th is refused and B’s page says why', () =>
+    step(async () => {
+      // Bo is an editor with "ask" on A (the code mode scenario): his mail waits in A's inbox.
+      await stack.a.cli(['session', 'start', '--kind', 'claude', '--name', 'desk']);
+      await visible(sessionButton(A, aName, 'desk').locator('.status-idle'), 'A’s new agent idle');
+      await view(B, 'Terminals');
+      await sessionButton(B, B_NAME, 'bob').click();
+      const bob = pane(B, `${B_NAME}/bob`);
+      await typeInTerminal(B, bob, `run: for i in $(seq 1 17); do smurg send --to ${aName}/desk --kind status --subject cap-$i --body hello-$i >/dev/null || echo send-failed-$i; done; echo sent-all`);
+      await termShows(bob, 'sent-all', 'B’s agent queued 17 messages');
+      await drawer(A, 'Inbox');
+      const held = A.getByRole('article', { name: `Mail from ${BO.name} waiting for your allow` });
+      await until('16 held messages from Bo in A’s inbox', async () => (await held.count()) === 16, 45_000);
+      // B: the refusal comes back to the sending agent as smurg's notice, and the mail panel says it plainly.
+      await sessionButton(B, B_NAME, 'bob').click();
+      await drawer(B, 'Mail');
+      // smurg's notice goes into the thread of the refused mail (cap-17): two messages there.
+      const thread = B.locator('button.thread-row', { hasText: 'cap-17' }).filter({ hasText: '2 messages' });
+      await visible(thread, 'the refusal of the 17th on B', 45_000);
+      await thread.click();
+      await visible(
+        B.locator('.message-notice', { hasText: 'Refused: the owner of that computer has not answered the earlier messages and tasks waiting in their inbox (at most 16' }),
+        'the plain reason on B',
+      );
+      await visible(B.locator('.message-body', { hasText: 'has not answered your earlier held messages and tasks yet' }), 'smurg’s notice on B');
+      await visible(B.locator('.message .badge', { hasText: 'Not delivered' }), 'the not-delivered badge on B');
+      expect(await B.locator('.thread-messages .message').count()).toBe(2);
+      expect(await held.count()).toBe(16);
+      expect(await A.locator('article', { hasText: 'cap-17' }).count()).toBe(0);
+      await B.getByRole('button', { name: 'Back to the threads' }).click();
+      await closeDrawer(A);
+      await closeDrawer(B);
+    }));
+
+  it('a damaged state file: after A’s daemon restarts, A’s page lists it as set aside, nothing deleted, and the workspace still works', () =>
+    step(async () => {
+      const ws = (await stack.a.json<{ workspaces: { id: string }[] }>(['workspace', 'list'])).workspaces[0]?.id as string;
+      const dir = join(stack.a.home, 'workspaces', ws);
+      expect(existsSync(join(dir, 'invites.json'))).toBe(true);
+      await stack.a.stop();
+      writeFileSync(join(dir, 'invites.json'), '{ this is not json');
+      await stack.a.start();
+      await stack.reloadPage(stack.a);
+      const banner = A.locator('.banner', { hasText: 'smurg found problems in demo' });
+      await visible(banner, 'the problems banner on A', 30_000);
+      await expect(banner.innerText()).resolves.toMatch(/invites\.json was damaged and set aside as invites\.json\.damaged-\d+/);
+      await expect(banner.innerText()).resolves.toContain('nothing was deleted');
+      const kept = readdirSync(dir).filter((n) => n.startsWith('invites.json.damaged-'));
+      expect(kept).toHaveLength(1);
+      expect(readFileSync(join(dir, kept[0] as string), 'utf8')).toBe('{ this is not json');
+      // The workspace still works: the members, the machines, the invites list (empty now).
+      for (const person of [ANN, BO]) await visible(A.locator('.tree-member-name', { hasText: person.name }), `${person.name} in A’s tree`);
+      await visible(machineRow(A, B_NAME).locator('.online-on'), 'B online in A’s tree', 60_000);
+      await view(A, 'Settings');
+      await settingsTab(A, 'Invites');
+      await visible(A.getByText('No invites.'), 'the invites start empty');
+      await banner.getByRole('button', { name: 'Dismiss' }).click();
+      await gone(banner, 'the banner dismissed');
     }));
 });
