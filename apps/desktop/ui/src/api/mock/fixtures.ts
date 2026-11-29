@@ -386,16 +386,28 @@ export function fileText(): Record<string, string> {
   return { ...FILE_TEXT };
 }
 
-export function fileEntries(text: Record<string, string>): FileEntry[] {
-  const dirs = new Set<string>();
+/** Files that are not text (or too large for the editor): their bytes. */
+export function fileBytes(): Record<string, Uint8Array> {
+  return {
+    'assets/logo.png': new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52]),
+    'logs/build.log': new TextEncoder().encode('build ok\n'.repeat(140_000)),
+  };
+}
+
+export function fileEntries(text: Record<string, string>, bytes: Record<string, Uint8Array> = {}, extraDirs: Iterable<string> = []): FileEntry[] {
+  const dirs = new Set<string>(extraDirs);
   const entries: FileEntry[] = [];
-  for (const [path, body] of Object.entries(text)) {
+  const add = (path: string, size: number): void => {
     const parts = path.split('/');
     for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'));
-    entries.push({ path, kind: 'file', size: new TextEncoder().encode(body).length, modified: min(60) });
+    entries.push({ path, kind: 'file', size, modified: min(60) });
+  };
+  for (const [path, body] of Object.entries(text)) add(path, new TextEncoder().encode(body).length);
+  for (const [path, data] of Object.entries(bytes)) add(path, data.length);
+  for (const dir of [...dirs]) {
+    const parts = dir.split('/');
+    for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'));
   }
-  entries.push({ path: 'assets/logo.png', kind: 'file', size: 2048, modified: min(600) });
-  dirs.add('assets');
   for (const dir of dirs) entries.push({ path: dir, kind: 'dir', size: 0, modified: min(60) });
   return entries.sort((a, b) => a.path.localeCompare(b.path));
 }

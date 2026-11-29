@@ -40,8 +40,8 @@ export interface DecodedOutput {
   readonly data: Uint8Array;
 }
 
-/** Every topic the app follows (`doc` comes with the shared editor). */
-export const APP_TOPICS: readonly Topic[] = ['sessions', 'output', 'roster', 'presence', 'inbox', 'mail', 'tasks', 'files'];
+/** Every topic the app follows (`doc`: the shared editor's DocProvider reads those events itself). */
+export const APP_TOPICS: readonly Topic[] = ['sessions', 'output', 'roster', 'presence', 'inbox', 'mail', 'tasks', 'files', 'doc'];
 
 const WORKSPACE_KEY = 'smurg.workspace';
 
@@ -222,7 +222,7 @@ export class AppModel {
         for (const listener of [...this.filesListeners]) listener(event.data);
         return;
       default:
-        // `doc` and anything newer than this build.
+        // `doc` (each open document's DocProvider listens on the transport) and anything newer than this build.
         return;
     }
   }

@@ -1,11 +1,14 @@
 // An in-memory fake daemon behind the Transport interface: unit tests (`live: false`, driven with tick()) and
 // `pnpm dev:mock` (`live: true`: working sessions print, statuses move, typed text is echoed). It applies the
 // rules the real daemon does where the screens depend on them: input only on this machine or with the `agent`
-// role, resize only on this machine, offline machines are unreachable, held mail and tasks wait in the inbox.
+// role, resize only on this machine, offline machines are unreachable, held mail and tasks wait in the inbox, files
+// change only with the `editor` role (or here), and every open text file is a real Yjs document (doc-host.ts) that
+// simulated teammates edit with the roles this machine's owner gave them (mock-teammate.ts).
 import { fromBase64, toBase64, utf8 } from '../base64.ts';
 import type {
   Event,
   FileEntry,
+  FileRef,
   InboxItem,
   MachineId,
   MailView,
@@ -18,7 +21,25 @@ import type {
   WorktreeInfo,
 } from '../generated/index.ts';
 import { BaseTransport, TransportError, type Params, type RequestOptions, type Result } from '../transport.ts';
+import { DocHost } from './doc-host.ts';
 import * as fx from './fixtures.ts';
+import { MockTeammate, type TeammateOptions } from './mock-teammate.ts';
+
+interface OpenDoc {
+  readonly host: DocHost;
+  readonly machine: MachineId;
+  readonly path: string;
+  readonly teammates: MockTeammate[];
+}
+
+/** What the simulated teammates do in a file of this machine (dev:mock): Mei (editor) types, Ravi (viewer) reads. */
+const TEAMMATES: Record<string, Omit<TeammateOptions, 'host'>[]> = {
+  'src/currency.ts': [
+    { id: 'u_mei', name: 'Mei', writable: true, line: '// Mei: JPY has no minor unit, so it is formatted with 0 decimals.' },
+    { id: 'u_ravi', name: 'Ravi', writable: false },
+  ],
+  'README.md': [{ id: 'u_ravi', name: 'Ravi', writable: false }],
+};
 
 interface Terminal {
   /** Everything written, from offset `base`. */
@@ -65,6 +86,11 @@ export class MockTransport extends BaseTransport {
   inbox: InboxItem[];
   worktrees: Record<MachineId, WorktreeInfo[]>;
   files: Record<string, string>;
+  /** Files that are not text, or too large for the editor. */
+  bytes: Record<string, Uint8Array>;
+  /** Empty directories made with files.create. */
+  readonly dirs = new Set<string>();
+  readonly docs = new Map<string, OpenDoc>();
   readonly terminals = new Map<string, Terminal>();
   readonly attached = new Set<string>();
   /** Every request as received (tests). */
@@ -87,9 +113,40 @@ export class MockTransport extends BaseTransport {
     this.inbox = options.empty ? [] : fx.inbox(this.mail, this.tasks, this.sessions);
     this.worktrees = { [fx.M.ianLaptop]: fx.worktrees(), [fx.M.mei]: [{ name: 'checkout-app', branch: 'main', dirty: false, main: true }] };
     this.files = fx.fileText();
+    this.bytes = fx.fileBytes();
     for (const list of Object.values(this.sessions)) for (const s of list) this.terminals.set(s.id, this.newTerminal(s));
     queueMicrotask(() => this.setConnection({ state: 'connected' }));
-    if (options.live) this.timers.push(setInterval(() => this.tick(), 900));
+    if (options.live) {
+      this.timers.push(setInterval(() => this.tick(), 900));
+      this.timers.push(setInterval(() => this.stepTeammates(), 150));
+    }
+  }
+
+  /** One step of every simulated teammate (dev:mock's timer; tests call it). */
+  stepTeammates(): void {
+    for (const open of this.docs.values()) for (const mate of open.teammates) mate.step();
+  }
+
+  /** A teammate joins a document (tests; dev:mock adds the ones of TEAMMATES when a file is first opened). */
+  addTeammate(machine: MachineId, path: string, options: Omit<TeammateOptions, 'host'>): MockTeammate {
+    const open = this.docFor(machine, path);
+    const mate = new MockTeammate({ ...options, host: open.host });
+    open.teammates.push(mate);
+    return mate;
+  }
+
+  /** A machine goes offline or comes back (the roster says so; requests to it fail meanwhile). */
+  setMachineOnline(id: MachineId, online: boolean): void {
+    for (const member of this.roster) for (const m of member.machines) if (m.machine_id === id) m.online = online;
+    if (!online) for (const open of this.docs.values()) if (open.machine === id) open.host.close('app');
+    this.emitRoster();
+  }
+
+  /** Someone changes a file on disk: the machine reloads its open document (no one has unsaved changes here). */
+  simulateDiskChange(machine: MachineId, path: string, text: string): void {
+    this.files[path] = text;
+    this.docs.get(this.docKey(machine, path))?.host.reload(text);
+    this.emitFiles(machine, [path]);
   }
 
   // ---- the world moving -------------------------------------------------------------------------------------
@@ -117,12 +174,24 @@ export class MockTransport extends BaseTransport {
   simulateRestart(ms = 1500): void {
     this.setConnection({ state: 'disconnected', retry_in_ms: ms, message: 'the daemon closed the connection' });
     this.attached.clear();
+    // A daemon that restarts has saved its documents and loads them again on the next open, with new ids.
+    for (const open of this.docs.values()) {
+      this.files[open.path] = open.host.text();
+      for (const mate of open.teammates) mate.leave();
+      open.host.destroy();
+    }
+    this.docs.clear();
     setTimeout(() => this.setConnection({ state: 'connected' }), ms);
   }
 
   close(): void {
     for (const timer of this.timers) clearInterval(timer);
     this.timers = [];
+    for (const open of this.docs.values()) {
+      for (const mate of open.teammates) mate.leave();
+      open.host.destroy();
+    }
+    this.docs.clear();
   }
 
   private newTerminal(s: SessionInfo): Terminal {
@@ -197,6 +266,138 @@ export class MockTransport extends BaseTransport {
     if (!this.topics.has(event.event as Topic)) return;
     if (this.connection().state !== 'connected') return;
     this.later(() => this.emitEvent(event));
+  }
+
+  private emitFiles(machine: MachineId, paths: string[]): void {
+    this.emit({ event: 'files', data: { workspace: fx.WORKSPACE.id, machine, worktree: null, paths } });
+  }
+
+  private docKey(machine: MachineId, path: string): string {
+    return `${machine}|${path}`;
+  }
+
+  /** The machine's document of a text file, made on first use with the file's content. */
+  private docFor(machine: MachineId, path: string): OpenDoc {
+    const key = this.docKey(machine, path);
+    const existing = this.docs.get(key);
+    if (existing) return existing;
+    const text = this.files[path];
+    if (text === undefined) throw new TransportError(path in this.bytes ? 'bad_request' : 'not_found', path in this.bytes ? 'not a text file' : 'no such file');
+    const host = new DocHost({
+      text,
+      onSave: (saved) => {
+        this.files[path] = saved;
+        this.emitFiles(machine, [path]);
+      },
+    });
+    const open: OpenDoc = { host, machine, path, teammates: [] };
+    this.docs.set(key, open);
+    if (this.options.live && machine === fx.M.ianLaptop) {
+      for (const mate of TEAMMATES[path] ?? []) open.teammates.push(new MockTeammate({ ...mate, host }));
+    }
+    return open;
+  }
+
+  private dropDocs(machine: MachineId, under: string): void {
+    for (const [key, open] of this.docs) {
+      if (open.machine !== machine || !(open.path === under || open.path.startsWith(`${under}/`))) continue;
+      open.host.closeAll();
+      for (const mate of open.teammates) mate.leave();
+      open.host.destroy();
+      this.docs.delete(key);
+    }
+  }
+
+  private docOp(op: OpName, params: Record<string, unknown>): unknown {
+    const m = this.reachable(params['machine'] as string | null);
+    const file = params['file'] as FileRef;
+    const writable = this.canWrite(m);
+    const open = op === 'doc.open' ? this.docFor(m.id, file.path) : this.docs.get(this.docKey(m.id, file.path));
+    if (!open) throw new TransportError('bad_request', 'the document is not open');
+    const host = open.host;
+    switch (op) {
+      case 'doc.open':
+        return host.open('app', { deliver: (kind, data) => this.emit({ event: 'doc', data: { workspace: fx.WORKSPACE.id, machine: m.id, file: { worktree: file.worktree ?? null, path: file.path }, kind: kind as 'update', data: toBase64(data) } }) }, writable);
+      case 'doc.sync':
+        return host.sync('app', String(params['message']), writable);
+      case 'doc.update':
+        host.update('app', String(params['update']), writable);
+        return {};
+      case 'doc.awareness':
+        host.awarenessUpdate('app', String(params['update']));
+        return {};
+      case 'doc.close':
+        host.close('app');
+        return {};
+      default:
+        throw new TransportError('unknown_op', op);
+    }
+  }
+
+  private canWrite(m: { mine: boolean; role: string | null }): boolean {
+    return m.mine || m.role === 'editor' || m.role === 'agent';
+  }
+
+  private fileOp(op: OpName, params: Record<string, unknown>): unknown {
+    const m = this.reachable(params['machine'] as string | null);
+    if (!this.canWrite(m)) throw new TransportError('forbidden', 'changing files there needs the editor role');
+    const exists = (path: string): boolean => path in this.files || path in this.bytes || this.dirs.has(path) || fx.fileEntries(this.files, this.bytes, this.dirs).some((e) => e.path === path);
+    const check = (path: string): string => {
+      if (!path || path.startsWith('/') || path.split('/').some((part) => part === '' || part === '.' || part === '..' || part === '.git')) throw new TransportError('bad_request', 'not a path inside the folder');
+      return path;
+    };
+    const under = (path: string, prefix: string): boolean => path === prefix || path.startsWith(`${prefix}/`);
+    switch (op) {
+      case 'files.create': {
+        const path = check((params['file'] as FileRef).path);
+        if (exists(path)) throw new TransportError('conflict', `${path} exists`);
+        if (params['dir']) this.dirs.add(path);
+        else this.files[path] = '';
+        this.emitFiles(m.id, [path]);
+        return {};
+      }
+      case 'files.write': {
+        const path = check((params['file'] as FileRef).path);
+        const text = new TextDecoder().decode(fromBase64(String(params['data'])));
+        this.simulateDiskChange(m.id, path, text);
+        return { modified: Date.now() };
+      }
+      case 'files.rename': {
+        const from = check((params['from'] as FileRef).path);
+        const to = check(String(params['to']));
+        if (!exists(from)) throw new TransportError('not_found', `no ${from}`);
+        if (exists(to)) throw new TransportError('conflict', `${to} exists`);
+        this.dropDocs(m.id, from);
+        const move = <T>(record: Record<string, T>): void => {
+          for (const path of Object.keys(record)) {
+            if (!under(path, from)) continue;
+            record[to + path.slice(from.length)] = record[path] as T;
+            delete record[path];
+          }
+        };
+        move(this.files);
+        move(this.bytes);
+        for (const dir of [...this.dirs]) {
+          if (!under(dir, from)) continue;
+          this.dirs.delete(dir);
+          this.dirs.add(to + dir.slice(from.length));
+        }
+        if (!(to in this.files) && !(to in this.bytes) && ![...this.dirs].some((d) => under(d, to)) && !Object.keys(this.files).some((p) => under(p, to))) this.dirs.add(to);
+        this.emitFiles(m.id, [from, to]);
+        return {};
+      }
+      case 'files.delete': {
+        const path = check((params['file'] as FileRef).path);
+        if (!exists(path)) throw new TransportError('not_found', `no ${path}`);
+        this.dropDocs(m.id, path);
+        for (const record of [this.files, this.bytes] as Record<string, unknown>[]) for (const p of Object.keys(record)) if (under(p, path)) delete record[p];
+        for (const dir of [...this.dirs]) if (under(dir, path)) this.dirs.delete(dir);
+        this.emitFiles(m.id, [path]);
+        return {};
+      }
+      default:
+        throw new TransportError('unknown_op', op);
+    }
   }
 
   private emitSessions(machine: MachineId): void {
@@ -462,9 +663,9 @@ export class MockTransport extends BaseTransport {
       }
       case 'files.list': {
         const m = this.reachable(params['machine'] as string | null);
-        if (m.id !== fx.M.ianLaptop && m.id !== fx.M.mei) return { entries: [] };
+        if (m.id !== fx.M.ianLaptop && m.id !== fx.M.mei && m.id !== fx.M.ravi) return { entries: [] };
         const dir = ((params['dir'] as { path?: string } | undefined)?.path ?? '').replace(/\/$/, '');
-        const all = fx.fileEntries(this.files);
+        const all = fx.fileEntries(this.files, this.bytes, this.dirs);
         const entries: FileEntry[] = all.filter((e) => {
           if (dir && !e.path.startsWith(`${dir}/`)) return false;
           const rest = dir ? e.path.slice(dir.length + 1) : e.path;
@@ -475,11 +676,23 @@ export class MockTransport extends BaseTransport {
       case 'files.read': {
         this.reachable(params['machine'] as string | null);
         const path = (params['file'] as { path: string }).path;
-        if (path === 'assets/logo.png') return { data: toBase64(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 1, 2, 3])), modified: fx.NOW };
+        const bytes = this.bytes[path];
+        if (bytes) return { data: toBase64(bytes), modified: fx.NOW };
         const text = this.files[path];
         if (text === undefined) throw new TransportError('not_found', 'no such file');
         return { data: toBase64(utf8(text)), modified: fx.NOW - 3_600_000 };
       }
+      case 'files.create':
+      case 'files.write':
+      case 'files.rename':
+      case 'files.delete':
+        return this.fileOp(op, params);
+      case 'doc.open':
+      case 'doc.sync':
+      case 'doc.update':
+      case 'doc.awareness':
+      case 'doc.close':
+        return this.docOp(op, params);
       case 'subscribe':
         for (const topic of (params['topics'] as Topic[] | undefined) ?? []) this.topics.add(topic);
         return {};

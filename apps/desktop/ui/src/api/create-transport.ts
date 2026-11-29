@@ -3,7 +3,8 @@
 //  2. inside the Tauri webview: the shell;
 //  3. otherwise the daemon's --ui-bridge WebSocket: `?bridge=<port>&token=<owner token>` in the page address, or
 //     VITE_SMURG_BRIDGE (ws://127.0.0.1:<port>/) and VITE_SMURG_TOKEN at dev-server start.
-import { MockTransport } from './mock/mock-transport.ts';
+// The mock is loaded only when it is used (a dynamic import): its demo world and its Yjs documents stay out of the
+// app's first chunk.
 import { TauriTransport, inTauri } from './tauri-transport.ts';
 import type { Transport } from './transport.ts';
 import { WsTransport } from './ws-transport.ts';
@@ -14,10 +15,14 @@ export interface TransportChoice {
   readonly problem?: 'no_bridge';
 }
 
-export function createTransport(location: Location, env: ImportMetaEnv): TransportChoice {
+export async function createTransport(location: Location, env: ImportMetaEnv): Promise<TransportChoice> {
   const query = new URLSearchParams(location.search);
   if (env.MODE === 'mock' || query.has('mock')) {
-    return { transport: new MockTransport({ live: true, latencyMs: 30, empty: query.get('mock') === 'empty' }) };
+    const { MockTransport } = await import('./mock/mock-transport.ts');
+    const mock = new MockTransport({ live: true, latencyMs: 30, empty: query.get('mock') === 'empty' });
+    // For trying things out in the browser console: smurgMock.setMachineOnline(…), smurgMock.simulateRestart(), …
+    (globalThis as { smurgMock?: unknown }).smurgMock = mock;
+    return { transport: mock };
   }
   if (inTauri()) return { transport: new TauriTransport() };
   const port = query.get('bridge');

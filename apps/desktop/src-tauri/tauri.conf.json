@@ -25,6 +25,7 @@
       "csp": {
         "default-src": "'self'",
         "script-src": "'self'",
+        "worker-src": "'self'",
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' data:",
         "font-src": "'self' data:",
@@ -35,7 +36,7 @@
         "frame-src": "'none'",
         "frame-ancestors": "'none'"
       },
-      "freezePrototype": true,
+      "freezePrototype": false,
       "capabilities": ["main"]
     }
   },

@@ -38,12 +38,27 @@ importers:
       '@xterm/xterm':
         specifier: 6.0.0
         version: 6.0.0
+      lib0:
+        specifier: 0.2.118
+        version: 0.2.118
+      monaco-editor:
+        specifier: 0.57.0
+        version: 0.57.0
       react:
         specifier: 19.3.0
         version: 19.3.0
       react-dom:
         specifier: 19.3.0
         version: 19.3.0(react@19.3.0)
+      y-monaco:
+        specifier: 0.1.6
+        version: 0.1.6(monaco-editor@0.57.0)(yjs@13.6.33)
+      y-protocols:
+        specifier: 1.0.7
+        version: 1.0.7(yjs@13.6.33)
+      yjs:
+        specifier: 13.6.33
+        version: 13.6.33
     devDependencies:
       '@tauri-apps/cli':
         specifier: 2.13.0

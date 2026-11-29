@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { base64ToText, textToBase64 } from '../base64.ts';
+import * as Y from 'yjs';
+import { base64ToText, fromBase64, textToBase64, toBase64 } from '../base64.ts';
 import { TransportError } from '../transport.ts';
 import { M } from './fixtures.ts';
 import { MockTransport } from './mock-transport.ts';
@@ -48,6 +49,61 @@ describe('the mock daemon applies the rules the screens depend on', () => {
 
   it('refuses unknown ops like the daemon would', async () => {
     const mock = await connected();
-    await expect(mock.request('doc.open', { file: { path: 'README.md' } })).rejects.toMatchObject({ code: 'unknown_op' });
+    await expect(mock.request('stop', {})).rejects.toMatchObject({ code: 'unknown_op' });
+  });
+
+  it('keeps a real Yjs document per open file, writable only with the editor role', async () => {
+    const mock = await connected();
+    const here = await mock.request('doc.open', { file: { path: 'README.md' } });
+    expect(here.writable).toBe(true);
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, fromBase64(here.state));
+    expect(doc.getText('content').toString()).toBe(mock.files['README.md']);
+    const ravi = await mock.request('doc.open', { machine: M.ravi, file: { path: 'README.md' } });
+    expect(ravi.writable).toBe(false);
+    doc.getText('content').insert(0, 'x');
+    await expect(mock.request('doc.update', { machine: M.ravi, file: { path: 'README.md' }, update: toBase64(Y.encodeStateAsUpdate(doc)) })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(mock.request('doc.open', { file: { path: 'assets/logo.png' } })).rejects.toMatchObject({ code: 'bad_request' });
+    mock.setMachineOnline(M.ravi, false);
+    await expect(mock.request('doc.open', { machine: M.ravi, file: { path: 'README.md' } })).rejects.toMatchObject({ code: 'unavailable' });
+  });
+
+  it('lets a simulated teammate with the editor role type, and refuses one with the viewer role', async () => {
+    const mock = await connected();
+    await mock.subscribe(['doc']);
+    const updates: string[] = [];
+    mock.onEvent((e) => {
+      if (e.event === 'doc') updates.push(e.data.kind);
+    });
+    await mock.request('doc.open', { file: { path: 'src/currency.ts' } });
+    const mei = mock.addTeammate(M.ianLaptop, 'src/currency.ts', { id: 'u_mei', name: 'Mei', writable: true, line: 'hi' });
+    const ravi = mock.addTeammate(M.ianLaptop, 'src/currency.ts', { id: 'u_ravi', name: 'Ravi', writable: false });
+    for (let i = 0; i < 10; i++) mock.stepTeammates();
+    await new Promise((r) => setTimeout(r, 0));
+    const host = mock.docs.get(`${M.ianLaptop}|src/currency.ts`)!.host;
+    expect(host.text()).toContain('\nhi');
+    expect(updates).toContain('update');
+    expect(updates).toContain('awareness');
+    ravi.doc.getText('content').insert(0, 'RAVI');
+    expect(host.text()).not.toContain('RAVI');
+    mei.leave();
+    ravi.leave();
+    mock.close();
+  });
+
+  it('creates, renames and deletes files with the editor role only', async () => {
+    const mock = await connected();
+    await mock.request('files.create', { file: { path: 'src/money.ts' } });
+    await mock.request('files.create', { file: { path: 'src/util' }, dir: true });
+    let list = await mock.request('files.list', { dir: { path: 'src' } });
+    expect(list.entries.map((e) => e.path)).toEqual(expect.arrayContaining(['src/money.ts', 'src/util']));
+    await mock.request('files.rename', { from: { path: 'src/money.ts' }, to: 'src/util/money.ts' });
+    list = await mock.request('files.list', { dir: { path: 'src/util' } });
+    expect(list.entries.map((e) => e.path)).toEqual(['src/util/money.ts']);
+    await mock.request('files.delete', { file: { path: 'src/util' } });
+    list = await mock.request('files.list', { dir: { path: 'src' } });
+    expect(list.entries.map((e) => e.path)).not.toContain('src/util');
+    await expect(mock.request('files.create', { machine: M.ravi, file: { path: 'x.ts' } })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(mock.request('files.create', { file: { path: '../x.ts' } })).rejects.toMatchObject({ code: 'bad_request' });
   });
 });

@@ -81,6 +81,20 @@ const paths: Record<string, ReactNode> = {
     </>
   ),
   reply: <path d="M6.5 4L2.5 8l4 4M2.75 8h6.5a4.25 4.25 0 0 1 4.25 4.25v.25" />,
+  filePlus: (
+    <>
+      <path d="M9 1.75H4.25a1 1 0 0 0-1 1v10.5a1 1 0 0 0 1 1h7.5a1 1 0 0 0 1-1V5.5z" />
+      <path d="M8 7.5v4M6 9.5h4" />
+    </>
+  ),
+  folderPlus: (
+    <>
+      <path d="M1.75 4.25a1 1 0 0 1 1-1h3.1l1.4 1.5h6a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z" />
+      <path d="M8 7v4M6 9h4" />
+    </>
+  ),
+  pencil: <path d="M10.75 2.75l2.5 2.5L6 12.5l-3.25.75.75-3.25zM9.25 4.25l2.5 2.5" />,
+  trash: <path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4 4.25l.6 9a1 1 0 0 0 1 .95h4.8a1 1 0 0 0 1-.95l.6-9M6.75 6.75v4.75M9.25 6.75v4.75" />,
 };
 
 export type IconName = keyof typeof paths;

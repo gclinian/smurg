@@ -18,7 +18,7 @@ setLocaleChoice(localeChoice.get());
 watchSystemTheme();
 
 const root = createRoot(document.getElementById('root') as HTMLElement);
-const choice = createTransport(window.location, import.meta.env);
+const choice = await createTransport(window.location, import.meta.env);
 
 if (!choice.transport) {
   root.render(
