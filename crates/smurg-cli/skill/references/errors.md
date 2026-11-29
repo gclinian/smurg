@@ -11,7 +11,7 @@ usage error, 3 when the smurg daemon is not running). With `--json` the error li
 | `not_found` | No such agent, person, machine, mail or task. | Run `smurg agents` and check the address or id. |
 | `conflict` | The thing is in the wrong state: the agent has exited, the task is not running, a worktree name is taken. | Read the message; pick another agent or name, or tell your user. |
 | `too_large` | A body or spec is over 256 KiB. | Shorten it, or point to a file the other agent can read. |
-| `forbidden` | The other machine's grant does not allow this. | Tell your user. Do not look for a way around it. |
+| `forbidden` | The other machine's grant does not allow this, or a `--body-file`/`--spec-file` is outside your working directory and the temporary directory. | For a file: write it in your working directory or `$TMPDIR` and pass that. Otherwise tell your user; do not look for a way around it. |
 | `owner_only` | The command is for your user, not for an agent. | Ask your user to do it. |
 | `unavailable` | The other machine is not reachable now, or the feature is not available in this build. | Tell your user; try again later only if your user wants that. |
 | `timeout` | No answer came in time; the command may still have been done. | If the message names `--request-id`, run the same command again with it. |

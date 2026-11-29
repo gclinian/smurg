@@ -29,16 +29,22 @@ pub(crate) struct Conn {
     pub closed: watch::Receiver<bool>,
     pub subs: Vec<JoinHandle<()>>,
     pub attached: HashMap<SessionId, JoinHandle<()>>,
+    /// Where the connection comes from.
+    pub peer: crate::server::Peer,
+    /// The last owner-process check: the session pids it was made against and its answer.
+    owner_check: Option<(Vec<u32>, bool)>,
 }
 
 impl Conn {
-    pub fn new(out: mpsc::Sender<String>, closed: watch::Receiver<bool>) -> Self {
+    pub fn new(out: mpsc::Sender<String>, closed: watch::Receiver<bool>, peer: crate::server::Peer) -> Self {
         Conn {
             id: crate::files::new_conn_id(),
             out,
             closed,
             subs: Vec::new(),
             attached: HashMap::new(),
+            peer,
+            owner_check: None,
         }
     }
 }
@@ -157,6 +163,11 @@ impl Daemon {
             Ok(c) => c,
             Err(e) => return Some(respond(id, Err(e))),
         };
+        if matches!(caller, Caller::Owner)
+            && let Err(e) = self.check_owner_process(conn, &op).await
+        {
+            return Some(respond(id, Err(e)));
+        }
         match op {
             Op::MailCheck(p) if p.wait => {
                 let d = self.clone();
@@ -203,6 +214,40 @@ impl Daemon {
                 Some(respond(id, r))
             }
         }
+    }
+
+    /// Defence in depth (see [`crate::peercred`]): an owner-auth request on the Unix socket from a
+    /// process of one of this daemon's `claude` sessions is refused like a session auth.
+    async fn check_owner_process(&self, conn: &mut Conn, op: &Op) -> ApiResult<()> {
+        let crate::server::Peer::Unix(pid) = conn.peer else {
+            return Ok(());
+        };
+        let mut pids: Vec<u32> = self
+            .all_sessions()
+            .iter()
+            .filter(|s| s.kind == SessionKind::Claude && !s.pty.has_exited())
+            .filter_map(|s| s.pty.pid())
+            .collect();
+        pids.sort_unstable();
+        let refused = match (&conn.owner_check, pid) {
+            (_, None) => true,
+            (Some((p, r)), _) if *p == pids => *r,
+            (_, Some(pid)) => {
+                let list = pids.clone();
+                let r = tokio::task::spawn_blocking(move || crate::peercred::belongs_to_session(pid, &list))
+                    .await
+                    .unwrap_or(true);
+                conn.owner_check = Some((pids, r));
+                r
+            }
+        };
+        if refused {
+            return Err(ApiError::new(
+                ErrorCode::OwnerOnly,
+                format!("{} is for the machine's owner only, not for an agent", op.name()),
+            ));
+        }
+        Ok(())
     }
 
     async fn attach(
@@ -252,10 +297,7 @@ impl Daemon {
         let out = conn.out.clone();
         let machine = self.machine_id();
         let session = s.id;
-        // While this viewer is attached, its terminal answers the program's queries.
-        let guard = s.pty.owner_viewer();
         let h = tokio::spawn(async move {
-            let _guard = guard;
             loop {
                 match rx.recv().await {
                     Ok(chunk) => {
@@ -423,7 +465,7 @@ impl Daemon {
             .peer_call(ws, m, PeerReq::ListSessions, FORWARD_TIMEOUT)
             .await?
         {
-            PeerRes::Sessions(list) => list
+            PeerRes::Sessions(list) => crate::peers::clean_sessions(*m, list)
                 .into_iter()
                 .find(|i| &i.id == s && &i.machine == m)
                 .ok_or_else(|| ApiError::not_found("no such session on that machine")),
@@ -479,10 +521,7 @@ impl Daemon {
                 let r = self.workspace_create(p).await?;
                 if self.state().credentials.is_some() {
                     if let Err(e) = self.claim_workspace(&r.workspace.id).await {
-                        eprintln!(
-                            "smurg daemon: cannot claim {} at the relay now: {e}",
-                            r.workspace.id
-                        );
+                        self.claim_failed(&r.workspace.id, &e);
                     }
                     self.ensure_room(r.workspace.id);
                 }
@@ -530,6 +569,14 @@ impl Daemon {
                 self.inbox_answer(ws, p).await?;
                 empty()
             }
+            Op::InboxShow(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.inbox_show(ws, p)?)
+            }
+            Op::MachineForgive(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.machine_forgive(ws, &p.machine)?)
+            }
             Op::SessionStart(p) => {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 if let Some(m) = self.remote_target(&ws, p.machine)? {
@@ -545,7 +592,9 @@ impl Daemon {
                         name: p.name,
                     };
                     return match self.peer_call(&ws, &m, req, FORWARD_TIMEOUT).await? {
-                        PeerRes::Session(info) => ok(&SessionResult { session: info }),
+                        PeerRes::Session(info) if info.machine == m && info.check().is_ok() => {
+                            ok(&SessionResult { session: info })
+                        }
                         _ => Err(unexpected()),
                     };
                 }
@@ -571,7 +620,8 @@ impl Daemon {
                         .peer_call(&ws, &m, PeerReq::ListSessions, FORWARD_TIMEOUT)
                         .await?
                     {
-                        PeerRes::Sessions(sessions) if sessions.iter().all(|s| s.machine == m) => {
+                        PeerRes::Sessions(sessions) => {
+                            let sessions = crate::peers::clean_sessions(m, sessions);
                             if let Some(h) = self.peer_handle(&ws, &m) {
                                 *crate::lock(&h.sessions) = sessions.clone();
                             }
@@ -632,6 +682,10 @@ impl Daemon {
             Op::MailSend(p) => ok(&self.mail_send(caller, rid, p)?),
             Op::MailCheck(p) => ok(&self.mail_check(caller, p, conn.closed.clone()).await?),
             Op::MailReply(p) => ok(&self.mail_reply(caller, rid, p)?),
+            Op::MailAck(p) => {
+                self.mail_ack(caller, p)?;
+                empty()
+            }
             Op::MailList(p) => ok(&self.mail_list(caller, p)?),
             Op::TaskStart(p) => ok(&self.task_start(caller, rid, p).await?),
             Op::TaskList(p) => ok(&self.task_list(caller, p)?),
@@ -678,7 +732,7 @@ impl Daemon {
                     return empty();
                 }
                 let folder = self.ws_folder(caller, p.workspace)?;
-                self.worktree_in_use(&p.name, p.force)?;
+                self.worktree_in_use(&ws, &p.name, p.force).await?;
                 worktree::remove(&folder, &p.name, p.force).await?;
                 self.files_roots_changed(&ws).await;
                 empty()
@@ -711,11 +765,30 @@ impl Daemon {
     fn workspace_infos(&self) -> Vec<WorkspaceInfo> {
         let ids: Vec<WorkspaceId> = self.workspace_ids();
         let online: HashMap<WorkspaceId, bool> = ids.iter().map(|w| (*w, self.is_online(w))).collect();
-        self.state()
+        let last_errors: HashMap<WorkspaceId, String> = ids
+            .iter()
+            .filter_map(|w| {
+                self.room(w)
+                    .and_then(|r| r.inner().last_error.clone())
+                    .map(|e| (*w, e))
+            })
+            .collect();
+        let st = self.state();
+        let mut v: Vec<WorkspaceInfo> = st
             .workspaces
             .values()
-            .map(|w| w.info(online.get(&w.meta.id).copied().unwrap_or(false)))
-            .collect()
+            .map(|w| {
+                let mut i = w.info(online.get(&w.meta.id).copied().unwrap_or(false));
+                if let Some(e) = last_errors.get(&w.meta.id)
+                    && !i.online
+                {
+                    i.problems.push(format!("relay: {e}"));
+                }
+                i
+            })
+            .collect();
+        v.extend(st.damaged.values().map(|d| d.info()));
+        v
     }
 
     fn status(&self) -> StatusResult {
@@ -808,7 +881,7 @@ impl Daemon {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "workspace".into())
             });
-        if name.len() > 128 || name.chars().any(char::is_control) {
+        if name.len() > 128 || !smurg_proto::types::is_clean_line(&name, 128) {
             return Err(ApiError::bad(
                 "the workspace name is too long or has control characters",
             ));
@@ -861,8 +934,6 @@ impl Daemon {
             ("roster.bin", signed.to_bytes()?),
             ("grants.json", b"{}\n".to_vec()),
             ("invites.json", empty_list.clone()),
-            ("mail.json", empty_list.clone()),
-            ("tasks.json", empty_list.clone()),
             ("inbox.json", empty_list.clone()),
             ("sessions.json", empty_list),
             // workspace.json last: a directory without it is skipped at load.
@@ -888,6 +959,7 @@ impl Daemon {
             inbox: Vec::new(),
             sessions: Vec::new(),
             invites: Vec::new(),
+            problems: Vec::new(),
         };
         let info = ws.info(false);
         self.state().workspaces.insert(id, ws);

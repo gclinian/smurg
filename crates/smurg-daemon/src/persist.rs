@@ -1,94 +1,173 @@
-//! The persistence actor: every state file is written by one task, in the order the writes were asked
-//! for, each atomically (temporary file, fsync, rename) and off the async runtime.
+//! The persistence actor: every state file is written by one task, off the async runtime, each write
+//! atomic (temporary file, fsync, rename).
+//!
+//! Writes are coalesced: a file asked to be written again before the actor got to it is written once,
+//! with the newest bytes, in the place of the first request. The queue therefore holds at most one entry
+//! per file, and the number of files is bounded by the pruning rules of the state (section 11). The
+//! bytes are made by the caller for one small file at a time (one mail, one task, the inbox
+//! references), never for everything a workspace holds.
 
 use crate::util::write_atomic;
+use std::collections::HashMap;
 use std::path::PathBuf;
-use tokio::sync::{mpsc, oneshot};
+use std::sync::{Arc, Mutex};
+use tokio::sync::{Notify, oneshot};
 
-struct Job {
-    path: PathBuf,
-    bytes: Vec<u8>,
-    done: Option<oneshot::Sender<std::io::Result<()>>>,
+enum Job {
+    Write(Vec<u8>),
+    Remove,
 }
+
+#[derive(Default)]
+struct Queue {
+    order: Vec<PathBuf>,
+    jobs: HashMap<PathBuf, Job>,
+    barriers: Vec<oneshot::Sender<()>>,
+    warned: bool,
+}
+
+/// The size of the queue above which the actor says that it falls behind (it never drops a write).
+const QUEUE_WARN: usize = 20_000;
 
 /// A handle to the persistence actor.
 #[derive(Clone)]
 pub struct Persister {
-    tx: mpsc::UnboundedSender<Job>,
+    q: Arc<Mutex<Queue>>,
+    wake: Arc<Notify>,
+    root: PathBuf,
+}
+
+fn lock(q: &Mutex<Queue>) -> std::sync::MutexGuard<'_, Queue> {
+    q.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 impl Persister {
     /// Starts the actor on the current runtime. Files are written only while the state directory
     /// `root` exists: a removed state directory is never created again by a late write.
     pub fn start(root: PathBuf) -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel::<Job>();
+        let q = Arc::new(Mutex::new(Queue::default()));
+        let wake = Arc::new(Notify::new());
+        let p = Persister {
+            q: q.clone(),
+            wake: wake.clone(),
+            root: root.clone(),
+        };
         tokio::spawn(async move {
-            while let Some(job) = rx.recv().await {
-                let Job { path, bytes, done } = job;
-                if path.as_os_str().is_empty() {
-                    if let Some(done) = done {
-                        let _ = done.send(Ok(()));
-                    }
+            loop {
+                let notified = wake.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                let (batch, barriers) = {
+                    let mut g = lock(&q);
+                    let order = std::mem::take(&mut g.order);
+                    let mut jobs = std::mem::take(&mut g.jobs);
+                    g.warned = false;
+                    let batch: Vec<(PathBuf, Job)> = order
+                        .into_iter()
+                        .filter_map(|p| jobs.remove(&p).map(|j| (p, j)))
+                        .collect();
+                    (batch, std::mem::take(&mut g.barriers))
+                };
+                if batch.is_empty() && barriers.is_empty() {
+                    notified.await;
                     continue;
                 }
-                let p = path.clone();
                 let root = root.clone();
-                let r = tokio::task::spawn_blocking(move || {
-                    if !root.is_dir() {
-                        return Err(std::io::Error::other("the state directory is gone"));
+                let _ = tokio::task::spawn_blocking(move || {
+                    for (path, job) in batch {
+                        if !root.is_dir() {
+                            break;
+                        }
+                        let r = match job {
+                            Job::Write(bytes) => write_atomic(&path, &bytes),
+                            Job::Remove => match std::fs::remove_file(&path) {
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                                r => r,
+                            },
+                        };
+                        if let Err(e) = r {
+                            eprintln!("smurg daemon: cannot write {}: {e}", path.display());
+                        }
                     }
-                    write_atomic(&p, &bytes)
                 })
-                .await
-                .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
-                if let Err(e) = &r {
-                    eprintln!("smurg daemon: cannot write {}: {e}", path.display());
-                }
-                if let Some(done) = done {
-                    let _ = done.send(r);
+                .await;
+                for b in barriers {
+                    let _ = b.send(());
                 }
             }
         });
-        Persister { tx }
+        p
     }
 
-    /// Queues a write; returns at once.
+    fn queue(&self, path: PathBuf, job: Job) {
+        let mut g = lock(&self.q);
+        if !g.jobs.contains_key(&path) {
+            g.order.push(path.clone());
+        }
+        g.jobs.insert(path, job);
+        if g.order.len() > QUEUE_WARN && !g.warned {
+            g.warned = true;
+            eprintln!(
+                "smurg daemon: {} state files wait to be written (the disk is slow)",
+                g.order.len()
+            );
+        }
+        drop(g);
+        self.wake.notify_one();
+    }
+
+    /// Queues a write; returns at once. A later write of the same file replaces this one.
     pub fn write(&self, path: PathBuf, bytes: Vec<u8>) {
-        let _ = self.tx.send(Job {
-            path,
-            bytes,
-            done: None,
-        });
+        self.queue(path, Job::Write(bytes));
     }
 
-    /// Queues a write and waits until it is on disk (and every write queued before it).
+    /// Queues the removal of a file; returns at once.
+    pub fn remove(&self, path: PathBuf) {
+        self.queue(path, Job::Remove);
+    }
+
+    /// Writes a file now, after every write queued before (and waits until it is on disk).
     pub async fn write_now(&self, path: PathBuf, bytes: Vec<u8>) -> std::io::Result<()> {
-        let (done, wait) = oneshot::channel();
-        self.tx
-            .send(Job {
-                path,
-                bytes,
-                done: Some(done),
-            })
-            .map_err(|_| std::io::Error::other("the persistence task has stopped"))?;
-        wait.await
-            .unwrap_or_else(|_| Err(std::io::Error::other("the persistence task has stopped")))
+        self.flush().await;
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            if !root.is_dir() {
+                return Err(std::io::Error::other("the state directory is gone"));
+            }
+            write_atomic(&path, &bytes)
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
     }
 
     /// Waits until every write queued so far is done.
     pub async fn flush(&self) {
         let (done, wait) = oneshot::channel();
-        // An empty path is a barrier: the actor writes nothing for it.
-        if self
-            .tx
-            .send(Job {
-                path: PathBuf::new(),
-                bytes: Vec::new(),
-                done: Some(done),
-            })
-            .is_ok()
-        {
-            let _ = wait.await;
+        lock(&self.q).barriers.push(done);
+        self.wake.notify_one();
+        let _ = wait.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[tokio::test]
+    async fn coalesces_and_orders() {
+        let d = tempfile::tempdir().unwrap();
+        let p = Persister::start(d.path().to_path_buf());
+        let f = d.path().join("a/x.json");
+        for i in 0..100 {
+            p.write(f.clone(), format!("{i}").into_bytes());
         }
+        p.flush().await;
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "99");
+        p.remove(f.clone());
+        p.flush().await;
+        assert!(!f.exists());
+        p.write_now(f.clone(), b"now".to_vec()).await.unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"now");
     }
 }

@@ -3,13 +3,21 @@
 //!
 //! Output is text for people and JSON with `--json`. Errors are one line `error: <code>: <message>` on
 //! stderr with exit code 1; usage errors exit 2; "daemon not running" exits 3.
+//!
+//! Text written by other people, agents or machines is printed only through [`sanitize`] (see
+//! `render.rs`); `--json` prints one JSON document whose strings the serializer escapes. Nothing is
+//! printed with `println!`: [`out`] ends the program cleanly when the output is closed.
 
 #![forbid(unsafe_code)]
 
 mod attach;
 mod client;
 mod hook;
+mod inside;
+#[macro_use]
+mod out;
 mod render;
+mod sanitize;
 mod skills;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -128,6 +136,13 @@ enum Cmd {
     Attach {
         /// The session (name or id).
         session: String,
+        /// A session of another machine (its name or id). Its output is filtered: no clipboard,
+        /// title or device control sequences reach your terminal.
+        #[arg(long, value_name = "MACHINE")]
+        machine: Option<String>,
+        /// Let a session of this machine set your clipboard (OSC 52).
+        #[arg(long)]
+        allow_clipboard: bool,
     },
     /// Git worktrees of the workspace.
     #[command(subcommand)]
@@ -199,11 +214,22 @@ enum MachineCmd {
         /// The machine (name or id).
         machine: String,
     },
+    /// Forget a removed machine's key, so it may join again (with an invite, and your approval when
+    /// its account is already a member).
+    Forgive {
+        /// The removed machine (its id or the name it had).
+        machine: String,
+    },
 }
 
 #[derive(Subcommand)]
 enum InboxCmd {
-    /// Answer an item: allow, always, deny (held mail and tasks) or dismiss.
+    /// Show one item whole (`smurg inbox` shortens long bodies and specs).
+    Show {
+        /// The item id (i_…).
+        item: InboxItemId,
+    },
+    /// Answer an item: allow, always, deny (held mail and tasks, machine joins) or dismiss.
     Answer {
         /// The item id (i_…).
         item: InboxItemId,
@@ -469,27 +495,33 @@ fn main() {
     match run(cli) {
         Ok(()) => {}
         Err(e) => {
-            eprintln!("error: {}: {}", e.code, e.message);
+            use std::io::Write as _;
+            // The message may carry text from another machine: one safe line.
+            let _ = writeln!(
+                std::io::stderr(),
+                "error: {}: {}",
+                e.code,
+                sanitize::show_line(&e.message)
+            );
             let _ = json;
             std::process::exit(e.exit_code());
         }
     }
 }
 
-fn read_text(inline: Option<String>, file: Option<PathBuf>, what: &str) -> Result<String, CliError> {
+/// The text of `--<what>` or `--<what>-file` (`-` reads stdin), at most `max` bytes. Inside a session
+/// a file is read only from the working directory, the temporary directory or `$CLAUDE_CODE_TMPDIR`
+/// ([`inside::read_text_file`]).
+fn read_text(
+    inline: Option<String>,
+    file: Option<PathBuf>,
+    what: &str,
+    max: usize,
+) -> Result<String, CliError> {
     match (inline, file) {
         (Some(t), _) => Ok(t),
-        (None, Some(f)) if f.as_os_str() == "-" => {
-            let mut s = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
-            Ok(s)
-        }
-        (None, Some(f)) => std::fs::read_to_string(&f).map_err(|e| {
-            CliError::new(
-                ErrorCode::BadRequest,
-                format!("cannot read the {what} file {}: {e}", f.display()),
-            )
-        }),
+        (None, Some(f)) if f.as_os_str() == "-" => inside::read_limited(std::io::stdin(), what, max),
+        (None, Some(f)) => inside::read_text_file(&f, what, max),
         (None, None) => Err(CliError::new(
             ErrorCode::BadRequest,
             format!("give --{what} or --{what}-file"),
@@ -499,7 +531,7 @@ fn read_text(inline: Option<String>, file: Option<PathBuf>, what: &str) -> Resul
 
 fn print_json<T: Serialize>(v: &T) -> Result<(), CliError> {
     let s = serde_json::to_string_pretty(v).map_err(|e| CliError::new(ErrorCode::Encode, e.to_string()))?;
-    println!("{s}");
+    say!("{s}");
     Ok(())
 }
 
@@ -532,12 +564,22 @@ fn with_retry_hint(e: CliError, rid: &str) -> CliError {
 
 /// Finds a session by name or id among this machine's sessions.
 fn find_session(c: &mut Client, ws: Option<WorkspaceId>, who: &str) -> Result<SessionId, CliError> {
+    find_session_on(c, ws, None, who)
+}
+
+/// Finds a session by name or id among a machine's sessions (`None`: this machine).
+fn find_session_on(
+    c: &mut Client,
+    ws: Option<WorkspaceId>,
+    machine: Option<smurg_proto::ids::MachineId>,
+    who: &str,
+) -> Result<SessionId, CliError> {
     if let Ok(id) = who.parse::<SessionId>() {
         return Ok(id);
     }
     let list = c.call(SessionListParams {
         workspace: ws,
-        machine: None,
+        machine,
     })?;
     let mut live = list
         .sessions
@@ -547,7 +589,15 @@ fn find_session(c: &mut Client, ws: Option<WorkspaceId>, who: &str) -> Result<Se
         Some(s) => Ok(s.id),
         None => Err(CliError::new(
             ErrorCode::NotFound,
-            format!("no running session named {who:?} on this machine"),
+            format!(
+                "no running session named {:?} on {}",
+                sanitize::show_line(who),
+                if machine.is_some() {
+                    "that machine"
+                } else {
+                    "this machine"
+                }
+            ),
         )),
     }
 }
@@ -567,7 +617,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     "protocol": smurg_proto::PROTOCOL,
                 }))?;
             } else {
-                println!(
+                say!(
                     "smurg {} (protocol {})",
                     env!("CARGO_PKG_VERSION"),
                     smurg_proto::PROTOCOL
@@ -582,11 +632,16 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            println!("smurg {} running (pid {})", r.version, r.pid);
-            println!("machine: {} ({})", r.machine_name, r.machine_id);
+            say!("smurg {} running (pid {})", r.version, r.pid);
+            say!("machine: {} ({})", render::l(&r.machine_name), r.machine_id);
             match &r.account {
-                Some(a) => println!("account: {} <{}> at {}", a.name, a.email, a.relay),
-                None => println!("account: not logged in (local account)"),
+                Some(a) => say!(
+                    "account: {} <{}> at {}",
+                    render::l(&a.name),
+                    render::l(&a.email),
+                    render::l(&a.relay)
+                ),
+                None => say!("account: not logged in (local account)"),
             }
             render::workspaces(&r.workspaces);
             Ok(())
@@ -594,7 +649,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Cmd::Stop => {
             Client::connect()?.call(StopParams {})?;
             if !json {
-                println!("the daemon is stopping");
+                say!("the daemon is stopping");
             } else {
                 print_json(&Empty {})?;
             }
@@ -617,8 +672,12 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     if json {
                         print_json(&s)?;
                     } else {
-                        println!("Open {} and confirm the code {}", s.verification_uri, s.user_code);
-                        println!("Waiting for the login…");
+                        say!(
+                            "Open {} and confirm the code {}",
+                            render::l(&s.verification_uri),
+                            render::l(&s.user_code)
+                        );
+                        say!("Waiting for the login…");
                     }
                     c.call_id(
                         RequestId::Str(new_request_id()),
@@ -632,9 +691,11 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            println!(
+            say!(
                 "logged in as {} <{}> at {}",
-                r.account.name, r.account.email, r.account.relay
+                render::l(&r.account.name),
+                render::l(&r.account.email),
+                render::l(&r.account.relay)
             );
             Ok(())
         }
@@ -643,7 +704,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 print_json(&Empty {})
             } else {
-                println!("logged out");
+                say!("logged out");
                 Ok(())
             }
         }
@@ -656,9 +717,11 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            println!(
+            say!(
                 "created workspace {} ({}) in {}",
-                r.workspace.name, r.workspace.id, r.workspace.folder
+                render::l(&r.workspace.name),
+                r.workspace.id,
+                render::l(&r.workspace.folder)
             );
             Ok(())
         }
@@ -692,7 +755,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 print_json(&Empty {})
             } else {
-                println!("revoked {id}");
+                say!("revoked {id}");
                 Ok(())
             }
         }
@@ -709,9 +772,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            println!("{}", r.link);
+            say!("{}", render::l(&r.link));
             if let Some(app) = &r.app_link {
-                println!("in the app: {app}");
+                say!("in the app: {}", render::l(app));
             }
             Ok(())
         }
@@ -722,6 +785,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
             })?;
             if json {
                 return print_json(&r);
+            }
+            if let Some(n) = r.invites_revoked {
+                say!("removed; {n} open invite(s) revoked with it");
             }
             render::members(&r);
             Ok(())
@@ -737,13 +803,35 @@ fn run(cli: Cli) -> Result<(), CliError> {
             render::members(&r);
             Ok(())
         }
+        Cmd::Machine(MachineCmd::Forgive { machine }) => {
+            let r = Client::connect()?.call(MachineForgiveParams {
+                workspace: ws,
+                machine: machine.clone(),
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            say!(
+                "forgave {}: it may join again with an invite",
+                render::l(&machine)
+            );
+            render::members(&r);
+            Ok(())
+        }
         Cmd::Join {
             link,
             folder,
             machine_name,
         } => {
             let folder = std::path::absolute(&folder)?;
-            let r = Client::connect()?.call(JoinParams {
+            let mut c = Client::connect()?;
+            if !json {
+                // The join may wait (up to about 100 s) for the owner to approve this machine.
+                say!(
+                    "joining… when your account is already a member, this waits for the owner's approval on their machine"
+                );
+            }
+            let r = c.call(JoinParams {
                 link,
                 folder: folder.to_string_lossy().into_owned(),
                 machine_name,
@@ -751,7 +839,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            println!("joined {} ({})", r.workspace.name, r.workspace.id);
+            say!("joined {} ({})", render::l(&r.workspace.name), r.workspace.id);
             Ok(())
         }
         Cmd::Members => {
@@ -779,7 +867,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            println!(
+            say!(
                 "{} now has role {} and mail {} on this machine",
                 r.user_id,
                 render::role(r.grant.role),
@@ -793,6 +881,16 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 return print_json(&r);
             }
             render::inbox(&r.items);
+            Ok(())
+        }
+        Cmd::Inbox {
+            cmd: Some(InboxCmd::Show { item }),
+        } => {
+            let r = Client::connect()?.call(InboxShowParams { workspace: ws, item })?;
+            if json {
+                return print_json(&r);
+            }
+            render::inbox_item(&r.item);
             Ok(())
         }
         Cmd::Inbox {
@@ -812,7 +910,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 print_json(&Empty {})
             } else {
-                println!("answered {item}");
+                say!("answered {item}");
                 Ok(())
             }
         }
@@ -824,7 +922,12 @@ fn run(cli: Cli) -> Result<(), CliError> {
             prompt_file,
         }) => {
             let prompt = match prompt_file {
-                Some(f) => Some(read_text(None, Some(f), "prompt")?),
+                Some(f) => Some(read_text(
+                    None,
+                    Some(f),
+                    "prompt",
+                    smurg_proto::types::MAX_TASK_SPEC,
+                )?),
                 None => None,
             };
             let (cols, rows) = match rustix::termios::tcgetwinsize(std::io::stdout()) {
@@ -848,9 +951,11 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            println!(
+            say!(
                 "started {} ({}); watch it with: smurg attach {}",
-                r.session.name, r.session.id, r.session.name
+                render::l(&r.session.name),
+                r.session.id,
+                render::l(&r.session.name)
             );
             Ok(())
         }
@@ -872,14 +977,32 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 print_json(&Empty {})
             } else {
-                println!("closing {id}");
+                say!("closing {id}");
                 Ok(())
             }
         }
-        Cmd::Attach { session } => {
+        Cmd::Attach {
+            session,
+            machine,
+            allow_clipboard,
+        } => {
             let mut c = Client::connect()?;
-            let id = find_session(&mut c, ws, &session)?;
-            attach::run(c, id)
+            let machine = match machine {
+                Some(m) => {
+                    let (id, this) = find_machine_here(&mut c, ws, &m)?;
+                    (!this).then_some(id)
+                }
+                None => None,
+            };
+            let id = find_session_on(&mut c, ws, machine, &session)?;
+            attach::run(
+                c,
+                attach::Target {
+                    session: id,
+                    machine,
+                    allow_clipboard: allow_clipboard && machine.is_none(),
+                },
+            )
         }
         Cmd::Worktree(WorktreeCmd::Create { name }) => {
             let r = Client::connect()?.call(WorktreeCreateParams {
@@ -890,10 +1013,10 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            println!(
+            say!(
                 "created worktree {} on branch {}",
-                r.worktree.name,
-                r.worktree.branch.unwrap_or_default()
+                render::l(&r.worktree.name),
+                render::l(r.worktree.branch.as_deref().unwrap_or_default())
             );
             Ok(())
         }
@@ -918,7 +1041,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 print_json(&Empty {})
             } else {
-                println!("removed worktree {name}");
+                say!("removed worktree {}", render::l(&name));
                 Ok(())
             }
         }
@@ -933,7 +1056,12 @@ fn run(cli: Cli) -> Result<(), CliError> {
         }
         Cmd::Send(a) => {
             need_session("send")?;
-            let body = read_text(a.body.body, a.body.body_file, "body")?;
+            let body = read_text(
+                a.body.body,
+                a.body.body_file,
+                "body",
+                smurg_proto::types::MAX_MAIL_BODY,
+            )?;
             let rid = a.request_id.unwrap_or_else(new_request_id);
             let kind = match a.kind {
                 SendKind::Status => MailKind::Status,
@@ -972,18 +1100,38 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     wait: a.wait,
                     timeout_secs: timeout,
                     peek: a.peek,
+                    ack: true,
                 },
                 read_cap,
             )?;
             if json {
                 return print_json(&r);
             }
-            render::check(&r, timeout, a.peek);
+            // The whole text is built first and written in one go. The daemon has marked the mail
+            // read already (at `mail.check`): when the text cannot be written, the ids go to stderr
+            // so the mail is not lost without a trace.
+            let text = render::check(&r, timeout, a.peek, &render::boundary_token());
+            if let Err(e) = out::write_all(&text) {
+                use std::io::Write as _;
+                let ids: Vec<String> = r.messages.iter().map(|m| m.mail.id.to_string()).collect();
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "error: internal: the mail could not be printed ({e}); {} marked read: {}",
+                    if a.peek { "not" } else { "it was" },
+                    ids.join(" ")
+                );
+                std::process::exit(1);
+            }
             Ok(())
         }
         Cmd::Reply(a) => {
             need_session("reply")?;
-            let body = read_text(a.body.body, a.body.body_file, "body")?;
+            let body = read_text(
+                a.body.body,
+                a.body.body_file,
+                "body",
+                smurg_proto::types::MAX_MAIL_BODY,
+            )?;
             let rid = a.request_id.unwrap_or_else(new_request_id);
             let r = Client::connect()?
                 .call_id(
@@ -1006,7 +1154,12 @@ fn run(cli: Cli) -> Result<(), CliError> {
             request_id,
         }) => {
             need_session("task start")?;
-            let spec = read_text(spec.spec, spec.spec_file, "spec")?;
+            let spec = read_text(
+                spec.spec,
+                spec.spec_file,
+                "spec",
+                smurg_proto::types::MAX_TASK_SPEC,
+            )?;
             let rid = request_id.unwrap_or_else(new_request_id);
             let r = Client::connect()?
                 .call_id(
@@ -1045,7 +1198,12 @@ fn run(cli: Cli) -> Result<(), CliError> {
         }
         Cmd::Task(TaskCmd::Done { id, outcome, body }) => {
             need_session("task done")?;
-            let body = read_text(body.body, body.body_file, "body")?;
+            let body = read_text(
+                body.body,
+                body.body_file,
+                "body",
+                smurg_proto::types::MAX_MAIL_BODY,
+            )?;
             let r = Client::connect()?.call(TaskDoneParams {
                 id,
                 outcome: match outcome {
@@ -1057,7 +1215,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            println!(
+            say!(
                 "Recorded: task {} is {}. The requester gets your result as mail. End your turn.",
                 r.task.id,
                 render::state(r.task.state)
@@ -1073,21 +1231,36 @@ fn find_machine(
     ws: Option<WorkspaceId>,
     who: &str,
 ) -> Result<smurg_proto::ids::MachineId, CliError> {
+    find_machine_here(c, ws, who).map(|(id, _)| id)
+}
+
+/// [`find_machine`], and whether it is this machine.
+fn find_machine_here(
+    c: &mut Client,
+    ws: Option<WorkspaceId>,
+    who: &str,
+) -> Result<(smurg_proto::ids::MachineId, bool), CliError> {
     let r = c.call(MembersParams { workspace: ws })?;
     let machines: Vec<&MachineView> = r.members.iter().flat_map(|m| m.machines.iter()).collect();
     if let Some(m) = machines.iter().find(|m| m.machine_id.to_string() == who) {
-        return Ok(m.machine_id);
+        return Ok((m.machine_id, m.this_machine));
     }
     let named: Vec<&&MachineView> = machines.iter().filter(|m| m.name == who).collect();
     match named.as_slice() {
-        [m] => Ok(m.machine_id),
+        [m] => Ok((m.machine_id, m.this_machine)),
         [] => Err(CliError::new(
             ErrorCode::NotFound,
-            format!("no machine named {who:?} in this workspace"),
+            format!(
+                "no machine named {:?} in this workspace",
+                sanitize::show_line(who)
+            ),
         )),
         _ => Err(CliError::new(
             ErrorCode::BadRequest,
-            format!("several machines are named {who:?}; give its id"),
+            format!(
+                "several machines are named {:?}; give its id",
+                sanitize::show_line(who)
+            ),
         )),
     }
 }
@@ -1132,11 +1305,16 @@ fn cmd_files(cmd: FilesCmd, ws: Option<WorkspaceId>, json: bool) -> Result<(), C
             if json {
                 return print_json(&r);
             }
-            use std::io::Write as _;
-            let mut out = std::io::stdout().lock();
-            out.write_all(r.data.as_ref())
-                .and_then(|_| out.flush())
-                .map_err(|e| CliError::new(ErrorCode::Internal, e.to_string()))
+            // The file's bytes, as they are, are what `files read` is for (like `cat`). On a terminal
+            // they go through the remote terminal filter first: another member may have written the
+            // file (no clipboard, title or device control strings reach the terminal).
+            let data: &[u8] = r.data.as_ref();
+            let shown = if rustix::termios::isatty(std::io::stdout()) {
+                attach::filter_once(data, true, false)
+            } else {
+                data.to_vec()
+            };
+            out::write_bytes(&shown).map_err(|e| out::end(&e))
         }
     }
 }
@@ -1162,7 +1340,7 @@ fn run_daemon(ui_bridge: Option<u16>) -> Result<(), CliError> {
             }
         })?;
         let d = handle.daemon().clone();
-        eprintln!(
+        esay!(
             "smurg daemon {} on {} ({}), socket {}",
             env!("CARGO_PKG_VERSION"),
             d.machine_name(),
@@ -1170,7 +1348,7 @@ fn run_daemon(ui_bridge: Option<u16>) -> Result<(), CliError> {
             d.paths().socket().display()
         );
         if let Some(a) = handle.bridge_addr() {
-            eprintln!("ui bridge: ws://{a}/?token=<run/owner.token>");
+            esay!("ui bridge: ws://{a}/?token=<run/owner.token>");
         }
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         let stopper = d.clone();

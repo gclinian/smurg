@@ -48,8 +48,14 @@ async fn git(dir: &Path, args: &[&str]) -> ApiResult<Out> {
     Ok(Out {
         ok: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        stderr: one_line(&String::from_utf8_lossy(&out.stderr)),
     })
+}
+
+/// Git's message as one clean line (errors are one line, section 9).
+fn one_line(s: &str) -> String {
+    let joined: Vec<&str> = s.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    smurg_proto::types::clip_line(&joined.join("; "), 500)
 }
 
 /// True when `folder` is inside a git work tree.
@@ -152,7 +158,34 @@ pub async fn create(folder: &Path, name: &str) -> ApiResult<WorktreeInfo> {
     }
     let branch = format!("smurg/{name}");
     let path_s = path.to_string_lossy().into_owned();
-    let o = git(folder, &["worktree", "add", &path_s, "-b", &branch]).await?;
+    // A branch left by an earlier worktree of that name is used again, unless some worktree has it
+    // checked out.
+    let exists = git(
+        folder,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .await
+    .is_ok_and(|o| o.ok);
+    let o = if exists {
+        let wl = git(folder, &["worktree", "list", "--porcelain"]).await?;
+        let checked_out = wl
+            .stdout
+            .lines()
+            .any(|l| l.strip_prefix("branch refs/heads/") == Some(branch.as_str()));
+        if checked_out {
+            return Err(ApiError::conflict(format!(
+                "the branch {branch} is checked out in another worktree"
+            )));
+        }
+        git(folder, &["worktree", "add", &path_s, &branch]).await?
+    } else {
+        git(folder, &["worktree", "add", &path_s, "-b", &branch]).await?
+    };
     if !o.ok {
         return Err(ApiError::conflict(format!("git worktree add: {}", o.stderr)));
     }

@@ -8,12 +8,24 @@ use crate::{Daemon, Save, lock, util, worktree};
 use smurg_proto::ids::{InboxItemId, MailId, SessionId, TaskId, WorkspaceId};
 use smurg_proto::local::{HookEvent, HookParams, HookResult, wake_note};
 use smurg_proto::types::{
-    Address, InboxItem, InboxItemKind, SessionInfo, SessionKind, SessionStatus, validate_name,
+    Address, MAX_LINE_CHARS, SessionInfo, SessionKind, SessionStatus, clean_line, validate_name,
 };
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{Notify, broadcast};
+
+/// How a session was told about a mail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Woken {
+    /// The idle note was typed.
+    Note,
+    /// A `Stop` hook answer said so at this time.
+    Stop(Instant),
+}
+
+/// The most live sessions of one workspace on a machine.
+pub(crate) const MAX_LIVE_SESSIONS: usize = 32;
 
 /// A session of this machine.
 pub struct Session {
@@ -33,13 +45,13 @@ pub struct Session {
 /// The mutable part of a session. Lock order: the daemon state first, then this.
 pub(crate) struct Meta {
     pub info: SessionInfo,
-    pub task: Option<TaskId>,
     pub last_hook: Option<HookEvent>,
     pub started: Instant,
     /// When a person last typed into the terminal.
     pub last_input: Option<Instant>,
-    /// The unread mail a wake (Stop answer or idle note) was already given for.
-    pub woken_for: BTreeSet<MailId>,
+    /// The unread mail a wake was already given for: by the idle note (for good), or in a `Stop`
+    /// answer at a time (the idle note still goes out when it stays unread for `stop_grace`).
+    pub woken_for: BTreeMap<MailId, Woken>,
     /// `check --wait` calls blocked on this session's mailbox.
     pub waiters: usize,
     /// An idle note is being typed.
@@ -139,6 +151,21 @@ impl Daemon {
         {
             return Err(ApiError::too_large("the first prompt is too long"));
         }
+        if let Some(t) = &req.title {
+            clean_line("the title", t, MAX_LINE_CHARS)?;
+        }
+        {
+            let live = self
+                .all_sessions()
+                .iter()
+                .filter(|s| s.workspace == req.ws && !s.pty.has_exited())
+                .count();
+            if live >= MAX_LIVE_SESSIONS {
+                return Err(ApiError::conflict(format!(
+                    "{live} sessions run in this workspace on this machine (at most {MAX_LIVE_SESSIONS}): close some first"
+                )));
+            }
+        }
         let (folder, folder_name) = {
             let st = self.state();
             let ws = st
@@ -207,8 +234,8 @@ impl Daemon {
                     self.paths.plugin().to_string_lossy().into_owned(),
                 ];
                 if let Some(t) = &req.title {
-                    args.push("--name".into());
-                    args.push(t.clone());
+                    // One argument: a title that starts with `-` is never read as an option.
+                    args.push(format!("--name={t}"));
                 }
                 if let Some(p) = &req.prompt {
                     args.push("--".into());
@@ -276,11 +303,10 @@ impl Daemon {
             pty,
             meta: Mutex::new(Meta {
                 info: info.clone(),
-                task: req.task,
                 last_hook: None,
                 started: Instant::now(),
                 last_input: None,
-                woken_for: BTreeSet::new(),
+                woken_for: BTreeMap::new(),
                 waiters: 0,
                 noting: false,
                 status_item: None,
@@ -352,13 +378,9 @@ impl Daemon {
 
     async fn on_exit(self: &Arc<Self>, s: &Arc<Session>, _info: ExitInfo) {
         s.pty.close_input();
-        let task = {
+        {
             let mut st = self.state();
-            let task = {
-                let mut m = lock(&s.meta);
-                m.info.status = SessionStatus::Exited;
-                m.task
-            };
+            lock(&s.meta).info.status = SessionStatus::Exited;
             if let Some(ws) = st.workspaces.get_mut(&s.workspace) {
                 update_record(ws, s);
                 take_status_item(ws, s);
@@ -367,12 +389,9 @@ impl Daemon {
                 self.publish_sessions(ws);
                 self.publish_inbox(ws);
             }
-            task
-        };
-        s.mail_notify.notify_waiters();
-        if let Some(t) = task {
-            self.task_session_exited(s.workspace, t, s.id).await;
         }
+        s.mail_notify.notify_waiters();
+        self.session_gone(s.workspace, s.id).await;
     }
 
     /// Applies a status (not after `exited`), updating the record, the inbox item and the events.
@@ -431,7 +450,10 @@ impl Daemon {
             return HookResult::default();
         }
         let ty = p.payload.notification_type.as_deref();
+        let source = p.payload.source.as_deref();
         let status = match p.event {
+            // A compaction runs inside a turn: the status stays what it is.
+            HookEvent::SessionStart if source == Some("compact") => None,
             HookEvent::SessionStart | HookEvent::Stop => Some(SessionStatus::Idle),
             HookEvent::UserPromptSubmit | HookEvent::PreToolUse | HookEvent::PostToolUse => {
                 Some(SessionStatus::Working)
@@ -452,6 +474,12 @@ impl Daemon {
             if p.event == HookEvent::UserPromptSubmit {
                 m.draft = false;
             }
+            // A new or cleared conversation knows nothing of earlier wakes.
+            if p.event == HookEvent::SessionStart
+                && matches!(source, Some("clear" | "startup" | "resume") | None)
+            {
+                m.woken_for.clear();
+            }
         }
         if let Some(st) = status {
             self.set_status(s, st);
@@ -469,10 +497,15 @@ impl Daemon {
             return HookResult::default();
         }
         let mut m = lock(&s.meta);
-        if active && unread.iter().all(|id| m.woken_for.contains(id)) {
+        if active && unread.iter().all(|id| m.woken_for.contains_key(id)) {
             return HookResult::default();
         }
-        m.woken_for.extend(unread.iter().copied());
+        // Told at this Stop: if the answer never reached Claude Code and the mail stays unread, the
+        // idle note still goes out after `stop_grace`.
+        let now = Instant::now();
+        for id in &unread {
+            m.woken_for.entry(*id).or_insert(Woken::Stop(now));
+        }
         HookResult {
             stop_context: Some(wake_note(unread.len())),
         }
@@ -569,20 +602,11 @@ fn add_status_item(ws: &mut Ws, s: &Session) -> bool {
     if m.status_item.is_some() {
         return false;
     }
-    let Ok(b) = util::random8() else {
-        return false;
-    };
-    let id = InboxItemId::from_random_bytes(b);
-    m.status_item = Some(id);
-    ws.inbox.push(InboxItem {
-        id,
-        workspace: ws.meta.id,
-        created_at: util::now_ms(),
-        item: InboxItemKind::WaitingSession {
-            session: m.info.clone(),
-        },
+    let id = ws.push_item(crate::state::StoredKind::WaitingSession {
+        session: m.info.clone(),
     });
-    true
+    m.status_item = id;
+    id.is_some()
 }
 
 fn take_status_item(ws: &mut Ws, s: &Session) -> bool {

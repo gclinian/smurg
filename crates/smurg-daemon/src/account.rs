@@ -215,7 +215,7 @@ impl Daemon {
         self.adopt_account(&account)?;
         for ws in self.owned_workspaces() {
             if let Err(e) = self.claim_workspace(&ws).await {
-                eprintln!("smurg daemon: cannot claim {ws} at the relay now: {e}");
+                self.claim_failed(&ws, &e);
             }
         }
         self.start_rooms();
@@ -281,10 +281,7 @@ impl Daemon {
             w.signed = signed;
             if w.meta.relay.is_none() {
                 w.meta.relay = Some(account.relay.clone());
-                self.persist.write(
-                    crate::state::WsFiles::new(&self.paths, &w.meta.id).file("workspace.json"),
-                    crate::state::json_bytes(&w.meta),
-                );
+                self.save(w, Save::Meta);
             }
             self.save(w, Save::Roster);
             changed.push(w.meta.id);
@@ -311,6 +308,7 @@ impl Daemon {
                 "the workspace id is claimed by another account",
             ));
         }
+        self.clear_problem(ws, "the relay did not register");
         Ok(())
     }
 

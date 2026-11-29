@@ -22,4 +22,9 @@ created_at: number,
 /**
  * What it is.
  */
-item: InboxItemKind, };
+item: InboxItemKind, 
+/**
+ * True when a body or spec in `item` was cut to [`INBOX_PREVIEW_BYTES`] (`inbox.list` and the
+ * `inbox` event); `inbox.show` returns the whole item.
+ */
+truncated?: boolean, };

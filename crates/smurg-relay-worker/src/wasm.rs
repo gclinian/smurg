@@ -3,11 +3,12 @@
 use crate::{CellEntry, CellOp, CellReply, SocketAttachment, internal};
 use futures_util::future::{Either, select};
 use smurg_proto::SigningKey;
-use smurg_proto::ids::{MachineId, UserId};
-use smurg_proto::relay::Jwk;
+use smurg_proto::ids::{UserId, WorkspaceId};
+use smurg_proto::relay::{Bytes32, Jwk};
 use smurg_relay_core::{
-    Clock, ConnId, Effect, Frame, GoogleConfig, OidcClient, OutboundRequest, OutboundResponse, Random, Relay,
-    RelayConfig, Request as CoreRequest, Response as CoreResponse, Room, Storage, StorageError,
+    Clock, ConnId, Effect, Frame, GoogleConfig, OidcClient, OutboundRequest, OutboundResponse, PendingProof,
+    ProofOutcome, Random, Relay, RelayConfig, Request as CoreRequest, Response as CoreResponse, Room,
+    SocketState, Storage, StorageError,
 };
 use std::time::Duration;
 use worker::{
@@ -239,7 +240,11 @@ async fn fetch(mut req: Request, env: Env, _ctx: worker::Context) -> Result<Resp
     let headers = Headers::new();
     headers.set("upgrade", "websocket")?;
     headers.set(internal::USER, admission.account.user.as_str())?;
-    headers.set(internal::MACHINE, &admission.machine.to_string())?;
+    headers.set(
+        internal::MACHINE_KEY,
+        &Bytes32(admission.machine_key).to_base64url(),
+    )?;
+    headers.set(internal::WORKSPACE, &admission.workspace.to_string())?;
     headers.set(internal::OWNER_USER, admission.owner_user.as_str())?;
     let mut init = RequestInit::new();
     init.with_method(Method::Get).with_headers(headers);
@@ -257,6 +262,7 @@ async fn fetch(mut req: Request, env: Env, _ctx: worker::Context) -> Result<Resp
 #[durable_object]
 pub struct WorkspaceRoom {
     state: State,
+    env: Env,
 }
 
 fn attachment_of(ws: &WebSocket) -> Option<SocketAttachment> {
@@ -273,26 +279,24 @@ impl WorkspaceRoom {
         extra: Option<(&WebSocket, &smurg_relay_core::Attachment)>,
     ) -> (Room, Vec<(ConnId, WebSocket)>) {
         let mut sockets: Vec<(ConnId, WebSocket)> = Vec::new();
-        let mut atts = Vec::new();
+        let mut states = Vec::new();
         for ws in self.state.get_websockets() {
-            if let Some(a) = attachment_of(&ws).and_then(|s| s.room) {
-                atts.push(a.clone());
+            // Pending (unproven) and gone sockets are not in the room and get nothing from it.
+            if let Some(SocketState::Member(a)) = attachment_of(&ws).map(|s| s.state) {
                 sockets.push((a.conn, ws));
+                states.push(SocketState::Member(a));
             }
         }
         if let Some((ws, a)) = extra
             && !sockets.iter().any(|(c, _)| *c == a.conn)
         {
-            atts.push(a.clone());
+            states.push(SocketState::Member(a.clone()));
             sockets.push((a.conn, ws.clone()));
         }
-        let (room, stale) = Room::from_connections(owner_user.clone(), atts);
+        let (room, stale) = Room::from_sockets(owner_user.clone(), states);
         for c in stale {
             if let Some((_, ws)) = sockets.iter().find(|(x, _)| *x == c) {
-                let _ = ws.serialize_attachment(SocketAttachment {
-                    room: None,
-                    owner_user: owner_user.clone(),
-                });
+                let _ = ws.serialize_attachment(gone(&owner_user));
                 let _ = ws.close(Some(smurg_proto::relay::BYE_REPLACED), Some("replaced"));
             }
         }
@@ -313,10 +317,7 @@ impl WorkspaceRoom {
                 Effect::Close { conn, code, reason } => {
                     if let Some((_, ws)) = sockets.iter().find(|(c, _)| *c == conn) {
                         // The room no longer counts it, even while the runtime still lists it.
-                        let _ = ws.serialize_attachment(SocketAttachment {
-                            room: None,
-                            owner_user: owner_user.clone(),
-                        });
+                        let _ = ws.serialize_attachment(gone(owner_user));
                         let _ = ws.close(Some(code), Some(reason));
                     }
                 }
@@ -324,57 +325,130 @@ impl WorkspaceRoom {
         }
     }
 
-    fn on_frame(&self, ws: &WebSocket, f: impl FnOnce(&mut Room, ConnId) -> Vec<Effect>) {
-        let Some(att) = attachment_of(ws) else {
-            let _ = ws.close(Some(smurg_proto::relay::BYE_UNAUTHORIZED), Some("unknown socket"));
-            return;
-        };
-        let Some(me) = att.room else {
-            return;
-        };
-        let (mut room, sockets) = self.rebuild(att.owner_user.clone(), Some((ws, &me)));
+    /// A frame from a socket in the room.
+    fn on_member_frame(
+        &self,
+        ws: &WebSocket,
+        owner_user: &UserId,
+        me: &smurg_relay_core::Attachment,
+        f: impl FnOnce(&mut Room, ConnId) -> Vec<Effect>,
+    ) {
+        let (mut room, sockets) = self.rebuild(owner_user.clone(), Some((ws, me)));
         let effects = f(&mut room, me.conn);
-        self.execute(&att.owner_user, effects, &sockets);
+        self.execute(owner_user, effects, &sockets);
+    }
+
+    /// A text frame from a socket that has not proven its key: only a correct `prove` lets it into
+    /// the room; a wrong one closes it and counts against the account.
+    async fn on_pending_text(&self, ws: &WebSocket, owner_user: &UserId, p: &PendingProof, text: &str) {
+        match p.on_text(text, JsClock.now_ms()) {
+            ProofOutcome::Ignored => {}
+            ProofOutcome::Refused(effects) => self.refuse_pending(ws, owner_user, p, effects).await,
+            ProofOutcome::Proven { user, machine } => {
+                let (mut room, mut sockets) = self.rebuild(owner_user.clone(), None);
+                let connected = room.connect(p.conn, user, machine);
+                let state = match &connected.accepted {
+                    Some(a) => SocketState::Member(a.clone()),
+                    None => SocketState::Gone,
+                };
+                let _ = ws.serialize_attachment(SocketAttachment {
+                    state,
+                    owner_user: owner_user.clone(),
+                });
+                sockets.push((p.conn, ws.clone()));
+                self.execute(owner_user, connected.effects, &sockets);
+            }
+        }
+    }
+
+    async fn refuse_pending(
+        &self,
+        ws: &WebSocket,
+        owner_user: &UserId,
+        p: &PendingProof,
+        effects: Vec<Effect>,
+    ) {
+        let _ = ws.serialize_attachment(gone(owner_user));
+        self.execute(owner_user, effects, &[(p.conn, ws.clone())]);
+        // A storage error only loses one count of the limit; the socket is refused either way.
+        if let Ok(ns) = self.env.durable_object(CELLS) {
+            let storage = CellStorage { ns };
+            let _ = smurg_relay_core::router::note_failed_proof(
+                &storage,
+                JsClock.now_ms(),
+                &p.user,
+                &p.workspace,
+            )
+            .await;
+        }
+    }
+
+    /// Makes sure the alarm fires no later than `deadline_ms`.
+    async fn arm(&self, deadline_ms: u64) -> Result<()> {
+        let storage = self.state.storage();
+        let current = storage.get_alarm().await?;
+        let later = current.is_none_or(|at| at < 0 || at as u64 > deadline_ms);
+        if later {
+            let now = JsClock.now_ms();
+            storage
+                .set_alarm(Duration::from_millis(deadline_ms.saturating_sub(now).max(1)))
+                .await?;
+        }
+        Ok(())
     }
 
     fn on_gone(&self, ws: &WebSocket) {
         let Some(att) = attachment_of(ws) else {
             return;
         };
-        let Some(me) = att.room else {
-            return;
+        let me = match att.state {
+            SocketState::Member(me) => me,
+            SocketState::Pending(_) => {
+                let _ = ws.serialize_attachment(gone(&att.owner_user));
+                return;
+            }
+            SocketState::Gone => return,
         };
         let (mut room, sockets) = self.rebuild(att.owner_user.clone(), Some((ws, &me)));
-        let _ = ws.serialize_attachment(SocketAttachment {
-            room: None,
-            owner_user: att.owner_user.clone(),
-        });
+        let _ = ws.serialize_attachment(gone(&att.owner_user));
         let effects = room.disconnect(me.conn);
         self.execute(&att.owner_user, effects, &sockets);
     }
 }
 
+fn gone(owner_user: &UserId) -> SocketAttachment {
+    SocketAttachment {
+        state: SocketState::Gone,
+        owner_user: owner_user.clone(),
+    }
+}
+
 impl DurableObject for WorkspaceRoom {
-    fn new(state: State, _env: Env) -> Self {
+    fn new(state: State, env: Env) -> Self {
         // Pings are answered by the runtime without waking the object.
         if let Ok(pair) =
             worker::worker_sys::WebSocketRequestResponsePair::new(r#"{"t":"ping"}"#, r#"{"t":"pong"}"#)
         {
             state.set_websocket_auto_response(&pair);
         }
-        WorkspaceRoom { state }
+        WorkspaceRoom { state, env }
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
         let h = req.headers();
         let user = h.get(internal::USER)?.and_then(|u| u.parse::<UserId>().ok());
-        let machine = h
-            .get(internal::MACHINE)?
-            .and_then(|m| m.parse::<MachineId>().ok());
+        let machine_key = h
+            .get(internal::MACHINE_KEY)?
+            .and_then(|k| Bytes32::from_base64url(&k).ok());
+        let workspace = h
+            .get(internal::WORKSPACE)?
+            .and_then(|w| w.parse::<WorkspaceId>().ok());
         let owner_user = h
             .get(internal::OWNER_USER)?
             .and_then(|u| u.parse::<UserId>().ok());
-        let (Some(user), Some(machine), Some(owner_user)) = (user, machine, owner_user) else {
+        let (Some(user), Some(machine_key), Some(workspace), Some(owner_user)) =
+            (user, machine_key, workspace, owner_user)
+        else {
             return Response::error("bad internal request", 400);
         };
         let pair = WebSocketPair::new()?;
@@ -385,30 +459,65 @@ impl DurableObject for WorkspaceRoom {
         // Attachments go through serde-wasm-bindgen, where a number above 2^53 cannot be represented:
         // keep the handle to 53 random bits.
         let conn = u64::from_le_bytes(id) & ((1u64 << 53) - 1);
-        // Not counted until the room accepts it.
+        // Not in the room until it proves its key: it waits with the challenge's state as its
+        // attachment, so a hibernation before the answer loses nothing.
+        let (pending, challenge) =
+            PendingProof::start(conn, workspace, user, machine_key.0, &JsRandom, JsClock.now_ms())
+                .map_err(worker::Error::RustError)?;
+        let deadline = pending.deadline_ms;
         server.serialize_attachment(SocketAttachment {
-            room: None,
+            state: SocketState::Pending(pending),
             owner_user: owner_user.clone(),
         })?;
-        let (mut room, mut sockets) = self.rebuild(owner_user.clone(), None);
-        let connected = room.connect(conn, user, machine);
-        if let Some(a) = &connected.accepted {
-            server.serialize_attachment(SocketAttachment {
-                room: Some(a.clone()),
-                owner_user: owner_user.clone(),
-            })?;
-        }
-        sockets.push((conn, server));
-        self.execute(&owner_user, connected.effects, &sockets);
+        self.execute(&owner_user, vec![challenge], &[(conn, server)]);
+        self.arm(deadline).await?;
         Response::from_websocket(pair.client)
     }
 
     async fn websocket_message(&self, ws: WebSocket, message: WebSocketIncomingMessage) -> Result<()> {
-        match message {
-            WebSocketIncomingMessage::Binary(b) => self.on_frame(&ws, |room, conn| room.binary(conn, b)),
-            WebSocketIncomingMessage::String(s) => self.on_frame(&ws, |room, conn| room.text(conn, &s)),
+        let Some(att) = attachment_of(&ws) else {
+            let _ = ws.close(Some(smurg_proto::relay::BYE_UNAUTHORIZED), Some("unknown socket"));
+            return Ok(());
+        };
+        match (att.state, message) {
+            (SocketState::Member(me), WebSocketIncomingMessage::Binary(b)) => {
+                self.on_member_frame(&ws, &att.owner_user, &me, |room, conn| room.binary(conn, b))
+            }
+            (SocketState::Member(me), WebSocketIncomingMessage::String(s)) => {
+                self.on_member_frame(&ws, &att.owner_user, &me, |room, conn| room.text(conn, &s))
+            }
+            (SocketState::Pending(p), WebSocketIncomingMessage::String(s)) => {
+                self.on_pending_text(&ws, &att.owner_user, &p, &s).await
+            }
+            // Binary frames before the proof, and anything from a socket the room dropped.
+            (SocketState::Pending(_), WebSocketIncomingMessage::Binary(_)) | (SocketState::Gone, _) => {}
         }
         Ok(())
+    }
+
+    /// Closes the sockets whose proof did not arrive in time and sets the alarm for the next one.
+    async fn alarm(&self) -> Result<Response> {
+        let now = JsClock.now_ms();
+        let mut next: Option<u64> = None;
+        for ws in self.state.get_websockets() {
+            let Some(att) = attachment_of(&ws) else {
+                continue;
+            };
+            if let SocketState::Pending(p) = att.state {
+                if p.expired(now) {
+                    self.refuse_pending(&ws, &att.owner_user, &p, p.timed_out()).await;
+                } else {
+                    next = Some(next.map_or(p.deadline_ms, |n| n.min(p.deadline_ms)));
+                }
+            }
+        }
+        if let Some(at) = next {
+            self.state
+                .storage()
+                .set_alarm(Duration::from_millis(at.saturating_sub(now).max(1)))
+                .await?;
+        }
+        Response::ok("")
     }
 
     async fn websocket_close(

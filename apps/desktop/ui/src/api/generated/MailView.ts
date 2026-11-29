@@ -14,6 +14,11 @@ mail: Mail,
  */
 from_member: string, 
 /**
+ * The sender's account email, from the roster (empty for a local account): shown next to the
+ * name, so two members with similar names are told apart.
+ */
+from_email: string, 
+/**
  * Read by the recipient agent.
  */
 read: boolean, 

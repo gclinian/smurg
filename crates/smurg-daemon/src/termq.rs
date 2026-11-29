@@ -2,10 +2,9 @@
 //!
 //! - [`Scanner`]: finds the queries a program writes that a terminal must answer: Primary Device
 //!   Attributes (`ESC [ c`, `ESC [ 0 c`), Device Status Report (`ESC [ 5 n`) and Cursor Position
-//!   Report (`ESC [ 6 n`), also when a sequence is split over two reads. When no viewer of the
-//!   machine's own app is attached, the daemon answers them itself from the screen model, so a program
-//!   nobody watches does not hang waiting for an answer; with an owner viewer attached, that viewer's
-//!   terminal answers and the daemon stays silent.
+//!   Report (`ESC [ 6 n`), also when a sequence is split over two reads. The daemon always answers
+//!   them itself from the screen model: a program nobody watches does not hang, and the app's terminal
+//!   swallows these queries on purpose (so there is exactly one answer).
 //! - [`draft_change`]: whether a person's input leaves text in the prompt (a draft): then the idle wake
 //!   note is not pasted, so it never lands in the middle of what someone is typing.
 

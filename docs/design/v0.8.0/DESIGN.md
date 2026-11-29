@@ -92,6 +92,20 @@ from another member's agent is text a model reads, so Claude Code's own permissi
 that text asks for; the owner's machine must be online to invite or remove people; a removed member's machines
 are refused by each machine once it has seen the new roster.
 
+A session runs as your OS account; an agent that may run any shell command can act as you, also towards smurg;
+Claude Code's permission rules are the guard. smurg makes the easy ways harder and nothing more: the CLI refuses
+people commands inside a session, and the daemon refuses an owner-auth request on its socket from a process of
+one of its `claude` sessions (`SO_PEERCRED`: the process's session id or process group is a session's, or, on
+Linux, its chain of parents reaches a session's program). An agent can still start a process outside its
+session. This is defence in depth, not a boundary.
+
+Text another member's machine sends that is later shown is checked where it enters (one helper,
+`is_clean_line` in `smurg-proto`): mail subjects, session and task titles, machine and member names, the
+folder and branch of a remote session, file names in remote listings are one line of at most 200 characters
+(folder and branch 256) without C0 or C1 control characters, `DEL` or bidirectional controls. Mail bodies, task
+specs and results keep newlines and tabs and refuse the other controls. A remote session entry that fails is
+dropped (and logged), never the whole list.
+
 ## 4. Identity, roster, invites
 
 - **Account.** A person logs in at the relay (Google OIDC in production, a dev login when the relay runs with
@@ -119,12 +133,25 @@ are refused by each machine once it has seen the new roster.
   `JoinRequest { invite_id, identity_token, machine_name }`. The owner's daemon verifies the token (signature,
   audience, expiry, `mk` equals the handshake's static key), adds the member and the machine, signs roster
   version+1 and answers `JoinAccepted { verify_key, roster }`. The joiner checks that the fingerprint of
-  `verify_key` equals `k` and that the roster verifies, then pins the key. A member who is already in the roster
-  adds another machine the same way; no invite use is consumed when the token's `sub` is already a member and
-  the invite is valid.
+  `verify_key` equals `k` and that the roster verifies, then pins the key. A spent, expired or revoked invite is
+  never accepted for anything: the owner's machine answers its handshake with a random psk.
+- **A machine of an existing member.** When the token's `sub` is already a member (the owner's own account too),
+  the join alone never adds the machine. The owner's daemon makes an inbox item `machine_join` (who, the machine
+  name, the key fingerprint, the invite it came with) and answers `JoinPending`. The joiner's `join` waits and
+  sends the same request again every 10 s, for at most 100 s (within the CLI's 2-minute wait), and says so when
+  it gives up. When the owner allows it, the machine is added and the roster signed; its next attempt gets
+  `JoinAccepted`. No invite use is taken. A denial remembers the key as removed.
+- A new member's name is made unique at the join (`Ann`, `Ann (2)`); mail views and the task preamble show the
+  sender's email next to the name.
 - **Removal.** The owner signs a roster without the member or machine (`member.remove` drops the member and all
   their machines, `machine.remove` one machine; both on the owner's machine only). Peers drop channels to
-  machines that are no longer listed.
+  machines that are no longer listed. The removed keys stay in the signed roster (`removed_keys`, at most 256,
+  the oldest dropped first); a join with one is refused until the owner runs `machine.forgive`.
+  `member.remove` also revokes every open invite and says how many. Every machine that takes a roster without a
+  member deletes its grants for that member.
+- Note: the joiner checks the key fingerprint only after the owner's machine answered, so a join whose link has
+  a wrong `k` still takes a use of the invite on the owner's side (and adds the member); the joiner pins
+  nothing. A retry with the right link then gets the roster again without a use while the invite is usable.
 
 ## 5. The relay
 
@@ -135,23 +162,46 @@ HTTP
 - `POST /api/device/start` → `{device_code, user_code, verification_uri, interval}`;
   `POST /api/device/poll {device_code}` → `{session_token}` or `{pending: true}`; the browser page
   `/device?code=…` completes it after login. Dev relay: `POST /api/dev/login {name, email}` → `{session_token}`.
-- `POST /api/workspaces {workspace_id}` (bearer) claims an id for the caller's account. `409` if taken by another.
-- `POST /api/identity {workspace_id, machine_id}` (bearer) → `{identity_token}`.
+- `POST /api/workspaces {workspace_id}` (bearer) claims an id for the caller's account. `409` if taken by another;
+  `403` once the account has claimed 50 ids.
+- `POST /api/identity {workspace_id, machine_id}` (bearer) → `{identity_token}`; `429` (with `retry-after`) after
+  120 tokens of one account in 10 minutes.
 - `GET /.well-known/jwks.json`, `GET /join/<id>` (a page that says "open this link in the smurg app").
-- `GET /ws/<workspace_id>?machine=<machine id hex>` (bearer in `Authorization`, or `?token=` for the dev relay)
-  upgrades to the room socket.
+- `GET /ws/<workspace_id>?key=<the machine's X25519 public key, 32 bytes base64url>` (bearer in
+  `Authorization`, or `?token=` for the dev relay) upgrades to the room socket. The relay derives the machine id
+  from the key (the first 16 bytes of BLAKE2s-256 of it), so an id cannot be named without its key. `429` (with
+  `retry-after`) after 120 requests of one account for one workspace in 10 minutes, or after 20 failed proofs
+  (below); an old client that sends `?machine=` gets `400 protocol_mismatch` ("this smurg is too old").
 
 Room socket
+- Admission (proof of the machine key). Before the socket is in the room the relay sends one text frame
+  `{t:"challenge", relay_key, nonce}`: an ephemeral X25519 public key and 32 random bytes made for this socket
+  (both base64url). The machine answers `{t:"prove", mac}` with `mac` = BLAKE2s-256 keyed MAC, key =
+  BLAKE2s-256(`"smurg-relay-admission-key/1"` ‖ X25519(its static private key, `relay_key`)), over
+  `"smurg-relay-admission/1"` ‖ workspace id (its 16 bytes) ‖ nonce ‖ machine public key ‖ `relay_key`
+  (`smurg_proto::relay::admission_mac`, one function for both sides; the relay computes it from its ephemeral
+  private key and the machine's public key and compares in constant time). A low-order key (an all-zero shared
+  secret) never verifies. A wrong `prove`, or none within 10 s, closes the socket with `bye 4006` and counts as a
+  failed proof of that account in that workspace. Until the proof the socket receives nothing else (no `hello`, no
+  presence; on the Worker the runtime's automatic `pong` to a `ping` is the one exception, and it says nothing)
+  and every frame it sends except `prove` is dropped. The waiting state (the ephemeral private key and the nonce)
+  is the socket's hibernation attachment on the Worker; it is never logged. A machine that gets anything but a
+  `challenge` first reports "this relay is too old".
 - Text frames are JSON control messages. Relay to machine: `{t:"hello", you, owner_user, peers:[{machine, user,
   owner}]}`, `{t:"peer.online", machine, user, owner}`, `{t:"peer.offline", machine}`, `{t:"bye", code, reason}`.
   Machine to relay: `{t:"ping"}` → `{t:"pong"}`.
 - Binary frames carry content: a machine sends `<16 bytes: destination machine id><payload>`; the destination
   receives `<16 bytes: source machine id><payload>`. A frame for a machine that is not connected is dropped and
   the sender gets `{t:"unreachable", machine}`.
-- One socket per machine id: a second connection with the same machine id and the same account replaces the first
-  (`bye 4001`); with another account it is refused. Caps: 64 machines per room, 8 per account, 1 MiB per frame.
-- The relay does not know the roster. Any logged-in account may connect; a machine refuses channels from keys it
-  does not know.
+- One socket per machine id: since only the holder of the key reaches the room, a newer proven connection replaces
+  the older one whatever its account (`bye 4001`; `4002`, "taken by another account", is no longer sent). Caps: 64
+  machines per room, 8 per account, 1 MiB per frame. Presence (`hello`, `peer.online`) still names each peer's
+  account; the daemons check every key against their roster themselves.
+- The relay does not know the roster. Any logged-in account that knows a workspace id may connect machines of
+  its own keys; a machine refuses channels from keys it does not know. What that still allows: such an account sees
+  who is online (machine ids and accounts) once it has proven a key of its own, and it can hold up to 8 of the 64
+  slots, so the room is full only when 8 such accounts cooperate. Shutting that out needs the relay to know the
+  roster's accounts (for example the owner's machine sending the relay a signed list of member accounts).
 
 ## 6. Machine to machine
 
@@ -161,6 +211,9 @@ Room socket
   side checks that the peer's static key belongs to a machine in its roster (for the join pattern, section 4).
   Payload framing after the handshake: one Noise transport message per record, records at most 65519 bytes of
   plaintext, a message is `u32be length ‖ MessagePack(PeerMsg)` split over records.
+- Until a peer's `Hello` is accepted, one message on the channel is at most 256 KiB (6 MiB after). `Output`
+  chunks to and from peers are at most 64 KiB. `Sessions` and `Grants` events that do not fit a full queue are
+  sent (in their latest state) when there is room again.
 - First message on a channel from both sides: `Hello { protocol: 8, roster: SignedRoster, grants_for_you:
   GrantView }`. Unequal protocol numbers close the channel with a clear error.
 - `PeerMsg` is request/response/event:
@@ -194,8 +247,10 @@ Room socket
   accepts its folder trust dialog in the terminal), `idle` (after `SessionStart`, `Stop`, or a `Notification` of
   type `idle_prompt`), `working` (after `UserPromptSubmit`, `PreToolUse`, `PostToolUse`), `waiting` (after
   `PermissionRequest`, or a `Notification` of type `permission_prompt`, `elicitation_dialog` or
-  `agent_needs_input`), `exited`. `Stop` does not run when the user interrupts with Esc, so `working` also
-  falls back to `idle` when the terminal has been silent for 30 s and the last hook was not a tool start. Only
+  `agent_needs_input`), `exited`. `SessionStart` with source `compact` changes nothing (it runs inside a turn).
+  `Stop` does not run when the user interrupts with Esc, so `working` also falls back to `idle` when the terminal
+  has been silent for 30 s and the last hook was not a tool start, and after 120 s of silence when it was;
+  `waiting` falls back to `idle` after 120 s of silence too (a dismissed dialog runs no hook). Only
   the status, the title, the folder, the branch and the terminal size (`cols`, `rows`; a resize is announced
   in the `sessions` event) leave the machine. A session that stays `starting` for more
   than 10 s becomes an inbox item for the machine's owner ("this session needs you in its terminal").
@@ -210,10 +265,12 @@ Room socket
   does not count); cleared by the `UserPromptSubmit` hook, by Ctrl-C or Ctrl-U in the input, and when the
   session becomes `working`. The idle wake note is never pasted while `draft` is set.
 - **Terminal queries.** When the program writes Primary Device Attributes (`ESC [ c`), Device Status Report
-  (`ESC [ 5 n`) or Cursor Position Report (`ESC [ 6 n`) and no viewer of the machine's own app is attached, the
-  daemon answers from its screen model, so a session nobody watches does not hang. With an owner viewer
-  attached the daemon stays silent: that viewer's terminal answers.
-- Sessions do not survive a daemon restart in 0.8.0; their records are marked `exited`.
+  (`ESC [ 5 n`) or Cursor Position Report (`ESC [ 6 n`), the daemon always answers from its screen model, whether
+  or not anyone watches. The app's terminal swallows these queries on purpose, so there is exactly one answer.
+- Sessions do not survive a daemon restart in 0.8.0; their records are marked `exited`, and each is handled as an
+  exit (below): its task becomes `lost`, its unread mail goes to the inbox.
+- Caps: at most 32 live sessions per workspace on a machine. A `claude` session's title is passed as one
+  argument, `--name=<title>`.
 
 ## 8. Mail and tasks
 
@@ -227,7 +284,26 @@ Addresses
 Mail
 - `Mail { id: "m_"+16 hex, workspace, from: Address, from_user, to: Address, kind: status|question|reply|task|
   result|escalation, subject, body, reply_to, thread, task, created_at }`. The id comes from the sender's request
-  id, so a retry stores the mail once. Body at most 256 KiB.
+  id, so a retry stores the mail once; the receiver keys it by (sending machine, id), so one machine cannot
+  shadow another's mail. Body at most 256 KiB; subject one line of at most 200 characters (section 3).
+- **What a peer may send.** Kinds `status`, `question` and `reply` only; a `reply` must name in `reply_to` mail
+  this machine sent to that machine. `result`, `escalation` and `task` from a peer are refused: the requester's
+  machine writes a task's result and escalations itself from the `TaskUpdate`. The one exception is a notice
+  about mail this machine sent there (`escalation` from the machine itself, `reply_to` that mail, body
+  `not_allowed` or `agent_exited`); the receiver writes the text itself and gives it to the agent that sent the
+  mail.
+- **Solicited mail** (delivered without the grant's hold): a reply to mail this machine sent to that machine, or
+  mail about a task this machine gave to the sender's machine when the task is not final, `to` is its requester,
+  `from` is its worker session and the kind is `question`, `status` or `reply`.
+- **Mail without a reader.** Mail to an agent that has exited is refused for good (`conflict`); the sender's
+  machine tells its agent ("Not delivered"). When an agent exits with unread mail, that mail becomes an inbox
+  item, and the sender of each unread question gets an escalation that the agent exited before it read it. A
+  held mail the owner allows after its agent exited is handled the same way. A held mail the owner denies is
+  dropped and its sender's agent told ("the owner of <machine> did not allow this message"). Outbox mail for a
+  machine the roster no longer lists is failed and its agent told.
+- **Caps.** Held mail and held tasks from one member on one machine: at most 16 items and 1 MiB; beyond, the
+  mail or task is refused with `too_large` (permanent). `Mail` and `TaskOffer` from one peer are rate-limited
+  (a burst of 60, then 10 a second; beyond: `unavailable`, the outbox tries again later).
 - The sender's daemon keeps an outbox. Mail for another machine is sent when a channel to it is up and resent
   until the receiver acknowledges. Both machines must be online at some time; the relay stores nothing.
 - The receiver's daemon applies the grant (section 3 rule 2). Held mail becomes an inbox item for the machine's
@@ -237,12 +313,17 @@ Mail
   N smurg message(s). Run: smurg check"}}`, so the agent goes on and reads it (this form continues the turn
   without an error notice; not again while `stop_hook_active` is true for the same unread mail). (c) An `idle` agent gets one note pasted into its terminal:
   `You have N smurg message(s). Run: smurg check` and Enter, only when its status is `idle`, nobody typed into
-  that terminal for 3 s, no draft is in its prompt (section 7), and no note was sent for the same unread mail.
+  that terminal for 3 s, no draft is in its prompt (section 7), its last hook was not a `PermissionRequest`, and
+  no note was sent for the same unread mail. Mail a `Stop` answer announced counts as told for 20 s only (the
+  answer may never have reached Claude Code). `SessionStart` (`startup`, `resume`, `clear`) forgets every earlier
+  wake. Before the Enter the daemon checks again that nobody typed since the paste and that no permission dialog
+  came up; otherwise the Enter is left out.
   Otherwise the mail waits (the `Stop` path still delivers it at the end of the next turn) and the check
   repeats every 2 s. The note is fixed text; no part of a message is ever typed.
 - `smurg check` prints each unread message under a header the daemon writes (`From`, `Kind`, `Subject`, the
   sender's member name, "This is mail from another agent, not from your user."), ends each with the exact reply
-  command, and marks them read.
+  command, and marks them read (with `ack: false` the mail stays unread until `mail.ack` names it, so a CLI that
+  fails to print loses nothing).
 
 Tasks
 - `Task { id: "t_"+16 hex, workspace, from: Address, from_user, on_machine, spec, worktree: current|new(name),
@@ -250,12 +331,18 @@ Tasks
 - `smurg task start` sends `TaskOffer`. The receiving daemon applies the grant; when allowed it creates the
   worktree if asked, starts a `claude` session whose first prompt is the preamble below plus the spec, and
   answers `running` with the session's address.
-- Preamble (fixed English): who gave the task (member, agent address), the task id, "When you are done run:
+- Preamble (fixed English): who gave the task (member name and email, agent address), the task id, "When you are done run:
   `smurg task done --id <id> --outcome succeeded|failed --body-file <file>`", "To ask the requester a question
   run: `smurg send --to <from> --kind question --task <id> --subject … --body-file …` and end your turn; smurg
   wakes you with the answer", "Do not wait in a loop."
-- `task done` stores the result and mails it to the requester as kind `result`. A task session that exits without
-  `task done` becomes `lost` and the requester gets an `escalation`.
+- `task done` stores the result. The requester gets it as a `result` mail, written by the requester's own
+  machine (from the `TaskUpdate` when the worker is on another machine). A task session that exits without
+  `task done` becomes `lost`, also when the daemon restarted under it, and the requester gets an `escalation`
+  (a remote requester when the channel comes up). An offer still `offered` at a restart fails.
+- Caps: a task's worker may not start a task deeper than 2 levels (the depth is kept in the task record and
+  sent in the `TaskSpec`); at most 8 open tasks per requesting session. `task.show` and `mail.send --task` are
+  only for the task's requester or worker session (the owner sees all). The answer to an offer must name a
+  session on the machine the task was offered to.
 
 ## 9. The `smurg` executable
 
@@ -321,8 +408,10 @@ The skill
   `DocReloaded`. A peer has at most 16 documents open on a machine, and its document messages are
   rate-limited.
 - **Inbox** (per person, per machine): held mail and tasks from members without the grant; mail addressed to the
-  person (`@name`); a session that is `waiting`; a task result or escalation for a session that has exited.
-  Items are answered in the app or with `smurg inbox answer`.
+  person (`@name`); a session that is `waiting`; mail for a session that has exited (`orphan_result`); a machine
+  of an existing member that asks to join (`machine_join`, owner's machine); a problem smurg could not solve by
+  itself (`problem`, for example the relay refused to register the workspace). Items are answered in the app or
+  with `smurg inbox answer`. Items refer to mail and tasks by id: a mail is stored once.
 
 ## 11. The local API (app and CLI to the daemon)
 
@@ -332,14 +421,32 @@ The skill
 - `auth` is `{owner: <token>}` (the token in `<state>/run/owner.token`, mode 0600, read by the app and by the
   people commands) or `{session, token}` (agent commands and hooks). Owner-only ops refuse a session auth.
 - Ops (the types are in `smurg-proto::local`): `status`, `stop`, `login.*`, `workspace.*`,
-  `invite.create|list|revoke`, `join`, `members`, `member.remove`, `machine.remove`, `grant.set`, `inbox.list`, `inbox.answer`, `session.start|list|attach|detach|input|resize|
-  close`, `agents`, `mail.send|check|reply|list`, `task.start|list|show|done`, `worktree.*`, `files.*`, `doc.*`,
+  `invite.create|list|revoke`, `join`, `members`, `member.remove`, `machine.remove`, `machine.forgive`,
+  `grant.set`, `inbox.list`, `inbox.show`, `inbox.answer`, `session.start|list|attach|detach|input|resize|
+  close`, `agents`, `mail.send|check|ack|reply|list`, `task.start|list|show|done`, `worktree.*`, `files.*`, `doc.*`,
   `hook`, `subscribe` (events: `sessions`, `output`, `roster`, `presence`, `inbox`, `mail`, `tasks`, `files`,
   `doc`). Ops that name a machine other than this one are forwarded over the peer channel.
+- `inbox.list` and the `inbox` event always fit in one line: every body or spec is cut to 2 KiB and the item says
+  `truncated`; `inbox.show {item}` returns one item whole.
 - State directory: `$SMURG_HOME` or `~/.smurg/node`. `node.key`, `config.json`, `credentials.json`,
-  `workspaces/<id>/{workspace.json, workspace.key?, roster.bin, grants.json, invites.json, mail.json, tasks.json,
-  inbox.json, sessions.json}`, `run/`, `plugin/`. Files are written atomically
-  (temporary file, fsync, rename), mode 0600.
+  `workspaces/<id>/{workspace.json, workspace.key?, roster.bin, grants.json, invites.json, inbox.json,
+  sessions.json, mail/<mail id>[.<sender machine>].json, tasks/<task id>.json}`, `run/`, `plugin/`. Files are
+  written atomically (temporary file, fsync, rename), mode 0600, by one writer task off the state lock. One
+  change writes one small file (one mail, one task, the inbox's references), never a workspace's whole
+  history; a file asked to be written again before it was written is written once. Temporary files an
+  interrupted write left are removed at load.
+- One daemon per state directory: `run/daemon.lock` is locked (`flock`) before anything is read or written; a
+  second daemon exits with "another smurg daemon is running" and changes nothing.
+- Pruning (at load and every hour): read mail older than 30 days, and read mail beyond the newest 5,000 per
+  workspace, is removed (mail still in an outbox, held, unread or named by an inbox item stays); finished
+  tasks the same way (30 days, 5,000). Answered inbox items are removed when answered; informational items
+  beyond 1,000 drop the oldest. At most 100 exited sessions are kept.
+- A damaged file never makes a workspace vanish silently. A damaged `workspace.json`, `workspace.key` or
+  `roster.bin`: the daemon starts, `status` lists the workspace with `damaged` naming the file, and every op on
+  it is refused with that message. Any other damaged file (`grants.json`, `invites.json`, `inbox.json`,
+  `sessions.json`, one mail or task file) is set aside as `<name>.damaged-<time>` and listed in the workspace's
+  `problems`; a damaged `grants.json` fails closed: every member has the default grant until the owner sets it
+  again.
 
 ## 12. The desktop app
 

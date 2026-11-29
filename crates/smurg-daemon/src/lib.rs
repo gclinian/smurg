@@ -26,6 +26,7 @@ mod inbox;
 mod join;
 mod mail;
 pub mod net;
+mod peercred;
 mod peers;
 mod plugin;
 mod room;
@@ -40,7 +41,10 @@ mod worktree;
 pub use config::{Config, StatePaths, Timings};
 pub use error::{ApiError, ApiResult};
 
-use crate::state::{Credentials, NodeConfig, Ws, WsFiles, json_bytes};
+use crate::state::{
+    Credentials, Damaged, LoadedWs, MailKey, NodeConfig, Ws, WsFiles, json_bytes, json_compact,
+};
+use smurg_proto::ids::TaskId;
 use smurg_proto::ids::{MachineId, SessionId, UserId, WorkspaceId};
 use smurg_proto::local::{Account, Event, InboxEvent, SessionsEvent, TasksEvent};
 use smurg_proto::noise::StaticKeypair;
@@ -72,12 +76,45 @@ pub struct Daemon {
     net: room::Net,
     files: files::Files,
     default_relay: Option<String>,
+    /// `run/daemon.lock`, locked for the daemon's life (one daemon per state directory).
+    /// Released by [`DaemonHandle::shutdown`] (tasks may hold the daemon a little longer).
+    lock_file: Mutex<Option<std::fs::File>>,
 }
 
 /// The daemon's in-memory state.
 pub(crate) struct State {
     pub credentials: Option<Credentials>,
     pub workspaces: BTreeMap<WorkspaceId, Ws>,
+    /// Workspaces whose essential files are damaged: listed in `status`, every op refused.
+    pub damaged: BTreeMap<WorkspaceId, Damaged>,
+}
+
+/// The message when another daemon holds the state directory.
+fn already_running(paths: &StatePaths) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::AddrInUse,
+        format!("another smurg daemon is running ({})", paths.socket().display()),
+    )
+}
+
+/// Takes `run/daemon.lock` (an exclusive `flock`, held for the daemon's life) before anything in the
+/// state directory is read or written. Only `run/` itself is made when missing.
+fn take_lock(paths: &StatePaths) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    util::private_dir(&paths.root)?;
+    util::private_dir(&paths.run())?;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(paths.run().join("daemon.lock"))?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err(already_running(paths)),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -124,6 +161,7 @@ impl DaemonHandle {
         let _ = std::fs::remove_file(self.daemon.paths.socket());
         self.daemon.flush_files().await;
         self.daemon.persist.flush().await;
+        lock(&self.daemon.lock_file).take();
     }
 }
 
@@ -132,17 +170,21 @@ impl Daemon {
     /// directory, binds the socket (and the bridge), and starts the background tasks.
     pub async fn start(cfg: Config) -> std::io::Result<DaemonHandle> {
         let paths = StatePaths::new(&cfg.state_dir);
-        let loaded = {
+        let (loaded, lock_file) = {
             let paths = paths.clone();
             let cfg_name = cfg.machine_name.clone();
-            tokio::task::spawn_blocking(move || load_node(&paths, cfg_name))
-                .await
-                .map_err(|e| std::io::Error::other(e.to_string()))??
+            tokio::task::spawn_blocking(move || {
+                let f = take_lock(&paths)?;
+                load_node(&paths, cfg_name).map(|l| (l, f))
+            })
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))??
         };
         let persist = persist::Persister::start(paths.root.clone());
         for (path, bytes) in &loaded.rewrites {
             persist.write(path.clone(), bytes.clone());
         }
+        let was_live = loaded.was_live.clone();
         let owner_token = util::random_hex(32)?;
         persist
             .write_now(paths.owner_token(), format!("{owner_token}\n").into_bytes())
@@ -160,6 +202,7 @@ impl Daemon {
             state: Mutex::new(State {
                 credentials: loaded.credentials,
                 workspaces: loaded.workspaces,
+                damaged: loaded.damaged,
             }),
             sessions: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
@@ -170,8 +213,10 @@ impl Daemon {
             net: room::Net::default(),
             files: files::Files::default(),
             default_relay: loaded.relay,
+            lock_file: Mutex::new(Some(lock_file)),
         });
         plugin::write_plugin(&daemon).await?;
+        daemon.after_load(was_live).await;
 
         let mut tasks = Vec::new();
         let listener = server::bind(&paths).await?;
@@ -183,6 +228,7 @@ impl Daemon {
             tasks.push(tokio::spawn(bridge::serve(daemon.clone(), l)));
         }
         tasks.push(tokio::spawn(wake::run(daemon.clone())));
+        tasks.push(tokio::spawn(maintain(daemon.clone())));
         daemon.start_rooms();
         Ok(DaemonHandle {
             daemon,
@@ -277,9 +323,8 @@ impl Daemon {
         let f = WsFiles::new(&self.paths, &ws.meta.id);
         let (name, bytes) = match what {
             Save::Grants => ("grants.json", json_bytes(&ws.grants)),
-            Save::Mail => ("mail.json", json_bytes(&ws.mail)),
-            Save::Tasks => ("tasks.json", json_bytes(&ws.tasks)),
-            Save::Inbox => ("inbox.json", json_bytes(&ws.inbox)),
+            Save::Inbox => ("inbox.json", json_compact(&ws.inbox)),
+            Save::Meta => ("workspace.json", json_bytes(&ws.meta)),
             Save::Sessions => ("sessions.json", json_bytes(&ws.sessions)),
             Save::Invites => ("invites.json", json_bytes(&ws.invites)),
             Save::Roster => match ws.signed.to_bytes() {
@@ -293,16 +338,113 @@ impl Daemon {
         self.persist.write(f.file(name), bytes);
     }
 
+    /// Writes one mail's file (or removes it when the mail is gone).
+    pub(crate) fn save_mail(&self, ws: &Ws, k: &MailKey) {
+        let f = WsFiles::new(&self.paths, &ws.meta.id);
+        match ws.mail_get(k) {
+            Some(r) => self.persist.write(f.mail(k), json_compact(r)),
+            None => self.persist.remove(f.mail(k)),
+        }
+    }
+
+    /// Writes one task's file (or removes it when the task is gone).
+    pub(crate) fn save_task(&self, ws: &Ws, id: &TaskId) {
+        let f = WsFiles::new(&self.paths, &ws.meta.id);
+        match ws.task_get(id) {
+            Some(t) => self.persist.write(f.task(id), json_compact(t)),
+            None => self.persist.remove(f.task(id)),
+        }
+    }
+
+    /// Prunes one workspace (section 11) and removes the files of what was pruned.
+    pub(crate) fn prune_ws(&self, ws: &mut Ws) {
+        let (mail, tasks) = ws.prune(util::now_ms());
+        for k in &mail {
+            self.save_mail(ws, k);
+        }
+        for t in &tasks {
+            self.save_task(ws, t);
+        }
+    }
+
+    /// After the load: the sessions that were live when the daemon stopped exited (their tasks are
+    /// `lost`, their unread mail goes to the inbox), offers left without an answer fail, and every
+    /// workspace is pruned.
+    async fn after_load(self: &Arc<Self>, was_live: Vec<(WorkspaceId, SessionId)>) {
+        for (ws, sid) in was_live {
+            self.session_gone(ws, sid).await;
+        }
+        for ws in self.workspace_ids() {
+            self.fail_stale_offers(ws);
+            self.outbox_sweep(&ws);
+            let mut st = self.state();
+            if let Some(w) = st.workspaces.get_mut(&ws) {
+                self.prune_ws(w);
+            }
+        }
+    }
+
+    /// The error for an op on a damaged workspace, if it is one.
+    pub(crate) fn damaged_error(&self, ws: &WorkspaceId) -> Option<ApiError> {
+        self.state().damaged.get(ws).map(|d| {
+            ApiError::new(
+                smurg_proto::ErrorCode::NoWorkspace,
+                format!(
+                    "the workspace {ws} is damaged ({}): repair the file or remove {}",
+                    d.message,
+                    self.paths.workspace(ws).display()
+                ),
+            )
+        })
+    }
+
+    /// Records a problem of a workspace for `status` and as an inbox item for the owner.
+    pub(crate) fn note_problem(&self, ws: &WorkspaceId, message: String) {
+        let mut st = self.state();
+        let Some(w) = st.workspaces.get_mut(ws) else {
+            return;
+        };
+        if w.problems.contains(&message) {
+            return;
+        }
+        eprintln!("smurg daemon: {ws}: {message}");
+        w.problems.push(message.clone());
+        if w.problems.len() > 20 {
+            w.problems.remove(0);
+        }
+        w.push_item(state::StoredKind::Problem { message });
+        self.save(w, Save::Inbox);
+        self.publish_inbox(w);
+    }
+
+    /// The relay refused to register (claim) a workspace this machine owns: shown in `status` and as
+    /// an inbox item, never silent.
+    pub(crate) fn claim_failed(&self, ws: &WorkspaceId, e: &ApiError) {
+        self.note_problem(
+            ws,
+            format!("the relay did not register this workspace ({e}); others cannot join or reach it until it does"),
+        );
+    }
+
+    /// Removes a problem that is solved.
+    pub(crate) fn clear_problem(&self, ws: &WorkspaceId, prefix: &str) {
+        if let Some(w) = self.state().workspaces.get_mut(ws) {
+            w.problems.retain(|p| !p.starts_with(prefix));
+        }
+    }
+
     // --- events ------------------------------------------------------------------------------------
 
     pub(crate) fn publish_sessions(&self, ws: &Ws) {
         let sessions: Vec<SessionInfo> = ws.sessions.iter().map(|s| s.info.clone()).collect();
-        // Every member has at least the viewer role, which lists sessions: all peers get the list.
-        self.broadcast_peers(
-            &ws.meta.id,
-            &smurg_proto::peer::PeerMsg::Ev(smurg_proto::peer::PeerEvent::Sessions(sessions.clone())),
-            &[],
-        );
+        // Every member has at least the viewer role, which lists sessions: all peers get the list. A
+        // full queue is remembered: the latest list goes out when there is room again.
+        let ev = smurg_proto::peer::PeerMsg::Ev(smurg_proto::peer::PeerEvent::Sessions(sessions.clone()));
+        for h in self.peer_handles(&ws.meta.id) {
+            if h.out.try_send(ev.clone()).is_err() {
+                h.mark_dirty(peers::Dirty::Sessions);
+            }
+        }
         self.publish(Event::Sessions(SessionsEvent {
             workspace: ws.meta.id,
             machine: self.machine_id,
@@ -313,7 +455,7 @@ impl Daemon {
     pub(crate) fn publish_inbox(&self, ws: &Ws) {
         self.publish(Event::Inbox(InboxEvent {
             workspace: ws.meta.id,
-            items: ws.inbox.clone(),
+            items: ws.inbox_previews(),
         }));
     }
 
@@ -348,6 +490,8 @@ impl Daemon {
             .ok_or_else(|| ApiError::forbidden("only the owner's machine signs the roster"))?;
         let mut r: Roster = w.roster.clone();
         if r.member(&member.user_id).is_none() {
+            let mut member = member;
+            member.name = join::unique_member_name(&r, &member.name);
             r.members.push(member);
         }
         if let Some(m) = machine
@@ -416,12 +560,32 @@ impl Daemon {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Save {
     Grants,
-    Mail,
-    Tasks,
     Inbox,
     Sessions,
     Roster,
     Invites,
+    Meta,
+}
+
+/// How often the daemon prunes and sweeps.
+const MAINTAIN_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Prunes every workspace and sweeps the outboxes, every hour.
+async fn maintain(d: Arc<Daemon>) {
+    let mut stop = d.shutdown_rx();
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(MAINTAIN_EVERY) => {}
+            _ = stop.changed() => return,
+        }
+        for ws in d.workspace_ids() {
+            d.outbox_sweep(&ws);
+            let mut st = d.state();
+            if let Some(w) = st.workspaces.get_mut(&ws) {
+                d.prune_ws(w);
+            }
+        }
+    }
 }
 
 pub(crate) fn local_account() -> Account {
@@ -445,13 +609,15 @@ struct Loaded {
     machine_name: String,
     credentials: Option<Credentials>,
     workspaces: BTreeMap<WorkspaceId, Ws>,
+    damaged: BTreeMap<WorkspaceId, Damaged>,
     rewrites: Vec<(PathBuf, Vec<u8>)>,
+    was_live: Vec<(WorkspaceId, SessionId)>,
 }
 
 /// Loads (or creates) the node files and every workspace (blocking).
 fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Result<Loaded> {
-    util::private_dir(&paths.root)?;
-    util::private_dir(&paths.run())?;
+    state::remove_temp_files(&paths.root);
+    state::remove_temp_files(&paths.run());
     let keypair = match std::fs::read_to_string(paths.node_key()) {
         Ok(s) => {
             let b: [u8; 32] = hex::decode(s.trim())
@@ -486,16 +652,26 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
     }
     let credentials = state::load_credentials(&paths.credentials())?;
     let mut workspaces = BTreeMap::new();
+    let mut damaged = BTreeMap::new();
     let mut rewrites = Vec::new();
+    let mut was_live = Vec::new();
     if let Ok(rd) = std::fs::read_dir(paths.workspaces()) {
         for entry in rd.flatten() {
             let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
             match state::load_workspace(&dir) {
-                Ok((ws, changed)) => {
-                    if changed {
+                Ok(LoadedWs::Ok(ws, live)) => {
+                    if !live.is_empty() {
                         rewrites.push((dir.join("sessions.json"), json_bytes(&ws.sessions)));
                     }
-                    workspaces.insert(ws.meta.id, ws);
+                    was_live.extend(live.into_iter().map(|s| (ws.meta.id, s)));
+                    workspaces.insert(ws.meta.id, *ws);
+                }
+                Ok(LoadedWs::Damaged(d)) => {
+                    eprintln!("smurg daemon: the workspace {} is damaged: {}", d.id, d.message);
+                    damaged.insert(d.id, d);
                 }
                 Err(e) => eprintln!("smurg daemon: skipping {}: {e}", dir.display()),
             }
@@ -507,6 +683,8 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
         machine_name,
         credentials,
         workspaces,
+        damaged,
         rewrites,
+        was_live,
     })
 }

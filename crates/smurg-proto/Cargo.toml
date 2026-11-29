@@ -28,6 +28,7 @@ serde_json.workspace = true
 snow = { workspace = true, optional = true }
 thiserror.workspace = true
 ts-rs = { workspace = true, optional = true }
+x25519-dalek.workspace = true
 
 [[test]]
 name = "export_ts"

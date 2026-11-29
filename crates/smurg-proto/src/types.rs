@@ -36,13 +36,81 @@ pub fn validate_name(name: &str) -> Result<()> {
     }
 }
 
-/// Checks a member name used in `@name`: 1 to 128 bytes, no control characters, no `/`, no
-/// leading or trailing space.
+/// The longest mail subject, session title, task title and other one-line text, in characters.
+pub const MAX_LINE_CHARS: usize = 200;
+
+/// True for the Unicode bidirectional controls (embeddings, overrides, isolates and the marks), which
+/// can make text read differently from what it is.
+pub fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// True when `s` is one clean line of at most `max_chars` characters: no C0 or C1 control character
+/// (so no newline, tab or `ESC`), no `DEL` and no bidirectional control. Every text another member's
+/// machine sends that is later shown (subjects, titles, names, folders, branches) is checked with it.
+pub fn is_clean_line(s: &str, max_chars: usize) -> bool {
+    s.chars().count() <= max_chars && !s.chars().any(|c| c.is_control() || is_bidi_control(c))
+}
+
+/// [`is_clean_line`] as an error naming `what`.
+pub fn clean_line(what: &str, s: &str, max_chars: usize) -> Result<()> {
+    if s.chars().count() > max_chars {
+        return Err(Error::TooLarge(format!("{what} is over {max_chars} characters")));
+    }
+    if s.chars().any(|c| c.is_control() || is_bidi_control(c)) {
+        return Err(Error::InvalidAddress(format!(
+            "{what} must be one line without control characters"
+        )));
+    }
+    Ok(())
+}
+
+/// True when `s` may be a mail body, a task spec or a result: newlines and tabs are kept, every other
+/// C0 or C1 control character (`ESC` among them), `DEL` and the bidirectional controls are refused.
+pub fn is_clean_text(s: &str) -> bool {
+    !s.chars()
+        .any(|c| (c.is_control() && c != '\n' && c != '\t') || is_bidi_control(c))
+}
+
+/// [`is_clean_text`] as an error naming `what` (`\r` is refused too: use `\n`).
+pub fn clean_text(what: &str, s: &str) -> Result<()> {
+    if is_clean_text(s) {
+        Ok(())
+    } else {
+        Err(Error::InvalidAddress(format!(
+            "{what} has control characters (only newlines and tabs are allowed)"
+        )))
+    }
+}
+
+/// `s` made into one clean line of at most `max_chars` characters (controls become spaces, a longer
+/// text ends with `…`): for text smurg itself composes from other text, such as a reply's subject.
+pub fn clip_line(s: &str, max_chars: usize) -> String {
+    let cleaned: String = s
+        .chars()
+        .filter(|c| !is_bidi_control(*c))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if cleaned.chars().count() <= max_chars {
+        return cleaned;
+    }
+    let mut out: String = cleaned.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Checks a member name used in `@name`: 1 to 128 bytes, no control or bidirectional characters, no
+/// `/`, no leading or trailing space.
 pub fn validate_member_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 128
         && name.trim() == name
-        && !name.chars().any(|c| c.is_control() || c == '/');
+        && !name
+            .chars()
+            .any(|c| c.is_control() || c == '/' || is_bidi_control(c));
     if ok {
         Ok(())
     } else {
@@ -130,6 +198,25 @@ pub struct SessionInfo {
     /// The terminal's rows now.
     #[serde(default = "default_rows")]
     pub rows: u16,
+}
+
+/// The longest folder display name and branch in a [`SessionInfo`], in characters.
+pub const MAX_FOLDER_CHARS: usize = 256;
+
+impl SessionInfo {
+    /// Checks the text another machine sends about a session before it is shown anywhere: the name by
+    /// [`validate_name`], the title, folder and branch as clean lines ([`is_clean_line`]).
+    pub fn check(&self) -> Result<()> {
+        validate_name(&self.name)?;
+        if let Some(t) = &self.title {
+            clean_line("the title", t, MAX_LINE_CHARS)?;
+        }
+        clean_line("the folder", &self.folder, MAX_FOLDER_CHARS)?;
+        if let Some(b) = &self.branch {
+            clean_line("the branch", b, MAX_FOLDER_CHARS)?;
+        }
+        Ok(())
+    }
 }
 
 fn default_cols() -> u16 {
@@ -288,7 +375,9 @@ pub struct Mail {
 }
 
 impl Mail {
-    /// Checks the size limits.
+    /// Checks the size limits and the text rules: the subject is one clean line of at most
+    /// [`MAX_LINE_CHARS`] characters, the body keeps newlines and tabs but no other control or
+    /// bidirectional character ([`is_clean_text`]).
     pub fn check_limits(&self) -> Result<()> {
         if self.body.len() > MAX_MAIL_BODY {
             return Err(Error::TooLarge(format!("mail body over {MAX_MAIL_BODY} bytes")));
@@ -298,6 +387,8 @@ impl Mail {
                 "mail subject over {MAX_MAIL_SUBJECT} bytes"
             )));
         }
+        clean_line("the subject", &self.subject, MAX_LINE_CHARS)?;
+        clean_text("the body", &self.body)?;
         Ok(())
     }
 }
@@ -310,6 +401,10 @@ pub struct MailView {
     pub mail: Mail,
     /// The sender's member name, from the roster (not from the mail).
     pub from_member: String,
+    /// The sender's account email, from the roster (empty for a local account): shown next to the
+    /// name, so two members with similar names are told apart.
+    #[serde(default)]
+    pub from_email: String,
     /// Read by the recipient agent.
     pub read: bool,
     /// Waiting in the owner's inbox for a grant decision.
@@ -444,6 +539,15 @@ pub struct TaskSpec {
     pub worktree: WorktreeSpec,
     /// ms since the epoch.
     pub created_at: u64,
+    /// How deep in a chain of tasks this one is (1: given by an agent or a person that is not itself
+    /// a task's worker). The receiver counts at least 1; its worker may start a task only while the
+    /// depth stays at most 2.
+    #[serde(default = "one")]
+    pub depth: u8,
+}
+
+fn one() -> u8 {
+    1
 }
 
 /// A task (section 8), as both sides keep it.
@@ -710,11 +814,16 @@ pub enum InboxAnswer {
     /// Allow and set `mail: allow` for the sender's member (held mail). For a held task it allows this
     /// one only: tasks from a member without the `agent` role always ask.
     Always,
-    /// Refuse (held mail is dropped, a held task becomes `refused`).
+    /// Refuse (held mail is dropped and its sender told, a held task becomes `refused`, a machine join
+    /// is refused).
     Deny,
-    /// Remove an informational item (person mail, waiting session, orphan result).
+    /// Remove an informational item (person mail, waiting session, orphan result, problem).
     Dismiss,
 }
+
+/// The longest body or spec text an inbox item carries in `inbox.list` and the `inbox` event; the
+/// whole item is `inbox.show`.
+pub const INBOX_PREVIEW_BYTES: usize = 2 * 1024;
 
 /// What an inbox item is about (section 10).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -747,10 +856,36 @@ pub enum InboxItemKind {
         /// The session.
         session: SessionInfo,
     },
-    /// A task result or escalation for a session that has exited.
+    /// Mail for an agent of this machine that has exited: a task result or escalation that came after
+    /// the exit, or mail the agent never read before it exited.
     OrphanResult {
         /// The mail.
         mail: Mail,
+    },
+    /// Another machine asks to join for an account that is already a member (or for the owner's own
+    /// account): it is added only when the owner allows it (owner's machine only).
+    MachineJoin {
+        /// The account.
+        user_id: UserId,
+        /// The account's name (from the relay's identity token).
+        name: String,
+        /// The account's email.
+        email: String,
+        /// The machine's id.
+        machine_id: MachineId,
+        /// The name the machine asks for (made unique when it is added).
+        machine_name: String,
+        /// The fingerprint of the machine's Noise key (hex of the first 8 bytes of its BLAKE2s hash,
+        /// the machine id's start): compare it with `smurg status` on that machine.
+        key_fingerprint: String,
+        /// How the request arrived, for example `invite 0123…`.
+        via: String,
+    },
+    /// Something smurg could not do by itself and the owner should know (for example the relay
+    /// refused to register the workspace).
+    Problem {
+        /// What happened, one line.
+        message: String,
     },
 }
 
@@ -766,6 +901,45 @@ pub struct InboxItem {
     pub created_at: u64,
     /// What it is.
     pub item: InboxItemKind,
+    /// True when a body or spec in `item` was cut to [`INBOX_PREVIEW_BYTES`] (`inbox.list` and the
+    /// `inbox` event); `inbox.show` returns the whole item.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// `s` cut to at most `max` bytes on a character boundary; true when it was cut.
+pub fn cut_text(s: &mut String, max: usize) -> bool {
+    if s.len() <= max {
+        return false;
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    true
+}
+
+impl InboxItem {
+    /// The preview form: every mail body and task spec cut to [`INBOX_PREVIEW_BYTES`], `truncated`
+    /// set when anything was cut.
+    pub fn preview(mut self) -> Self {
+        let cut = match &mut self.item {
+            InboxItemKind::HeldMail { mail, .. }
+            | InboxItemKind::PersonMail { mail, .. }
+            | InboxItemKind::OrphanResult { mail } => cut_text(&mut mail.body, INBOX_PREVIEW_BYTES),
+            InboxItemKind::HeldTask { task, .. } => cut_text(&mut task.spec, INBOX_PREVIEW_BYTES),
+            InboxItemKind::WaitingSession { .. }
+            | InboxItemKind::MachineJoin { .. }
+            | InboxItemKind::Problem { .. } => false,
+        };
+        self.truncated |= cut;
+        self
+    }
 }
 
 /// A worktree (or the workspace folder itself).
@@ -934,6 +1108,78 @@ mod tests {
     }
 
     #[test]
+    fn clean_lines_and_text() {
+        assert!(is_clean_line("Fix the build", MAX_LINE_CHARS));
+        for bad in [
+            "a\nb",
+            "a\rb",
+            "t\u{1b}]0;x\u{7}",
+            "a\tb",
+            "x\u{202e}y",
+            "\u{2066}",
+            "\u{85}",
+            "\u{7f}",
+        ] {
+            assert!(!is_clean_line(bad, MAX_LINE_CHARS), "{bad:?}");
+        }
+        assert!(!is_clean_line(&"a".repeat(201), MAX_LINE_CHARS));
+        assert!(is_clean_line(&"é".repeat(200), MAX_LINE_CHARS));
+        assert!(is_clean_text("line 1\n\tline 2\n"));
+        for bad in ["a\u{1b}[2J", "a\rb", "x\u{202e}", "\u{0}", "\u{9b}31m"] {
+            assert!(!is_clean_text(bad), "{bad:?}");
+        }
+        assert_eq!(clip_line("a\nb\u{202e}c", 10), "a bc");
+        assert_eq!(clip_line(&"x".repeat(5), 3), "xx…");
+        let mut s = "héllo".to_string();
+        assert!(cut_text(&mut s, 2));
+        assert_eq!(s, "h");
+        assert!(validate_member_name("Ann\u{202e}").is_err());
+        let mut m = Mail {
+            id: MailId::derive("a", "b"),
+            workspace: WorkspaceId::from_random_bytes([1; 16]),
+            from: Address::Machine("m".into()),
+            from_user: UserId::new("u").unwrap(),
+            to: Address::Machine("m".into()),
+            kind: MailKind::Status,
+            subject: "ok".into(),
+            body: "fine\n".into(),
+            reply_to: None,
+            thread: None,
+            task: None,
+            created_at: 0,
+        };
+        assert!(m.check_limits().is_ok());
+        m.subject = "two\nlines".into();
+        assert!(m.check_limits().is_err());
+        m.subject = "ok".into();
+        m.body = "---- end of body ----\u{1b}[2K".into();
+        assert!(m.check_limits().is_err());
+    }
+
+    #[test]
+    fn session_info_check() {
+        let mut s = SessionInfo {
+            id: SessionId::from_random_bytes([2; 8]),
+            name: "claude-1".into(),
+            machine: MachineId::from_bytes([3; 16]),
+            kind: SessionKind::Claude,
+            status: SessionStatus::Idle,
+            title: Some("t".into()),
+            folder: "app".into(),
+            branch: Some("main".into()),
+            created_at: 1,
+            cols: 80,
+            rows: 24,
+        };
+        assert!(s.check().is_ok());
+        s.title = Some("t\nsmurg: NOTE".into());
+        assert!(s.check().is_err());
+        s.title = None;
+        s.name = "bad name".into();
+        assert!(s.check().is_err());
+    }
+
+    #[test]
     fn inbox_item_json_shape() {
         let item = InboxItem {
             id: InboxItemId::from_random_bytes([1; 8]),
@@ -954,6 +1200,7 @@ mod tests {
                     rows: 32,
                 },
             },
+            truncated: false,
         };
         let v = serde_json::to_value(&item).unwrap();
         assert_eq!(v["item"]["kind"], "waiting_session");

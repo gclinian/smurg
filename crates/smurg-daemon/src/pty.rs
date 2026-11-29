@@ -10,7 +10,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -98,18 +98,6 @@ pub struct Pty {
     master: Mutex<Box<dyn MasterPty + Send>>,
     pid: Option<u32>,
     exited: Arc<AtomicBool>,
-    /// Viewers of this machine's own app (local API attaches): while there is one, its terminal
-    /// answers the program's queries.
-    owner_viewers: AtomicUsize,
-}
-
-/// Counts an owner viewer for as long as it lives.
-pub struct ViewerGuard(Arc<Pty>);
-
-impl Drop for ViewerGuard {
-    fn drop(&mut self) {
-        self.0.owner_viewers.fetch_sub(1, Ordering::SeqCst);
-    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -177,7 +165,6 @@ impl Pty {
             master: Mutex::new(master),
             pid,
             exited: exited.clone(),
-            owner_viewers: AtomicUsize::new(0),
         });
 
         // Reader thread: PTY bytes to the coalescer.
@@ -257,7 +244,9 @@ impl Pty {
         let mut t = lock(&self.term);
         let queries = t.queries.feed(data);
         let mut answers = Vec::new();
-        if queries.is_empty() || self.owner_viewers.load(Ordering::SeqCst) > 0 {
+        // The daemon always answers: the app's terminal swallows these queries on purpose, and a
+        // viewer that answered too would only repeat what the program already got.
+        if queries.is_empty() {
             t.parser.process(data);
         } else {
             // Answer from the screen as it is right after each query.
@@ -286,12 +275,6 @@ impl Pty {
         if !answers.is_empty() {
             self.write(answers);
         }
-    }
-
-    /// Counts a viewer of this machine's own app until the guard is dropped.
-    pub fn owner_viewer(self: &Arc<Self>) -> ViewerGuard {
-        self.owner_viewers.fetch_add(1, Ordering::SeqCst);
-        ViewerGuard(self.clone())
     }
 
     /// The terminal size now (columns, rows).
@@ -367,6 +350,11 @@ impl Pty {
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         lock(&self.term).parser.set_size(nz(rows), nz(cols));
         Ok(())
+    }
+
+    /// The program's process id (it leads its own session and process group).
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     /// True once the program has exited.

@@ -12,4 +12,8 @@ roster_version: number,
 /**
  * The members.
  */
-members: Array<MemberView>, };
+members: Array<MemberView>, 
+/**
+ * `member.remove`: how many open invites were revoked with it (all of them are).
+ */
+invites_revoked?: number | null, };

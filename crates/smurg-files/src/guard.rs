@@ -198,42 +198,97 @@ pub fn is_git_name(name: &OsStr) -> bool {
     trimmed.eq_ignore_ascii_case(".git") || trimmed.eq_ignore_ascii_case("git~1")
 }
 
-/// A name as a case-insensitive or normalizing file system may see it: without the Unicode characters
-/// HFS+ ignores, without trailing dots or spaces (NTFS), in ASCII lower case.
+/// A name as a case-insensitive or normalizing file system (or a person reading it) may see it:
+/// without the Unicode characters HFS+ ignores and other invisible format characters (soft hyphen,
+/// word joiner, bidi isolates), in ASCII lower case. Callers trim trailing dots and spaces (NTFS).
 fn folded(name: &OsStr) -> String {
     let s = name.to_string_lossy();
     let cleaned: String = s
         .chars()
         .filter(|c| {
             !matches!(c,
-                '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{206A}'..='\u{206F}' | '\u{FEFF}')
+                '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}')
         })
         .collect();
     cleaned.to_ascii_lowercase()
 }
 
 /// The folders whose content is never served to another machine (see [`is_secret_name`]).
-pub const SECRET_FOLDERS: [&str; 4] = [".ssh", ".aws", ".gnupg", ".smurg"];
+pub const SECRET_FOLDERS: [&str; 6] = [".ssh", ".aws", ".gnupg", ".smurg", ".docker", ".kube"];
+
+/// The file names never served to another machine (see [`is_secret_name`]), in lower case.
+pub const SECRET_FILES: [&str; 6] = [
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    ".claude.json",
+    ".credentials.json",
+];
+
+/// The name prefixes of SSH private keys never served to another machine (see [`is_secret_name`]).
+pub const SECRET_PREFIXES: [&str; 3] = ["id_rsa", "id_ed25519", "id_ecdsa"];
+
+/// The name endings of key files never served to another machine (see [`is_secret_name`]).
+pub const SECRET_SUFFIXES: [&str; 2] = [".pem", ".key"];
+
+/// Two-component paths never served to another machine, at any depth (see [`is_secret_path`]).
+pub const SECRET_PAIRS: [(&str, &str); 1] = [(".config", "gh")];
 
 /// True for a name the path guard keeps from other machines when [`crate::Access::hide_secrets`] is
-/// on (the daemon turns it on for every peer, never for the machine's owner): `.env` and `.env.*`
-/// (any letter case), and the folders `.ssh`, `.aws`, `.gnupg`, `.smurg`. Look-alikes are folded the
-/// way [`is_git_name`] folds them.
+/// on (the daemon turns it on for every peer, never for the machine's owner):
+///
+/// - `.env` and `.env.*` (any letter case);
+/// - the folders [`SECRET_FOLDERS`]: `.ssh`, `.aws`, `.gnupg`, `.smurg`, `.docker`, `.kube`;
+/// - the files [`SECRET_FILES`]: `.netrc`, `.git-credentials`, `.npmrc` (it may hold registry tokens),
+///   `.pypirc`, `.claude.json`, `.credentials.json` (Claude Code keeps its login in
+///   `.claude/.credentials.json`; the name is refused anywhere);
+/// - names ending in `.pem` or `.key`, and names starting with `id_rsa`, `id_ed25519`, `id_ecdsa`.
+///
+/// [`is_secret_path`] adds `.config/gh` (the GitHub CLI's login) at any depth. Look-alikes are folded
+/// the way [`is_git_name`] folds them (letter case, trailing dots and spaces, zero-width and bidi
+/// characters).
 pub fn is_secret_name(name: &OsStr) -> bool {
     let f = folded(name);
     let trimmed = f.trim_end_matches(['.', ' ']);
-    trimmed == ".env" || f.starts_with(".env.") || SECRET_FOLDERS.contains(&trimmed)
+    trimmed == ".env"
+        || f.starts_with(".env.")
+        || SECRET_FOLDERS.contains(&trimmed)
+        || SECRET_FILES.contains(&trimmed)
+        || SECRET_PREFIXES.iter().any(|p| trimmed.starts_with(p))
+        || SECRET_SUFFIXES.iter().any(|s| trimmed.ends_with(s))
 }
 
-/// True when any component of a relative `/`-separated path is a secret name ([`is_secret_name`]).
+/// True when the components contain a secret name ([`is_secret_name`]) or a secret pair
+/// ([`SECRET_PAIRS`]: `.config` followed by `gh`).
+pub(crate) fn is_secret_components<'a>(comps: impl IntoIterator<Item = &'a OsStr>) -> bool {
+    let mut prev: Option<String> = None;
+    for c in comps {
+        if is_secret_name(c) {
+            return true;
+        }
+        let f = folded(c);
+        let f = f.trim_end_matches(['.', ' ']).to_string();
+        if let Some(p) = &prev
+            && SECRET_PAIRS.iter().any(|(a, b)| p == a && f == *b)
+        {
+            return true;
+        }
+        prev = Some(f);
+    }
+    false
+}
+
+/// True when a relative `/`-separated path names a secret ([`is_secret_name`], [`SECRET_PAIRS`]).
 pub fn is_secret_path(path: &str) -> bool {
-    !path.is_empty() && path.split('/').any(|c| is_secret_name(OsStr::new(c)))
+    !path.is_empty() && is_secret_components(path.split('/').map(OsStr::new))
 }
 
 /// Refuses (`forbidden`) a path the caller may not see because of the secret rule: the path as the
 /// caller named it, or where it resolved to.
 pub(crate) fn check_secret(named: &str, loc: &Located) -> Result<()> {
-    if is_secret_path(named) || loc.comps.iter().any(|c| is_secret_name(c)) {
+    if is_secret_path(named) || is_secret_components(loc.comps.iter().map(|c| c.as_os_str())) {
         return Err(secret_refusal());
     }
     Ok(())
@@ -242,7 +297,88 @@ pub(crate) fn check_secret(named: &str, loc: &Located) -> Result<()> {
 /// The refusal of the secret rule.
 pub(crate) fn secret_refusal() -> FilesError {
     FilesError::forbidden(
-        "this file is not shared with other machines (.env files, .ssh, .aws, .gnupg and .smurg folders)",
+        "this file is not shared with other machines (secrets: .env files, keys, tokens and \
+         credential files, the .ssh, .aws, .gnupg, .docker, .kube and .smurg folders)",
+    )
+}
+
+/// The folders whose content configures tools that run code as the machine's owner (see
+/// [`is_tool_config_name`]). All of `.github` is in it, not only `.github/workflows`: actions,
+/// `dependabot.yml`, Copilot instructions (`copilot-instructions.md`) and the `CODEOWNERS` rules all
+/// steer tools or agents, and a narrower rule would have to follow every new place GitHub reads.
+pub const TOOL_CONFIG_FOLDERS: [&str; 7] = [
+    ".claude",
+    ".vscode",
+    ".idea",
+    ".husky",
+    ".devcontainer",
+    ".github",
+    ".cargo",
+];
+
+/// The file names that configure tools or shells that run code as the machine's owner, in lower
+/// case (see [`is_tool_config_name`]). `.gitignore` is not in it: it runs nothing.
+pub const TOOL_CONFIG_FILES: [&str; 22] = [
+    ".gitattributes",
+    ".gitmodules",
+    ".gitconfig",
+    "claude.md",
+    "claude.local.md",
+    "agents.md",
+    ".mcp.json",
+    ".envrc",
+    ".npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    ".pnpmfile.cjs",
+    ".tool-versions",
+    ".bashrc",
+    ".zshrc",
+    ".zshenv",
+    ".zlogin",
+    ".profile",
+    ".bash_profile",
+    ".bash_login",
+    ".zprofile",
+    ".claude.json",
+];
+
+/// True for a name that holds tool configuration: a folder of [`TOOL_CONFIG_FOLDERS`] (`.claude`,
+/// `.vscode`, `.idea`, `.husky`, `.devcontainer`, `.github`, `.cargo`) or a file of
+/// [`TOOL_CONFIG_FILES`], folded the way [`is_git_name`] folds names. With
+/// [`crate::Access::protect_tool_config`] (every peer below the `agent` role) a path that names or
+/// resolves through one may be read but not written, created, renamed (either end), deleted or edited
+/// as a document: changing them would let an `editor` run code as the owner (a Claude Code hook, a
+/// VS Code task, a git filter, a shell startup file).
+///
+/// This does not cover build files and package scripts (`Makefile`, `package.json`, `build.rs`,
+/// `Cargo.toml`, test files): they run when the owner builds or tests, and no list can tell them from
+/// ordinary source. The `editor` role means "may change what the owner will build and run".
+pub fn is_tool_config_name(name: &OsStr) -> bool {
+    let f = folded(name);
+    let trimmed = f.trim_end_matches(['.', ' ']);
+    TOOL_CONFIG_FOLDERS.contains(&trimmed) || TOOL_CONFIG_FILES.contains(&trimmed)
+}
+
+/// True when any component of a relative `/`-separated path holds tool configuration
+/// ([`is_tool_config_name`]).
+pub fn is_tool_config_path(path: &str) -> bool {
+    !path.is_empty() && path.split('/').any(|c| is_tool_config_name(OsStr::new(c)))
+}
+
+/// Refuses (`forbidden`) a change to tool configuration: the path as the caller named it, or where
+/// it resolved to.
+pub(crate) fn check_tool_config(named: &str, loc: &Located) -> Result<()> {
+    if is_tool_config_path(named) || loc.comps.iter().any(|c| is_tool_config_name(c)) {
+        return Err(tool_config_refusal());
+    }
+    Ok(())
+}
+
+/// The refusal of the tool configuration rule.
+pub(crate) fn tool_config_refusal() -> FilesError {
+    FilesError::forbidden(
+        "this path holds tool configuration: only the owner or a member with the agent role can change it",
     )
 }
 

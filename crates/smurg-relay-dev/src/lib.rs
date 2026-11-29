@@ -1,6 +1,7 @@
 //! `smurg-relay-dev`: a native smurg relay for development and tests (DESIGN.md section 5), a tokio
 //! shell around `smurg-relay-core`: in-memory storage, the dev login on by default, the bearer of the
-//! room socket in `Authorization` or `?token=`.
+//! room socket in `Authorization` or `?token=`. Every room socket proves its machine key before it joins
+//! the room (`smurg_relay_core::admission`), exactly as on the Worker.
 //!
 //! Tests start one in-process with [`spawn`]:
 //!
@@ -29,7 +30,9 @@ use smurg_proto::relay::{BYE_GOING_AWAY, Jwks, MAX_FRAME_BYTES};
 use smurg_relay_core::http::MAX_BODY_BYTES;
 use smurg_relay_core::memory::MemoryStorage;
 use smurg_relay_core::platform::{Random, SystemClock};
-use smurg_relay_core::{Admission, Clock, ConnId, Effect, Frame, NoOidc, Relay, RelayConfig, Room};
+use smurg_relay_core::{
+    Admission, Clock, ConnId, Effect, Frame, NoOidc, PendingProof, ProofOutcome, Relay, RelayConfig, Room,
+};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -322,6 +325,59 @@ async fn ws_handler(
         .on_upgrade(move |socket| run_socket(state, admission, socket))
 }
 
+/// The admission proof (DESIGN.md section 5): sends the challenge and waits at most
+/// [`smurg_relay_core::admission::PROOF_TIMEOUT_MS`] for a correct `prove`. Every other frame is
+/// dropped; the socket is not in the room and receives nothing else. `true` when proven.
+async fn prove_key(
+    state: &Shared,
+    admission: &Admission,
+    conn: ConnId,
+    stream: &mut futures_util::stream::SplitStream<WebSocket>,
+    tx: &mpsc::Sender<Out>,
+) -> bool {
+    let now = SystemClock.now_ms();
+    let Ok((pending, challenge)) = PendingProof::new(conn, admission, &OsRandom, now) else {
+        let _ = tx.try_send(Out::Close(
+            smurg_proto::relay::BYE_GOING_AWAY,
+            "no randomness available".into(),
+        ));
+        return false;
+    };
+    let send = |effects: Vec<Effect>| {
+        for e in effects {
+            let _ = match e {
+                Effect::Send { frame, .. } => tx.try_send(Out::Frame(frame)),
+                Effect::Close { code, reason, .. } => tx.try_send(Out::Close(code, reason)),
+            };
+        }
+    };
+    send(vec![challenge]);
+    let deadline = tokio::time::Instant::now()
+        + std::time::Duration::from_millis(pending.deadline_ms.saturating_sub(now));
+    let refused = loop {
+        let msg = match tokio::time::timeout_at(deadline, stream.next()).await {
+            Err(_) => break pending.timed_out(),
+            Ok(None | Some(Err(_)) | Some(Ok(Message::Close(_)))) => return false,
+            Ok(Some(Ok(m))) => m,
+        };
+        let Message::Text(t) = msg else {
+            continue; // binary, ping, pong: dropped before the proof
+        };
+        match pending.on_text(t.as_str(), SystemClock.now_ms()) {
+            ProofOutcome::Proven { .. } => return true,
+            ProofOutcome::Refused(effects) => break effects,
+            ProofOutcome::Ignored => {}
+        }
+    };
+    send(refused);
+    // A storage error only loses one count of the limit; the socket is refused either way.
+    let _ = state
+        .relay
+        .note_failed_proof(&admission.account.user, &admission.workspace)
+        .await;
+    false
+}
+
 async fn run_socket(state: Shared, admission: Admission, socket: WebSocket) {
     let conn = state.next_conn.fetch_add(1, Ordering::Relaxed);
     let ws = admission.workspace;
@@ -350,7 +406,11 @@ async fn run_socket(state: Shared, admission: Admission, socket: WebSocket) {
         let _ = sink.close().await;
     });
 
-    let accepted = {
+    let accepted = if !prove_key(&state, &admission, conn, &mut stream, &tx).await {
+        // Never in the room; dropping the sender ends the writer (after a bye, when one was queued).
+        drop(tx);
+        false
+    } else {
         let Ok(mut rooms) = state.rooms.lock() else {
             return;
         };

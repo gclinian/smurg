@@ -403,6 +403,8 @@ ops! {
     MemberRemove = "member.remove", Owner, MemberRemoveParams => MembersResult;
     /// Remove one machine from the roster (owner's machine only).
     MachineRemove = "machine.remove", Owner, MachineRemoveParams => MembersResult;
+    /// Forget that a machine key was removed, so it may join again (owner's machine only).
+    MachineForgive = "machine.forgive", Owner, MachineForgiveParams => MembersResult;
     /// Join a workspace with an invite link.
     Join = "join", Owner, JoinParams => WorkspaceResult;
     /// The members, their machines and the grants on this machine.
@@ -413,6 +415,8 @@ ops! {
     InboxList = "inbox.list", Owner, InboxListParams => InboxListResult;
     /// Answer an inbox item.
     InboxAnswer = "inbox.answer", Owner, InboxAnswerParams => Empty;
+    /// One inbox item whole (`inbox.list` cuts bodies and specs to a preview).
+    InboxShow = "inbox.show", Owner, InboxShowParams => InboxShowResult;
     /// Start a session.
     SessionStart = "session.start", Owner, SessionStartParams => SessionResult;
     /// The sessions of a machine.
@@ -433,6 +437,8 @@ ops! {
     MailSend = "mail.send", Any, MailSendParams => MailSendResult;
     /// Read unread mail (`smurg check`).
     MailCheck = "mail.check", Any, MailCheckParams => MailCheckResult;
+    /// Mark mail read that a `mail.check` with `ack: false` returned (`smurg check`, after it printed).
+    MailAck = "mail.ack", Any, MailAckParams => Empty;
     /// Reply to a mail (`smurg reply`).
     MailReply = "mail.reply", Any, MailReplyParams => MailSendResult;
     /// The mail of an agent as this machine keeps it (the app's view; this machine's copies only).
@@ -512,6 +518,15 @@ pub struct WorkspaceInfo {
     pub roster_version: u64,
     /// Connected to the relay room.
     pub online: bool,
+    /// Set when an essential file of the workspace is damaged (`workspace.json`, `workspace.key`,
+    /// `roster.bin`): what is wrong and with which file. Every op on the workspace is refused until the
+    /// file is repaired or the workspace directory is removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damaged: Option<String>,
+    /// Problems the owner should know about, one line each: a damaged file that was set aside
+    /// (`<name>.damaged-<time>`), the relay refusing to register the workspace, ...
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
 }
 
 /// A machine as the members view shows it.
@@ -897,6 +912,18 @@ pub struct MemberRemoveParams {
     pub member: String,
 }
 
+/// `machine.forgive`: signs a roster that no longer remembers a removed machine key, so that machine
+/// may join again (with an invite, and the owner's approval when its account is already a member).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MachineForgiveParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The removed machine: its id or the name it had.
+    pub machine: String,
+}
+
 /// `machine.remove`: signs a roster without that machine.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -938,6 +965,9 @@ pub struct MembersResult {
     pub roster_version: u64,
     /// The members.
     pub members: Vec<MemberView>,
+    /// `member.remove`: how many open invites were revoked with it (all of them are).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invites_revoked: Option<u32>,
 }
 
 /// `grant.set`: changes only the fields that are given.
@@ -981,8 +1011,28 @@ pub struct InboxListParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct InboxListResult {
-    /// The items, oldest first.
+    /// The items, oldest first, in their preview form: bodies and specs cut to
+    /// [`crate::types::INBOX_PREVIEW_BYTES`] (`truncated` set); `inbox.show` gives one whole.
     pub items: Vec<InboxItem>,
+}
+
+/// `inbox.show`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct InboxShowParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The item.
+    pub item: InboxItemId,
+}
+
+/// `inbox.show` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct InboxShowResult {
+    /// The whole item (`truncated` is false).
+    pub item: InboxItem,
 }
 
 /// `inbox.answer`.
@@ -1187,7 +1237,7 @@ pub struct MailSendResult {
 }
 
 /// `mail.check`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct MailCheckParams {
     /// The session whose mail to read; with a session auth it must be the caller (or left out).
@@ -1202,6 +1252,41 @@ pub struct MailCheckParams {
     /// Do not mark as read.
     #[serde(default, skip_serializing_if = "is_false")]
     pub peek: bool,
+    /// Mark the returned mail read now (the default). With `false` the mail stays unread until
+    /// `mail.ack` names it, so a caller that fails to show it loses nothing.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub ack: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for MailCheckParams {
+    fn default() -> Self {
+        MailCheckParams {
+            session: None,
+            wait: false,
+            timeout_secs: None,
+            peek: false,
+            ack: true,
+        }
+    }
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+/// `mail.ack`: marks mail of the caller's mailbox read.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MailAckParams {
+    /// The session whose mail it is; with a session auth it must be the caller (or left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// The mail.
+    pub ids: Vec<MailId>,
 }
 
 /// `mail.check` result.
@@ -1749,7 +1834,7 @@ pub struct PresenceEvent {
 pub struct InboxEvent {
     /// The workspace.
     pub workspace: WorkspaceId,
-    /// The whole inbox.
+    /// The whole inbox, in the preview form of `inbox.list`.
     pub items: Vec<InboxItem>,
 }
 
@@ -1983,6 +2068,8 @@ mod tests {
             "grant.set",
             "inbox.list",
             "inbox.answer",
+            "inbox.show",
+            "machine.forgive",
             "session.start",
             "session.list",
             "session.attach",
@@ -2036,6 +2123,7 @@ mod tests {
                 "agents",
                 "mail.send",
                 "mail.check",
+                "mail.ack",
                 "mail.reply",
                 "task.start",
                 "task.list",

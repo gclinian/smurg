@@ -32,8 +32,10 @@
 //! [`DocsConfig::tick`] (a `stat`; read only when it changed): when it changed and the document has no
 //! unsaved changes, the new text is merged as a minimal diff in one transaction (cursors survive); when
 //! both changed, the document wins and [`DocMsg::Conflict`] goes to the clients once. A deleted file
-//! closes the document ([`DocMsg::Closed`]). The text is the file's bytes as UTF-8, unchanged: line
-//! endings and a missing final newline stay as the file has them. A document without clients is saved
+//! closes a document without unsaved edits ([`DocMsg::Closed`]); a document with unsaved edits stays
+//! open, its clients get [`DocMsg::Conflict`] once ([`GONE_MESSAGE`]) and the next save writes the file
+//! again when its folder still exists (the same for a worktree removed from the roots). The text is the
+//! file's bytes as UTF-8, unchanged: line endings and a missing final newline stay as the file has them. A document without clients is saved
 //! and dropped after [`DocsConfig::idle_drop`].
 
 use crate::error::{FilesError, Result};
@@ -161,6 +163,8 @@ pub struct SyncReply<C> {
 struct ClientEntry {
     file: FileRef,
     aw_ids: BTreeSet<u64>,
+    /// The client may edit (its role, and the tool configuration rule for the path it opened).
+    writable: bool,
 }
 
 struct AwState<C> {
@@ -187,6 +191,9 @@ struct DocState<C> {
     save_failed_reported: bool,
     /// Set when a disk change arrived while unsaved: save now, whatever the delay.
     save_now: bool,
+    /// The file disappeared (or its folder stopped being a root) while the document had unsaved
+    /// edits: the next save writes the file again (when its folder still exists).
+    gone: bool,
 }
 
 impl<C: ClientKey> DocState<C> {
@@ -434,10 +441,12 @@ impl<C: ClientKey> Docs<C> {
         let access = access.into();
         let role = access.role;
         require(role, Capability::ReadFiles)?;
-        let writable = role.allows(Capability::EditFiles);
         let roots = self.shared.tree.roots();
         let f2 = file.clone();
         let loc = blocking(move || crate::tree::locate_as(&roots, &f2, true, access.hide_secrets)).await?;
+        // Tool configuration opens read-only for a caller the rule applies to (the named path and the
+        // resolved one are both checked).
+        let writable = access.may_change(&file.path, &loc);
         if let Some(opened) = self.attach(&client, &file, &loc, writable, limit)? {
             return Ok(opened);
         }
@@ -471,6 +480,7 @@ impl<C: ClientKey> Docs<C> {
                         conflict_reported: false,
                         save_failed_reported: false,
                         save_now: false,
+                        gone: false,
                     },
                 );
             }
@@ -505,13 +515,17 @@ impl<C: ClientKey> Docs<C> {
             return Err(FilesError::too_large("too many clients on this document"));
         }
         match d.clients.get_mut(client) {
-            Some(e) => e.file = file.clone(),
+            Some(e) => {
+                e.file = file.clone();
+                e.writable = writable;
+            }
             None => {
                 d.clients.insert(
                     client.clone(),
                     ClientEntry {
                         file: file.clone(),
                         aw_ids: BTreeSet::new(),
+                        writable,
                     },
                 );
             }
@@ -582,11 +596,14 @@ impl<C: ClientKey> Docs<C> {
         let u = Update::decode_v1(bytes).map_err(|e| FilesError::bad(format!("not a Yjs update: {e}")))?;
         let mut st = self.shared.lock();
         let (key, d) = st.doc_of(client, file)?;
-        if !role.allows(Capability::EditFiles) {
+        let opened_writable = d.clients.get(client).is_some_and(|e| e.writable);
+        if !role.allows(Capability::EditFiles) || !opened_writable {
             return if is_noop(&d.doc, &u) {
                 Ok(Vec::new())
-            } else {
+            } else if !role.allows(Capability::EditFiles) {
                 Err(FilesError::forbidden("the viewer role may not edit"))
+            } else {
+                Err(crate::guard::tool_config_refusal())
             };
         }
         match apply(&d.doc, u) {
@@ -816,6 +833,14 @@ async fn maintain<C: ClientKey>(shared: &Arc<Shared<C>>) {
             .cloned()
             .collect();
         for k in gone {
+            // Unsaved edits are kept: the clients are told once, and saves keep trying (they succeed
+            // while the folder still exists).
+            if let Some(d) = st.docs.get_mut(&k)
+                && d.unsaved()
+            {
+                report_gone(d, &mut background);
+                continue;
+            }
             if let Some(d) = st.drop_doc(&k) {
                 background.extend(d.to_all(DocMsg::Closed));
             }
@@ -874,6 +899,7 @@ async fn maintain<C: ClientKey>(shared: &Arc<Shared<C>>) {
             if let Some(d) = st.docs.get_mut(&loc) {
                 match r {
                     Disk::Same => {}
+                    Disk::Gone if d.unsaved() => report_gone(d, &mut background),
                     Disk::Gone => close = true,
                     Disk::Changed(Err(e)) => {
                         if d.unsaved() {
@@ -883,6 +909,7 @@ async fn maintain<C: ClientKey>(shared: &Arc<Shared<C>>) {
                         }
                     }
                     Disk::Changed(Ok((new, fp))) => {
+                        d.gone = false;
                         if new == d.disk_text {
                             d.disk_fp = fp;
                         } else if !d.unsaved() {
@@ -921,20 +948,21 @@ async fn maintain<C: ClientKey>(shared: &Arc<Shared<C>>) {
                     background.extend(d.to_all(DocMsg::Saved));
                     continue;
                 }
-                saves.push((d.loc.clone(), d.rev, d.disk_fp, text));
+                saves.push((d.loc.clone(), d.rev, d.disk_fp, d.gone, text));
             }
         }
     }
 
     // 4. Write. A file that changed since the check is left for the next round (it becomes a merge or
     //    a conflict there).
-    for (loc, rev, fp, text) in saves {
+    //    A file that disappeared while the document had unsaved edits is written again.
+    for (loc, rev, fp, gone, text) in saves {
         let l2 = loc.clone();
         let bytes = text.clone().into_bytes();
         let r = blocking(move || {
             match stat_located(&l2)? {
-                Some(st) if fingerprint(&st) != fp => return Ok(None),
-                None => return Ok(None),
+                Some(st) if fingerprint(&st) != fp && !gone => return Ok(None),
+                None if !gone => return Ok(None),
                 _ => {}
             }
             write_located(&l2, &bytes, None).map(|(_, st)| Some(fingerprint(&st)))
@@ -951,6 +979,7 @@ async fn maintain<C: ClientKey>(shared: &Arc<Shared<C>>) {
                 }
                 d.conflict_reported = false;
                 d.save_failed_reported = false;
+                d.gone = false;
                 background.extend(d.to_all(DocMsg::Saved));
             }
             Ok(None) => {}
@@ -968,6 +997,20 @@ async fn maintain<C: ClientKey>(shared: &Arc<Shared<C>>) {
         if shared.out.send(del).await.is_err() {
             break;
         }
+    }
+}
+
+/// The message sent once when the file of a document with unsaved edits disappears.
+pub const GONE_MESSAGE: &str =
+    "the file is gone; your text is kept: save it elsewhere or the file will be written again";
+
+/// The file of a document with unsaved edits disappeared: keep the document, tell its clients once,
+/// and let the next save write the file again.
+fn report_gone<C: ClientKey>(d: &mut DocState<C>, out: &mut Vec<Delivery<C>>) {
+    d.gone = true;
+    if !d.conflict_reported {
+        d.conflict_reported = true;
+        out.extend(d.to_all(DocMsg::Conflict(GONE_MESSAGE.to_string())));
     }
 }
 

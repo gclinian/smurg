@@ -49,12 +49,23 @@ pub(crate) async fn serve(d: Arc<Daemon>, l: UnixListener) {
             continue;
         };
         let d = d.clone();
+        // The connecting process, for the owner-auth check (fails closed: no pid, no owner auth).
+        let pid = stream.peer_cred().ok().and_then(|c| c.pid());
         tokio::spawn(async move {
             let (r, w) = stream.into_split();
-            serve_lines(d, r, w).await;
+            serve_lines(d, r, w, Peer::Unix(pid)).await;
             drop(permit);
         });
     }
+}
+
+/// Where a connection comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Peer {
+    /// The Unix socket, with the connecting process's pid when the system told it.
+    Unix(Option<i32>),
+    /// The WebSocket bridge (it checked the owner token in the URL and the Origin).
+    Bridge,
 }
 
 /// What a line reader produced.
@@ -98,7 +109,7 @@ async fn read_lines<R: AsyncRead + Unpin>(r: R, tx: mpsc::Sender<Inbound>) {
     }
 }
 
-async fn serve_lines<R, W>(d: Arc<Daemon>, r: R, mut w: W)
+async fn serve_lines<R, W>(d: Arc<Daemon>, r: R, mut w: W, peer: Peer)
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -114,7 +125,7 @@ where
         }
         let _ = w.shutdown().await;
     });
-    serve_conn(d, in_rx, out_tx).await;
+    serve_conn(d, in_rx, out_tx, peer).await;
     reader.abort();
     let _ = writer.await;
 }
@@ -124,9 +135,10 @@ pub(crate) async fn serve_conn(
     d: Arc<Daemon>,
     mut in_rx: mpsc::Receiver<Inbound>,
     out_tx: mpsc::Sender<String>,
+    peer: Peer,
 ) {
     let (closed_tx, closed_rx) = watch::channel(false);
-    let mut conn = Conn::new(out_tx.clone(), closed_rx);
+    let mut conn = Conn::new(out_tx.clone(), closed_rx, peer);
     let mut stop = d.shutdown_rx();
     loop {
         let msg = tokio::select! {

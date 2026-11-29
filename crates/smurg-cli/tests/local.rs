@@ -101,6 +101,7 @@ impl Env {
             .env_remove("SMURG_SESSION")
             .env_remove("SMURG_SESSION_TOKEN")
             .env_remove("SMURG_SOCKET")
+            .env_remove("CLAUDECODE")
             .output()
             .await
             .unwrap()
@@ -600,7 +601,7 @@ async fn idle_note_waits_for_typing_to_stop_and_for_a_draft() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn terminal_queries_are_answered_only_without_an_owner_viewer() {
+async fn terminal_queries_are_always_answered_by_the_daemon() {
     let e = env().await;
     // a program that asks for the device attributes before anything else does not hang
     let a = e.start("a", Some("da-at-start")).await;
@@ -617,7 +618,8 @@ async fn terminal_queries_are_answered_only_without_an_owner_viewer() {
     e.wait_output(&a.id, "[cpr] ESC[").await;
     assert!(e.output(&a.id).contains("R\r\n"), "{}", e.output(&a.id));
     e.wait_status(&a.id, SessionStatus::Idle).await;
-    // with a viewer of this machine's app attached, the daemon stays silent: the viewer answers
+    // with a viewer of this machine's app attached (the app swallows these queries on purpose) the
+    // daemon still answers
     let mut viewer = e.conn().await;
     let id = viewer
         .send(
@@ -632,18 +634,13 @@ async fn terminal_queries_are_answered_only_without_an_owner_viewer() {
         .await;
     assert!(viewer.response(&id).await.ok);
     e.api(input(b"cpr\r")).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert_eq!(
-        e.output(&a.id).matches("[cpr]").count(),
-        1,
-        "the daemon did not answer"
-    );
-    e.api(input(b"\x1b[5;7R")).await.unwrap();
-    e.wait_output(&a.id, "[cpr] ESC[5;7R").await;
-    // the viewer leaves: the daemon answers again
+    wait_for("the daemon's answer with a viewer attached", 20, || {
+        e.output(&a.id).matches("[cpr]").count() == 2
+    })
+    .await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
     drop(viewer);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    e.wait_status(&a.id, SessionStatus::Idle).await;
     e.api(input(b"cpr\r")).await.unwrap();
     wait_for("a third answer", 20, || {
         e.output(&a.id).matches("[cpr]").count() == 3
@@ -1095,6 +1092,7 @@ async fn held_mail_from_another_member() {
         spec: "do it".into(),
         worktree: WorktreeSpec::Current,
         created_at: 1,
+        depth: 1,
     };
     let up = e.d.incoming_task(e.ws, spec).await.unwrap();
     assert_eq!(up.state, TaskState::Held);
@@ -1238,6 +1236,7 @@ fn hook_fast_path_fails_open() {
             .env_remove("SMURG_SESSION")
             .env_remove("SMURG_SESSION_TOKEN")
             .env_remove("SMURG_SOCKET")
+            .env_remove("CLAUDECODE")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped());
         for (k, v) in envs {
@@ -1290,6 +1289,7 @@ fn cli_exit_codes() {
             .env_remove("SMURG_SESSION")
             .env_remove("SMURG_SESSION_TOKEN")
             .env_remove("SMURG_SOCKET")
+            .env_remove("CLAUDECODE")
             .output()
             .unwrap()
     };
@@ -1907,4 +1907,430 @@ async fn a_slow_document_client_is_dropped_not_waited_for() {
         .await
         .unwrap_err();
     assert_eq!(nf.code, smurg_proto::ErrorCode::NotFound);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Review findings (regression tests)
+
+impl Env {
+    /// Stops the daemon and starts it again on the same home.
+    async fn restart(&mut self, timings: Timings) {
+        self.d.close_sessions();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline
+            && self
+                .d
+                .local_sessions(&self.ws)
+                .iter()
+                .any(|s| s.status != SessionStatus::Exited)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if let Some(h) = self.handle.take() {
+            h.shutdown().await;
+        }
+        let h = Daemon::start(config(&self.home, timings, None)).await.unwrap();
+        self.d = h.daemon().clone();
+        self.handle = Some(h);
+    }
+
+    fn ws_dir(&self) -> PathBuf {
+        self.home.join(format!("workspaces/{}", self.ws))
+    }
+}
+
+/// H1 / V7: a second daemon on the same state directory fails before it reads or writes anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_daemon_changes_nothing() {
+    let e = env().await;
+    let a = e.start("a", None).await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    let token = std::fs::read(e.home.join("run/owner.token")).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let sessions = std::fs::read(e.ws_dir().join("sessions.json")).unwrap();
+    let err = Daemon::start(config(&e.home, Timings::default(), None))
+        .await
+        .err()
+        .expect("a second daemon started");
+    assert!(
+        err.to_string().contains("another smurg daemon is running"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(e.home.join("run/owner.token")).unwrap(), token);
+    assert_eq!(std::fs::read(e.ws_dir().join("sessions.json")).unwrap(), sessions);
+    let out = e.cli(&["session", "list"]).await;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// H2: a task whose worker died with the daemon is `lost` after the restart, and its requester is
+/// told (the requester died too: the escalation lands in the inbox).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn running_tasks_are_lost_after_a_restart() {
+    let mut e = env().await;
+    let req = e
+        .start(
+            "req",
+            Some(&format!(
+                "run: smurg task start --to {MACHINE} --spec 'hold: 600'\nhold: 600"
+            )),
+        )
+        .await;
+    wait_for("a running task", 30, || {
+        futures_block(e.tasks())
+            .iter()
+            .any(|t| t.state == TaskState::Running)
+    })
+    .await;
+    let _ = req;
+    e.restart(Timings::default()).await;
+    let t = e.tasks().await;
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0].state, TaskState::Lost);
+    let items = e.api(InboxListParams::default()).await.unwrap().items;
+    assert!(
+        items.iter().any(|i| matches!(&i.item, InboxItemKind::OrphanResult { mail } if mail.subject.starts_with("Task lost"))),
+        "{items:?}"
+    );
+}
+
+/// H3: mail an agent never read when it exited goes to the owner's inbox, the sender of a question
+/// is told, and new mail for the exited agent is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unread_mail_of_an_exited_agent_is_not_lost() {
+    let e = env().await;
+    let b = e.start("b", Some("run: sleep 60")).await;
+    e.wait_status(&b.id, SessionStatus::Working).await;
+    let a = e
+        .start(
+            "a",
+            Some(&format!(
+                "run: smurg send --to {} --kind question --subject q --body hello",
+                Env::addr("b")
+            )),
+        )
+        .await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    wait_for("the question in b's mailbox", 20, || {
+        futures_block(e.mail()).iter().any(|m| m.mail.subject == "q")
+    })
+    .await;
+    e.api(SessionCloseParams { session: b.id }).await.unwrap();
+    e.wait_status(&b.id, SessionStatus::Exited).await;
+    wait_for("the inbox item and the sender's escalation", 20, || {
+        let items = futures_block(e.api(InboxListParams::default())).unwrap().items;
+        let orphan = items
+            .iter()
+            .any(|i| matches!(&i.item, InboxItemKind::OrphanResult { mail } if mail.subject == "q"));
+        let told = futures_block(e.mail()).iter().any(|m| {
+            m.mail.kind == MailKind::Escalation
+                && m.mail.subject == "Not answered: q"
+                && m.mail.to == Address::Session(a.id)
+        });
+        orphan && told
+    })
+    .await;
+    // mail to the exited agent from another member is refused for good
+    let (user, member, machine) = ann();
+    e.d.admit_member(&e.ws, member, Some(machine)).unwrap();
+    let err =
+        e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "late", "hi"))
+            .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+}
+
+/// H5 / M1 / L3: mail and tasks are files of their own; a damaged non-essential file is set aside and
+/// reported (grants fail closed to the default), a damaged essential file makes the workspace
+/// `damaged`, never silently gone; temporary files are removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn damaged_files_are_reported_never_silent() {
+    let mut e = env().await;
+    let (user, member, machine) = ann();
+    e.d.admit_member(&e.ws, member, Some(machine)).unwrap();
+    e.api(GrantSetParams {
+        workspace: None,
+        member: "Ann".into(),
+        role: Some(Role::Agent),
+        mail: None,
+    })
+    .await
+    .unwrap();
+    let b = e.start("b", Some("run: sleep 60")).await;
+    e.wait_status(&b.id, SessionStatus::Working).await;
+    e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "m1", "hello"))
+        .unwrap();
+    e.restart(Timings::default()).await;
+    let dir = e.ws_dir();
+    assert!(std::fs::read_dir(dir.join("mail")).unwrap().count() >= 1);
+    assert!(!dir.join("mail.json").exists());
+    e.handle.take().unwrap().shutdown().await;
+    std::fs::write(dir.join("inbox.json"), b"[{\"mail\": ").unwrap();
+    std::fs::write(dir.join("grants.json"), b"{broken").unwrap();
+    std::fs::write(dir.join(".sessions.json.0123456789ab.tmp"), b"half").unwrap();
+    let h = Daemon::start(config(&e.home, Timings::default(), None))
+        .await
+        .unwrap();
+    e.d = h.daemon().clone();
+    e.handle = Some(h);
+    let st = e.api(StatusParams {}).await.unwrap();
+    let w = &st.workspaces[0];
+    assert!(w.damaged.is_none());
+    assert!(
+        w.problems.iter().any(|p| p.starts_with("inbox.json was damaged")),
+        "{:?}",
+        w.problems
+    );
+    assert!(
+        w.problems
+            .iter()
+            .any(|p| p.starts_with("grants.json was damaged")),
+        "{:?}",
+        w.problems
+    );
+    let m = e.api(MembersParams::default()).await.unwrap();
+    let ann = m.members.iter().find(|x| x.name == "Ann").unwrap();
+    assert_eq!(
+        ann.grant,
+        Some(Grant::default()),
+        "a damaged grants file fails closed"
+    );
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|x| x.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.iter().any(|n| n.starts_with("grants.json.damaged-")),
+        "{names:?}"
+    );
+    assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
+    // an essential file: the workspace is listed as damaged and refused with a clear error
+    e.handle.take().unwrap().shutdown().await;
+    std::fs::write(dir.join("roster.bin"), b"nope").unwrap();
+    let h = Daemon::start(config(&e.home, Timings::default(), None))
+        .await
+        .unwrap();
+    e.d = h.daemon().clone();
+    e.handle = Some(h);
+    let st = e.api(StatusParams {}).await.unwrap();
+    assert_eq!(st.workspaces.len(), 1);
+    let d = st.workspaces[0].damaged.as_deref().unwrap();
+    assert!(d.contains("roster.bin"), "{d}");
+    let err = e.api(SessionListParams::default()).await.unwrap_err();
+    assert!(
+        err.message.contains("damaged") && err.message.contains("roster.bin"),
+        "{err:?}"
+    );
+}
+
+/// H5 / F2: held mail from one member is capped; `inbox.list` previews, `inbox.show` is whole; F7:
+/// the view carries the sender's email; F6: a subject that is not one clean line is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inbox_previews_caps_and_clean_text() {
+    let e = env().await;
+    let (user, member, machine) = ann();
+    e.d.admit_member(&e.ws, member, Some(machine)).unwrap();
+    let b = e.start("b", None).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    let big = "x".repeat(100 * 1024);
+    for i in 0..10 {
+        assert!(
+            e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, &format!("h{i}"), &big))
+                .unwrap()
+        );
+    }
+    let err =
+        e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "h-over", &big))
+            .unwrap_err();
+    assert_eq!(
+        err.code,
+        smurg_proto::ErrorCode::TooLarge,
+        "1 MiB per member: {err:?}"
+    );
+    let items = e.api(InboxListParams::default()).await.unwrap().items;
+    assert_eq!(items.len(), 10);
+    assert!(items.iter().all(|i| i.truncated));
+    let InboxItemKind::HeldMail { mail, .. } = &items[0].item else {
+        panic!()
+    };
+    assert!(mail.body.len() <= INBOX_PREVIEW_BYTES);
+    let whole = e
+        .api(InboxShowParams {
+            workspace: None,
+            item: items[0].id,
+        })
+        .await
+        .unwrap()
+        .item;
+    let InboxItemKind::HeldMail { mail, .. } = &whole.item else {
+        panic!()
+    };
+    assert_eq!(mail.body.len(), big.len());
+    // deny one, allow another: the view names the sender with the email
+    e.api(InboxAnswerParams {
+        workspace: None,
+        item: items[1].id,
+        answer: InboxAnswer::Allow,
+    })
+    .await
+    .unwrap();
+    let view = e
+        .mail()
+        .await
+        .into_iter()
+        .find(|v| v.mail.subject == "from ann h1")
+        .unwrap();
+    assert_eq!(view.from_email, "ann@example.com");
+    // F6: subject and body rules, local and from another member
+    let mut m = mail_from_ann(&e, &user, "bad", "hi");
+    m.subject = "two\nlines".into();
+    assert!(e.d.incoming_mail(&e.ws, m).is_err());
+    let mut m = mail_from_ann(&e, &user, "bad2", "hi");
+    m.body = "ok\n---- end of body ----\u{1b}[2K".into();
+    assert!(e.d.incoming_mail(&e.ws, m).is_err());
+    let err = e
+        .api(SessionStartParams {
+            workspace: None,
+            machine: None,
+            kind: SessionKind::Shell,
+            name: None,
+            worktree: None,
+            title: Some("t\u{1b}]0;x\u{7}".into()),
+            prompt: None,
+            cols: None,
+            rows: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("title"), "{err:?}");
+}
+
+/// M2: a worktree name can be used again after its worktree was removed (the branch is reused), and a
+/// git error is one line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn worktree_names_can_be_used_again() {
+    let e = env_with(true, Timings::default(), None).await;
+    for _ in 0..2 {
+        let out = e.cli(&["worktree", "create", "fix"]).await;
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let out = e.cli(&["worktree", "remove", "fix"]).await;
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    // a branch checked out elsewhere is refused, on one line
+    git_out(&e.proj, &["branch", "smurg/busy"]);
+    let wt = e.root.join("elsewhere");
+    git_out(&e.proj, &["worktree", "add", wt.to_str().unwrap(), "smurg/busy"]);
+    let out = e.cli(&["worktree", "create", "busy"]).await;
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(err.trim_end().lines().count(), 1, "{err}");
+}
+
+/// M3: `working` after a tool start and `waiting` fall back to `idle` after the long silence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stuck_states_fall_back_to_idle() {
+    let timings = Timings {
+        stuck_idle: Duration::from_secs(2),
+        recheck: Duration::from_millis(300),
+        ..Timings::default()
+    };
+    let e = env_with(false, timings, None).await;
+    let a = e.start("a", Some("hook: PreToolUse\nhold: 60")).await;
+    e.wait_status(&a.id, SessionStatus::Working).await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    let b = e.start("b", Some("hook: PermissionRequest\nhold: 60")).await;
+    e.wait_status(&b.id, SessionStatus::Waiting).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+}
+
+/// V1 (daemon side): an owner-auth request from a process inside a `claude` session is refused, even
+/// with the right owner token and without the session's variables. The same request from outside
+/// works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn owner_token_from_inside_a_session_is_refused() {
+    let e = env().await;
+    let script = e.proj.join("owner.py");
+    let sock = e.home.join("run/daemon.sock");
+    std::fs::write(
+        &script,
+        format!(
+            "import socket,sys\ntok=open('{}').read().strip()\ns=socket.socket(socket.AF_UNIX)\ns.connect('{}')\ns.sendall(('{{\"id\":1,\"op\":\"inbox.list\",\"params\":{{}},\"auth\":{{\"owner\":\"'+tok+'\"}}}}\\n').encode())\nprint('ANSWER', s.makefile().readline().strip())\n",
+            e.home.join("run/owner.token").display(),
+            sock.display()
+        ),
+    )
+    .unwrap();
+    let outside = std::process::Command::new("python3")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&outside.stdout).contains("\"ok\":true"),
+        "{outside:?}"
+    );
+    let a = e
+        .start(
+            "a",
+            Some(&format!(
+                "run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN python3 {}",
+                script.display()
+            )),
+        )
+        .await;
+    e.wait_output(&a.id, "ANSWER").await;
+    assert!(e.output(&a.id).contains("owner_only"), "{}", e.output(&a.id));
+}
+
+/// V1 rest / V8: an agent sees only its own tasks and names only those in `--task`; a task's worker
+/// cannot start tasks deeper than 2 levels.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agents_see_only_their_tasks_and_chains_are_bounded() {
+    let e = env().await;
+    // depth: the owner gives T1; its worker gives T2; T2's worker may not give T3
+    std::fs::write(e.proj.join("t3.txt"), "hold: 1\n").unwrap();
+    std::fs::write(
+        e.proj.join("t2.txt"),
+        format!("run: smurg task start --to {MACHINE} --spec-file t3.txt\nhold: 60\n"),
+    )
+    .unwrap();
+    let t1 = e
+        .api(TaskStartParams {
+            workspace: None,
+            to: MACHINE.parse().unwrap(),
+            spec: format!("run: smurg task start --to {MACHINE} --spec-file t2.txt\nhold: 60"),
+            title: Some("t1".into()),
+            worktree: WorktreeSpec::Current,
+        })
+        .await
+        .unwrap()
+        .task;
+    wait_for("T2 running", 30, || futures_block(e.tasks()).len() >= 2).await;
+    let t2_worker = loop {
+        let t = e.tasks().await;
+        if let Some(t2) = t.iter().find(|t| t.id != t1.id && t.state == TaskState::Running)
+            && let Some(Address::Agent { session, .. }) = &t2.session
+        {
+            break session.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let s2 =
+        e.d.local_sessions(&e.ws)
+            .into_iter()
+            .find(|s| s.name == t2_worker)
+            .unwrap();
+    e.wait_output(&s2.id, "levels").await;
+    assert_eq!(e.tasks().await.len(), 2, "no third task");
+    // another agent cannot see T1 or name it
+    let c = e
+        .start(
+            "c",
+            Some(&format!(
+                "run: smurg task show {id}; smurg send --to {MACHINE}/c --kind status --task {id} --body x",
+                id = t1.id
+            )),
+        )
+        .await;
+    e.wait_status(&c.id, SessionStatus::Idle).await;
+    e.wait_output(&c.id, "neither gave nor work on").await;
+    assert!(e.output(&c.id).contains("not_found"), "{}", e.output(&c.id));
 }

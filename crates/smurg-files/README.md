@@ -15,14 +15,23 @@ let watcher = FileWatcher::start(&tree.roots(), files_tx, WatchOptions::default(
 
 - `Client` is the daemon's own key, for example `enum Client { App(ConnId), Peer(MachineId) }`
   (any `Clone + Eq + Ord + Hash + Debug + Send + Sync`). A remote machine is one client.
-- `Access`: the role of the caller, and the secret rule. A peer: `Access::peer(role of its member's grant
-  here)`, which refuses `.env`, `.env.*` and anything under `.ssh`, `.aws`, `.gnupg`, `.smurg` (named or
-  reached through a link; hidden in listings). The local app (owner auth): `Role::Agent` (a `Role` converts
-  into an `Access` without the rule). A session auth may not call `files.*`/`doc.*` (owner ops in `local.rs`).
+- `Access`: the role of the caller, the secret rule and the tool configuration rule. A peer:
+  `Access::peer(role of its member's grant here)`, which refuses secrets (`.env`, `.env.*`; the folders
+  `.ssh`, `.aws`, `.gnupg`, `.docker`, `.kube`, `.smurg`; `.netrc`, `.git-credentials`, `.npmrc`, `.pypirc`,
+  `.claude.json`, `.credentials.json`, `.config/gh`, `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`:
+  named or reached through a link; hidden in listings) and, below the `agent` role, makes tool configuration
+  read-only (`.claude`, `.vscode`, `.idea`, `.husky`, `.devcontainer`, `.github`, `.cargo`, `.gitattributes`,
+  `.gitmodules`, `.gitconfig`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json`, `.envrc`, `.npmrc`,
+  `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `.tool-versions`, shell startup files; documents of them open
+  with `writable: false`). See the crate docs (`lib.rs`) for the exact lists. The local app (owner auth):
+  `Role::Agent` (a `Role` converts into an `Access` without either rule). A session auth may not call
+  `files.*`/`doc.*` (owner ops in `local.rs`).
 - The daemon still checks the grant first (`PeerReq::capability()`); every function here checks the role
   again and refuses with `forbidden`.
 - When the worktree list changes: `tree.set_roots(new_roots)`, then drop `watcher` and start a new one.
-  Documents of a removed worktree are closed by the next maintenance round (`DocMsg::Closed`).
+  Documents of a removed worktree are closed by the next maintenance round (`DocMsg::Closed`), except one
+  with unsaved edits: it stays open, its clients get `DocMsg::Conflict(GONE_MESSAGE)` once, and it is
+  written while its folder still exists (then closed). The same for a file that disappears.
 - On shutdown: `docs.flush().await` (writes every unsaved document now).
 - Errors are `FilesError { code: ErrorCode, message }`: put them in `ErrorBody` / `PeerError` as they are.
 

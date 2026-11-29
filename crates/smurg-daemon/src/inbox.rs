@@ -1,13 +1,14 @@
 //! The inbox (section 10), grants (section 3) and the members view.
 
 use crate::error::{ApiError, ApiResult};
+use crate::state::{MailRec, StoredKind};
 use crate::{Daemon, Save};
 use smurg_proto::ids::{SessionId, UserId, WorkspaceId};
 use smurg_proto::local::{
-    GrantSetParams, GrantSetResult, InboxAnswerParams, InboxListResult, MachineView, MemberView,
-    MembersResult,
+    GrantSetParams, GrantSetResult, InboxAnswerParams, InboxListResult, InboxShowParams, InboxShowResult,
+    MachineView, MemberView, MembersResult,
 };
-use smurg_proto::types::{GrantView, InboxAnswer, InboxItemKind, MailPolicy};
+use smurg_proto::types::{GrantView, InboxAnswer, MailPolicy};
 use std::sync::Arc;
 
 enum After {
@@ -15,22 +16,44 @@ enum After {
     Wake(SessionId),
     RunTask(smurg_proto::ids::TaskId),
     RefuseTask(smurg_proto::ids::TaskId),
+    /// Tell the sender of a held mail that it was not allowed.
+    Denied(MailRec),
+    /// The mail was allowed, but its agent had exited: the sender of a question is told.
+    AllowedToExited(MailRec),
+    /// A machine join the owner allowed or refused.
+    Join(StoredKind, bool),
 }
 
 impl Daemon {
-    /// `inbox.list`.
+    /// `inbox.list`: every item in its preview form.
     pub(crate) fn inbox_list(&self, ws: WorkspaceId) -> ApiResult<InboxListResult> {
         let st = self.state();
         let w = st
             .workspaces
             .get(&ws)
             .ok_or_else(|| ApiError::not_found("no such workspace"))?;
-        let mut items = w.inbox.clone();
-        items.sort_by_key(|i| i.created_at);
-        Ok(InboxListResult { items })
+        Ok(InboxListResult {
+            items: w.inbox_previews(),
+        })
     }
 
-    /// `inbox.answer`: allow / always / deny a held mail or task; dismiss an informational item.
+    /// `inbox.show`: one item whole.
+    pub(crate) fn inbox_show(&self, ws: WorkspaceId, p: InboxShowParams) -> ApiResult<InboxShowResult> {
+        let st = self.state();
+        let w = st
+            .workspaces
+            .get(&ws)
+            .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+        w.inbox
+            .iter()
+            .find(|i| i.id == p.item)
+            .and_then(|i| w.inbox_view(i))
+            .map(|item| InboxShowResult { item })
+            .ok_or_else(|| ApiError::not_found(format!("no inbox item {}", p.item)))
+    }
+
+    /// `inbox.answer`: allow / always / deny a held mail, a held task or a machine join; dismiss an
+    /// informational item.
     pub(crate) async fn inbox_answer(
         self: &Arc<Self>,
         ws: WorkspaceId,
@@ -47,56 +70,85 @@ impl Daemon {
                 .ok_or_else(|| ApiError::not_found(format!("no inbox item {}", p.item)))?;
             let item = w.inbox[i].item.clone();
             let after = match (&item, p.answer) {
-                (InboxItemKind::HeldMail { mail, .. }, InboxAnswer::Allow | InboxAnswer::Always) => {
-                    if p.answer == InboxAnswer::Always {
-                        let g = w.grants.entry(mail.from_user.clone()).or_default();
-                        g.mail = MailPolicy::Allow;
-                        self.save(w, Save::Grants);
-                    }
+                (StoredKind::HeldMail { mail: k }, InboxAnswer::Allow | InboxAnswer::Always) => {
                     let mut wake = After::Nothing;
-                    if let Some(r) = w.mail_mut(&mail.id) {
+                    let mut from_user = None;
+                    let exited = w
+                        .mail_get(k)
+                        .and_then(|r| r.mailbox)
+                        .is_some_and(|s| crate::mail::session_exited(w, &s));
+                    if let Some(r) = w.mail_key_mut(k) {
                         r.held = false;
-                        if let Some(s) = r.mailbox {
+                        from_user = Some(r.mail.from_user.clone());
+                        if exited {
+                            r.read = true;
+                            wake = After::AllowedToExited(r.clone());
+                        } else if let Some(s) = r.mailbox {
                             wake = After::Wake(s);
                         }
                     }
-                    self.save(w, Save::Mail);
+                    if p.answer == InboxAnswer::Always
+                        && let Some(u) = from_user
+                    {
+                        let g = w.grants.entry(u).or_default();
+                        g.mail = MailPolicy::Allow;
+                        self.save(w, Save::Grants);
+                    }
+                    self.save_mail(w, k);
+                    if exited {
+                        w.push_item(StoredKind::OrphanResult { mail: *k });
+                    }
                     wake
                 }
-                (InboxItemKind::HeldMail { mail, .. }, InboxAnswer::Deny) => {
-                    w.mail.retain(|r| r.mail.id != mail.id);
-                    self.save(w, Save::Mail);
-                    After::Nothing
+                (StoredKind::HeldMail { mail: k }, InboxAnswer::Deny) => {
+                    let rec = w.mail_get(k).cloned();
+                    w.mail.retain(|r| &r.key() != k);
+                    self.save_mail(w, k);
+                    match rec {
+                        Some(r) => After::Denied(r),
+                        None => After::Nothing,
+                    }
                 }
-                (InboxItemKind::HeldTask { task, .. }, InboxAnswer::Allow) => After::RunTask(task.id),
-                (InboxItemKind::HeldTask { .. }, InboxAnswer::Always) => {
+                (StoredKind::HeldTask { task }, InboxAnswer::Allow) => After::RunTask(*task),
+                (StoredKind::HeldTask { .. }, InboxAnswer::Always) => {
                     return Err(ApiError::bad(
                         "always is for held mail; a task from a member without the agent role always asks. \
                          To let this member's tasks run without asking, give them the agent role \
                          (smurg grant <member> --role agent), then allow this one",
                     ));
                 }
-                (InboxItemKind::HeldTask { task, .. }, InboxAnswer::Deny) => After::RefuseTask(task.id),
+                (StoredKind::HeldTask { task }, InboxAnswer::Deny) => After::RefuseTask(*task),
+                (StoredKind::MachineJoin { .. }, InboxAnswer::Allow) => After::Join(item.clone(), true),
+                (StoredKind::MachineJoin { .. }, InboxAnswer::Deny) => After::Join(item.clone(), false),
+                (StoredKind::MachineJoin { .. }, _) => {
+                    return Err(ApiError::bad("answer a machine join with allow or deny"));
+                }
                 (
-                    InboxItemKind::PersonMail { .. }
-                    | InboxItemKind::WaitingSession { .. }
-                    | InboxItemKind::OrphanResult { .. },
+                    StoredKind::PersonMail { .. }
+                    | StoredKind::WaitingSession { .. }
+                    | StoredKind::OrphanResult { .. }
+                    | StoredKind::Problem { .. },
                     InboxAnswer::Dismiss,
                 ) => {
-                    if let InboxItemKind::PersonMail { mail, .. } = &item
-                        && let Some(r) = w.mail_mut(&mail.id)
+                    if let StoredKind::PersonMail { mail: k } = &item
+                        && let Some(r) = w.mail_key_mut(k)
                     {
                         r.read = true;
-                        self.save(w, Save::Mail);
+                        self.save_mail(w, k);
+                    }
+                    if let StoredKind::Problem { message } = &item {
+                        w.problems.retain(|x| x != message);
                     }
                     After::Nothing
                 }
-                (InboxItemKind::HeldMail { .. } | InboxItemKind::HeldTask { .. }, InboxAnswer::Dismiss) => {
+                (StoredKind::HeldMail { .. } | StoredKind::HeldTask { .. }, InboxAnswer::Dismiss) => {
                     return Err(ApiError::bad("answer a held item with allow, always or deny"));
                 }
                 (_, _) => return Err(ApiError::bad("this item is only dismissed")),
             };
-            w.inbox.remove(i);
+            if let Some(i) = w.inbox_index(&p.item) {
+                w.inbox.remove(i);
+            }
             self.save(w, Save::Inbox);
             self.publish_inbox(w);
             after
@@ -105,12 +157,25 @@ impl Daemon {
             After::Nothing => {}
             After::Wake(s) => self.mail_arrived(&s),
             After::RunTask(t) => {
-                if let Some(rec) = self.state().workspaces.get_mut(&ws).and_then(|w| w.task_mut(&t)) {
-                    rec.task.state = smurg_proto::types::TaskState::Offered;
+                {
+                    let mut st = self.state();
+                    if let Some(w) = st.workspaces.get_mut(&ws)
+                        && let Some(rec) = w.task_mut(&t)
+                    {
+                        rec.task.state = smurg_proto::types::TaskState::Offered;
+                        self.save_task(w, &t);
+                    }
                 }
                 self.run_task(ws, t).await?;
             }
             After::RefuseTask(t) => self.refuse_task(ws, t),
+            After::Denied(r) => self.notify_sender(&ws, &r, crate::mail::NOTICE_NOT_ALLOWED),
+            After::AllowedToExited(r) => {
+                if r.mail.kind == smurg_proto::types::MailKind::Question {
+                    self.notify_sender(&ws, &r, crate::mail::NOTICE_AGENT_EXITED);
+                }
+            }
+            After::Join(item, allow) => self.answer_join(ws, item, allow)?,
         }
         Ok(())
     }
@@ -166,8 +231,8 @@ impl Daemon {
             own: false,
         }));
         for h in self.peer_handles(&ws) {
-            if theirs.contains(&h.machine) {
-                let _ = h.out.try_send(ev.clone());
+            if theirs.contains(&h.machine) && h.out.try_send(ev.clone()).is_err() {
+                h.mark_dirty(crate::peers::Dirty::Grants);
             }
         }
         self.publish_roster(&ws);
@@ -223,6 +288,7 @@ impl Daemon {
         Ok(MembersResult {
             roster_version: w.roster.version,
             members: self.members_of(w),
+            invites_revoked: None,
         })
     }
 }

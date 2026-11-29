@@ -10,15 +10,15 @@
 use crate::peers::PeerHandle;
 use crate::pty::{AttachData as LocalAttach, Chunk};
 use crate::sessions::StartReq;
-use crate::state::{MailRec, Ws};
-use crate::{Daemon, Save, lock, util, worktree};
+use crate::state::{MailKey, MailRec, Ws};
+use crate::{Daemon, lock, util, worktree};
 use smurg_proto::ErrorCode;
 use smurg_proto::ids::{MachineId, MailId, SessionId, TaskId, UserId, WorkspaceId};
 use smurg_proto::peer::{AttachData, PeerError, PeerEvent, PeerMsg, PeerReq, PeerRes};
 use smurg_proto::roster::Machine;
 use smurg_proto::types::{
-    Address, Capability, Grant, MAX_MAIL_BODY, MAX_TASK_SPEC, Mail, MailKind, Role, SessionStatus, TaskSpec,
-    TaskState, TaskUpdate, validate_name,
+    Address, Capability, Grant, MAX_LINE_CHARS, MAX_MAIL_BODY, MAX_TASK_SPEC, Mail, MailKind, Role, TaskSpec,
+    TaskState, TaskUpdate, is_clean_line, is_clean_text, validate_name,
 };
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -27,8 +27,16 @@ use tokio::sync::broadcast;
 const MAX_INPUT: usize = 64 * 1024;
 /// The most local terminals one peer watches at once.
 const MAX_WATCHING: usize = 32;
-/// The longest task title.
-const MAX_TITLE: usize = 512;
+/// The largest `Output` chunk taken from or sent to a peer.
+pub(crate) const MAX_OUTPUT_CHUNK: usize = 64 * 1024;
+
+/// What a checked mail from a peer is.
+enum PeerMail {
+    /// Ordinary mail; `true` when this machine asked for it (delivered without the grant's hold).
+    Deliver(bool),
+    /// A notice about mail this machine sent there (not allowed, agent exited).
+    Notice,
+}
 
 fn forbidden(m: impl Into<String>) -> PeerError {
     PeerError::forbidden(m)
@@ -219,8 +227,11 @@ impl Daemon {
                 title,
                 name,
             } => {
-                if title.as_ref().is_some_and(|t| t.len() > MAX_TITLE) {
-                    return Err(PeerError::new(ErrorCode::TooLarge, "the title is too long"));
+                if title.as_ref().is_some_and(|t| !is_clean_line(t, MAX_LINE_CHARS)) {
+                    return Err(PeerError::new(
+                        ErrorCode::BadRequest,
+                        "the title must be one line of at most 200 characters without control characters",
+                    ));
                 }
                 let s = self
                     .start_session(StartReq {
@@ -239,11 +250,33 @@ impl Daemon {
                 Ok(PeerRes::Session(s.info()))
             }
             PeerReq::Mail(mail) => {
-                let solicited = self.check_peer_mail(ws, caller, &mail)?;
-                let held = self.incoming_mail_from(ws, mail, solicited).map_err(api)?;
-                Ok(PeerRes::MailAccepted { held })
+                if !lock(&h.mail_rate).take() {
+                    return Err(PeerError::new(
+                        ErrorCode::Unavailable,
+                        "too many mails and tasks at once: slow down",
+                    ));
+                }
+                match self.check_peer_mail(ws, caller, &mail)? {
+                    PeerMail::Notice => {
+                        self.notice_from_peer(ws, caller.machine.machine_id, &mail)
+                            .map_err(api)?;
+                        Ok(PeerRes::MailAccepted { held: false })
+                    }
+                    PeerMail::Deliver(solicited) => {
+                        let held = self
+                            .incoming_mail_from(ws, mail, solicited, Some(caller.machine.machine_id))
+                            .map_err(api)?;
+                        Ok(PeerRes::MailAccepted { held })
+                    }
+                }
             }
             PeerReq::TaskOffer(spec) => {
+                if !lock(&h.mail_rate).take() {
+                    return Err(PeerError::new(
+                        ErrorCode::Unavailable,
+                        "too many mails and tasks at once: slow down",
+                    ));
+                }
                 self.check_peer_task(ws, caller, &spec)?;
                 let t = self
                     .offer_task_from(*ws, spec, Some(caller.machine.machine_id))
@@ -273,7 +306,7 @@ impl Daemon {
             }
             PeerReq::WorktreeRemove { name, force } => {
                 let folder = self.folder_of(ws).map_err(api)?;
-                self.worktree_in_use(&name, force).map_err(api)?;
+                self.worktree_in_use(ws, &name, force).await.map_err(api)?;
                 worktree::remove(&folder, &name, force).await.map_err(api)?;
                 self.files_roots_changed(ws).await;
                 Ok(PeerRes::Ok)
@@ -380,9 +413,16 @@ impl Daemon {
 
     /// Checks a mail from a peer: the workspace, `from_user` = the roster's account of the channel's
     /// machine, `from` names that machine (one of its agents, the machine itself, or its member as a
-    /// person), the sizes. Returns whether this machine asked for it: a reply to mail it sent to that
-    /// machine, or mail about a task it gave that machine (then the grant does not hold it).
-    fn check_peer_mail(&self, ws: &WorkspaceId, c: &PeerCaller, mail: &Mail) -> Result<bool, PeerError> {
+    /// person), the sizes and text rules, and the kind: a peer sends only `status`, `question` and
+    /// `reply` (a reply must answer mail this machine sent there); `result`, `escalation` and `task`
+    /// are written by the requester's machine itself. The one exception is a notice about mail this
+    /// machine sent there (`escalation` from the machine itself with a fixed body).
+    ///
+    /// Mail is solicited (delivered without the grant's hold) when it replies to mail this machine
+    /// sent to that machine, or when it is about a task this machine gave to that machine: the task is
+    /// not final, `to` is the task's requester, `from` is the task's worker and the kind is `question`,
+    /// `status` or `reply`.
+    fn check_peer_mail(&self, ws: &WorkspaceId, c: &PeerCaller, mail: &Mail) -> Result<PeerMail, PeerError> {
         if &mail.workspace != ws {
             return Err(PeerError::new(
                 ErrorCode::BadRequest,
@@ -401,16 +441,55 @@ impl Daemon {
             .workspaces
             .get(ws)
             .ok_or_else(|| PeerError::new(ErrorCode::NotFound, "no such workspace"))?;
+        let ours_to_them = |r: &smurg_proto::ids::MailId| {
+            w.mail_get(&MailKey { id: *r, from: None }).is_some_and(|rec| {
+                rec.outbox
+                    .as_ref()
+                    .is_some_and(|o| o.machines.contains(&c.machine.machine_id))
+            })
+        };
+        match mail.kind {
+            MailKind::Status | MailKind::Question => {}
+            MailKind::Reply => {
+                if !mail.reply_to.is_some_and(|r| ours_to_them(&r)) {
+                    return Err(forbidden(
+                        "a reply must answer mail this machine sent to yours (reply_to)",
+                    ));
+                }
+            }
+            MailKind::Escalation => {
+                let notice = mail.from == Address::Machine(c.machine.name.clone())
+                    && mail.reply_to.is_some_and(|r| ours_to_them(&r))
+                    && (mail.body == crate::mail::NOTICE_NOT_ALLOWED
+                        || mail.body == crate::mail::NOTICE_AGENT_EXITED);
+                if !notice {
+                    return Err(forbidden(
+                        "another machine may not send escalation mail; its owner's machine writes it",
+                    ));
+                }
+                return Ok(PeerMail::Notice);
+            }
+            MailKind::Result | MailKind::Task => {
+                return Err(forbidden(
+                    "another machine may not send result or task mail: results come with the task's update",
+                ));
+            }
+        }
         let about_our_task = mail.task.is_some_and(|t| {
             w.tasks.iter().any(|r| {
-                r.task.id == t && r.task.on_machine == c.machine.machine_id && r.requester_machine.is_none()
+                r.task.id == t
+                    && r.task.on_machine == c.machine.machine_id
+                    && r.requester_machine.is_none()
+                    && !r.task.state.is_final()
+                    && r.task.from == mail.to
+                    && r.task.session.as_ref() == Some(&mail.from)
             })
         });
         let reply_to_ours = mail.kind == MailKind::Reply
             && mail
                 .reply_to
                 .is_some_and(|r| replies_to_our_mail(w, &r, &c.machine.machine_id, &mail.to));
-        Ok(about_our_task || reply_to_ours)
+        Ok(PeerMail::Deliver(about_our_task || reply_to_ours))
     }
 
     fn check_peer_task(&self, ws: &WorkspaceId, c: &PeerCaller, spec: &TaskSpec) -> Result<(), PeerError> {
@@ -426,8 +505,14 @@ impl Daemon {
         if !names_machine(&spec.from, c) {
             return Err(forbidden("from does not name an agent of the sending machine"));
         }
-        if spec.spec.len() > MAX_TASK_SPEC || spec.title.len() > MAX_TITLE {
+        if spec.spec.len() > MAX_TASK_SPEC {
             return Err(PeerError::new(ErrorCode::TooLarge, "the task is too long"));
+        }
+        if !is_clean_line(&spec.title, MAX_LINE_CHARS) || !is_clean_text(&spec.spec) {
+            return Err(PeerError::new(
+                ErrorCode::BadRequest,
+                "the task's title must be one line of at most 200 characters, and neither title nor spec may have control characters",
+            ));
         }
         if spec.spec.trim().is_empty() {
             return Err(PeerError::new(ErrorCode::BadRequest, "the task is empty"));
@@ -453,6 +538,12 @@ impl Daemon {
         }
         if up.result.as_ref().is_some_and(|r| r.body.len() > MAX_MAIL_BODY) {
             return Err(PeerError::new(ErrorCode::TooLarge, "the result is too long"));
+        }
+        if up.result.as_ref().is_some_and(|r| !is_clean_text(&r.body)) {
+            return Err(PeerError::new(
+                ErrorCode::BadRequest,
+                "the result has control characters",
+            ));
         }
         let task = {
             let mut st = self.state();
@@ -493,10 +584,13 @@ impl Daemon {
             }
             rec.task.updated_at = util::now_ms();
             let t = rec.task.clone();
-            self.save(w, Save::Tasks);
+            self.save_task(w, &up.id);
             t
         };
         self.publish_task(*ws, &task);
+        if task.state.is_final() {
+            self.task_final_note(*ws, &task);
+        }
         Ok(())
     }
 
@@ -542,7 +636,13 @@ impl Daemon {
             }
             o.refused.push(m);
             let sender = r.sender;
-            self.save(w, Save::Mail);
+            self.save_mail(
+                w,
+                &MailKey {
+                    id: mail.id,
+                    from: None,
+                },
+            );
             (sender, name, me)
         };
         eprintln!("smurg daemon: {machine_name} refused mail {}: {why}", mail.id);
@@ -557,7 +657,10 @@ impl Daemon {
             from_user: me_user,
             to: Address::Session(sender),
             kind: MailKind::Escalation,
-            subject: format!("Not delivered: {}", mail.subject),
+            subject: smurg_proto::types::clip_line(
+                &format!("Not delivered: {}", mail.subject),
+                MAX_LINE_CHARS,
+            ),
             body: format!(
                 "smurg could not deliver your mail {} to {} on {machine_name}: {}. It will not be sent again.",
                 mail.id,
@@ -607,7 +710,7 @@ impl Daemon {
             && r.update_pending
         {
             r.update_pending = false;
-            self.save(w, Save::Tasks);
+            self.save_task(w, id);
         }
     }
 
@@ -622,6 +725,10 @@ impl Daemon {
         offset: u64,
         data: Vec<u8>,
     ) {
+        if data.len() > MAX_OUTPUT_CHUNK {
+            eprintln!("smurg daemon: dropped an output chunk over 64 KiB from {m}");
+            return;
+        }
         if let Some(tx) = lock(&self.net.views).get(&(*ws, m, s)) {
             let _ = tx.send(Arc::new(Chunk { offset, data }));
         }
@@ -667,20 +774,72 @@ impl Daemon {
         }
     }
 
-    /// Refuses removing a worktree a live session runs in (unless forced).
-    pub(crate) fn worktree_in_use(&self, name: &str, force: bool) -> crate::ApiResult<()> {
-        let in_use = self.all_sessions().iter().any(|s| {
-            !s.pty.has_exited() && {
-                let info = s.info();
-                info.folder == name && info.status != SessionStatus::Exited
+    /// Refuses removing a worktree a live session runs in (unless forced): the session's folder and
+    /// the worktree's are compared as real paths.
+    pub(crate) async fn worktree_in_use(
+        &self,
+        ws: &WorkspaceId,
+        name: &str,
+        force: bool,
+    ) -> crate::ApiResult<()> {
+        if force {
+            return Ok(());
+        }
+        let folder = self.folder_of(ws)?;
+        let target = worktree::worktree_path(&folder, name);
+        let target = tokio::fs::canonicalize(&target).await.unwrap_or(target);
+        let live: std::collections::HashSet<smurg_proto::ids::SessionId> = self
+            .all_sessions()
+            .iter()
+            .filter(|s| !s.pty.has_exited() && &s.workspace == ws)
+            .map(|s| s.id)
+            .collect();
+        let cwds: Vec<std::path::PathBuf> = self
+            .state()
+            .workspaces
+            .get(ws)
+            .map(|w| {
+                w.sessions
+                    .iter()
+                    .filter(|r| live.contains(&r.info.id))
+                    .map(|r| r.cwd.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for c in cwds {
+            let c = tokio::fs::canonicalize(&c).await.unwrap_or(c);
+            if c.starts_with(&target) {
+                return Err(crate::ApiError::conflict(format!(
+                    "a session runs in the worktree {name:?} (use force to remove it anyway)"
+                )));
             }
-        });
-        if in_use && !force {
-            return Err(crate::ApiError::conflict(format!(
-                "a session runs in the worktree {name:?} (use force to remove it anyway)"
-            )));
         }
         Ok(())
+    }
+
+    /// Mail in the outbox for a machine the roster no longer lists is failed: it is not sent again and
+    /// the agent that sent it is told.
+    pub(crate) fn outbox_sweep(&self, ws: &WorkspaceId) {
+        let gone: Vec<(Mail, MachineId)> = {
+            let st = self.state();
+            let Some(w) = st.workspaces.get(ws) else { return };
+            w.mail
+                .iter()
+                .filter_map(|r| r.outbox.as_ref().map(|o| (r, o)))
+                .flat_map(|(r, o)| {
+                    o.machines
+                        .iter()
+                        .filter(|m| {
+                            !o.acked.contains(m) && !o.refused.contains(m) && w.roster.machine(m).is_none()
+                        })
+                        .map(|m| (r.mail.clone(), *m))
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        for (mail, m) in gone {
+            self.outbox_refused(ws, &mail, m, "that machine is no longer in the workspace");
+        }
     }
 }
 

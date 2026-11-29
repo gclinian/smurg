@@ -13,6 +13,30 @@
 //! messages to send ([`Delivery`]) and has one channel for what happens without a request. The
 //! `README.md` next to this crate maps every `files.*` / `doc.*` op and `PeerReq` variant to its call.
 //!
+//! # What another machine may not touch
+//!
+//! The daemon calls with [`Access::peer`] for every request from another machine. Two rules apply on
+//! top of the role, both checked on the path as named and again on the path it resolves to (so a link
+//! cannot lead in), at any depth, with names folded (letter case, trailing dots and spaces, zero-width
+//! and bidi characters):
+//!
+//! - **Secrets** ([`is_secret_name`], [`is_secret_path`]): never listed, read, opened or changed by a
+//!   peer of any role. `.env` and `.env.*`; the folders `.ssh`, `.aws`, `.gnupg`, `.docker`, `.kube`,
+//!   `.smurg`; the files `.netrc`, `.git-credentials`, `.npmrc`, `.pypirc`, `.claude.json`,
+//!   `.credentials.json` (so `.claude/.credentials.json`); `.config/gh`; names ending in `.pem` or
+//!   `.key`; names starting with `id_rsa`, `id_ed25519`, `id_ecdsa`.
+//! - **Tool configuration** ([`is_tool_config_name`]), for every peer below the `agent` role
+//!   ([`Access::protect_tool_config`]): readable, but never written, created, renamed (either end),
+//!   deleted or edited as a document. The folders `.claude`, `.vscode`, `.idea`, `.husky`,
+//!   `.devcontainer`, `.github` (all of it), `.cargo`; the files `.gitattributes`, `.gitmodules`,
+//!   `.gitconfig`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json`, `.envrc`, `.npmrc`,
+//!   `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `.tool-versions`, and the shell startup files
+//!   `.bashrc`, `.bash_profile`, `.bash_login`, `.profile`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin`.
+//!   `.gitignore` stays editable.
+//!
+//! Build files and package scripts (`Makefile`, `package.json` scripts, `build.rs`, tests) are **not**
+//! covered and cannot be: an `editor` changes what the owner will build and run.
+//!
 //! Unix only (it relies on `openat` with `O_NOFOLLOW`).
 
 #![forbid(unsafe_code)]
@@ -30,11 +54,15 @@ pub mod tree;
 pub mod watch;
 
 pub use docs::{
-    AwarenessEntry, ClientKey, Delivery, DocMsg, DocOpened, Docs, DocsConfig, SyncReply, TEXT_NAME,
-    awareness_entries, awareness_removal, sync_message_update,
+    AwarenessEntry, ClientKey, Delivery, DocMsg, DocOpened, Docs, DocsConfig, GONE_MESSAGE, SyncReply,
+    TEXT_NAME, awareness_entries, awareness_removal, sync_message_update,
 };
 pub use error::{FilesError, Result};
-pub use guard::{Located, Roots, SECRET_FOLDERS, is_git_name, is_secret_name, is_secret_path};
+pub use guard::{
+    Located, Roots, SECRET_FILES, SECRET_FOLDERS, SECRET_PAIRS, SECRET_PREFIXES, SECRET_SUFFIXES,
+    TOOL_CONFIG_FILES, TOOL_CONFIG_FOLDERS, is_git_name, is_secret_name, is_secret_path, is_tool_config_name,
+    is_tool_config_path,
+};
 pub use ignores::IgnoreOptions;
 pub use tree::{Access, FileData, FileTree, MAX_LIST_ENTRIES, is_binary, require};
 pub use watch::{FileWatcher, FilesChanged, WatchOptions};

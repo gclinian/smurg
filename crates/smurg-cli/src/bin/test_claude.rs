@@ -9,7 +9,7 @@
 //!
 //! A turn is scripted by the prompt text, line by line:
 //! - `run: <shell command>` runs the command (with `PreToolUse`/`PostToolUse` around it) and prints its
-//!   output; after a `smurg check…` command, every body line `reply: <text>` of a printed mail is
+//!   output; after a `smurg check…` command, every body line `| reply: <text>` of a printed mail is
 //!   answered with `smurg reply --id <that mail> --body <text>`;
 //! - `task-done: <outcome> <text>` runs `smurg task done` for the task id found in the prompt;
 //! - `exit-now` exits the process;
@@ -173,7 +173,11 @@ impl Fake {
             for line in text.lines() {
                 if let Some(i) = line.strip_prefix("Id: ") {
                     id = Some(i.trim().to_string());
-                } else if let (Some(r), Some(i)) = (line.strip_prefix("reply: "), &id) {
+                } else if let (Some(r), Some(i)) = (
+                    line.strip_prefix("| reply: ")
+                        .or_else(|| line.strip_prefix("reply: ")),
+                    &id,
+                ) {
                     self.tool(&format!("smurg reply --id {i} --body {}", quote(r.trim())));
                 }
             }

@@ -6,9 +6,9 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use smurg_proto::ids::{MachineId, WorkspaceId};
 use smurg_proto::relay::{
-    BYE_ACCOUNT_FULL, BYE_BAD_FRAME, BYE_MACHINE_TAKEN, BYE_REPLACED, IdentityClaims, Jwks, MAX_FRAME_BYTES,
-    MAX_MACHINES_PER_ACCOUNT, RelayMsg, decode_frame, encode_frame, identity_audience, jwt_verify_jwks,
-    ws_path,
+    BYE_ACCOUNT_FULL, BYE_BAD_FRAME, BYE_REPLACED, BYE_UNAUTHORIZED, Bytes32, IdentityClaims, Jwks,
+    MAX_FRAME_BYTES, MAX_MACHINES_PER_ACCOUNT, MachineMsg, RelayMsg, admission_mac, decode_frame,
+    encode_frame, identity_audience, jwt_verify_jwks, ws_path, x25519_public_key,
 };
 use smurg_relay_dev::{DevRelayConfig, RelayHandle, spawn};
 use std::time::Duration;
@@ -64,8 +64,19 @@ fn ws_id() -> WorkspaceId {
     WorkspaceId::from_random_bytes([5; 16])
 }
 
+/// The private key of test machine `b`.
+fn secret(b: u8) -> [u8; 32] {
+    [b; 32]
+}
+
+/// The public key of test machine `b`.
+fn key(b: u8) -> [u8; 32] {
+    x25519_public_key(&secret(b))
+}
+
+/// The machine id of test machine `b` (derived from its key, as the relay does).
 fn m(b: u8) -> MachineId {
-    MachineId::from_bytes([b; 16])
+    MachineId::from_noise_key(&key(b))
 }
 
 async fn claim(relay: &RelayHandle, token: &str) {
@@ -80,10 +91,34 @@ async fn claim(relay: &RelayHandle, token: &str) {
     assert_eq!(st, 200, "{v}");
 }
 
-async fn connect(relay: &RelayHandle, token: &str, machine: MachineId) -> Ws {
-    let url = format!("{}{}", relay.ws_url(), ws_path(&ws_id(), &machine, Some(token)));
-    let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+/// Opens a room socket with machine `b`'s public key and reads the challenge (relay key, nonce).
+async fn open(relay: &RelayHandle, token: &str, b: u8) -> (Ws, [u8; 32], [u8; 32]) {
+    let url = format!("{}{}", relay.ws_url(), ws_path(&ws_id(), &key(b), Some(token)));
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    match next_ctl(&mut ws).await {
+        RelayMsg::Challenge { relay_key, nonce } => (ws, relay_key.0, nonce.0),
+        other => panic!("expected the challenge, got {other:?}"),
+    }
+}
+
+/// The `prove` answer of a machine holding `secret` for the key `key`.
+fn prove_msg(secret: &[u8; 32], key: &[u8; 32], relay_key: &[u8; 32], nonce: &[u8; 32]) -> Message {
+    let mac = admission_mac(secret, relay_key, &ws_id(), nonce, key, relay_key).unwrap();
+    Message::Text(MachineMsg::Prove { mac: Bytes32(mac) }.to_json().unwrap().into())
+}
+
+/// Opens a room socket as machine `b` and proves its key.
+async fn connect(relay: &RelayHandle, token: &str, b: u8) -> Ws {
+    let (mut ws, rk, n) = open(relay, token, b).await;
+    ws.send(prove_msg(&secret(b), &key(b), &rk, &n)).await.unwrap();
     ws
+}
+
+/// Nothing arrives within `ms`.
+async fn silent(ws: &mut Ws, ms: u64) {
+    if let Ok(m) = timeout(Duration::from_millis(ms), ws.next()).await {
+        panic!("expected silence, got {m:?}");
+    }
 }
 
 async fn next(ws: &mut Ws) -> Message {
@@ -122,7 +157,7 @@ async fn two_machines_presence_frames_unreachable() {
     let bob = login(&relay, "bob@example.com").await;
     claim(&relay, &ann).await;
 
-    let mut a = connect(&relay, &ann, m(1)).await;
+    let mut a = connect(&relay, &ann, 1).await;
     match next_ctl(&mut a).await {
         RelayMsg::Hello {
             you,
@@ -136,12 +171,18 @@ async fn two_machines_presence_frames_unreachable() {
         other => panic!("{other:?}"),
     }
     // bob connects with the bearer in Authorization (no ?token=)
-    let mut req = format!("{}{}", relay.ws_url(), ws_path(&ws_id(), &m(2), None))
+    let mut req = format!("{}{}", relay.ws_url(), ws_path(&ws_id(), &key(2), None))
         .into_client_request()
         .unwrap();
     req.headers_mut()
         .insert("authorization", format!("Bearer {bob}").parse().unwrap());
     let (mut b, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let RelayMsg::Challenge { relay_key, nonce } = next_ctl(&mut b).await else {
+        panic!("no challenge")
+    };
+    b.send(prove_msg(&secret(2), &key(2), &relay_key.0, &nonce.0))
+        .await
+        .unwrap();
     match next_ctl(&mut b).await {
         RelayMsg::Hello { peers, .. } => {
             assert_eq!(peers.len(), 1);
@@ -192,23 +233,19 @@ async fn two_machines_presence_frames_unreachable() {
 }
 
 #[tokio::test]
-async fn replace_and_machine_taken() {
+async fn a_proven_key_replaces_the_old_socket() {
     let relay = spawn(DevRelayConfig::default()).await.unwrap();
     let ann = login(&relay, "ann@example.com").await;
     let eve = login(&relay, "eve@example.com").await;
     claim(&relay, &ann).await;
-    let mut a1 = connect(&relay, &ann, m(1)).await;
+    let mut a1 = connect(&relay, &ann, 1).await;
     next_ctl(&mut a1).await;
-    let mut watcher = connect(&relay, &eve, m(3)).await;
+    let mut watcher = connect(&relay, &eve, 3).await;
     next_ctl(&mut watcher).await;
     next_ctl(&mut a1).await; // peer.online m3
 
-    // another account with ann's machine id: refused
-    let mut e = connect(&relay, &eve, m(1)).await;
-    expect_bye(&mut e, BYE_MACHINE_TAKEN).await;
-
-    // ann again with the same machine id: the first socket is replaced
-    let mut a2 = connect(&relay, &ann, m(1)).await;
+    // ann again with the same key: the first socket is replaced
+    let mut a2 = connect(&relay, &ann, 1).await;
     expect_bye(&mut a1, BYE_REPLACED).await;
     match next_ctl(&mut a2).await {
         RelayMsg::Hello { peers, .. } => assert_eq!(peers.len(), 1),
@@ -231,6 +268,10 @@ async fn replace_and_machine_taken() {
         Message::Binary(f) => assert_eq!(decode_frame(&f).unwrap().1, b"to a2"),
         other => panic!("{other:?}"),
     }
+    // the key holder under another account also replaces it (only the key holder gets this far)
+    let mut a3 = connect(&relay, &eve, 1).await;
+    expect_bye(&mut a2, BYE_REPLACED).await;
+    assert!(matches!(next_ctl(&mut a3).await, RelayMsg::Hello { .. }));
     relay.shutdown().await;
 }
 
@@ -241,23 +282,23 @@ async fn caps_and_bad_frames() {
     claim(&relay, &ann).await;
     let mut socks = Vec::new();
     for i in 0..MAX_MACHINES_PER_ACCOUNT as u8 {
-        let mut s = connect(&relay, &ann, m(10 + i)).await;
+        let mut s = connect(&relay, &ann, 10 + i).await;
         next_ctl(&mut s).await;
         socks.push(s);
     }
-    let mut extra = connect(&relay, &ann, m(99)).await;
+    let mut extra = connect(&relay, &ann, 99).await;
     expect_bye(&mut extra, BYE_ACCOUNT_FULL).await;
 
     // a frame larger than 1 MiB closes the sender with 4005
     let bob = login(&relay, "bob@example.com").await;
-    let mut b = connect(&relay, &bob, m(50)).await;
+    let mut b = connect(&relay, &bob, 50).await;
     next_ctl(&mut b).await;
     let mut big = encode_frame(&m(10), &[]).unwrap();
     big.resize(MAX_FRAME_BYTES + 1, 7);
     b.send(Message::Binary(big.into())).await.unwrap();
     expect_bye(&mut b, BYE_BAD_FRAME).await;
     // exactly 1 MiB passes
-    let mut c = connect(&relay, &bob, m(51)).await;
+    let mut c = connect(&relay, &bob, 51).await;
     next_ctl(&mut c).await;
     let mut ok = encode_frame(&m(10), &[]).unwrap();
     ok.resize(MAX_FRAME_BYTES, 7);
@@ -284,7 +325,7 @@ async fn caps_and_bad_frames() {
 async fn upgrade_refusals() {
     let relay = spawn(DevRelayConfig::default()).await.unwrap();
     let ann = login(&relay, "ann@example.com").await;
-    let url = format!("{}{}", relay.ws_url(), ws_path(&ws_id(), &m(1), Some(&ann)));
+    let url = format!("{}{}", relay.ws_url(), ws_path(&ws_id(), &key(1), Some(&ann)));
     // not claimed: 404
     match tokio_tungstenite::connect_async(url.clone()).await {
         Err(tokio_tungstenite::tungstenite::Error::Http(r)) => assert_eq!(r.status().as_u16(), 404),
@@ -292,9 +333,19 @@ async fn upgrade_refusals() {
     }
     claim(&relay, &ann).await;
     // a bad token: 401
-    let bad = format!("{}{}", relay.ws_url(), ws_path(&ws_id(), &m(1), Some("x.y.z")));
+    let bad = format!("{}{}", relay.ws_url(), ws_path(&ws_id(), &key(1), Some("x.y.z")));
     match tokio_tungstenite::connect_async(bad).await {
         Err(tokio_tungstenite::tungstenite::Error::Http(r)) => assert_eq!(r.status().as_u16(), 401),
+        other => panic!("{other:?}"),
+    }
+    // the old form (?machine=) is refused with a clear message
+    let old = format!("{}/ws/{}?machine={}&token={ann}", relay.ws_url(), ws_id(), m(1));
+    match tokio_tungstenite::connect_async(old).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(r)) => {
+            assert_eq!(r.status().as_u16(), 400);
+            let body = String::from_utf8_lossy(r.body().as_deref().unwrap_or_default()).to_string();
+            assert!(body.contains("too old"), "{body}");
+        }
         other => panic!("{other:?}"),
     }
     assert!(tokio_tungstenite::connect_async(url).await.is_ok());
@@ -355,8 +406,147 @@ async fn shutdown_says_going_away() {
     let relay = spawn(DevRelayConfig::default()).await.unwrap();
     let ann = login(&relay, "ann@example.com").await;
     claim(&relay, &ann).await;
-    let mut a = connect(&relay, &ann, m(1)).await;
+    let mut a = connect(&relay, &ann, 1).await;
     next_ctl(&mut a).await;
     relay.shutdown().await;
     expect_bye(&mut a, smurg_proto::relay::BYE_GOING_AWAY).await;
+}
+
+#[tokio::test]
+async fn wrong_late_and_early_frames_are_refused() {
+    let relay = spawn(DevRelayConfig::default()).await.unwrap();
+    let ann = login(&relay, "ann@example.com").await;
+    let mal = login(&relay, "mallory@example.com").await;
+    claim(&relay, &ann).await;
+    let mut a = connect(&relay, &ann, 1).await;
+    next_ctl(&mut a).await; // hello
+
+    // a wrong MAC: bye 4006, and the member hears nothing about it
+    let (mut w, rk, n) = open(&relay, &mal, 2).await;
+    let mut bad = n;
+    bad[0] ^= 1;
+    w.send(prove_msg(&secret(2), &key(2), &rk, &bad)).await.unwrap();
+    expect_bye(&mut w, BYE_UNAUTHORIZED).await;
+
+    // a proof replayed from another socket's challenge
+    let (mut s1, rk1, n1) = open(&relay, &mal, 2).await;
+    let (mut s2, _rk2, _n2) = open(&relay, &mal, 2).await;
+    s2.send(prove_msg(&secret(2), &key(2), &rk1, &n1)).await.unwrap();
+    expect_bye(&mut s2, BYE_UNAUTHORIZED).await;
+    let _ = s1.close(None).await;
+
+    // frames before the proof are dropped: nothing comes back, nothing reaches the member
+    let (mut e, rk, n) = open(&relay, &mal, 3).await;
+    e.send(Message::Text(r#"{"t":"ping"}"#.into())).await.unwrap();
+    e.send(Message::Binary(encode_frame(&m(1), b"sneak").unwrap().into()))
+        .await
+        .unwrap();
+    silent(&mut e, 300).await;
+    // then a correct proof still gets in
+    e.send(prove_msg(&secret(3), &key(3), &rk, &n)).await.unwrap();
+    assert!(matches!(next_ctl(&mut e).await, RelayMsg::Hello { .. }));
+    assert!(matches!(next_ctl(&mut a).await, RelayMsg::PeerOnline { .. }));
+    silent(&mut a, 200).await; // the early binary frame never arrived
+
+    // no answer in time: bye 4006 after the timeout (10 s)
+    let (mut slow, _, _) = open(&relay, &mal, 4).await;
+    let started = std::time::Instant::now();
+    match timeout(Duration::from_secs(15), slow.next()).await {
+        Ok(Some(Ok(Message::Text(t)))) => assert!(matches!(
+            RelayMsg::from_json(t.as_str()).unwrap(),
+            RelayMsg::Bye {
+                code: BYE_UNAUTHORIZED,
+                ..
+            }
+        )),
+        other => panic!("{other:?}"),
+    }
+    assert!(started.elapsed() >= Duration::from_secs(9));
+    relay.shutdown().await;
+}
+
+/// The security review's F4: an outsider account cannot take a member's machine id, sees no presence
+/// before proving, and cannot keep the member's machine out of the room.
+#[tokio::test]
+async fn f4_outsider_cannot_squat_a_member_id() {
+    let relay = spawn(DevRelayConfig::default()).await.unwrap();
+    let ann = login(&relay, "ann@example.com").await;
+    let bob = login(&relay, "bob@example.com").await;
+    let mal = login(&relay, "mallory@example.com").await;
+    claim(&relay, &ann).await;
+    let mut a = connect(&relay, &ann, 1).await;
+    next_ctl(&mut a).await;
+
+    // the outsider opens a socket: the challenge is all it gets (no hello, no presence)
+    let (mut spy, _, _) = open(&relay, &mal, 66).await;
+    silent(&mut spy, 300).await;
+
+    // Bob (machine 2) is offline; Mallory knows his public key and claims it, but cannot prove it
+    // with a key of her own: refused
+    let (mut squat, rk, n) = open(&relay, &mal, 2).await;
+    squat
+        .send(prove_msg(&secret(66), &key(2), &rk, &n))
+        .await
+        .unwrap();
+    expect_bye(&mut squat, BYE_UNAUTHORIZED).await;
+    // a socket that holds Bob's key without proving does not block him either
+    let (mut holder, _, _) = open(&relay, &mal, 2).await;
+    let mut b = connect(&relay, &bob, 2).await;
+    match next_ctl(&mut b).await {
+        RelayMsg::Hello { you, peers, .. } => {
+            assert_eq!(you, m(2));
+            assert_eq!(peers.len(), 1);
+            assert_eq!(peers[0].machine, m(1));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        next_ctl(&mut a).await,
+        RelayMsg::PeerOnline {
+            machine: m(2),
+            user: "dev:bob@example.com".parse().unwrap(),
+            owner: false
+        }
+    );
+    // the waiting sockets heard nothing of it and are closed when their time is up
+    silent(&mut spy, 200).await;
+    match timeout(Duration::from_secs(15), holder.next()).await {
+        Ok(Some(Ok(Message::Text(t)))) => assert!(matches!(
+            RelayMsg::from_json(t.as_str()).unwrap(),
+            RelayMsg::Bye {
+                code: BYE_UNAUTHORIZED,
+                ..
+            }
+        )),
+        other => panic!("{other:?}"),
+    }
+    // Mallory proving her own key gets a slot, but never Bob's id
+    let mut own = connect(&relay, &mal, 67).await;
+    match next_ctl(&mut own).await {
+        RelayMsg::Hello { you, .. } => assert_eq!(you, m(67)),
+        other => panic!("{other:?}"),
+    }
+    relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_proofs_lock_out_only_that_account() {
+    let relay = spawn(DevRelayConfig::default()).await.unwrap();
+    let ann = login(&relay, "ann@example.com").await;
+    let mal = login(&relay, "mallory@example.com").await;
+    claim(&relay, &ann).await;
+    for _ in 0..smurg_relay_core::router::account_limits::FAILED_PROOFS_PER_ACCOUNT_WORKSPACE {
+        let (mut w, rk, n) = open(&relay, &mal, 1).await;
+        w.send(prove_msg(&secret(9), &key(1), &rk, &n)).await.unwrap();
+        expect_bye(&mut w, BYE_UNAUTHORIZED).await;
+    }
+    let url = format!("{}{}", relay.ws_url(), ws_path(&ws_id(), &key(9), Some(&mal)));
+    match tokio_tungstenite::connect_async(url).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(r)) => assert_eq!(r.status().as_u16(), 429),
+        other => panic!("{other:?}"),
+    }
+    // the member whose id was tried is not affected
+    let mut a = connect(&relay, &ann, 1).await;
+    assert!(matches!(next_ctl(&mut a).await, RelayMsg::Hello { .. }));
+    relay.shutdown().await;
 }

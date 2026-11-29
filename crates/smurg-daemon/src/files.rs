@@ -450,7 +450,9 @@ impl Daemon {
         if paths.len() > MAX_REMOTE_PATHS
             || worktree.as_deref().is_some_and(|w| validate_name(w).is_err())
             || paths.iter().any(|p| {
-                p.len() > 4096 || (!p.is_empty() && smurg_proto::types::validate_rel_path(p).is_err())
+                p.len() > 4096
+                    || !smurg_proto::types::is_clean_line(p, 4096)
+                    || (!p.is_empty() && smurg_proto::types::validate_rel_path(p).is_err())
             })
         {
             return;
@@ -651,7 +653,9 @@ impl Daemon {
                         recursive: p.recursive,
                     };
                     return match self.peer_call(&ws, &m, req, t).await? {
-                        PeerRes::Files(entries) => ok(&FilesListResult { entries }),
+                        PeerRes::Files(entries) => ok(&FilesListResult {
+                            entries: clean_entries(m, entries),
+                        }),
                         _ => Err(unexpected()),
                     };
                 }
@@ -1228,4 +1232,24 @@ enum After {
     Deliver(WorkspaceId, Vec<Delivery<Client>>),
     /// Event lines for the connection that asked.
     Lines(Vec<String>),
+}
+
+/// A peer's file listing without the entries whose path is not a clean relative path (control or
+/// bidirectional characters, `..`): such a name is never shown. Dropped entries are logged.
+pub(crate) fn clean_entries(
+    peer: MachineId,
+    entries: Vec<smurg_proto::types::FileEntry>,
+) -> Vec<smurg_proto::types::FileEntry> {
+    entries
+        .into_iter()
+        .filter(|e| {
+            let ok = e.path.len() <= 4096
+                && smurg_proto::types::is_clean_line(&e.path, 4096)
+                && smurg_proto::types::validate_rel_path(&e.path).is_ok();
+            if !ok {
+                eprintln!("smurg daemon: dropped a file entry of {peer} with a bad name");
+            }
+            ok
+        })
+        .collect()
 }

@@ -74,9 +74,16 @@ pub fn socket_path() -> Result<PathBuf, CliError> {
 
 /// The auth of this process: a session's when it runs in one (agents can do only what section 9
 /// lists), else the owner token from `run/owner.token`.
+///
+/// Inside a session without its session variables (an agent that unset them, or a Claude Code that
+/// smurg did not start) the owner token is never read: `owner_only` (see [`crate::inside`]: a speed
+/// bump, not a boundary; the daemon checks the auth itself).
 pub fn auth() -> Result<Auth, CliError> {
     if let Some((session, token)) = session_env() {
         return Ok(Auth::Session { session, token });
+    }
+    if crate::inside::in_session() {
+        return Err(crate::inside::owner_only());
     }
     let path = smurg_daemon::StatePaths::new(state_dir()?).owner_token();
     match std::fs::read_to_string(&path) {

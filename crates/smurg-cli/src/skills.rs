@@ -37,9 +37,9 @@ pub fn run(req: Request, json: bool) -> Result<(), CliError> {
         Request::List => {
             for g in GUIDES {
                 if json {
-                    println!("{}", serde_json::json!({"name": g.name, "summary": g.summary}));
+                    say!("{}", serde_json::json!({"name": g.name, "summary": g.summary}));
                 } else {
-                    println!("{}: {}", g.name, g.summary);
+                    say!("{}: {}", g.name, g.summary);
                 }
             }
             Ok(())
@@ -73,12 +73,14 @@ pub fn run(req: Request, json: bool) -> Result<(), CliError> {
                 }
             };
             if json {
-                println!(
+                say!(
                     "{}",
                     serde_json::json!({"name": g.name, "reference": reference, "markdown": text})
                 );
             } else {
-                print!("{text}");
+                if let Err(e) = crate::out::write_all(text) {
+                    crate::out::end(&e);
+                }
             }
             Ok(())
         }

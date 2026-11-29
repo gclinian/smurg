@@ -20,7 +20,7 @@ use smurg_proto::types::{GrantView, SessionInfo};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -30,6 +30,9 @@ use tokio_tungstenite::tungstenite::Message;
 pub(crate) const MAX_WIRE_PAYLOAD: usize = 1 + 16 + MAX_NOISE_MESSAGE;
 /// The largest message on a channel (a 4 MiB file plus framing; the Noise default is 16 MiB).
 pub(crate) const MAX_PEER_MESSAGE: usize = 6 * 1024 * 1024;
+/// The largest message before the peer's `Hello` was accepted (a hello, a join request): a machine
+/// that has not shown a valid roster cannot make this one buffer megabytes.
+pub(crate) const MAX_PRE_HELLO_MESSAGE: usize = 256 * 1024;
 /// Requests in flight to one peer.
 const MAX_PENDING: usize = 256;
 /// Requests from one peer served at once.
@@ -75,7 +78,28 @@ pub(crate) struct PeerHandle {
     pub doc_rate: Mutex<Bucket>,
     /// Awareness updates from this peer.
     pub awareness_rate: Mutex<Bucket>,
+    /// `Mail` and `TaskOffer` requests from this peer.
+    pub mail_rate: Mutex<Bucket>,
+    /// The `Sessions` event did not fit in the queue: the latest list goes out when there is room.
+    sessions_dirty: AtomicBool,
+    /// The `Grants` event did not fit in the queue: the grant now goes out when there is room.
+    grants_dirty: AtomicBool,
+    /// Wakes the state pump.
+    dirty: Notify,
 }
+
+/// A state event that must not be lost when a queue is full.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Dirty {
+    /// `PeerEvent::Sessions`.
+    Sessions,
+    /// `PeerEvent::Grants`.
+    Grants,
+}
+
+/// The mail and task offers one peer may send: a burst, then per second.
+pub(crate) const MAIL_BURST: f64 = 60.0;
+pub(crate) const MAIL_PER_SEC: f64 = 10.0;
 
 /// The document updates (and sync messages) one peer may send: a burst, then per second.
 pub(crate) const DOC_UPDATE_BURST: f64 = 400.0;
@@ -143,6 +167,15 @@ impl PeerHandle {
         if let Some(tx) = lock(&self.pending).remove(&id) {
             let _ = tx.send(result);
         }
+    }
+
+    /// The latest state of `what` is sent when the queue has room again.
+    pub(crate) fn mark_dirty(&self, what: Dirty) {
+        match what {
+            Dirty::Sessions => self.sessions_dirty.store(true, Ordering::SeqCst),
+            Dirty::Grants => self.grants_dirty.store(true, Ordering::SeqCst),
+        }
+        self.dirty.notify_one();
     }
 
     fn close(&self) {
@@ -231,6 +264,7 @@ struct Actor {
     handle: Option<Arc<PeerHandle>>,
     out_rx: Option<mpsc::Receiver<PeerMsg>>,
     pump: Option<JoinHandle<()>>,
+    state_pump: Option<JoinHandle<()>>,
     backoff: Duration,
     next_dial: Instant,
     /// The peer asked for a channel (`Connect`): dial even when it is not in the roster (yet).
@@ -259,11 +293,12 @@ pub(crate) async fn run_actor(
         handle: None,
         out_rx: None,
         pump: None,
+        state_pump: None,
         backoff: Duration::from_secs(1),
         next_dial: Instant::now(),
         wanted: false,
         hs_budget: Bucket::new(6.0, 0.5),
-        join_budget: Bucket::new(3.0, 0.05),
+        join_budget: Bucket::new(4.0, 0.1),
         last_stray_close: Instant::now()
             .checked_sub(Duration::from_secs(2))
             .unwrap_or_else(Instant::now),
@@ -479,7 +514,7 @@ impl Actor {
             self.teardown(true).await;
             return;
         }
-        ch.set_max_message(MAX_PEER_MESSAGE);
+        ch.set_max_message(MAX_PRE_HELLO_MESSAGE);
         let deadline = Some(Instant::now() + HANDSHAKE_TIMEOUT * 2);
         if let Some(invite) = join {
             self.chan = Chan::Up {
@@ -585,8 +620,9 @@ impl Actor {
             (P::Await(sent), PeerMsg::Hello(h)) => self.on_hello(h, sent, key).await,
             (P::Join(invite), PeerMsg::Join(req)) => {
                 let answer = match self.d.accept_join(&self.ws, &key, &invite, req).await {
-                    Ok(acc) => PeerMsg::JoinAccepted(acc),
-                    Err(()) => {
+                    crate::join::JoinAnswer::Accepted(acc) => PeerMsg::JoinAccepted(acc),
+                    crate::join::JoinAnswer::Pending(m) => PeerMsg::JoinPending(m),
+                    crate::join::JoinAnswer::Refused => {
                         PeerMsg::JoinRefused(PeerError::new(ErrorCode::InvalidInvite, crate::join::REFUSED))
                     }
                 };
@@ -656,6 +692,9 @@ impl Actor {
             self.teardown(true).await;
             return;
         }
+        if let Chan::Up { ch, .. } = &mut self.chan {
+            ch.set_max_message(MAX_PEER_MESSAGE);
+        }
         let (out, out_rx) = mpsc::channel(OUT_QUEUE);
         let handle = Arc::new(PeerHandle {
             ws: self.ws,
@@ -670,6 +709,10 @@ impl Actor {
             busy: Arc::new(Semaphore::new(MAX_SERVING)),
             doc_rate: Mutex::new(Bucket::new(DOC_UPDATE_BURST, DOC_UPDATES_PER_SEC)),
             awareness_rate: Mutex::new(Bucket::new(AWARENESS_BURST, AWARENESS_PER_SEC)),
+            mail_rate: Mutex::new(Bucket::new(MAIL_BURST, MAIL_PER_SEC)),
+            sessions_dirty: AtomicBool::new(false),
+            grants_dirty: AtomicBool::new(false),
+            dirty: Notify::new(),
         });
         if let Chan::Up { phase, deadline, .. } = &mut self.chan {
             *phase = Phase::Ready;
@@ -681,7 +724,14 @@ impl Actor {
         self.shared.inner().peers.insert(self.peer, handle.clone());
         self.handle = Some(handle.clone());
         let local = self.d.local_sessions(&self.ws);
-        let _ = handle.out.try_send(PeerMsg::Ev(PeerEvent::Sessions(local)));
+        if handle
+            .out
+            .try_send(PeerMsg::Ev(PeerEvent::Sessions(local)))
+            .is_err()
+        {
+            handle.mark_dirty(Dirty::Sessions);
+        }
+        self.state_pump = Some(tokio::spawn(self.d.clone().state_pump(handle.clone())));
         self.pump = Some(tokio::spawn(self.d.clone().outbox_pump(handle)));
         self.d.publish_roster(&self.ws);
         if adopted {
@@ -692,9 +742,10 @@ impl Actor {
     async fn on_event(&mut self, h: &Arc<PeerHandle>, e: PeerEvent) {
         match e {
             PeerEvent::Sessions(list) => {
-                if list.len() > 2000 || list.iter().any(|s| s.machine != self.peer) {
+                if list.len() > 2000 {
                     return;
                 }
+                let list = clean_sessions(self.peer, list);
                 *lock(&h.sessions) = list.clone();
                 self.d.publish_remote_sessions(&self.ws, self.peer, list);
             }
@@ -763,6 +814,9 @@ impl Actor {
         if let Some(p) = self.pump.take() {
             p.abort();
         }
+        if let Some(p) = self.state_pump.take() {
+            p.abort();
+        }
         if let Some(h) = self.handle.take() {
             self.shared.remove_peer(&self.peer, &h);
             h.close();
@@ -825,11 +879,18 @@ impl Daemon {
         if r.version <= w.roster.version {
             return Ok(false);
         }
+        // A member the new roster drops loses every grant this machine gave them.
+        let before = w.grants.len();
+        w.grants.retain(|u, _| r.member(u).is_some());
+        if w.grants.len() != before {
+            self.save(w, crate::Save::Grants);
+        }
         w.roster = r;
         w.signed = signed.clone();
         self.save(w, crate::Save::Roster);
         drop(st);
         self.publish_roster(ws);
+        self.outbox_sweep(ws);
         Ok(true)
     }
 
@@ -855,6 +916,7 @@ impl Daemon {
         }
         self.broadcast_peers(ws, &PeerMsg::Ev(PeerEvent::Roster(signed)), &skip);
         self.notify_actors(ws, || ActorIn::RosterChanged);
+        self.outbox_sweep(ws);
         if !me_listed {
             eprintln!("smurg daemon: this machine is no longer in the roster of {ws}; its room is stopped");
             self.stop_room(ws);
@@ -910,6 +972,31 @@ impl Daemon {
         h.call(body, timeout).await
     }
 
+    /// Sends the latest `Sessions` and `Grants` to a peer whose queue was full when they changed.
+    async fn state_pump(self: Arc<Self>, h: Arc<PeerHandle>) {
+        loop {
+            let notified = h.dirty.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if h.sessions_dirty.swap(false, Ordering::SeqCst) {
+                let ev = PeerMsg::Ev(PeerEvent::Sessions(self.local_sessions(&h.ws)));
+                if h.out.send(ev).await.is_err() {
+                    return;
+                }
+            }
+            if h.grants_dirty.swap(false, Ordering::SeqCst)
+                && let Some(hello) = self.hello_for(&h.ws, &h.machine)
+                && h.out
+                    .send(PeerMsg::Ev(PeerEvent::Grants(hello.grants_for_you)))
+                    .await
+                    .is_err()
+            {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     /// Sends the outbox mail and the task updates of one peer while its channel is up.
     async fn outbox_pump(self: Arc<Self>, h: Arc<PeerHandle>) {
         let call_timeout = Duration::from_secs(30);
@@ -956,4 +1043,20 @@ fn permanent(code: ErrorCode) -> bool {
             | ErrorCode::Noise
             | ErrorCode::Framing
     )
+}
+
+/// A peer's session list with every entry it may not send dropped (and logged): another machine's
+/// session, or text that fails [`SessionInfo::check`]. One bad entry never fails the whole list.
+pub(crate) fn clean_sessions(peer: MachineId, list: Vec<SessionInfo>) -> Vec<SessionInfo> {
+    list.into_iter()
+        .filter(|s| {
+            let ok = s.machine == peer && s.check().is_ok();
+            if !ok {
+                eprintln!(
+                    "smurg daemon: dropped a session entry of {peer} with a bad name, title, folder or branch"
+                );
+            }
+            ok
+        })
+        .collect()
 }

@@ -15,7 +15,7 @@
 
 use crate::error::{ApiError, ApiResult};
 use crate::net;
-use crate::state::{WorkspaceMeta, Ws, WsFiles, json_bytes};
+use crate::state::{StoredKind, WorkspaceMeta, Ws, WsFiles, json_bytes};
 use crate::{Daemon, Save, util};
 use futures_util::{SinkExt, StreamExt};
 use smurg_proto::ErrorCode;
@@ -27,7 +27,7 @@ use smurg_proto::local::{
 };
 use smurg_proto::noise::{Handshake, Side};
 use smurg_proto::peer::{JoinAccepted, JoinRequest, PeerMsg, Wire};
-use smurg_proto::relay::{IdentityClaims, RelayMsg, decode_frame, encode_frame, identity_audience, ws_path};
+use smurg_proto::relay::{IdentityClaims, RelayMsg, decode_frame, encode_frame, identity_audience};
 use smurg_proto::roster::{Machine, Member, MemberRole, Roster, SignedRoster};
 use smurg_proto::types::{validate_member_name, validate_name};
 use std::collections::BTreeMap;
@@ -40,6 +40,58 @@ pub(crate) const REFUSED: &str = "the invite was refused";
 
 /// The most invites kept per workspace.
 const MAX_INVITES: usize = 100;
+/// The most machine joins waiting for the owner's approval per workspace.
+const MAX_PENDING_JOINS: usize = 8;
+
+/// What the owner's machine answers a join request.
+pub(crate) enum JoinAnswer {
+    /// The machine is in the roster.
+    Accepted(JoinAccepted),
+    /// The machine's account is already a member: the owner must allow it first.
+    Pending(String),
+    /// Refused (the one generic answer).
+    Refused,
+}
+
+/// What one join attempt gave the joiner.
+enum Attempt {
+    Accepted(JoinAccepted, [u8; 32]),
+    Pending(String),
+}
+
+/// What one round in the room gave.
+enum JoinStep {
+    Accepted(JoinAccepted, [u8; 32]),
+    Pending(String),
+}
+
+/// A member name that no other member has: `name`, else `name (2)`, `name (3)`, ...
+pub(crate) fn unique_member_name(r: &Roster, name: &str) -> String {
+    if r.members_named(name).next().is_none() {
+        return name.to_string();
+    }
+    let base: String = name.chars().take(100).collect();
+    (2..)
+        .map(|n| format!("{base} ({n})"))
+        .find(|c| r.members_named(c).next().is_none())
+        .unwrap_or_else(|| base.clone())
+}
+
+/// A machine name that no other machine of the roster has.
+fn unique_machine_name(r: &Roster, wanted: &str) -> String {
+    let base = if validate_name(wanted).is_ok() {
+        wanted.to_string()
+    } else {
+        util::sanitize_name(wanted, "machine")
+    };
+    let mut name = base.clone();
+    let mut n = 2;
+    while r.machine_by_name(&name).is_some() {
+        name = util::sanitize_name(&format!("{}-{n}", &base[..base.len().min(56)]), "machine");
+        n += 1;
+    }
+    name
+}
 
 impl Daemon {
     fn owned_ws<'a>(&self, st: &'a mut crate::State, ws: &WorkspaceId) -> ApiResult<&'a mut Ws> {
@@ -120,15 +172,16 @@ impl Daemon {
         Ok(())
     }
 
-    /// The psk for a joiner's handshake: the invite's when it is known and not expired, otherwise a
-    /// random one (so the handshake fails the same way as with a wrong psk).
+    /// The psk for a joiner's handshake: the invite's when it is known, not expired and not used up,
+    /// otherwise a random one (so the handshake fails the same way as with a wrong psk). A spent,
+    /// expired or revoked invite is never accepted for anything.
     pub(crate) fn join_psk(&self, ws: &WorkspaceId, id: &InviteId) -> [u8; 32] {
         let now = util::now_ms();
         let found = self.state().workspaces.get(ws).and_then(|w| {
             w.key.as_ref()?;
             w.invites
                 .iter()
-                .find(|i| &i.invite_id == id && i.unexpired(now))
+                .find(|i| &i.invite_id == id && i.usable(now))
                 .map(|i| i.psk)
         });
         found.unwrap_or_else(|| {
@@ -149,12 +202,12 @@ impl Daemon {
         key: &[u8; 32],
         invite: &InviteId,
         req: JoinRequest,
-    ) -> Result<JoinAccepted, ()> {
+    ) -> JoinAnswer {
         match self.check_join(ws, key, invite, req).await {
-            Ok(a) => Ok(a),
+            Ok(a) => a,
             Err(e) => {
                 eprintln!("smurg daemon: refused a join to {ws}: {e}");
-                Err(())
+                JoinAnswer::Refused
             }
         }
     }
@@ -165,7 +218,7 @@ impl Daemon {
         key: &[u8; 32],
         invite: &InviteId,
         req: JoinRequest,
-    ) -> ApiResult<JoinAccepted> {
+    ) -> ApiResult<JoinAnswer> {
         if &req.invite_id != invite {
             return Err(ApiError::bad(
                 "the request names another invite than the handshake",
@@ -189,88 +242,148 @@ impl Daemon {
             ));
         }
         let now = util::now_ms();
-        let signed = {
+        let answer = {
             let mut st = self.state();
             let w = self.owned_ws(&mut st, ws)?;
             let Some(idx) = w
                 .invites
                 .iter()
-                .position(|i| &i.invite_id == invite && i.unexpired(now))
+                .position(|i| &i.invite_id == invite && i.usable(now))
             else {
                 return Err(ApiError::new(
                     ErrorCode::InvalidInvite,
-                    "unknown or expired invite",
+                    "unknown, expired, used-up or revoked invite",
                 ));
             };
-            let is_member = w.roster.member(&claims.sub).is_some();
+            if w.roster.is_removed(&machine_id) {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidInvite,
+                    "the owner removed this machine; it joins again only after `smurg machine forgive`",
+                ));
+            }
             if let Some(m) = w.roster.machine(&machine_id) {
                 if m.user_id == claims.sub && m.noise_key == *key {
-                    // A retry after a lost answer: the same roster again, no use taken.
-                    return Ok(JoinAccepted {
+                    // A retry after a lost answer, or after the owner allowed it: the roster again.
+                    return Ok(JoinAnswer::Accepted(JoinAccepted {
                         verify_key: w.verify_key.to_bytes(),
                         roster: w.signed.clone(),
-                    });
+                    }));
                 }
                 return Err(ApiError::conflict(
                     "the machine is in the roster under another account",
                 ));
             }
-            if !is_member && w.invites[idx].uses_left == 0 {
-                return Err(ApiError::new(ErrorCode::InvalidInvite, "the invite is used up"));
-            }
-            let mut r: Roster = w.roster.clone();
-            if !is_member {
-                let name = if validate_member_name(&claims.name).is_ok() {
+            if w.roster.member(&claims.sub).is_some() {
+                // A machine for an account that is already a member (the owner's own too) is never
+                // added by the join alone: the owner allows it in the inbox first.
+                let waiting = w.inbox.iter().any(|i| {
+                    matches!(&i.item, StoredKind::MachineJoin { noise_key, user_id, .. }
+                        if noise_key == key && user_id == &claims.sub)
+                });
+                if !waiting {
+                    let pending = w
+                        .inbox
+                        .iter()
+                        .filter(|i| matches!(i.item, StoredKind::MachineJoin { .. }))
+                        .count();
+                    if pending >= MAX_PENDING_JOINS {
+                        return Err(ApiError::conflict("too many machine joins wait for approval"));
+                    }
+                    let name = w.member_name(&claims.sub);
+                    w.push_item(StoredKind::MachineJoin {
+                        user_id: claims.sub.clone(),
+                        name,
+                        email: claims.email.clone(),
+                        noise_key: *key,
+                        machine_name: req.machine_name.chars().take(64).collect(),
+                        invite: *invite,
+                    });
+                    self.save(w, Save::Inbox);
+                    self.publish_inbox(w);
+                }
+                JoinAnswer::Pending(format!(
+                    "the account {} is already a member: this machine ({}) joins when the owner allows it (smurg inbox on the owner's machine)",
+                    claims.email,
+                    machine_id.to_string().get(..16).unwrap_or_default()
+                ))
+            } else {
+                if w.invites[idx].uses_left == 0 {
+                    return Err(ApiError::new(ErrorCode::InvalidInvite, "the invite is used up"));
+                }
+                let mut r: Roster = w.roster.clone();
+                let wanted = if validate_member_name(&claims.name).is_ok() {
                     claims.name.clone()
                 } else {
                     util::sanitize_name(claims.email.split('@').next().unwrap_or(""), "member")
                 };
                 r.members.push(Member {
                     user_id: claims.sub.clone(),
-                    name,
+                    name: unique_member_name(&r, &wanted),
                     email: claims.email.clone(),
                     role: MemberRole::Member,
                 });
-            }
-            let base = if validate_name(&req.machine_name).is_ok() {
-                req.machine_name.clone()
-            } else {
-                util::sanitize_name(&req.machine_name, "machine")
-            };
-            let mut name = base.clone();
-            let mut n = 2;
-            while r.machine_by_name(&name).is_some() {
-                name = util::sanitize_name(&format!("{}-{n}", &base[..base.len().min(56)]), "machine");
-                n += 1;
-            }
-            r.machines.push(Machine {
-                machine_id,
-                user_id: claims.sub.clone(),
-                name,
-                noise_key: *key,
-                added_at: now,
-            });
-            r.version += 1;
-            r.issued_at = now;
-            let key = w
-                .key
-                .clone()
-                .ok_or_else(|| ApiError::forbidden("no workspace key"))?;
-            let signed = SignedRoster::sign(&r, &key)?;
-            if !is_member {
+                let name = unique_machine_name(&r, &req.machine_name);
+                r.machines.push(Machine {
+                    machine_id,
+                    user_id: claims.sub.clone(),
+                    name,
+                    noise_key: *key,
+                    added_at: now,
+                });
+                self.sign_new(w, r)?;
                 w.invites[idx].uses_left -= 1;
                 self.save(w, Save::Invites);
-            }
-            w.roster = r;
-            w.signed = signed.clone();
-            self.save(w, Save::Roster);
-            JoinAccepted {
-                verify_key: w.verify_key.to_bytes(),
-                roster: signed,
+                JoinAnswer::Accepted(JoinAccepted {
+                    verify_key: w.verify_key.to_bytes(),
+                    roster: w.signed.clone(),
+                })
             }
         };
         self.publish_roster(ws);
-        Ok(signed)
+        Ok(answer)
+    }
+
+    /// The owner's answer to a machine join waiting in the inbox: allowed, the machine is added and
+    /// the roster signed (its next join attempt gets it); refused, its key is remembered as removed.
+    pub(crate) fn answer_join(&self, ws: WorkspaceId, item: StoredKind, allow: bool) -> ApiResult<()> {
+        let StoredKind::MachineJoin {
+            user_id,
+            noise_key,
+            machine_name,
+            ..
+        } = item
+        else {
+            return Ok(());
+        };
+        let machine_id = MachineId::from_noise_key(&noise_key);
+        {
+            let mut st = self.state();
+            let w = self.owned_ws(&mut st, &ws)?;
+            if w.roster.member(&user_id).is_none() {
+                return Err(ApiError::conflict("that account is no longer a member"));
+            }
+            if w.roster.machine(&machine_id).is_some() {
+                return Ok(());
+            }
+            let mut r = w.roster.clone();
+            let m = Machine {
+                machine_id,
+                user_id,
+                name: unique_machine_name(&r, &machine_name),
+                noise_key,
+                added_at: util::now_ms(),
+            };
+            if allow {
+                r.removed_keys.retain(|k| k.machine_id != machine_id);
+                r.machines.push(m);
+            } else {
+                r.remember_removed(&m, util::now_ms());
+            }
+            self.sign_new(w, r)?;
+        }
+        self.publish_roster(&ws);
+        self.roster_changed(&ws, &[]);
+        Ok(())
     }
 
     /// `join`: the joiner's side.
@@ -298,26 +411,29 @@ impl Daemon {
         let machine_name = p.machine_name.unwrap_or_else(|| self.machine_name().to_string());
         validate_name(&machine_name)
             .map_err(|_| ApiError::bad(format!("{machine_name:?} is not a valid machine name")))?;
-        let token = self.identity_token(&ws).await?;
         let me = self.machine_id();
-        let mut sock = match net::ws_connect(&o, &ws_path(&ws, &me, None), &c.session_token).await {
-            Ok(s) => s,
-            Err(net::WsError::Refused { status: 404, .. }) => {
+        let wait_until = Instant::now() + self.cfg.timings.join_wait;
+        let mut pending: Option<String> = None;
+        let (acc, owner_key) = loop {
+            match self.join_once(&c, &o, &invite, &machine_name).await {
+                Ok(JoinStep::Accepted(a, k)) => break (a, k),
+                Ok(JoinStep::Pending(m)) => pending = Some(m),
+                // After a pending answer the owner's machine may close a quick retry: try again.
+                Err(e) if pending.is_none() => return Err(e),
+                Err(e) => eprintln!("smurg daemon: a join attempt failed while waiting for approval: {e}"),
+            }
+            if Instant::now() + self.cfg.timings.join_retry > wait_until {
                 return Err(ApiError::new(
-                    ErrorCode::NoWorkspace,
-                    "the relay does not know that workspace",
+                    ErrorCode::Timeout,
+                    format!(
+                        "waiting for the owner's approval: {}. Not approved within {} s; run join again after the owner allowed it",
+                        pending.unwrap_or_default(),
+                        self.cfg.timings.join_wait.as_secs()
+                    ),
                 ));
             }
-            Err(net::WsError::Refused { message, .. }) => {
-                return Err(ApiError::unavailable(format!(
-                    "the relay refused the room: {message}"
-                )));
-            }
-            Err(net::WsError::Other(m)) => return Err(ApiError::unavailable(m)),
+            tokio::time::sleep(self.cfg.timings.join_retry).await;
         };
-        let result = self.join_in_room(&mut sock, &invite, &token, &machine_name).await;
-        let _ = sock.close(None).await;
-        let (acc, owner_key) = result?;
         let (vk, roster) = acc.check(&invite)?;
         // This machine and the owner's machine (the one that answered) must be in the roster.
         let mine = roster
@@ -340,6 +456,36 @@ impl Daemon {
         Ok(WorkspaceResult { workspace: info })
     }
 
+    /// One join attempt: a fresh identity token, the room, the handshake with an owner machine.
+    async fn join_once(
+        &self,
+        c: &crate::state::Credentials,
+        o: &net::Origin,
+        invite: &Invite,
+        machine_name: &str,
+    ) -> ApiResult<JoinStep> {
+        let ws = invite.workspace_id;
+        let token = self.identity_token(&ws).await?;
+        let mut sock = match crate::room::open_room(self, o, &ws, &c.session_token).await {
+            Ok(s) => s,
+            Err(net::WsError::Refused { status: 404, .. }) => {
+                return Err(ApiError::new(
+                    ErrorCode::NoWorkspace,
+                    "the relay does not know that workspace",
+                ));
+            }
+            Err(net::WsError::Refused { message, .. }) => {
+                return Err(ApiError::unavailable(format!(
+                    "the relay refused the room: {message}"
+                )));
+            }
+            Err(net::WsError::Other(m)) => return Err(ApiError::unavailable(m)),
+        };
+        let result = self.join_in_room(&mut sock, invite, &token, machine_name).await;
+        let _ = sock.close(None).await;
+        result
+    }
+
     /// Runs the join handshake with each owner machine in the room until one answers.
     async fn join_in_room(
         &self,
@@ -347,7 +493,7 @@ impl Daemon {
         invite: &Invite,
         token: &str,
         machine_name: &str,
-    ) -> ApiResult<(JoinAccepted, [u8; 32])> {
+    ) -> ApiResult<JoinStep> {
         let deadline = Instant::now() + Duration::from_secs(10);
         let owners = loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -376,7 +522,8 @@ impl Daemon {
         let mut last = ApiError::new(ErrorCode::InvalidInvite, REFUSED);
         for owner in owners {
             match self.join_with(sock, owner, invite, token, machine_name).await {
-                Ok(r) => return Ok(r),
+                Ok(Attempt::Accepted(a, k)) => return Ok(JoinStep::Accepted(a, k)),
+                Ok(Attempt::Pending(m)) => return Ok(JoinStep::Pending(m)),
                 Err(e) => last = e,
             }
         }
@@ -390,7 +537,7 @@ impl Daemon {
         invite: &Invite,
         token: &str,
         machine_name: &str,
-    ) -> ApiResult<(JoinAccepted, [u8; 32])> {
+    ) -> ApiResult<Attempt> {
         let refused = || {
             ApiError::new(
                 ErrorCode::InvalidInvite,
@@ -474,10 +621,17 @@ impl Daemon {
                     Some(PeerMsg::JoinAccepted(a)) => {
                         let key = ch.remote_static();
                         let _ = sock.send(send(Wire::Close)?).await;
-                        return Ok((a, key));
+                        return Ok(Attempt::Accepted(a, key));
+                    }
+                    Some(PeerMsg::JoinPending(m)) => {
+                        let _ = sock.send(send(Wire::Close)?).await;
+                        return Ok(Attempt::Pending(crate::peers::clip(&m)));
                     }
                     Some(_) => return Err(refused()),
                 },
+                // The owner's machine may also try an ordinary channel with this machine (once the
+                // owner allowed it into the roster): those frames are not part of the join.
+                (Wire::HandshakeStart(_) | Wire::Connect, _) => continue,
                 (Wire::Close, _) => return Err(refused()),
                 _ => return Err(refused()),
             }
@@ -513,8 +667,6 @@ impl Daemon {
             ("roster.bin", signed.to_bytes()?),
             ("grants.json", b"{}\n".to_vec()),
             ("invites.json", empty.clone()),
-            ("mail.json", empty.clone()),
-            ("tasks.json", empty.clone()),
             ("inbox.json", empty.clone()),
             ("sessions.json", empty),
             ("workspace.json", json_bytes(&meta)),
@@ -534,15 +686,17 @@ impl Daemon {
             inbox: Vec::new(),
             sessions: Vec::new(),
             invites: Vec::new(),
+            problems: Vec::new(),
         };
         let info = w.info(false);
         self.state().workspaces.insert(ws, w);
         Ok(info)
     }
 
-    /// `member.remove`.
+    /// `member.remove`: a roster without the member and their machines (their keys are remembered as
+    /// removed), their grants here dropped, and every open invite revoked.
     pub(crate) fn member_remove(&self, ws: WorkspaceId, who: &str) -> ApiResult<MembersResult> {
-        let removed = {
+        let (removed, revoked) = {
             let mut st = self.state();
             let w = self.owned_ws(&mut st, &ws)?;
             let user = self.find_member_in(w, who)?;
@@ -553,19 +707,37 @@ impl Daemon {
                 return Err(ApiError::bad("the owner cannot be removed"));
             }
             let mut r = w.roster.clone();
-            let gone: Vec<MachineId> = r.machines_of(&user).map(|m| m.machine_id).collect();
+            let theirs: Vec<Machine> = r.machines_of(&user).cloned().collect();
+            let now = util::now_ms();
+            for m in &theirs {
+                r.remember_removed(m, now);
+            }
             r.members.retain(|m| m.user_id != user);
             r.machines.retain(|m| m.user_id != user);
             self.sign_new(w, r)?;
             w.grants.remove(&user);
             self.save(w, Save::Grants);
-            gone
+            // Every open invite goes too: a removed member must not come back with one.
+            let open = w.invites.iter().filter(|i| i.usable(now)).count();
+            let revoked = u32::try_from(open).unwrap_or(u32::MAX);
+            w.invites.clear();
+            self.save(w, Save::Invites);
+            // Join requests of that account are moot.
+            w.inbox
+                .retain(|i| !matches!(&i.item, StoredKind::MachineJoin { user_id, .. } if user_id == &user));
+            self.save(w, Save::Inbox);
+            (
+                theirs.into_iter().map(|m| m.machine_id).collect::<Vec<_>>(),
+                revoked,
+            )
         };
         self.after_removal(&ws, &removed);
-        self.members(ws)
+        let mut m = self.members(ws)?;
+        m.invites_revoked = Some(revoked);
+        Ok(m)
     }
 
-    /// `machine.remove`.
+    /// `machine.remove`: a roster without that machine; its key is remembered as removed.
     pub(crate) fn machine_remove(&self, ws: WorkspaceId, which: &str) -> ApiResult<MembersResult> {
         let removed = {
             let mut st = self.state();
@@ -584,10 +756,38 @@ impl Daemon {
             }
             let mut r = w.roster.clone();
             r.machines.retain(|x| x.machine_id != m.machine_id);
+            r.remember_removed(&m, util::now_ms());
             self.sign_new(w, r)?;
             vec![m.machine_id]
         };
         self.after_removal(&ws, &removed);
+        self.members(ws)
+    }
+
+    /// `machine.forgive`: the roster no longer remembers a removed machine key.
+    pub(crate) fn machine_forgive(&self, ws: WorkspaceId, which: &str) -> ApiResult<MembersResult> {
+        {
+            let mut st = self.state();
+            let w = self.owned_ws(&mut st, &ws)?;
+            let id = which
+                .parse::<MachineId>()
+                .ok()
+                .filter(|id| w.roster.is_removed(id))
+                .or_else(|| {
+                    w.roster
+                        .removed_keys
+                        .iter()
+                        .rev()
+                        .find(|k| k.name == which)
+                        .map(|k| k.machine_id)
+                })
+                .ok_or_else(|| ApiError::not_found(format!("no removed machine {which:?}")))?;
+            let mut r = w.roster.clone();
+            r.removed_keys.retain(|k| k.machine_id != id);
+            self.sign_new(w, r)?;
+        }
+        self.publish_roster(&ws);
+        self.roster_changed(&ws, &[]);
         self.members(ws)
     }
 

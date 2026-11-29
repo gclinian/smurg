@@ -18,6 +18,16 @@ pub struct Timings {
     pub paste_enter_delay: Duration,
     /// Output coalescing: the longest wait (5 ms).
     pub coalesce: Duration,
+    /// `working` after a tool start and `waiting` fall back to `idle` after this much terminal
+    /// silence (120 s): Esc during a tool call or a dismissed dialog runs no hook.
+    pub stuck_idle: Duration,
+    /// Mail announced in a `Stop` answer still unread after this long gets the idle note (20 s): the
+    /// hook's answer may never have reached Claude Code.
+    pub stop_grace: Duration,
+    /// How long `join` waits for the owner's approval of a machine of an existing member (100 s).
+    pub join_wait: Duration,
+    /// The pause between two join attempts while it waits (10 s).
+    pub join_retry: Duration,
 }
 
 impl Default for Timings {
@@ -29,6 +39,10 @@ impl Default for Timings {
             recheck: Duration::from_secs(2),
             paste_enter_delay: Duration::from_millis(300),
             coalesce: Duration::from_millis(5),
+            stuck_idle: Duration::from_secs(120),
+            stop_grace: Duration::from_secs(20),
+            join_wait: Duration::from_secs(100),
+            join_retry: Duration::from_secs(10),
         }
     }
 }

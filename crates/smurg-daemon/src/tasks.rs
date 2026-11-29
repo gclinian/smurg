@@ -6,26 +6,35 @@
 use crate::error::{ApiError, ApiResult};
 use crate::mail::Caller;
 use crate::sessions::StartReq;
-use crate::state::TaskRec;
+use crate::state::{MAX_TASK_DEPTH, StoredKind, TaskRec};
 use crate::{Daemon, Save, util, worktree};
-use smurg_proto::ids::{InboxItemId, MachineId, MailId, SessionId, TaskId, WorkspaceId};
+use smurg_proto::ids::{MachineId, MailId, SessionId, TaskId, WorkspaceId};
 use smurg_proto::local::{
     RequestId, TaskDoneParams, TaskListParams, TaskListResult, TaskOneResult, TaskShowParams, TaskStartParams,
 };
 use smurg_proto::peer::{PeerReq, PeerRes, is_offer_answer};
 use smurg_proto::types::{
-    Address, Delivery, InboxItem, InboxItemKind, MAX_MAIL_BODY, MAX_TASK_SPEC, Mail, MailKind, SessionKind,
-    Task, TaskOutcome, TaskResult, TaskSpec, TaskState, TaskUpdate, WorktreeSpec,
+    Address, Delivery, MAX_LINE_CHARS, MAX_MAIL_BODY, MAX_TASK_SPEC, Mail, MailKind, SessionKind, Task,
+    TaskOutcome, TaskResult, TaskSpec, TaskState, TaskUpdate, WorktreeSpec, clean_line, clean_text,
+    clip_line,
 };
+
+/// The most tasks one requester session may have under way (offered, held or running) at once.
+pub(crate) const MAX_OPEN_TASKS_PER_REQUESTER: usize = 8;
 use std::sync::Arc;
 
 /// The first prompt of a worker: the fixed preamble (section 8) and the spec.
-pub fn preamble(task: &Task, from_member: &str) -> String {
+pub fn preamble(task: &Task, from_member: &str, from_email: &str) -> String {
     let id = task.id;
     let from = &task.from;
+    let member = if from_email.is_empty() {
+        from_member.to_string()
+    } else {
+        format!("{from_member} <{from_email}>")
+    };
     let who = match from {
-        Address::Person(_) => format!("{from_member} (a person, {from})"),
-        _ => format!("{from_member} (agent {from})"),
+        Address::Person(_) => format!("{member} (a person, {from})"),
+        _ => format!("{member} (agent {from})"),
     };
     format!(
         "You have a task from smurg.\n\
@@ -100,8 +109,14 @@ impl Daemon {
         p: TaskStartParams,
     ) -> ApiResult<TaskOneResult> {
         let ws = self.resolve_ws(caller, p.workspace)?;
+        let mut p = p;
+        p.spec = crate::mail::normalize(p.spec);
         if p.spec.trim().is_empty() {
             return Err(ApiError::bad("the spec is empty"));
+        }
+        clean_text("the spec", &p.spec)?;
+        if let Some(t) = &p.title {
+            clean_line("the title", t, MAX_LINE_CHARS)?;
         }
         if p.spec.len() > MAX_TASK_SPEC {
             return Err(ApiError::too_large(format!(
@@ -113,21 +128,49 @@ impl Daemon {
             return Ok(TaskOneResult { task: t.task });
         }
         let target = self.task_machine(&ws, &p.to)?;
-        let (from, from_user) = {
+        let (from, from_user, depth) = {
             let st = self.state();
             let w = st
                 .workspaces
                 .get(&ws)
                 .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+            let mut depth = 1u8;
+            if let Some(s) = caller.session() {
+                // The worker of a task starts a task one level deeper.
+                if let Some(t) = w
+                    .tasks
+                    .iter()
+                    .find(|t| t.worker == Some(s.id) && !t.task.state.is_final())
+                {
+                    depth = t.depth.saturating_add(1);
+                }
+                if depth > MAX_TASK_DEPTH {
+                    return Err(ApiError::forbidden(format!(
+                        "you work on a task that is already {} levels deep: a task's worker may not start tasks deeper than {MAX_TASK_DEPTH} levels; do the work yourself or tell the requester",
+                        depth - 1
+                    )));
+                }
+                let open = w
+                    .tasks
+                    .iter()
+                    .filter(|t| t.requester == Some(s.id) && !t.task.state.is_final())
+                    .count();
+                if open >= MAX_OPEN_TASKS_PER_REQUESTER {
+                    return Err(ApiError::conflict(format!(
+                        "you have {open} tasks under way (at most {MAX_OPEN_TASKS_PER_REQUESTER}): wait for their results first"
+                    )));
+                }
+            }
             (
                 self.caller_address(w, caller),
                 w.my_user(&self.machine_id).unwrap_or_else(crate::local_user),
+                depth,
             )
         };
         let title = p
             .title
             .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| util::first_line(&p.spec, 80));
+            .unwrap_or_else(|| clip_line(&util::first_line(&p.spec, 80), MAX_LINE_CHARS));
         let spec = TaskSpec {
             id,
             workspace: ws,
@@ -137,6 +180,7 @@ impl Daemon {
             spec: p.spec,
             worktree: p.worktree,
             created_at: util::now_ms(),
+            depth,
         };
         if target != self.machine_id {
             let task = self
@@ -177,8 +221,9 @@ impl Daemon {
                 requester,
                 requester_machine: None,
                 update_pending: false,
+                depth: spec.depth,
             });
-            self.save(w, Save::Tasks);
+            self.save_task(w, &id);
             self.publish_task(ws, &task);
         }
         let answer = self
@@ -189,8 +234,22 @@ impl Daemon {
                 std::time::Duration::from_secs(120),
             )
             .await;
+        let target_name = self
+            .state()
+            .workspaces
+            .get(&ws)
+            .and_then(|w| w.roster.machine(&target).map(|m| m.name.clone()))
+            .unwrap_or_default();
+        // The worker's address must name the machine the task was offered to.
+        let session_ok = |s: &Option<Address>| match s {
+            None => true,
+            Some(Address::Agent { machine, .. }) => machine == &target_name,
+            Some(_) => false,
+        };
         let up = match answer {
-            Ok(PeerRes::Task(up)) if up.id == id && is_offer_answer(up.state) => up,
+            Ok(PeerRes::Task(up)) if up.id == id && is_offer_answer(up.state) && session_ok(&up.session) => {
+                up
+            }
             Ok(_) => {
                 self.drop_offer(&ws, &id);
                 return Err(ApiError::internal("the machine answered the task offer wrongly"));
@@ -216,8 +275,13 @@ impl Daemon {
             rec.task.updated_at = util::now_ms();
         }
         let task = rec.task.clone();
-        self.save(w, Save::Tasks);
+        self.save_task(w, &id);
         self.publish_task(ws, &task);
+        let refused = task.state == TaskState::Refused;
+        drop(st);
+        if refused {
+            self.task_final_note(ws, &task);
+        }
         Ok(task)
     }
 
@@ -226,7 +290,7 @@ impl Daemon {
         if let Some(w) = st.workspaces.get_mut(ws) {
             w.tasks
                 .retain(|t| !(t.task.id == *id && t.task.state == TaskState::Offered));
-            self.save(w, Save::Tasks);
+            self.save_task(w, id);
         }
     }
 
@@ -287,6 +351,8 @@ impl Daemon {
         if spec.spec.len() > MAX_TASK_SPEC {
             return Err(ApiError::too_large("the spec is too long"));
         }
+        clean_text("the spec", &spec.spec)?;
+        clean_line("the title", &spec.title, MAX_LINE_CHARS)?;
         let id = spec.id;
         {
             let mut st = self.state();
@@ -299,21 +365,13 @@ impl Daemon {
             }
             let grant = self.grant_for(w, &spec.from_user)?;
             let hold = grant.is_some_and(|g| g.task_delivery() == Delivery::Hold);
-            let from_member = w.member_name(&spec.from_user);
-            let mut task = Task::offered(spec.clone(), self.machine_id);
+            if hold {
+                self.check_held_cap(w, &spec.from_user, spec.spec.len() + spec.title.len())?;
+            }
+            let depth = spec.depth.clamp(1, MAX_TASK_DEPTH);
+            let mut task = Task::offered(spec, self.machine_id);
             if hold {
                 task.state = TaskState::Held;
-                w.inbox.push(InboxItem {
-                    id: InboxItemId::from_random_bytes(util::random8()?),
-                    workspace: ws,
-                    created_at: util::now_ms(),
-                    item: InboxItemKind::HeldTask {
-                        task: spec,
-                        from_member,
-                    },
-                });
-                self.save(w, Save::Inbox);
-                self.publish_inbox(w);
             }
             w.tasks.push(TaskRec {
                 task: task.clone(),
@@ -321,8 +379,14 @@ impl Daemon {
                 requester,
                 requester_machine,
                 update_pending: false,
+                depth,
             });
-            self.save(w, Save::Tasks);
+            self.save_task(w, &id);
+            if hold {
+                w.push_item(StoredKind::HeldTask { task: id });
+                self.save(w, Save::Inbox);
+                self.publish_inbox(w);
+            }
             self.publish_task(ws, &task);
             if hold {
                 return Ok(task);
@@ -333,7 +397,7 @@ impl Daemon {
 
     /// Starts the worker of an allowed task: the worktree when asked, then the `claude` session.
     pub(crate) async fn run_task(self: &Arc<Self>, ws: WorkspaceId, id: TaskId) -> ApiResult<Task> {
-        let (task, folder, from_member) = {
+        let (task, folder, from_member, from_email) = {
             let st = self.state();
             let w = st
                 .workspaces
@@ -348,6 +412,7 @@ impl Daemon {
                 t.task.clone(),
                 w.meta.folder.clone(),
                 w.member_name(&t.task.from_user),
+                w.member_email(&t.task.from_user),
             )
         };
         let worktree = match &task.worktree {
@@ -373,7 +438,7 @@ impl Daemon {
                 name: Some(format!("task-{short}")),
                 worktree,
                 title: Some(task.title.clone()),
-                prompt: Some(preamble(&task, &from_member)),
+                prompt: Some(preamble(&task, &from_member, &from_email)),
                 cols: None,
                 rows: None,
                 task: Some(id),
@@ -404,7 +469,7 @@ impl Daemon {
         rec.worker = Some(s.id);
         let remote = Self::mark_update(rec);
         let task = rec.task.clone();
-        self.save(w, Save::Tasks);
+        self.save_task(w, &id);
         self.publish_task(ws, &task);
         drop(st);
         if remote {
@@ -428,7 +493,7 @@ impl Daemon {
         rec.task.updated_at = util::now_ms();
         let remote = Self::mark_update(rec);
         let task = rec.task.clone();
-        self.save(w, Save::Tasks);
+        self.save_task(w, &id);
         self.publish_task(ws, &task);
         drop(st);
         if remote {
@@ -448,6 +513,13 @@ impl Daemon {
         let (from, from_user) = {
             let st = self.state();
             let Some(w) = st.workspaces.get(&ws) else { return };
+            // The requester's machine writes the result and the escalations itself, from the
+            // `TaskUpdate` (a peer never sends a `result` or `escalation` mail).
+            if w.task_get(&task.id)
+                .is_some_and(|r| r.requester_machine.is_some())
+            {
+                return;
+            }
             (
                 task.session
                     .clone()
@@ -476,6 +548,9 @@ impl Daemon {
 
     /// `task.done`.
     pub(crate) fn task_done(&self, caller: &Caller, p: TaskDoneParams) -> ApiResult<TaskOneResult> {
+        let mut p = p;
+        p.body = crate::mail::normalize(p.body);
+        clean_text("the result", &p.body)?;
         if p.body.len() > MAX_MAIL_BODY {
             return Err(ApiError::too_large(format!(
                 "the result is over {MAX_MAIL_BODY} bytes"
@@ -521,7 +596,7 @@ impl Daemon {
                 rec.task.updated_at = util::now_ms();
                 Self::mark_update(rec);
                 let task = rec.task.clone();
-                self.save(w, Save::Tasks);
+                self.save_task(w, &p.id);
                 found = Some((*wid, task, worker));
                 break;
             }
@@ -544,7 +619,7 @@ impl Daemon {
             TaskNote {
                 kind: MailKind::Result,
                 id: mid,
-                subject: format!("Task {word}: {}", task.title),
+                subject: clip_line(&format!("Task {word}: {}", task.title), MAX_LINE_CHARS),
                 body: p.body,
                 sender: Some(worker),
             },
@@ -567,10 +642,11 @@ impl Daemon {
             rec.task.updated_at = util::now_ms();
             Self::mark_update(rec);
             let t = rec.task.clone();
-            self.save(w, Save::Tasks);
+            self.save_task(w, &id);
             t
         };
         self.publish_task(ws, &task);
+        self.poke_outbox(&ws);
         let body = format!(
             "The session working on task {id} (\"{title}\") on {machine} exited without `smurg task done`, so there is no result.\n\
              Look at what it left (its worktree, if it had one) and decide whether to start the task again. If you cannot decide, tell your user.",
@@ -583,7 +659,7 @@ impl Daemon {
             TaskNote {
                 kind: MailKind::Escalation,
                 id: MailId::derive(&worker.to_string(), &format!("task-lost:{id}")),
-                subject: format!("Task lost: {}", task.title),
+                subject: clip_line(&format!("Task lost: {}", task.title), MAX_LINE_CHARS),
                 body,
                 sender: Some(worker),
             },
@@ -605,10 +681,11 @@ impl Daemon {
             rec.task.updated_at = util::now_ms();
             Self::mark_update(rec);
             let t = rec.task.clone();
-            self.save(w, Save::Tasks);
+            self.save_task(w, &id);
             t
         };
         self.publish_task(ws, &task);
+        self.poke_outbox(&ws);
         let body = format!(
             "The owner of {} refused task {} (\"{}\"). It will not run there.",
             self.name_in_ws(&ws),
@@ -621,7 +698,7 @@ impl Daemon {
             TaskNote {
                 kind: MailKind::Escalation,
                 id: MailId::derive(&self.machine_id.to_string(), &format!("task-refused:{id}")),
-                subject: format!("Task refused: {}", task.title),
+                subject: clip_line(&format!("Task refused: {}", task.title), MAX_LINE_CHARS),
                 body,
                 sender: None,
             },
@@ -649,7 +726,7 @@ impl Daemon {
         Ok(TaskListResult { tasks })
     }
 
-    /// `task.show`.
+    /// `task.show`: an agent sees only a task it gave or works on; the owner sees all.
     pub(crate) fn task_show(&self, caller: &Caller, p: TaskShowParams) -> ApiResult<TaskOneResult> {
         let st = self.state();
         for (wid, w) in &st.workspaces {
@@ -659,9 +736,139 @@ impl Daemon {
                 continue;
             }
             if let Some(t) = w.tasks.iter().find(|t| t.task.id == p.id) {
+                if let Some(s) = caller.session()
+                    && t.requester != Some(s.id)
+                    && t.worker != Some(s.id)
+                {
+                    break;
+                }
                 return Ok(TaskOneResult { task: t.task.clone() });
             }
         }
         Err(ApiError::not_found(format!("no task {}", p.id)))
+    }
+
+    /// After a restart: an offer this machine made and got no answer for fails, and a task offered to
+    /// this machine that had not started yet fails too (its requester is told).
+    pub(crate) fn fail_stale_offers(&self, ws: WorkspaceId) {
+        let mut notes = Vec::new();
+        let mut remote = false;
+        {
+            let mut st = self.state();
+            let Some(w) = st.workspaces.get_mut(&ws) else {
+                return;
+            };
+            let ids: Vec<TaskId> = w
+                .tasks
+                .iter()
+                .filter(|t| t.task.state == TaskState::Offered)
+                .map(|t| t.task.id)
+                .collect();
+            for id in ids {
+                let Some(rec) = w.task_mut(&id) else { continue };
+                rec.task.state = TaskState::Failed;
+                rec.task.result = Some(TaskResult {
+                    outcome: TaskOutcome::Failed,
+                    body: "smurg restarted before the task started; start it again".into(),
+                    mail: None,
+                });
+                rec.task.updated_at = util::now_ms();
+                remote |= Self::mark_update(rec);
+                let mine = rec.requester_machine.is_none();
+                let t = rec.task.clone();
+                self.save_task(w, &id);
+                if mine {
+                    notes.push(t);
+                }
+            }
+        }
+        for t in notes {
+            self.publish_task(ws, &t);
+            self.task_final_note(ws, &t);
+        }
+        if remote {
+            self.poke_outbox(&ws);
+        }
+    }
+
+    /// On the requester's machine: a task reached a final state on the machine that runs it (a
+    /// `TaskUpdate`, or a refused offer): the requester gets the result or an escalation, written by
+    /// this machine.
+    pub(crate) fn task_final_note(&self, ws: WorkspaceId, task: &Task) {
+        let (machine, sender) = {
+            let st = self.state();
+            let Some(w) = st.workspaces.get(&ws) else { return };
+            let name = w
+                .roster
+                .machine(&task.on_machine)
+                .map(|m| m.name.clone())
+                .unwrap_or_else(|| task.on_machine.to_string());
+            (name, w.task_get(&task.id).and_then(|t| t.requester))
+        };
+        let scope = format!("{}:{}", task.on_machine, task.id);
+        let (kind, subject, body, tag) = match task.state {
+            TaskState::Done | TaskState::Failed => {
+                let word = if task.state == TaskState::Done {
+                    "succeeded"
+                } else {
+                    "failed"
+                };
+                let body = task
+                    .result
+                    .as_ref()
+                    .map(|r| r.body.clone())
+                    .filter(|b| !b.trim().is_empty())
+                    .unwrap_or_else(|| "(no result text)".into());
+                (
+                    MailKind::Result,
+                    format!("Task {word}: {}", task.title),
+                    body,
+                    "result",
+                )
+            }
+            TaskState::Lost => (
+                MailKind::Escalation,
+                format!("Task lost: {}", task.title),
+                format!(
+                    "The session working on task {} (\"{}\") on {machine} exited without `smurg task done`, so there is no result.\n\
+                     Look at what it left (its worktree, if it had one) and decide whether to start the task again. If you cannot decide, tell your user.",
+                    task.id, task.title
+                ),
+                "lost",
+            ),
+            TaskState::Refused => (
+                MailKind::Escalation,
+                format!("Task refused: {}", task.title),
+                format!(
+                    "The owner of {machine} refused task {} (\"{}\"). It will not run there.",
+                    task.id, task.title
+                ),
+                "refused",
+            ),
+            _ => return,
+        };
+        let from = match &task.session {
+            Some(a @ Address::Agent { .. }) => a.clone(),
+            _ => Address::Machine(machine),
+        };
+        let from_user = task.from_user.clone();
+        let mail = Mail {
+            id: MailId::derive(&scope, &format!("task-final:{tag}")),
+            workspace: ws,
+            from,
+            from_user,
+            to: task.from.clone(),
+            kind,
+            subject: clip_line(&subject, MAX_LINE_CHARS),
+            body,
+            reply_to: None,
+            thread: None,
+            task: Some(task.id),
+            created_at: util::now_ms(),
+        };
+        let _ = sender;
+        if let Err(e) = self.send_mail(&ws, mail, None) {
+            eprintln!("smurg daemon: cannot tell the requester of {}: {e}", task.id);
+        }
     }
 }

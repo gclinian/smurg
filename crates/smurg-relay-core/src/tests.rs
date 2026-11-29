@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use smurg_proto::SigningKey;
 use smurg_proto::ids::{MachineId, WorkspaceId};
-use smurg_proto::relay::{IdentityClaims, Jwks, identity_audience, jwt_verify_jwks};
+use smurg_proto::relay::{IdentityClaims, Jwks, identity_audience, jwt_verify_jwks, x25519_public_key};
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -443,8 +443,9 @@ fn misc_routes() {
 fn room_admission() {
     let mut t = T::new(true, false);
     let tok = t.dev_token("ann@example.com");
-    let m = MachineId::from_bytes([4; 16]);
-    let path = format!("/ws/{}?machine={m}", ws());
+    let key = x25519_public_key(&[4; 32]);
+    let m = MachineId::from_noise_key(&key);
+    let path = format!("/ws/{}?key={}", ws(), BASE64_URL_SAFE_NO_PAD.encode(key));
     let admit = |t: &T, req: Request| block_on(t.relay.admit(&req));
     // not claimed yet
     assert_eq!(
@@ -462,6 +463,7 @@ fn room_admission() {
         (a.machine, a.account.user.as_str(), a.owner_user.as_str()),
         (m, "dev:ann@example.com", "dev:ann@example.com")
     );
+    assert_eq!(a.machine_key, key);
     assert_eq!(admit(&t, Request::new("GET", &path)).unwrap_err().status, 401);
     // ?token= only when enabled
     let qpath = format!("{path}&token={tok}");
@@ -480,14 +482,23 @@ fn room_admission() {
     assert_eq!(
         admit(
             &t,
-            bearer(Request::new("GET", &format!("/ws/{}?machine=zz", ws())), &tok)
+            bearer(Request::new("GET", &format!("/ws/{}?key=zz", ws())), &tok)
         )
         .unwrap_err()
         .status,
         400
     );
+    // an old client that still sends ?machine= gets a clear answer
+    let old = admit(
+        &t,
+        bearer(Request::new("GET", &format!("/ws/{}?machine={m}", ws())), &tok),
+    )
+    .unwrap_err();
+    assert_eq!(old.status, 400);
+    assert_eq!(T::json(&old)["error"], "protocol_mismatch");
+    assert!(T::json(&old)["message"].as_str().unwrap().contains("too old"));
     assert_eq!(
-        admit(&t, bearer(Request::new("GET", "/ws/nope?machine=00"), &tok))
+        admit(&t, bearer(Request::new("GET", "/ws/nope?key=00"), &tok))
             .unwrap_err()
             .status,
         404
@@ -603,4 +614,299 @@ fn google_login() {
     // the transaction expires (600 s plus the leeway)
     t.advance(631_000);
     assert_eq!(t.send(Request::new("GET", &cb).header("cookie", &tx)).status, 400);
+}
+
+// -------------------------------------------------------------------------------------------------
+// The admission proof and the per-account limits
+
+mod admission {
+    use super::*;
+    use crate::admission::{PROOF_TIMEOUT_MS, PendingProof, ProofOutcome, SocketState};
+    use crate::room::{Effect, Frame, Room};
+    use crate::router::{Admission, account_limits};
+    use smurg_proto::ids::UserId;
+    use smurg_proto::relay::{BYE_REPLACED, BYE_UNAUTHORIZED, Bytes32, MachineMsg, RelayMsg, admission_mac};
+
+    fn user(s: &str) -> UserId {
+        UserId::new(s).unwrap()
+    }
+
+    fn adm(secret: &[u8; 32], who: &str) -> Admission {
+        let key = x25519_public_key(secret);
+        Admission {
+            workspace: ws(),
+            machine: MachineId::from_noise_key(&key),
+            machine_key: key,
+            account: crate::auth::dev_account(who, &format!("{who}@example.com")).unwrap(),
+            owner_user: user("dev:owner@example.com"),
+        }
+    }
+
+    /// The challenge's relay key and nonce, as the machine reads them.
+    fn read_challenge(e: &Effect) -> ([u8; 32], [u8; 32]) {
+        let Effect::Send {
+            frame: Frame::Text(t),
+            ..
+        } = e
+        else {
+            panic!("not a text frame: {e:?}")
+        };
+        match RelayMsg::from_json(t).unwrap() {
+            RelayMsg::Challenge { relay_key, nonce } => (relay_key.0, nonce.0),
+            other => panic!("not a challenge: {other:?}"),
+        }
+    }
+
+    /// What an honest machine answers.
+    fn prove(secret: &[u8; 32], ws: &WorkspaceId, relay_key: &[u8; 32], nonce: &[u8; 32]) -> String {
+        let key = x25519_public_key(secret);
+        let mac = admission_mac(secret, relay_key, ws, nonce, &key, relay_key).unwrap();
+        MachineMsg::Prove { mac: Bytes32(mac) }.to_json().unwrap()
+    }
+
+    fn start(conn: u64, a: &Admission) -> (PendingProof, [u8; 32], [u8; 32]) {
+        let (p, ch) = PendingProof::new(conn, a, &Counter(AtomicU64::new(conn * 1000)), T0).unwrap();
+        let (rk, n) = read_challenge(&ch);
+        assert_eq!(rk, p.relay_key.0);
+        (p, rk, n)
+    }
+
+    fn refused_with_4006(o: &ProofOutcome) {
+        let ProofOutcome::Refused(e) = o else {
+            panic!("not refused: {o:?}")
+        };
+        assert!(
+            e.iter()
+                .any(|x| matches!(x, Effect::Close { code, .. } if *code == BYE_UNAUTHORIZED))
+        );
+        assert!(e.iter().any(|x| matches!(
+            x,
+            Effect::Send { frame: Frame::Text(t), .. }
+                if matches!(RelayMsg::from_json(t), Ok(RelayMsg::Bye { code: BYE_UNAUTHORIZED, .. }))
+        )));
+    }
+
+    #[test]
+    fn a_correct_proof_admits() {
+        let secret = [0x31; 32];
+        let a = adm(&secret, "bob");
+        let (p, rk, n) = start(1, &a);
+        assert_eq!(p.machine(), a.machine);
+        let out = p.on_text(&prove(&secret, &ws(), &rk, &n), T0 + 5);
+        assert_eq!(
+            out,
+            ProofOutcome::Proven {
+                user: a.account.user.clone(),
+                machine: a.machine
+            }
+        );
+        // the secret never shows in Debug
+        let dbg = format!("{p:?}");
+        assert!(!dbg.contains("relay_secret") && !dbg.contains("nonce"));
+    }
+
+    #[test]
+    fn wrong_proofs_are_refused() {
+        let secret = [0x31; 32];
+        let a = adm(&secret, "bob");
+        let (p, rk, n) = start(1, &a);
+        // a wrong MAC
+        let mut bad = n;
+        bad[0] ^= 1;
+        refused_with_4006(&p.on_text(&prove(&secret, &ws(), &rk, &bad), T0));
+        // a proof replayed from another challenge (another nonce and relay key)
+        let (_p2, rk2, n2) = start(2, &a);
+        assert_ne!(n, n2);
+        refused_with_4006(&p.on_text(&prove(&secret, &ws(), &rk2, &n2), T0));
+        // a proof for another workspace
+        let other = WorkspaceId::from_random_bytes([9; 16]);
+        refused_with_4006(&p.on_text(&prove(&secret, &other, &rk, &n), T0));
+        // the right id but not the key holder: a key of one's own does not prove someone else's id
+        let victim = adm(&[0x31; 32], "mallory");
+        let (pv, rkv, nv) = start(3, &victim);
+        refused_with_4006(&pv.on_text(&prove(&[0x66; 32], &ws(), &rkv, &nv), T0));
+        // too late, even when right
+        refused_with_4006(&p.on_text(&prove(&secret, &ws(), &rk, &n), T0 + PROOF_TIMEOUT_MS));
+        assert!(p.expired(T0 + PROOF_TIMEOUT_MS) && !p.expired(T0 + PROOF_TIMEOUT_MS - 1));
+        refused_with_4006(&ProofOutcome::Refused(p.timed_out()));
+    }
+
+    #[test]
+    fn frames_before_the_proof_are_dropped() {
+        let secret = [0x31; 32];
+        let a = adm(&secret, "bob");
+        let (p, rk, n) = start(1, &a);
+        for junk in [
+            r#"{"t":"ping"}"#,
+            "not json",
+            r#"{"t":"hello"}"#,
+            r#"{"t":"prove"}"#,
+        ] {
+            assert_eq!(p.on_text(junk, T0), ProofOutcome::Ignored);
+        }
+        // the socket is not in the room: the room drops its frames and tells it nothing
+        let mut room = Room::new(a.owner_user.clone());
+        let other = room.connect(9, user("dev:owner@example.com"), MachineId::from_bytes([1; 16]));
+        assert!(other.accepted.is_some());
+        assert!(room.binary(1, vec![0; 20]).is_empty());
+        assert!(room.text(1, r#"{"t":"ping"}"#).is_empty());
+        let third = room.connect(10, user("dev:carol@example.com"), MachineId::from_bytes([2; 16]));
+        assert!(
+            third
+                .effects
+                .iter()
+                .all(|e| !matches!(e, Effect::Send { conn: 1, .. }))
+        );
+        // and it still gets in with a correct proof afterwards
+        assert!(matches!(
+            p.on_text(&prove(&secret, &ws(), &rk, &n), T0),
+            ProofOutcome::Proven { .. }
+        ));
+    }
+
+    #[test]
+    fn pending_state_survives_hibernation() {
+        let secret = [0x31; 32];
+        let a = adm(&secret, "bob");
+        let (p, rk, n) = start(1, &a);
+        let stored = serde_json::to_string(&SocketState::Pending(p.clone())).unwrap();
+        let SocketState::Pending(back) = serde_json::from_str(&stored).unwrap() else {
+            panic!()
+        };
+        assert_eq!(back, p);
+        assert!(matches!(
+            back.on_text(&prove(&secret, &ws(), &rk, &n), T0),
+            ProofOutcome::Proven { .. }
+        ));
+    }
+
+    #[test]
+    fn a_proven_key_replaces_across_accounts() {
+        // a member's machine is connected; the same key proven under another account of its owner
+        // (or after the account changed) replaces it; an outsider cannot get here without the key
+        let secret = [0x31; 32];
+        let first = adm(&secret, "bob");
+        let mut room = Room::new(first.owner_user.clone());
+        let (p, rk, n) = start(1, &first);
+        let ProofOutcome::Proven { user: u1, machine } = p.on_text(&prove(&secret, &ws(), &rk, &n), T0)
+        else {
+            panic!()
+        };
+        assert!(room.connect(1, u1, machine).accepted.is_some());
+        let second = adm(&secret, "bob2");
+        let (p2, rk2, n2) = start(2, &second);
+        let ProofOutcome::Proven {
+            user: u2,
+            machine: m2,
+        } = p2.on_text(&prove(&secret, &ws(), &rk2, &n2), T0)
+        else {
+            panic!()
+        };
+        assert_eq!(m2, machine);
+        let c = room.connect(2, u2, m2);
+        assert!(c.accepted.is_some());
+        assert!(
+            c.effects
+                .iter()
+                .any(|e| matches!(e, Effect::Close { conn: 1, code, .. } if *code == BYE_REPLACED))
+        );
+        assert_eq!(room.conn_of(&machine), Some(2));
+    }
+
+    #[test]
+    fn room_requests_are_rate_limited_per_account_and_workspace() {
+        let t = T::new(true, false);
+        let tok = t.dev_token("mallory@example.com");
+        let member = t.dev_token("ann@example.com");
+        let r = t.send(bearer(
+            Request::new("POST", "/api/workspaces").json(&json!({"workspace_id": ws()})),
+            &tok,
+        ));
+        assert_eq!(r.status, 200);
+        let key = x25519_public_key(&[5; 32]);
+        let path = format!("/ws/{}?key={}", ws(), BASE64_URL_SAFE_NO_PAD.encode(key));
+        let admit = |tk: &str| block_on(t.relay.admit(&bearer(Request::new("GET", &path), tk)));
+        // failed proofs block that account in that workspace, not others
+        let mallory = admit(&tok).unwrap().account.user;
+        for _ in 0..account_limits::FAILED_PROOFS_PER_ACCOUNT_WORKSPACE {
+            block_on(t.relay.note_failed_proof(&mallory, &ws())).unwrap();
+        }
+        let r = admit(&tok).unwrap_err();
+        assert_eq!(r.status, 429);
+        assert!(r.header_value("retry-after").is_some());
+        assert!(
+            T::json(&r)["message"]
+                .as_str()
+                .unwrap()
+                .contains("failed admission proofs")
+        );
+        assert!(admit(&member).is_ok());
+        t.advance(crate::device::limits::WINDOW_MS);
+        assert!(admit(&tok).is_ok());
+        // attempts
+        let mut ok = 0;
+        while admit(&member).is_ok() {
+            ok += 1;
+            assert!(ok <= account_limits::ROOM_ATTEMPTS_PER_ACCOUNT_WORKSPACE);
+        }
+        assert_eq!(ok, account_limits::ROOM_ATTEMPTS_PER_ACCOUNT_WORKSPACE);
+        assert_eq!(admit(&member).unwrap_err().status, 429);
+        assert!(admit(&tok).is_ok());
+    }
+
+    #[test]
+    fn claims_and_identity_tokens_are_capped_per_account() {
+        let t = T::new(true, false);
+        let tok = t.dev_token("ann@example.com");
+        let claim = |i: u32| {
+            let mut b = [0u8; 16];
+            b[..4].copy_from_slice(&i.to_le_bytes());
+            let id = WorkspaceId::from_random_bytes(b);
+            (
+                id,
+                t.send(bearer(
+                    Request::new("POST", "/api/workspaces").json(&json!({"workspace_id": id})),
+                    &tok,
+                )),
+            )
+        };
+        for i in 0..account_limits::CLAIMS_PER_ACCOUNT {
+            assert_eq!(claim(i).1.status, 200, "claim {i}");
+        }
+        // claiming one already held still answers 200 and does not count
+        assert_eq!(claim(0).1.status, 200);
+        let (_, r) = claim(10_000);
+        assert_eq!(r.status, 403);
+        assert!(T::json(&r)["message"].as_str().unwrap().contains("50 workspaces"));
+        // another account is not affected
+        let other = t.dev_token("bob@example.com");
+        let r = t.send(bearer(
+            Request::new("POST", "/api/workspaces")
+                .json(&json!({"workspace_id": WorkspaceId::from_random_bytes([0xee; 16])})),
+            &other,
+        ));
+        assert_eq!(r.status, 200);
+        // identity tokens
+        let (id, _) = claim(0);
+        let ident = || {
+            t.send(bearer(
+                Request::new("POST", "/api/identity")
+                    .json(&json!({"workspace_id": id, "machine_id": MachineId::from_bytes([1; 16])})),
+                &tok,
+            ))
+        };
+        for _ in 0..account_limits::IDENTITY_TOKENS_PER_ACCOUNT {
+            assert_eq!(ident().status, 200);
+        }
+        let r = ident();
+        assert_eq!(r.status, 429);
+        assert!(
+            T::json(&r)["message"]
+                .as_str()
+                .unwrap()
+                .contains("identity tokens")
+        );
+        t.advance(crate::device::limits::WINDOW_MS);
+        assert_eq!(ident().status, 200);
+    }
 }

@@ -40,4 +40,10 @@ worktree: WorktreeSpec,
 /**
  * ms since the epoch.
  */
-created_at: number, };
+created_at: number, 
+/**
+ * How deep in a chain of tasks this one is (1: given by an agent or a person that is not itself
+ * a task's worker). The receiver counts at least 1; its worker may start a task only while the
+ * depth stays at most 2.
+ */
+depth: number, };

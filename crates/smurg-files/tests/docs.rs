@@ -823,3 +823,113 @@ fn awareness_and_sync_helpers() {
     );
     let _ = AwarenessUpdate::decode_v1(&removal).unwrap();
 }
+
+/// M5: a document with unsaved edits whose file disappears is kept, its clients are told once, and the
+/// next save writes the file again; a document without unsaved edits is closed (as before).
+#[tokio::test]
+async fn unsaved_document_survives_its_file_disappearing() {
+    use smurg_files::GONE_MESSAGE;
+    // A long save delay: the edit stays unsaved while the file is deleted.
+    let cfg = DocsConfig {
+        save_delay: Duration::from_secs(3600),
+        ..manual()
+    };
+    let mut e = env_with(cfg, &[("a.txt", b"one")]);
+    let a = Client::from_state(&e.docs.open("a", OWNER, f("a.txt")).await.unwrap().state);
+    e.docs.open("b", OWNER, f("a.txt")).await.unwrap();
+    let u = a.edit(|t, txn| t.insert(txn, 3, " two"));
+    e.docs.update(&"a", OWNER, &f("a.txt"), &u).unwrap();
+    std::fs::remove_file(e.root.join("a.txt")).unwrap();
+    e.docs.maintain().await;
+    let ds = drain(&mut e.rx);
+    assert!(!ds.iter().any(|d| d.msg == DocMsg::Closed), "{ds:?}");
+    let told: Vec<C> = ds
+        .iter()
+        .filter(|d| d.msg == DocMsg::Conflict(GONE_MESSAGE.to_string()))
+        .map(|d| d.to)
+        .collect();
+    assert_eq!(told, vec!["a", "b"], "{ds:?}");
+    assert_eq!(e.docs.text(&"a", &f("a.txt")).unwrap(), "one two");
+    assert!(!e.root.join("a.txt").exists(), "not written before the next save");
+    // Told once only.
+    e.docs.maintain().await;
+    assert!(drain(&mut e.rx).is_empty());
+    // The next save (here: forced by a flush) writes the file again.
+    e.docs.flush().await;
+    assert_eq!(std::fs::read_to_string(e.root.join("a.txt")).unwrap(), "one two");
+    assert!(drain(&mut e.rx).iter().any(|d| d.msg == DocMsg::Saved));
+    // Now saved: deleting the file again closes the document.
+    std::fs::remove_file(e.root.join("a.txt")).unwrap();
+    e.docs.maintain().await;
+    assert!(drain(&mut e.rx).iter().any(|d| d.msg == DocMsg::Closed));
+    assert!(e.docs.open_documents().is_empty());
+}
+
+/// M5: the folder went too (a branch switch, a removed folder): the document stays open with its text;
+/// the save fails (reported once) until the folder exists again, then the file is written.
+#[tokio::test]
+async fn unsaved_document_waits_for_its_folder() {
+    let mut e = env_with(manual(), &[]);
+    std::fs::create_dir_all(e.root.join("sub")).unwrap();
+    std::fs::write(e.root.join("sub/a.txt"), "one").unwrap();
+    let a = Client::from_state(&e.docs.open("a", OWNER, f("sub/a.txt")).await.unwrap().state);
+    let u = a.edit(|t, txn| t.insert(txn, 0, "zero "));
+    e.docs.update(&"a", OWNER, &f("sub/a.txt"), &u).unwrap();
+    std::fs::remove_dir_all(e.root.join("sub")).unwrap();
+    e.docs.maintain().await;
+    e.docs.maintain().await;
+    let ds = drain(&mut e.rx);
+    assert!(!ds.iter().any(|d| d.msg == DocMsg::Closed), "{ds:?}");
+    let conflicts = ds.iter().filter(|d| matches!(d.msg, DocMsg::Conflict(_))).count();
+    let fails = ds
+        .iter()
+        .filter(|d| matches!(d.msg, DocMsg::SaveFailed(_)))
+        .count();
+    assert_eq!((conflicts, fails), (1, 1), "{ds:?}");
+    assert_eq!(e.docs.text(&"a", &f("sub/a.txt")).unwrap(), "zero one");
+    std::fs::create_dir_all(e.root.join("sub")).unwrap();
+    e.docs.maintain().await;
+    assert_eq!(
+        std::fs::read_to_string(e.root.join("sub/a.txt")).unwrap(),
+        "zero one"
+    );
+}
+
+/// M5: a worktree removed from the roots keeps a document with unsaved edits (written while its folder
+/// exists, then closed); one without unsaved edits is closed at once (see the test above).
+#[tokio::test]
+async fn removed_worktree_keeps_unsaved_documents() {
+    let t = tempfile::tempdir().unwrap();
+    let main = t.path().join("ws");
+    let wt = t.path().join("wt");
+    std::fs::create_dir_all(&main).unwrap();
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::write(wt.join("a.txt"), "a").unwrap();
+    let roots = Roots::new(&main).unwrap().with_worktree("w", &wt).unwrap();
+    let tree = Arc::new(FileTree::new(roots, IgnoreOptions { global: false }));
+    let cfg = DocsConfig {
+        save_delay: Duration::from_secs(3600),
+        ..manual()
+    };
+    let (docs, mut rx) = Docs::<C>::new(tree.clone(), cfg);
+    let file = FileRef {
+        worktree: Some("w".into()),
+        path: "a.txt".into(),
+    };
+    let c = Client::from_state(&docs.open("a", OWNER, file.clone()).await.unwrap().state);
+    let u = c.edit(|t, txn| t.insert(txn, 1, "b"));
+    docs.update(&"a", OWNER, &file, &u).unwrap();
+    tree.set_roots(Roots::new(&main).unwrap());
+    docs.maintain().await;
+    let ds = drain(&mut rx);
+    assert!(!ds.iter().any(|d| d.msg == DocMsg::Closed), "{ds:?}");
+    assert!(
+        ds.iter()
+            .any(|d| d.msg == DocMsg::Conflict(smurg_files::GONE_MESSAGE.into()))
+    );
+    docs.flush().await;
+    assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "ab");
+    docs.maintain().await;
+    assert!(drain(&mut rx).iter().any(|d| d.msg == DocMsg::Closed));
+    assert!(docs.open_documents().is_empty());
+}

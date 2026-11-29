@@ -1,14 +1,25 @@
 //! What the daemon keeps per workspace, and how it is stored (section 11):
-//! `workspaces/<id>/{workspace.json, workspace.key?, roster.bin, grants.json, invites.json, mail.json,
-//! tasks.json, inbox.json, sessions.json}`.
+//! `workspaces/<id>/{workspace.json, workspace.key?, roster.bin, grants.json, invites.json, inbox.json,
+//! sessions.json, mail/<mail id>[.<sender machine>].json, tasks/<task id>.json}`.
+//!
+//! Each mail and each task is its own file, so one change writes one small file and never the whole
+//! history. The inbox refers to mail and tasks by id (a mail is stored once). Growth is bounded by
+//! [`Ws::prune`].
+//!
+//! Loading never makes a workspace vanish silently: a damaged essential file (`workspace.json`,
+//! `workspace.key`, `roster.bin`) makes the workspace `damaged` (listed in `status`, every op on it
+//! refused); any other damaged file is set aside as `<name>.damaged-<time>` and reported in the
+//! workspace's `problems`. A damaged `grants.json` fails closed: every member has the default grant.
 
 use crate::config::StatePaths;
 use serde::{Deserialize, Serialize};
-use smurg_proto::ids::{InboxItemId, MachineId, MailId, SessionId, TaskId, UserId, WorkspaceId};
+use smurg_proto::ids::{InboxItemId, InviteId, MachineId, MailId, SessionId, TaskId, UserId, WorkspaceId};
 use smurg_proto::invite::InviteRecord;
 use smurg_proto::local::{Account, WorkspaceInfo};
 use smurg_proto::roster::{Roster, SignedRoster};
-use smurg_proto::types::{Grant, InboxItem, Mail, MailView, SessionInfo, SessionStatus, Task};
+use smurg_proto::types::{
+    Grant, InboxItem, InboxItemKind, Mail, MailView, SessionInfo, SessionStatus, Task, TaskSpec, TaskState,
+};
 use smurg_proto::{SigningKey, VerifyingKey};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,13 +42,20 @@ pub struct WorkspaceMeta {
     pub relay: Option<String>,
 }
 
-/// A mail as this machine keeps it.
+/// A mail as this machine keeps it (`mail/<file>.json`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MailRec {
     /// The mail.
     pub mail: Mail,
     /// The order of arrival on this machine.
     pub seq: u64,
+    /// When it arrived or was made here (ms since the epoch; this machine's clock).
+    #[serde(default)]
+    pub at: u64,
+    /// The machine that sent it; `None` for mail made on this machine. With the id it is the mail's
+    /// key: two machines cannot shadow each other's mail by reusing an id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_machine: Option<MachineId>,
     /// The local session whose mailbox holds it (a mail to an agent of this machine).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mailbox: Option<SessionId>,
@@ -55,6 +73,45 @@ pub struct MailRec {
     pub outbox: Option<Outbox>,
 }
 
+/// A mail's key: its id and the machine that sent it (`None`: this machine).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct MailKey {
+    /// The id.
+    pub id: MailId,
+    /// The sending machine; `None` for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<MachineId>,
+}
+
+impl MailRec {
+    /// The key.
+    pub fn key(&self) -> MailKey {
+        MailKey {
+            id: self.mail.id,
+            from: self.from_machine,
+        }
+    }
+
+    /// True when the mail is still to be sent to some machine.
+    pub fn outbox_open(&self) -> bool {
+        self.outbox.as_ref().is_some_and(|o| {
+            o.machines
+                .iter()
+                .any(|m| !o.acked.contains(m) && !o.refused.contains(m))
+        })
+    }
+}
+
+impl MailKey {
+    /// The file name in `mail/`.
+    pub fn file_name(&self) -> String {
+        match &self.from {
+            Some(m) => format!("{}.{m}.json", self.id),
+            None => format!("{}.json", self.id),
+        }
+    }
+}
+
 /// The outbox state of a mail for another machine (the peer step sends and resends it).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Outbox {
@@ -68,7 +125,7 @@ pub struct Outbox {
     pub refused: Vec<MachineId>,
 }
 
-/// A task as this machine keeps it.
+/// A task as this machine keeps it (`tasks/<id>.json`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskRec {
     /// The task.
@@ -85,7 +142,18 @@ pub struct TaskRec {
     /// A state change the requester's machine has not acknowledged yet (`TaskUpdate`).
     #[serde(default)]
     pub update_pending: bool,
+    /// How deep in a chain of tasks this one is: 1 for a task an agent or a person gave, 2 for a task
+    /// the worker of a depth-1 task gave, ... ([`MAX_TASK_DEPTH`]).
+    #[serde(default = "one")]
+    pub depth: u8,
 }
+
+fn one() -> u8 {
+    1
+}
+
+/// The deepest chain of tasks: the worker of a task at this depth may not start another one.
+pub const MAX_TASK_DEPTH: u8 = 2;
 
 /// A session record (`sessions.json`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +165,78 @@ pub struct SessionRec {
     /// The task this session works on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskId>,
+}
+
+/// An inbox item as stored (`inbox.json`): mail and tasks by reference.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredItem {
+    /// The id.
+    pub id: InboxItemId,
+    /// ms since the epoch.
+    pub created_at: u64,
+    /// What it is.
+    pub item: StoredKind,
+}
+
+/// What a stored inbox item is about.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StoredKind {
+    /// Held mail.
+    HeldMail {
+        /// The mail.
+        mail: MailKey,
+    },
+    /// A held task.
+    HeldTask {
+        /// The task.
+        task: TaskId,
+    },
+    /// Mail to the person.
+    PersonMail {
+        /// The mail.
+        mail: MailKey,
+    },
+    /// A session waits.
+    WaitingSession {
+        /// The session.
+        session: SessionInfo,
+    },
+    /// Mail for an agent that exited.
+    OrphanResult {
+        /// The mail.
+        mail: MailKey,
+    },
+    /// A machine of an account that is already a member asks to join.
+    MachineJoin {
+        /// The account.
+        user_id: UserId,
+        /// The account's name.
+        name: String,
+        /// The account's email.
+        email: String,
+        /// The machine's Noise key.
+        noise_key: [u8; 32],
+        /// The name the machine asked for.
+        machine_name: String,
+        /// The invite of the request.
+        invite: InviteId,
+    },
+    /// A problem to know about.
+    Problem {
+        /// One line.
+        message: String,
+    },
+}
+
+impl StoredKind {
+    /// True for the items that wait for an allow or deny (they are never dropped to make room).
+    pub fn is_decision(&self) -> bool {
+        matches!(
+            self,
+            StoredKind::HeldMail { .. } | StoredKind::HeldTask { .. } | StoredKind::MachineJoin { .. }
+        )
+    }
 }
 
 /// Everything the daemon holds for one workspace.
@@ -113,20 +253,29 @@ pub struct Ws {
     pub signed: SignedRoster,
     /// `grants.json`: the grant of each other member on this machine.
     pub grants: BTreeMap<UserId, Grant>,
-    /// `mail.json`.
+    /// `mail/`.
     pub mail: Vec<MailRec>,
-    /// `tasks.json`.
+    /// `tasks/`.
     pub tasks: Vec<TaskRec>,
     /// `inbox.json`.
-    pub inbox: Vec<InboxItem>,
+    pub inbox: Vec<StoredItem>,
     /// `sessions.json`.
     pub sessions: Vec<SessionRec>,
     /// `invites.json` (only on the owner's machine).
     pub invites: Vec<InviteRecord>,
+    /// Problems found at load or since (not stored): shown in `status`.
+    pub problems: Vec<String>,
 }
 
 /// The most exited sessions kept in `sessions.json`.
 pub const MAX_EXITED_SESSIONS: usize = 100;
+/// Read mail older than this is pruned (30 days).
+pub const PRUNE_AGE_MS: u64 = 30 * 24 * 3600 * 1000;
+/// At most this many read mail and finished tasks are kept per workspace (the oldest go first).
+pub const PRUNE_KEEP: usize = 5000;
+/// At most this many informational inbox items (person mail, orphan mail, waiting sessions,
+/// problems) are kept; held items and join requests are never dropped (they are capped per sender).
+pub const MAX_INFO_ITEMS: usize = 1000;
 
 impl Ws {
     /// The folder's display name.
@@ -151,10 +300,19 @@ impl Ws {
             .unwrap_or_else(|| user.to_string())
     }
 
+    /// The email of an account (empty when unknown).
+    pub fn member_email(&self, user: &UserId) -> String {
+        self.roster
+            .member(user)
+            .map(|m| m.email.clone())
+            .unwrap_or_default()
+    }
+
     /// The local API view of a mail.
     pub fn mail_view(&self, r: &MailRec) -> MailView {
         MailView {
             from_member: self.member_name(&r.mail.from_user),
+            from_email: self.member_email(&r.mail.from_user),
             read: r.read,
             held: r.held,
             reply_command: format!("smurg reply --id {} --body-file <file>", r.mail.id),
@@ -162,14 +320,29 @@ impl Ws {
         }
     }
 
-    /// The mail with this id.
+    /// The mail with this key.
+    pub fn mail_get(&self, k: &MailKey) -> Option<&MailRec> {
+        self.mail.iter().find(|m| &m.key() == k)
+    }
+
+    /// The mail with this key.
+    pub fn mail_key_mut(&mut self, k: &MailKey) -> Option<&mut MailRec> {
+        self.mail.iter_mut().find(|m| &m.key() == k)
+    }
+
+    /// Mail made on this machine with this id.
     pub fn mail_mut(&mut self, id: &MailId) -> Option<&mut MailRec> {
-        self.mail.iter_mut().find(|m| &m.mail.id == id)
+        self.mail_key_mut(&MailKey { id: *id, from: None })
     }
 
     /// The task with this id.
     pub fn task_mut(&mut self, id: &TaskId) -> Option<&mut TaskRec> {
         self.tasks.iter_mut().find(|t| &t.task.id == id)
+    }
+
+    /// The task with this id.
+    pub fn task_get(&self, id: &TaskId) -> Option<&TaskRec> {
+        self.tasks.iter().find(|t| &t.task.id == id)
     }
 
     /// The next arrival number.
@@ -193,6 +366,113 @@ impl Ws {
         self.inbox.iter().position(|i| &i.id == id)
     }
 
+    /// The task spec of a stored task (for a held task's inbox view).
+    fn spec_of(t: &Task) -> TaskSpec {
+        TaskSpec {
+            id: t.id,
+            workspace: t.workspace,
+            from: t.from.clone(),
+            from_user: t.from_user.clone(),
+            title: t.title.clone(),
+            spec: t.spec.clone(),
+            worktree: t.worktree.clone(),
+            created_at: t.created_at,
+            depth: 1,
+        }
+    }
+
+    /// The API view of a stored inbox item (whole); `None` when what it refers to is gone.
+    pub fn inbox_view(&self, i: &StoredItem) -> Option<InboxItem> {
+        let mail = |k: &MailKey| self.mail_get(k).map(|r| r.mail.clone());
+        let item = match &i.item {
+            StoredKind::HeldMail { mail: k } => {
+                let m = mail(k)?;
+                InboxItemKind::HeldMail {
+                    from_member: self.member_name(&m.from_user),
+                    mail: m,
+                }
+            }
+            StoredKind::PersonMail { mail: k } => {
+                let m = mail(k)?;
+                InboxItemKind::PersonMail {
+                    from_member: self.member_name(&m.from_user),
+                    mail: m,
+                }
+            }
+            StoredKind::OrphanResult { mail: k } => InboxItemKind::OrphanResult { mail: mail(k)? },
+            StoredKind::HeldTask { task } => {
+                let t = self.task_get(task)?;
+                let mut spec = Self::spec_of(&t.task);
+                spec.depth = t.depth;
+                InboxItemKind::HeldTask {
+                    from_member: self.member_name(&t.task.from_user),
+                    task: spec,
+                }
+            }
+            StoredKind::WaitingSession { session } => InboxItemKind::WaitingSession {
+                session: session.clone(),
+            },
+            StoredKind::MachineJoin {
+                user_id,
+                name,
+                email,
+                noise_key,
+                machine_name,
+                invite,
+            } => {
+                let machine_id = MachineId::from_noise_key(noise_key);
+                InboxItemKind::MachineJoin {
+                    user_id: user_id.clone(),
+                    name: name.clone(),
+                    email: email.clone(),
+                    machine_id,
+                    machine_name: machine_name.clone(),
+                    key_fingerprint: machine_id.to_string().chars().take(16).collect(),
+                    via: format!("invite {invite}"),
+                }
+            }
+            StoredKind::Problem { message } => InboxItemKind::Problem {
+                message: message.clone(),
+            },
+        };
+        Some(InboxItem {
+            id: i.id,
+            workspace: self.meta.id,
+            created_at: i.created_at,
+            item,
+            truncated: false,
+        })
+    }
+
+    /// The inbox in its preview form, oldest first (`inbox.list`, the `inbox` event).
+    pub fn inbox_previews(&self) -> Vec<InboxItem> {
+        let mut items: Vec<InboxItem> = self
+            .inbox
+            .iter()
+            .filter_map(|i| self.inbox_view(i))
+            .map(InboxItem::preview)
+            .collect();
+        items.sort_by_key(|i| i.created_at);
+        items
+    }
+
+    /// Adds an inbox item; informational items beyond [`MAX_INFO_ITEMS`] drop the oldest one.
+    pub fn push_item(&mut self, item: StoredKind) -> Option<InboxItemId> {
+        let id = InboxItemId::from_random_bytes(crate::util::random8().ok()?);
+        self.inbox.push(StoredItem {
+            id,
+            created_at: crate::util::now_ms(),
+            item,
+        });
+        let info = self.inbox.iter().filter(|i| !i.item.is_decision()).count();
+        if info > MAX_INFO_ITEMS
+            && let Some(pos) = self.inbox.iter().position(|i| !i.item.is_decision())
+        {
+            self.inbox.remove(pos);
+        }
+        Some(id)
+    }
+
     /// The API view of the workspace.
     pub fn info(&self, online: bool) -> WorkspaceInfo {
         WorkspaceInfo {
@@ -202,6 +482,8 @@ impl Ws {
             owner: self.key.is_some(),
             roster_version: self.roster.version,
             online,
+            damaged: None,
+            problems: self.problems.clone(),
         }
     }
 
@@ -223,6 +505,80 @@ impl Ws {
                 }
             });
         }
+    }
+
+    /// Prunes what is done with (section 11): read mail older than [`PRUNE_AGE_MS`] or beyond the
+    /// newest [`PRUNE_KEEP`], finished tasks the same way. Mail still in an outbox, held mail, unread
+    /// mail and mail an inbox item refers to are kept. Returns the files to remove.
+    pub fn prune(&mut self, now: u64) -> (Vec<MailKey>, Vec<TaskId>) {
+        let referenced: std::collections::HashSet<MailKey> = self
+            .inbox
+            .iter()
+            .filter_map(|i| match &i.item {
+                StoredKind::HeldMail { mail }
+                | StoredKind::PersonMail { mail }
+                | StoredKind::OrphanResult { mail } => Some(*mail),
+                _ => None,
+            })
+            .collect();
+        let done_mail = |r: &MailRec| {
+            let finished = match &r.outbox {
+                Some(_) => !r.outbox_open(),
+                None => r.read || r.mailbox.is_none(),
+            };
+            finished && !r.held && !referenced.contains(&r.key())
+        };
+        let mut cands: Vec<(u64, MailKey)> = self
+            .mail
+            .iter()
+            .filter(|r| done_mail(r))
+            .map(|r| (r.at, r.key()))
+            .collect();
+        cands.sort();
+        let over = cands.len().saturating_sub(PRUNE_KEEP);
+        let gone_mail: std::collections::HashSet<MailKey> = cands
+            .iter()
+            .enumerate()
+            .filter(|(i, (at, _))| *i < over || now.saturating_sub(*at) > PRUNE_AGE_MS)
+            .map(|(_, (_, k))| *k)
+            .collect();
+        self.mail.retain(|r| !gone_mail.contains(&r.key()));
+
+        let mut tcands: Vec<(u64, TaskId)> = self
+            .tasks
+            .iter()
+            .filter(|t| t.task.state.is_final() && !t.update_pending)
+            .map(|t| (t.task.updated_at, t.task.id))
+            .collect();
+        tcands.sort();
+        let over = tcands.len().saturating_sub(PRUNE_KEEP);
+        let gone_tasks: std::collections::HashSet<TaskId> = tcands
+            .iter()
+            .enumerate()
+            .filter(|(i, (at, _))| *i < over || now.saturating_sub(*at) > PRUNE_AGE_MS)
+            .map(|(_, (_, id))| *id)
+            .collect();
+        self.tasks.retain(|t| !gone_tasks.contains(&t.task.id));
+        (gone_mail.into_iter().collect(), gone_tasks.into_iter().collect())
+    }
+
+    /// The held mail and tasks from one member: how many and how many bytes.
+    pub fn held_from(&self, user: &UserId) -> (usize, usize) {
+        let mut n = 0;
+        let mut bytes = 0;
+        for r in &self.mail {
+            if r.held && &r.mail.from_user == user {
+                n += 1;
+                bytes += r.mail.body.len() + r.mail.subject.len();
+            }
+        }
+        for t in &self.tasks {
+            if t.task.state == TaskState::Held && &t.task.from_user == user {
+                n += 1;
+                bytes += t.task.spec.len() + t.task.title.len();
+            }
+        }
+        (n, bytes)
     }
 }
 
@@ -246,11 +602,24 @@ impl WsFiles {
     pub fn file(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }
+    /// The file of one mail.
+    pub fn mail(&self, k: &MailKey) -> PathBuf {
+        self.dir.join("mail").join(k.file_name())
+    }
+    /// The file of one task.
+    pub fn task(&self, id: &TaskId) -> PathBuf {
+        self.dir.join("tasks").join(format!("{id}.json"))
+    }
 }
 
 /// Serializes as pretty JSON bytes.
 pub fn json_bytes<T: Serialize>(v: &T) -> Vec<u8> {
     serde_json::to_vec_pretty(v).unwrap_or_else(|_| b"null".to_vec())
+}
+
+/// Serializes as compact JSON bytes (mail and task files).
+pub fn json_compact<T: Serialize>(v: &T) -> Vec<u8> {
+    serde_json::to_vec(v).unwrap_or_else(|_| b"null".to_vec())
 }
 
 fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> std::io::Result<T> {
@@ -263,54 +632,231 @@ fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> std::io::Re
     }
 }
 
+/// Removes the temporary files an interrupted atomic write left (`.<name>.<hex>.tmp`) in `dir`.
+pub fn remove_temp_files(dir: &Path) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            if n.starts_with('.') && n.ends_with(".tmp") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+/// Sets a damaged file aside as `<name>.damaged-<time>`; returns the new name.
+fn set_aside(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let new = format!("{name}.damaged-{}", crate::util::now_ms());
+    let _ = std::fs::rename(path, path.with_file_name(&new));
+    new
+}
+
+/// Reads a non-essential file; a damaged one is set aside, the default is used and a problem noted.
+fn read_or_set_aside<T: for<'de> Deserialize<'de> + Default>(
+    path: &Path,
+    problems: &mut Vec<String>,
+    what_then: &str,
+) -> T {
+    match read_json(path) {
+        Ok(v) => v,
+        Err(e) => {
+            let new = set_aside(path);
+            eprintln!("smurg daemon: {e}; set aside as {new}");
+            problems.push(format!(
+                "{} was damaged and set aside as {new}: {what_then}",
+                file_name(path)
+            ));
+            T::default()
+        }
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Reads every `*.json` record of a directory; damaged ones are set aside.
+fn read_records<T: for<'de> Deserialize<'de>>(dir: &Path, problems: &mut Vec<String>, what: &str) -> Vec<T> {
+    remove_temp_files(dir);
+    let mut out = Vec::new();
+    let mut damaged = 0;
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        match std::fs::read(&p)
+            .map_err(|e| e.to_string())
+            .and_then(|b| serde_json::from_slice::<T>(&b).map_err(|e| e.to_string()))
+        {
+            Ok(v) => out.push(v),
+            Err(err) => {
+                let new = set_aside(&p);
+                eprintln!("smurg daemon: {}: {err}; set aside as {new}", p.display());
+                damaged += 1;
+            }
+        }
+    }
+    if damaged > 0 {
+        problems.push(format!(
+            "{damaged} damaged {what} file(s) in {} were set aside (*.damaged-<time>)",
+            file_name(dir)
+        ));
+    }
+    out
+}
+
+/// Why a workspace directory could not be loaded: an essential file is damaged.
+#[derive(Debug, Clone)]
+pub struct Damaged {
+    /// The workspace id (from the directory name).
+    pub id: WorkspaceId,
+    /// The folder, when `workspace.json` could be read.
+    pub folder: String,
+    /// What is wrong, naming the file.
+    pub message: String,
+}
+
+impl Damaged {
+    /// The API view.
+    pub fn info(&self) -> WorkspaceInfo {
+        WorkspaceInfo {
+            id: self.id,
+            name: "(damaged)".into(),
+            folder: self.folder.clone(),
+            owner: false,
+            roster_version: 0,
+            online: false,
+            damaged: Some(self.message.clone()),
+            problems: Vec::new(),
+        }
+    }
+}
+
+/// The result of loading one workspace directory.
+pub enum LoadedWs {
+    /// Loaded; the sessions that were live when the daemon stopped are listed (they are `exited` now).
+    Ok(Box<Ws>, Vec<SessionId>),
+    /// An essential file is damaged.
+    Damaged(Damaged),
+}
+
 /// Loads one workspace directory (blocking). Sessions that were not `exited` are marked `exited`
-/// (sessions do not survive a daemon restart, section 7); the second value tells whether any was.
-pub fn load_workspace(dir: &Path) -> std::io::Result<(Ws, bool)> {
-    let meta: WorkspaceMeta = serde_json::from_slice(&std::fs::read(dir.join("workspace.json"))?)
-        .map_err(|e| std::io::Error::other(format!("workspace.json: {e}")))?;
-    let vk_bytes: [u8; 32] = hex::decode(&meta.verify_key)
+/// (sessions do not survive a daemon restart, section 7) and returned, so the daemon handles their exit
+/// (their tasks become `lost`, their unread mail goes to the inbox).
+pub fn load_workspace(dir: &Path) -> std::io::Result<LoadedWs> {
+    remove_temp_files(dir);
+    let dir_id: Option<WorkspaceId> = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.parse().ok());
+    let meta_raw = std::fs::read(dir.join("workspace.json"));
+    let essential = |file: &str, e: String, folder: String| -> std::io::Result<LoadedWs> {
+        match dir_id {
+            Some(id) => Ok(LoadedWs::Damaged(Damaged {
+                id,
+                folder,
+                message: format!("{file} is damaged: {e}"),
+            })),
+            None => Err(std::io::Error::other(format!("{file}: {e}"))),
+        }
+    };
+    let meta: WorkspaceMeta = match meta_raw
+        .map_err(|e| e.to_string())
+        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+    {
+        Ok(m) => m,
+        Err(e) => return essential("workspace.json", e, String::new()),
+    };
+    let folder = meta.folder.to_string_lossy().into_owned();
+    if dir_id.is_some_and(|d| d != meta.id) {
+        return essential("workspace.json", "its id is not the directory's".into(), folder);
+    }
+    let vk = hex::decode(&meta.verify_key)
         .ok()
-        .and_then(|b| b.try_into().ok())
-        .ok_or_else(|| std::io::Error::other("workspace.json: bad verify_key"))?;
-    let verify_key = VerifyingKey::from_bytes(&vk_bytes)
-        .map_err(|_| std::io::Error::other("workspace.json: bad verify_key"))?;
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        .and_then(|b| VerifyingKey::from_bytes(&b).ok());
+    let Some(verify_key) = vk else {
+        return essential("workspace.json", "bad verify_key".into(), folder);
+    };
     let key = match std::fs::read_to_string(dir.join("workspace.key")) {
         Ok(s) => {
-            let b: [u8; 32] = hex::decode(s.trim())
+            let b = hex::decode(s.trim())
                 .ok()
-                .and_then(|b| b.try_into().ok())
-                .ok_or_else(|| std::io::Error::other("workspace.key is malformed"))?;
+                .and_then(|b| <[u8; 32]>::try_from(b).ok());
+            let Some(b) = b else {
+                return essential("workspace.key", "malformed".into(), folder);
+            };
             let k = SigningKey::from_bytes(&b);
             if k.verifying_key() != verify_key {
-                return Err(std::io::Error::other(
-                    "workspace.key does not match the pinned verify key",
-                ));
+                return essential(
+                    "workspace.key",
+                    "it does not match the pinned verify key".into(),
+                    folder,
+                );
             }
             Some(k)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
+        Err(e) => return essential("workspace.key", e.to_string(), folder),
     };
-    let signed = SignedRoster::from_bytes(&std::fs::read(dir.join("roster.bin"))?)
-        .map_err(|e| std::io::Error::other(format!("roster.bin: {e}")))?;
-    let roster = signed
-        .verify_for(&verify_key, &meta.id)
-        .map_err(|e| std::io::Error::other(format!("roster.bin: {e}")))?;
-    let grants: BTreeMap<UserId, Grant> = read_json(&dir.join("grants.json"))?;
-    let mail: Vec<MailRec> = read_json(&dir.join("mail.json"))?;
-    let tasks: Vec<TaskRec> = read_json(&dir.join("tasks.json"))?;
-    let inbox: Vec<InboxItem> = read_json(&dir.join("inbox.json"))?;
-    let mut sessions: Vec<SessionRec> = read_json(&dir.join("sessions.json"))?;
-    let invites: Vec<InviteRecord> = read_json(&dir.join("invites.json"))?;
-    let mut changed = false;
+    let signed = match std::fs::read(dir.join("roster.bin"))
+        .map_err(|e| e.to_string())
+        .and_then(|b| SignedRoster::from_bytes(&b).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return essential("roster.bin", e, folder),
+    };
+    let roster = match signed.verify_for(&verify_key, &meta.id) {
+        Ok(r) => r,
+        Err(e) => return essential("roster.bin", e.to_string(), folder),
+    };
+    let mut problems = Vec::new();
+    let grants: BTreeMap<UserId, Grant> = read_or_set_aside(
+        &dir.join("grants.json"),
+        &mut problems,
+        "every member has the default grant (viewer, mail: ask) until you set it again",
+    );
+    let inbox: Vec<StoredItem> =
+        read_or_set_aside(&dir.join("inbox.json"), &mut problems, "the inbox starts empty");
+    let mut sessions: Vec<SessionRec> = read_or_set_aside(
+        &dir.join("sessions.json"),
+        &mut problems,
+        "the list of past sessions starts empty",
+    );
+    let invites: Vec<InviteRecord> = read_or_set_aside(
+        &dir.join("invites.json"),
+        &mut problems,
+        "every invite is gone: make new ones",
+    );
+    let mut mail: Vec<MailRec> = read_records(&dir.join("mail"), &mut problems, "mail");
+    mail.sort_by_key(|m| m.seq);
+    let now = crate::util::now_ms();
+    for m in &mut mail {
+        if m.at == 0 {
+            m.at = now;
+        }
+    }
+    let tasks: Vec<TaskRec> = read_records(&dir.join("tasks"), &mut problems, "task");
+    let mut was_live = Vec::new();
     for s in &mut sessions {
         if s.info.status != SessionStatus::Exited {
             s.info.status = SessionStatus::Exited;
-            changed = true;
+            was_live.push(s.info.id);
         }
     }
-    Ok((
-        Ws {
+    Ok(LoadedWs::Ok(
+        Box::new(Ws {
             meta,
             key,
             verify_key,
@@ -322,8 +868,9 @@ pub fn load_workspace(dir: &Path) -> std::io::Result<(Ws, bool)> {
             inbox,
             sessions,
             invites,
-        },
-        changed,
+            problems,
+        }),
+        was_live,
     ))
 }
 
@@ -365,14 +912,12 @@ pub fn load_credentials(path: &Path) -> std::io::Result<Option<Credentials>> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
     use smurg_proto::roster::{Machine, Member, MemberRole};
     use smurg_proto::types::SessionKind;
 
-    #[test]
-    fn sessions_are_marked_exited_on_load() {
-        let d = tempfile::tempdir().unwrap();
+    fn fixture(d: &Path) -> (WorkspaceId, SignedRoster) {
         let key = SigningKey::from_bytes(&[4; 32]);
         let id = WorkspaceId::from_random_bytes([1; 16]);
         let user = UserId::new("local").unwrap();
@@ -399,18 +944,22 @@ mod tests {
         let meta = WorkspaceMeta {
             id,
             name: "w".into(),
-            folder: d.path().to_path_buf(),
+            folder: d.to_path_buf(),
             created_at: 0,
             verify_key: hex::encode(key.verifying_key().to_bytes()),
             relay: None,
         };
-        std::fs::write(d.path().join("workspace.json"), json_bytes(&meta)).unwrap();
-        std::fs::write(d.path().join("roster.bin"), signed.to_bytes().unwrap()).unwrap();
-        let rec = SessionRec {
+        std::fs::write(d.join("workspace.json"), json_bytes(&meta)).unwrap();
+        std::fs::write(d.join("roster.bin"), signed.to_bytes().unwrap()).unwrap();
+        (id, signed)
+    }
+
+    fn rec(d: &Path) -> SessionRec {
+        SessionRec {
             info: SessionInfo {
                 id: SessionId::from_random_bytes([1; 8]),
                 name: "claude-1".into(),
-                machine: mid,
+                machine: MachineId::from_noise_key(&[7; 32]),
                 kind: SessionKind::Claude,
                 status: SessionStatus::Working,
                 title: None,
@@ -420,19 +969,115 @@ mod tests {
                 cols: 80,
                 rows: 24,
             },
-            cwd: d.path().to_path_buf(),
+            cwd: d.to_path_buf(),
             task: None,
+        }
+    }
+
+    #[test]
+    fn sessions_are_marked_exited_on_load() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join(WorkspaceId::from_random_bytes([1; 16]).to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        let (_, signed) = fixture(&d);
+        std::fs::write(d.join("sessions.json"), json_bytes(&vec![rec(&d)])).unwrap();
+        let LoadedWs::Ok(ws, live) = load_workspace(&d).unwrap() else {
+            panic!("damaged")
         };
-        std::fs::write(d.path().join("sessions.json"), json_bytes(&vec![rec])).unwrap();
-        let (ws, changed) = load_workspace(d.path()).unwrap();
-        assert!(changed);
+        assert_eq!(live.len(), 1);
         assert!(ws.key.is_none());
         assert_eq!(ws.sessions[0].info.status, SessionStatus::Exited);
         assert_eq!(ws.roster.version, 1);
-        // a tampered roster is refused
+        // a tampered roster makes the workspace damaged, naming the file
         let mut bad = signed.clone();
         bad.signature[0] ^= 1;
-        std::fs::write(d.path().join("roster.bin"), bad.to_bytes().unwrap()).unwrap();
-        assert!(load_workspace(d.path()).is_err());
+        std::fs::write(d.join("roster.bin"), bad.to_bytes().unwrap()).unwrap();
+        match load_workspace(&d).unwrap() {
+            LoadedWs::Damaged(x) => assert!(x.message.starts_with("roster.bin"), "{}", x.message),
+            LoadedWs::Ok(..) => panic!("a bad roster loaded"),
+        }
+    }
+
+    #[test]
+    fn damaged_files_are_set_aside_and_grants_fail_closed() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join(WorkspaceId::from_random_bytes([1; 16]).to_string());
+        std::fs::create_dir_all(d.join("mail")).unwrap();
+        fixture(&d);
+        std::fs::write(d.join("inbox.json"), b"[{\"mail\": ").unwrap();
+        std::fs::write(d.join("grants.json"), b"{nope").unwrap();
+        std::fs::write(d.join("mail/x.json"), b"{").unwrap();
+        std::fs::write(d.join(".inbox.json.abc123.tmp"), b"half").unwrap();
+        let LoadedWs::Ok(ws, _) = load_workspace(&d).unwrap() else {
+            panic!("damaged")
+        };
+        assert!(ws.grants.is_empty(), "default grants");
+        assert_eq!(ws.problems.len(), 3, "{:?}", ws.problems);
+        assert!(
+            ws.problems
+                .iter()
+                .any(|p| p.starts_with("grants.json was damaged"))
+        );
+        let names: Vec<String> = std::fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            names.iter().any(|n| n.starts_with("inbox.json.damaged-")),
+            "{names:?}"
+        );
+        assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
+    }
+
+    #[test]
+    fn prune_keeps_what_is_not_done() {
+        use smurg_proto::types::{Address, MailKind};
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join(WorkspaceId::from_random_bytes([1; 16]).to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        let (id, _) = fixture(&d);
+        let LoadedWs::Ok(mut ws, _) = load_workspace(&d).unwrap() else {
+            panic!("damaged")
+        };
+        let sid = SessionId::from_random_bytes([1; 8]);
+        let mk = |n: u64, read: bool, held: bool, at: u64| MailRec {
+            mail: Mail {
+                id: MailId::derive("t", &n.to_string()),
+                workspace: id,
+                from: Address::Machine("m".into()),
+                from_user: UserId::new("u").unwrap(),
+                to: Address::Session(sid),
+                kind: MailKind::Status,
+                subject: String::new(),
+                body: String::new(),
+                reply_to: None,
+                thread: None,
+                task: None,
+                created_at: 0,
+            },
+            seq: n,
+            at,
+            from_machine: None,
+            mailbox: Some(sid),
+            sender: None,
+            read,
+            held,
+            outbox: None,
+        };
+        let now = PRUNE_AGE_MS * 3;
+        ws.mail.push(mk(1, true, false, 1)); // read and old: pruned
+        ws.mail.push(mk(2, false, false, 1)); // unread: kept
+        ws.mail.push(mk(3, false, true, 1)); // held: kept
+        ws.mail.push(mk(4, true, false, now)); // read, recent: kept
+        let (gone, _) = ws.prune(now);
+        assert_eq!(gone.len(), 1);
+        assert_eq!(ws.mail.len(), 3);
+        for i in 0..(PRUNE_KEEP as u64 + 10) {
+            ws.mail.push(mk(100 + i, true, false, now - 1000 + i));
+        }
+        ws.prune(now);
+        assert_eq!(ws.mail.iter().filter(|m| m.read).count(), PRUNE_KEEP);
+        assert_eq!(ws.mail.iter().filter(|m| !m.read).count(), 2);
     }
 }

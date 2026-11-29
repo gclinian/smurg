@@ -3,11 +3,16 @@
 //!
 //! - The fetch handler turns every request into a core [`CoreRequest`] and lets the core's router
 //!   answer it. `GET /ws/<id>` is admitted by the core ([`Relay::admit`]) and then forwarded to the
-//!   room's Durable Object with the admitted account and machine in internal headers.
+//!   room's Durable Object with the admitted account, workspace and machine key in internal headers.
 //! - [`WorkspaceRoom`]: one Durable Object per workspace, using the WebSocket Hibernation API. Its
-//!   in-memory state is never trusted to survive: every event rebuilds the core [`Room`] from the
-//!   attachments of the open sockets ([`Room::from_connections`]). `{"t":"ping"}` is answered by the
-//!   runtime's auto-response, so pings never wake a hibernated room.
+//!   in-memory state is never trusted to survive: what it knows about a socket is the socket's
+//!   attachment, a [`SocketAttachment`] around the core's [`smurg_relay_core::SocketState`]. A new
+//!   socket gets the admission challenge and waits as `Pending` (the ephemeral key and nonce are in the
+//!   attachment, so a hibernation in between loses nothing); a Durable Object alarm closes it when the
+//!   10 s pass without a proof. Every event rebuilds the core `Room` from the `Member` attachments of
+//!   the open sockets (`Room::from_sockets`). `{"t":"ping"}` is answered by the runtime's
+//!   auto-response, so pings never wake a hibernated room; that pong is the only thing besides the
+//!   challenge a socket can get before its proof, and it carries nothing about the room.
 //! - [`KvCell`]: one tiny Durable Object per storage key (a claim, a device login, a rate-limit
 //!   window), behind the core's [`Storage`] trait. Single-threaded per key, so `put_if_absent` is
 //!   atomic; an alarm deletes an entry when it expires.
@@ -31,8 +36,10 @@ pub use wasm::{KvCell, WorkspaceRoom};
 pub mod internal {
     /// The admitted account.
     pub const USER: &str = "x-smurg-user";
-    /// The admitted machine id.
-    pub const MACHINE: &str = "x-smurg-machine";
+    /// The machine's X25519 public key from `?key=` (base64url), not proven yet.
+    pub const MACHINE_KEY: &str = "x-smurg-machine-key";
+    /// The workspace id (the room's name, part of the admission MAC).
+    pub const WORKSPACE: &str = "x-smurg-workspace";
     /// The account that claimed the workspace.
     pub const OWNER_USER: &str = "x-smurg-owner-user";
 }
@@ -88,12 +95,13 @@ impl CellEntry {
     }
 }
 
-/// What a room socket carries as its hibernation attachment: the core's attachment while the room
-/// counts it (`None` once it was refused, replaced or closed), and the workspace's claimant.
+/// What a room socket carries as its hibernation attachment: the core's state of the socket (waiting
+/// for its proof, in the room, or gone once it was refused, replaced or closed) and the workspace's
+/// claimant. The pending state holds the relay's ephemeral private key: it is never logged.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SocketAttachment {
-    /// The core's view of the connection.
-    pub room: Option<smurg_relay_core::Attachment>,
+    /// The core's view of the socket.
+    pub state: smurg_relay_core::SocketState,
     /// The account that claimed the workspace.
     pub owner_user: smurg_proto::ids::UserId,
 }

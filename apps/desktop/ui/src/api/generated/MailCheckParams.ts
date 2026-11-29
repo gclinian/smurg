@@ -20,4 +20,9 @@ timeout_secs?: number | null,
 /**
  * Do not mark as read.
  */
-peek?: boolean, };
+peek?: boolean, 
+/**
+ * Mark the returned mail read now (the default). With `false` the mail stays unread until
+ * `mail.ack` names it, so a caller that fails to show it loses nothing.
+ */
+ack?: boolean, };

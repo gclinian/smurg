@@ -28,4 +28,15 @@ roster_version: number,
 /**
  * Connected to the relay room.
  */
-online: boolean, };
+online: boolean, 
+/**
+ * Set when an essential file of the workspace is damaged (`workspace.json`, `workspace.key`,
+ * `roster.bin`): what is wrong and with which file. Every op on the workspace is refused until the
+ * file is repaired or the workspace directory is removed.
+ */
+damaged?: string | null, 
+/**
+ * Problems the owner should know about, one line each: a damaged file that was set aside
+ * (`<name>.damaged-<time>`), the relay refusing to register the workspace, ...
+ */
+problems?: Array<string>, };

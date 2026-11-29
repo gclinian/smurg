@@ -11,6 +11,6 @@ export type InboxEvent = {
  */
 workspace: WorkspaceId, 
 /**
- * The whole inbox.
+ * The whole inbox, in the preview form of `inbox.list`.
  */
 items: Array<InboxItem>, };

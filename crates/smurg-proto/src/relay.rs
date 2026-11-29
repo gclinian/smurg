@@ -3,6 +3,8 @@
 //! - [`RelayMsg`] / [`MachineMsg`]: the JSON control messages of the room socket (text frames), tagged
 //!   by `t`.
 //! - [`encode_frame`] / [`decode_frame`]: binary frames, `<16-byte machine id><payload>`.
+//! - The admission proof ([`admission_mac`], [`admission_verify`]): before a socket joins a room the
+//!   machine proves that it holds the X25519 private key behind its machine id.
 //! - HTTP request and response bodies, and the path helpers.
 //! - The limits as constants.
 //! - [`IdentityClaims`], [`SessionClaims`] and the EdDSA JWT helpers [`jwt_sign`], [`jwt_verify`],
@@ -44,9 +46,11 @@ pub const MAX_TOKEN_BYTES: usize = 8 * 1024;
 /// The audience of session tokens.
 pub const SESSION_AUDIENCE: &str = "smurg:session";
 
-/// `bye` code: a newer connection with the same machine id and account replaced this one.
+/// `bye` code: a newer connection that proved the same machine key replaced this one.
 pub const BYE_REPLACED: u16 = 4001;
-/// `bye` code: the machine id is connected under another account.
+/// `bye` code: the machine id is connected under another account. No longer sent: since the admission
+/// proof only the key holder reaches the room, so a newer proven connection replaces the old one
+/// whatever its account ([`BYE_REPLACED`]). Kept so the number is never reused.
 pub const BYE_MACHINE_TAKEN: u16 = 4002;
 /// `bye` code: the room has [`MAX_MACHINES_PER_ROOM`] machines.
 pub const BYE_ROOM_FULL: u16 = 4003;
@@ -54,10 +58,13 @@ pub const BYE_ROOM_FULL: u16 = 4003;
 pub const BYE_ACCOUNT_FULL: u16 = 4004;
 /// `bye` code: a frame was larger than [`MAX_FRAME_BYTES`] or malformed.
 pub const BYE_BAD_FRAME: u16 = 4005;
-/// `bye` code: the token expired or is invalid.
+/// `bye` code: the token expired or is invalid, or the admission proof was wrong or missing.
 pub const BYE_UNAUTHORIZED: u16 = 4006;
 /// `bye` code: the relay is shutting the room down.
 pub const BYE_GOING_AWAY: u16 = 4007;
+
+/// How long the relay waits for [`MachineMsg::Prove`] after sending [`RelayMsg::Challenge`], seconds.
+pub const ADMISSION_TIMEOUT_SECS: u64 = 10;
 
 /// The identity token audience for a workspace: `"smurg:<workspaceId>"`.
 pub fn identity_audience(workspace: &WorkspaceId) -> String {
@@ -82,7 +89,16 @@ pub struct PeerPresence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t")]
 pub enum RelayMsg {
-    /// First message after the upgrade.
+    /// The first message on a new socket, before anything else: the machine must answer with
+    /// [`MachineMsg::Prove`] within [`ADMISSION_TIMEOUT_SECS`].
+    #[serde(rename = "challenge")]
+    Challenge {
+        /// The relay's ephemeral X25519 public key for this socket.
+        relay_key: Bytes32,
+        /// 32 random bytes.
+        nonce: Bytes32,
+    },
+    /// First message after the admission proof was accepted.
     #[serde(rename = "hello")]
     Hello {
         /// The machine id of this connection.
@@ -134,6 +150,13 @@ pub enum MachineMsg {
     /// Keep-alive; the relay answers [`RelayMsg::Pong`].
     #[serde(rename = "ping")]
     Ping,
+    /// The answer to [`RelayMsg::Challenge`]: [`admission_mac`] computed with the machine's static
+    /// private key.
+    #[serde(rename = "prove")]
+    Prove {
+        /// The MAC.
+        mac: Bytes32,
+    },
 }
 
 impl RelayMsg {
@@ -161,6 +184,134 @@ impl MachineMsg {
             return Err(Error::TooLarge("control frame".into()));
         }
         serde_json::from_str(s).map_err(Error::decode)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The admission proof
+
+/// 32 bytes written as base64url without padding in JSON (keys, nonces and MACs of the admission).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Bytes32(pub [u8; 32]);
+
+impl Bytes32 {
+    /// The base64url text.
+    pub fn to_base64url(&self) -> String {
+        b64::url_encode(&self.0)
+    }
+    /// Parses base64url text of exactly 32 bytes.
+    pub fn from_base64url(s: &str) -> Result<Self> {
+        if s.len() != 43 {
+            return Err(Error::Decode("expected 32 bytes as base64url".into()));
+        }
+        let v = b64::url_decode(s)?;
+        let a: [u8; 32] = v
+            .try_into()
+            .map_err(|_| Error::Decode("expected 32 bytes as base64url".into()))?;
+        Ok(Bytes32(a))
+    }
+}
+
+impl std::fmt::Debug for Bytes32 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Bytes32({})", self.to_base64url())
+    }
+}
+
+impl Serialize for Bytes32 {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_base64url())
+    }
+}
+
+impl<'de> Deserialize<'de> for Bytes32 {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Bytes32::from_base64url(&s).map_err(serde::de::Error::custom)
+    }
+}
+
+/// The domain string at the start of every admission MAC input.
+pub const ADMISSION_MAC_DOMAIN: &[u8] = b"smurg-relay-admission/1";
+/// The domain string of the key derivation from the X25519 shared secret.
+pub const ADMISSION_KEY_DOMAIN: &[u8] = b"smurg-relay-admission-key/1";
+
+/// The X25519 public key of a private key (the same clamping as the Noise static key).
+pub fn x25519_public_key(secret: &[u8; 32]) -> [u8; 32] {
+    let s = x25519_dalek::StaticSecret::from(*secret);
+    x25519_dalek::PublicKey::from(&s).to_bytes()
+}
+
+fn admission_keyed(
+    own_secret: &[u8; 32],
+    their_public: &[u8; 32],
+    workspace: &WorkspaceId,
+    nonce: &[u8; 32],
+    machine_key: &[u8; 32],
+    relay_key: &[u8; 32],
+) -> Result<blake2::Blake2sMac256> {
+    use blake2::digest::{KeyInit, Mac};
+    let secret = x25519_dalek::StaticSecret::from(*own_secret);
+    let shared = secret.diffie_hellman(&x25519_dalek::PublicKey::from(*their_public));
+    // A low-order public key gives an all-zero shared secret that anyone can compute.
+    if !shared.was_contributory() {
+        return Err(Error::BadSignature("the X25519 key is of low order".into()));
+    }
+    let key = crate::hash::blake2s(&[ADMISSION_KEY_DOMAIN, shared.as_bytes()]);
+    let mut mac = blake2::Blake2sMac256::new_from_slice(&key)
+        .map_err(|_| Error::BadSignature("bad MAC key length".into()))?;
+    mac.update(ADMISSION_MAC_DOMAIN);
+    mac.update(workspace.as_bytes());
+    mac.update(nonce);
+    mac.update(machine_key);
+    mac.update(relay_key);
+    Ok(mac)
+}
+
+/// The admission MAC (DESIGN.md section 5): BLAKE2s-256 keyed MAC with key
+/// `BLAKE2s-256(ADMISSION_KEY_DOMAIN ‖ X25519(own_secret, their_public))` over
+/// `ADMISSION_MAC_DOMAIN ‖ workspace id (16 bytes) ‖ nonce ‖ machine public key ‖ relay public key`.
+///
+/// One function for both sides: the machine calls it with its static private key and the relay's
+/// ephemeral public key, the relay with its ephemeral private key and the machine's public key; the
+/// X25519 result is the same. Fails for a low-order key (an all-zero shared secret).
+pub fn admission_mac(
+    own_secret: &[u8; 32],
+    their_public: &[u8; 32],
+    workspace: &WorkspaceId,
+    nonce: &[u8; 32],
+    machine_key: &[u8; 32],
+    relay_key: &[u8; 32],
+) -> Result<[u8; 32]> {
+    use blake2::digest::Mac;
+    let mac = admission_keyed(own_secret, their_public, workspace, nonce, machine_key, relay_key)?;
+    let out = mac.finalize().into_bytes();
+    let mut a = [0u8; 32];
+    a.copy_from_slice(&out);
+    Ok(a)
+}
+
+/// The relay's check of a [`MachineMsg::Prove`]: true when `mac` is [`admission_mac`] of these values,
+/// compared in constant time. False for a low-order key.
+pub fn admission_verify(
+    relay_secret: &[u8; 32],
+    machine_key: &[u8; 32],
+    workspace: &WorkspaceId,
+    nonce: &[u8; 32],
+    mac: &[u8; 32],
+) -> bool {
+    use blake2::digest::Mac;
+    let relay_key = x25519_public_key(relay_secret);
+    match admission_keyed(
+        relay_secret,
+        machine_key,
+        workspace,
+        nonce,
+        machine_key,
+        &relay_key,
+    ) {
+        Ok(m) => m.verify_slice(mac).is_ok(),
+        Err(_) => false,
     }
 }
 
@@ -227,16 +378,19 @@ pub mod paths {
     pub const JWKS: &str = "/.well-known/jwks.json";
     /// `GET`: prefix of the join page (`/join/<workspace id>`).
     pub const JOIN_PREFIX: &str = "/join/";
-    /// `GET`: prefix of the room socket (`/ws/<workspace id>?machine=<id>`).
+    /// `GET`: prefix of the room socket (`/ws/<workspace id>?key=<machine public key>`).
     pub const WS_PREFIX: &str = "/ws/";
 }
 
-/// The room socket path and query: `/ws/<workspace_id>?machine=<machine id>` (plus `&token=…` for the
-/// dev relay when `token` is given; production sends the bearer in `Authorization`).
-pub fn ws_path(workspace: &WorkspaceId, machine: &MachineId, token: Option<&str>) -> String {
+/// The room socket path and query: `/ws/<workspace_id>?key=<the machine's X25519 public key,
+/// base64url>` (plus `&token=…` for the dev relay when `token` is given; production sends the bearer
+/// in `Authorization`). The relay derives the machine id from the key
+/// ([`MachineId::from_noise_key`]) and admits the socket only after the proof of possession.
+pub fn ws_path(workspace: &WorkspaceId, machine_key: &[u8; 32], token: Option<&str>) -> String {
+    let key = b64::url_encode(machine_key);
     match token {
-        Some(t) => format!("{}{workspace}?machine={machine}&token={t}", paths::WS_PREFIX),
-        None => format!("{}{workspace}?machine={machine}", paths::WS_PREFIX),
+        Some(t) => format!("{}{workspace}?key={key}&token={t}", paths::WS_PREFIX),
+        None => format!("{}{workspace}?key={key}", paths::WS_PREFIX),
     }
 }
 
@@ -608,6 +762,136 @@ mod tests {
     }
 
     #[test]
+    fn admission_messages() {
+        let c = RelayMsg::Challenge {
+            relay_key: Bytes32([0; 32]),
+            nonce: Bytes32([0xff; 32]),
+        };
+        let j = c.to_json().unwrap();
+        assert_eq!(
+            j,
+            format!(
+                r#"{{"t":"challenge","relay_key":"{}","nonce":"{}"}}"#,
+                "A".repeat(43),
+                "_".repeat(42) + "8"
+            )
+        );
+        assert_eq!(RelayMsg::from_json(&j).unwrap(), c);
+        let p = MachineMsg::Prove {
+            mac: Bytes32([1; 32]),
+        };
+        assert_eq!(MachineMsg::from_json(&p.to_json().unwrap()).unwrap(), p);
+        // wrong lengths and padding are refused
+        assert!(MachineMsg::from_json(r#"{"t":"prove","mac":"AAAA"}"#).is_err());
+        assert!(MachineMsg::from_json(&format!(r#"{{"t":"prove","mac":"{}="}}"#, "A".repeat(43))).is_err());
+        assert!(MachineMsg::from_json(r#"{"t":"prove"}"#).is_err());
+    }
+
+    /// Fixed inputs and the expected MAC, so a second implementation (or a change of this one) can be
+    /// checked against it. The values were computed independently with Python's `cryptography`
+    /// (X25519) and `hashlib.blake2s(…, key=…)`.
+    #[test]
+    fn admission_mac_vectors() {
+        let machine_secret = [0x11u8; 32];
+        let relay_secret = [0x22u8; 32];
+        let machine_key = x25519_public_key(&machine_secret);
+        let relay_key = x25519_public_key(&relay_secret);
+        assert_eq!(
+            hex::encode(machine_key),
+            "7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13"
+        );
+        assert_eq!(
+            hex::encode(relay_key),
+            "0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20"
+        );
+        let ws = WorkspaceId::from_random_bytes([0x33; 16]);
+        let nonce = [0x44u8; 32];
+        let by_machine =
+            admission_mac(&machine_secret, &relay_key, &ws, &nonce, &machine_key, &relay_key).unwrap();
+        let by_relay =
+            admission_mac(&relay_secret, &machine_key, &ws, &nonce, &machine_key, &relay_key).unwrap();
+        assert_eq!(by_machine, by_relay);
+        assert_eq!(
+            hex::encode(by_machine),
+            "13613d9374f436705d65c72f2a7e0e044714c38f41dbcf2079397a00b37532aa"
+        );
+        assert!(admission_verify(
+            &relay_secret,
+            &machine_key,
+            &ws,
+            &nonce,
+            &by_machine
+        ));
+        // every input matters
+        let mut other_nonce = nonce;
+        other_nonce[0] ^= 1;
+        assert!(!admission_verify(
+            &relay_secret,
+            &machine_key,
+            &ws,
+            &other_nonce,
+            &by_machine
+        ));
+        let other_ws = WorkspaceId::from_random_bytes([0x34; 16]);
+        assert!(!admission_verify(
+            &relay_secret,
+            &machine_key,
+            &other_ws,
+            &nonce,
+            &by_machine
+        ));
+        let other_key = x25519_public_key(&[0x12; 32]);
+        assert!(!admission_verify(
+            &relay_secret,
+            &other_key,
+            &ws,
+            &nonce,
+            &by_machine
+        ));
+        let mut bad = by_machine;
+        bad[31] ^= 0x80;
+        assert!(!admission_verify(&relay_secret, &machine_key, &ws, &nonce, &bad));
+        // a MAC made without the machine's private key (with another secret) fails
+        let forged = admission_mac(&[0x55; 32], &relay_key, &ws, &nonce, &machine_key, &relay_key).unwrap();
+        assert!(!admission_verify(
+            &relay_secret,
+            &machine_key,
+            &ws,
+            &nonce,
+            &forged
+        ));
+    }
+
+    #[cfg(feature = "noise")]
+    #[test]
+    fn admission_key_is_the_noise_key() {
+        let kp = crate::noise::StaticKeypair::from_private([0x5a; 32]).unwrap();
+        assert_eq!(x25519_public_key(&kp.private), kp.public);
+    }
+
+    #[test]
+    fn admission_refuses_low_order_keys() {
+        let ws = WorkspaceId::from_random_bytes([0x33; 16]);
+        let relay_secret = [0x22u8; 32];
+        // the identity (all zero) and a point of order 8 (RFC 7748 / libsodium blacklist)
+        let zero = [0u8; 32];
+        let mut order8 = [0u8; 32];
+        hex::decode_to_slice(
+            "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+            &mut order8,
+        )
+        .unwrap();
+        for k in [zero, order8, {
+            let mut one = [0u8; 32];
+            one[0] = 1;
+            one
+        }] {
+            assert!(admission_mac(&relay_secret, &k, &ws, &[0; 32], &k, &[0; 32]).is_err());
+            assert!(!admission_verify(&relay_secret, &k, &ws, &[0; 32], &[0; 32]));
+        }
+    }
+
+    #[test]
     fn frames_round_trip() {
         let m = MachineId::from_bytes([7; 16]);
         let mut f = encode_frame(&m, b"payload").unwrap();
@@ -644,7 +928,11 @@ mod tests {
         );
         let ws = WorkspaceId::from_random_bytes([1; 16]);
         assert_eq!(identity_audience(&ws), format!("smurg:{ws}"));
-        assert!(ws_path(&ws, &MachineId::from_bytes([0; 16]), Some("t")).ends_with("&token=t"));
+        assert!(ws_path(&ws, &[0; 32], Some("t")).ends_with("&token=t"));
+        assert_eq!(
+            ws_path(&ws, &[0xff; 32], None),
+            format!("/ws/{ws}?key={}", "_".repeat(42) + "8")
+        );
     }
 
     #[test]

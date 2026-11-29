@@ -21,6 +21,8 @@ serde_json = "=1.0.154"
 snow = "=0.10.0"
 thiserror = "=2.0.21"
 ts-rs = "=12.0.1"
+# X25519 for the relay admission proof (pure Rust, builds for wasm32-unknown-unknown)
+x25519-dalek = { version = "=3.0.0", features = ["static_secrets"] }
 # smurg-daemon and smurg-cli
 clap = { version = "=4.6.10", features = ["derive"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }

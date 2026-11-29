@@ -30,6 +30,7 @@ smurg-proto = { path = "../smurg-proto" }
 tokio.workspace = true
 
 [dev-dependencies]
+portable-pty.workspace = true
 smurg-relay-dev = { path = "../smurg-relay-dev" }
 tempfile.workspace = true
 tokio-tungstenite = { workspace = true, features = ["connect"] }

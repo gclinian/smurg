@@ -1,19 +1,19 @@
 //! Mail (section 8) on this machine: addresses, the mailbox of each session, ids from request ids,
-//! `mail.send|check|reply|list`, the grant decision for incoming mail and held mail, and the outbox for
-//! mail to another machine (sent by the peer step).
+//! `mail.send|check|reply|list`, the grant decision for incoming mail and held mail, the outbox for
+//! mail to another machine (sent by the peer step), and what happens to mail whose reader is gone.
 
 use crate::error::{ApiError, ApiResult};
 use crate::sessions::Session;
-use crate::state::{MailRec, Outbox, Ws};
+use crate::state::{MailKey, MailRec, Outbox, StoredKind, Ws};
 use crate::{Daemon, Save, lock, util};
 use smurg_proto::ErrorCode;
-use smurg_proto::ids::{InboxItemId, MachineId, MailId, SessionId, WorkspaceId};
+use smurg_proto::ids::{MachineId, MailId, SessionId, WorkspaceId};
 use smurg_proto::local::{
     Event, MailCheckParams, MailCheckResult, MailEvent, MailListParams, MailListResult, MailReplyParams,
     MailSendParams, MailSendResult, RequestId,
 };
 use smurg_proto::types::{
-    Address, Delivery, Grant, InboxItem, InboxItemKind, Mail, MailKind, MailView, SessionStatus,
+    Address, Delivery, Grant, MAX_LINE_CHARS, Mail, MailKind, MailView, SessionStatus, clip_line,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,16 +52,61 @@ pub(crate) enum Dest {
 const DEFAULT_WAIT_SECS: u64 = 300;
 const MAX_WAIT_SECS: u64 = 3600;
 
+/// Held mail and tasks one member may have waiting on a machine at once, and their bytes.
+pub(crate) const MAX_HELD_ITEMS: usize = 16;
+pub(crate) const MAX_HELD_BYTES: usize = 1024 * 1024;
+
+/// The fixed bodies of the notices a machine sends back about a mail another machine sent it (the
+/// receiver writes the text itself; nothing of the notice's sender is shown).
+pub(crate) const NOTICE_NOT_ALLOWED: &str = "not_allowed";
+pub(crate) const NOTICE_AGENT_EXITED: &str = "agent_exited";
+
 pub(crate) fn re_subject(s: &str) -> String {
     if s.is_empty() || s.to_ascii_lowercase().starts_with("re:") {
-        s.to_string()
+        clip_line(s, MAX_LINE_CHARS)
     } else {
-        format!("Re: {s}")
+        clip_line(&format!("Re: {s}"), MAX_LINE_CHARS)
+    }
+}
+
+/// Text from a person or an agent of this machine: `\r\n` becomes `\n`.
+pub(crate) fn normalize(s: String) -> String {
+    if s.contains('\r') {
+        s.replace("\r\n", "\n")
+    } else {
+        s
+    }
+}
+
+/// The text smurg writes for a notice about a mail (`what` is a `NOTICE_*`).
+pub(crate) fn notice_text(what: &str, orig: &Mail, machine: &str) -> (String, String) {
+    let subject = if orig.subject.is_empty() {
+        format!("{:?} mail {}", orig.kind, orig.id).to_lowercase()
+    } else {
+        orig.subject.clone()
+    };
+    if what == NOTICE_AGENT_EXITED {
+        (
+            clip_line(&format!("Not answered: {subject}"), MAX_LINE_CHARS),
+            format!(
+                "The agent {} on {machine} exited before it read your question {} (\"{subject}\"). Nobody will answer it there. Ask another agent, start a task, or tell your user.",
+                orig.to, orig.id
+            ),
+        )
+    } else {
+        (
+            clip_line(&format!("Not allowed: {subject}"), MAX_LINE_CHARS),
+            format!(
+                "The owner of {machine} did not allow this message: your mail {} to {} (\"{subject}\") was not delivered and will not be. Do not send it again; tell your user if it matters.",
+                orig.id, orig.to
+            ),
+        )
     }
 }
 
 impl Daemon {
-    /// The workspace an op acts on: a session's own; for the owner the one named, or the only one.
+    /// The workspace an op acts on: a session's own; for the owner the one named, or the only one. A
+    /// damaged workspace is refused with what is wrong with it.
     pub(crate) fn resolve_ws(&self, caller: &Caller, param: Option<WorkspaceId>) -> ApiResult<WorkspaceId> {
         if let Some(s) = caller.session() {
             if let Some(p) = param
@@ -71,6 +116,11 @@ impl Daemon {
             }
             return Ok(s.workspace);
         }
+        if let Some(p) = param
+            && let Some(e) = self.damaged_error(&p)
+        {
+            return Err(e);
+        }
         let st = self.state();
         match param {
             Some(p) if st.workspaces.contains_key(&p) => Ok(p),
@@ -78,7 +128,14 @@ impl Daemon {
             None => {
                 let mut it = st.workspaces.keys();
                 match (it.next(), it.next()) {
-                    (Some(w), None) => Ok(*w),
+                    (Some(w), None) if st.damaged.is_empty() => Ok(*w),
+                    (None, _) if !st.damaged.is_empty() => {
+                        let id = st.damaged.keys().next().copied();
+                        drop(st);
+                        Err(id
+                            .and_then(|id| self.damaged_error(&id))
+                            .unwrap_or_else(|| ApiError::new(ErrorCode::NoWorkspace, "damaged")))
+                    }
                     (None, _) => Err(ApiError::new(
                         ErrorCode::NoWorkspace,
                         "there is no workspace yet: run `smurg workspace create <folder>`",
@@ -182,25 +239,43 @@ impl Daemon {
                 "the sender is not a member of this workspace",
             ));
         }
-        // A member's own other machines count as `agent` with `mail: allow`: same account as ours,
-        // handled above. Everyone else has the grant the owner set (default viewer, ask).
         Ok(Some(ws.grants.get(from_user).copied().unwrap_or_default()))
     }
 
-    /// Mail that arrives for this machine: from a local agent or person, or (in the peer step) from
-    /// another machine. The peer layer must first check that `mail.from_user` is the account the
-    /// channel's machine belongs to. Idempotent by mail id. Returns whether the mail is held.
-    pub fn incoming_mail(&self, ws: &WorkspaceId, mail: Mail) -> ApiResult<bool> {
-        self.incoming_mail_from(ws, mail, false)
+    /// Refuses a new held item from `user` beyond the per-member caps ([`MAX_HELD_ITEMS`],
+    /// [`MAX_HELD_BYTES`]): a permanent `too_large`, so the sender's outbox tells its agent.
+    pub(crate) fn check_held_cap(
+        &self,
+        w: &Ws,
+        user: &smurg_proto::ids::UserId,
+        bytes: usize,
+    ) -> ApiResult<()> {
+        let (n, b) = w.held_from(user);
+        if n >= MAX_HELD_ITEMS || b + bytes > MAX_HELD_BYTES {
+            return Err(ApiError::too_large(format!(
+                "the owner of {} has not answered your earlier held messages and tasks yet ({n} waiting, at most {MAX_HELD_ITEMS} and 1 MiB): this one was refused, wait until they answer",
+                self.name_in(w)
+            )));
+        }
+        Ok(())
     }
 
-    /// [`Daemon::incoming_mail`]; `solicited` mail (a reply to mail this machine sent, mail about a task
-    /// it gave) is delivered without asking.
+    /// Mail that arrives for this machine from an agent or person of this machine or (tests) any
+    /// member. The peer layer uses [`Daemon::incoming_mail_from`]. Idempotent by (sender machine, id).
+    /// Returns whether the mail is held.
+    pub fn incoming_mail(&self, ws: &WorkspaceId, mail: Mail) -> ApiResult<bool> {
+        self.incoming_mail_from(ws, mail, false, None)
+    }
+
+    /// [`Daemon::incoming_mail`] from machine `from` (`None`: this machine); `solicited` mail is
+    /// delivered without asking. Mail to an agent that has exited is refused (`conflict`, permanent):
+    /// nobody would read it.
     pub(crate) fn incoming_mail_from(
         &self,
         ws: &WorkspaceId,
         mail: Mail,
         solicited: bool,
+        from: Option<MachineId>,
     ) -> ApiResult<bool> {
         if &mail.workspace != ws {
             return Err(ApiError::bad("the mail is for another workspace"));
@@ -212,14 +287,24 @@ impl Daemon {
                 .workspaces
                 .get_mut(ws)
                 .ok_or_else(|| ApiError::not_found("no such workspace"))?;
-            if let Some(r) = w.mail.iter().find(|r| r.mail.id == mail.id) {
+            let key = MailKey { id: mail.id, from };
+            if let Some(r) = w.mail_get(&key) {
                 return Ok(r.held);
             }
             let dest = self.route(w, &mail.to)?;
             if matches!(dest, Dest::Remote(_)) {
                 return Err(ApiError::not_found("the recipient is not on this machine"));
             }
-            let (held, notify) = self.accept(w, mail, &dest, None, solicited)?;
+            if let Dest::Session(t) = &dest
+                && session_exited(w, t)
+                && !matches!(mail.kind, MailKind::Result | MailKind::Escalation)
+            {
+                return Err(ApiError::conflict(format!(
+                    "the agent {} has exited: nobody would read this mail",
+                    mail.to
+                )));
+            }
+            let (held, notify) = self.accept(w, mail, &dest, None, solicited, from)?;
             if held {
                 return Ok(true);
             }
@@ -240,52 +325,49 @@ impl Daemon {
         dest: &Dest,
         sender: Option<SessionId>,
         solicited: bool,
+        from_machine: Option<MachineId>,
     ) -> ApiResult<(bool, Option<SessionId>)> {
         let grant = self.grant_for(w, &mail.from_user)?;
         let held = !solicited && grant.is_some_and(|g| g.mail_delivery() == Delivery::Hold);
-        let from_member = w.member_name(&mail.from_user);
+        if held {
+            self.check_held_cap(w, &mail.from_user, mail.body.len() + mail.subject.len())?;
+        }
         let mailbox = match dest {
             Dest::Session(s) => Some(*s),
             _ => None,
         };
+        let key = MailKey {
+            id: mail.id,
+            from: from_machine,
+        };
         let mut inbox_item = None;
         if held {
-            inbox_item = Some(InboxItemKind::HeldMail {
-                mail: mail.clone(),
-                from_member,
-            });
+            inbox_item = Some(StoredKind::HeldMail { mail: key });
         } else if *dest == Dest::Person {
-            inbox_item = Some(InboxItemKind::PersonMail {
-                mail: mail.clone(),
-                from_member,
-            });
+            inbox_item = Some(StoredKind::PersonMail { mail: key });
         } else if let Some(s) = mailbox
             && matches!(mail.kind, MailKind::Result | MailKind::Escalation)
-            && w.sessions
-                .iter()
-                .any(|r| r.info.id == s && r.info.status == SessionStatus::Exited)
+            && session_exited(w, &s)
         {
-            inbox_item = Some(InboxItemKind::OrphanResult { mail: mail.clone() });
+            inbox_item = Some(StoredKind::OrphanResult { mail: key });
         }
+        let orphan = matches!(inbox_item, Some(StoredKind::OrphanResult { .. }));
         let rec = MailRec {
             seq: w.next_seq(),
+            at: util::now_ms(),
+            from_machine,
             mailbox,
             sender,
-            read: false,
+            read: orphan,
             held,
             outbox: None,
             mail,
         };
         let view = w.mail_view(&rec);
         w.mail.push(rec);
-        self.save(w, Save::Mail);
+        self.save_mail(w, &key);
         if let Some(item) = inbox_item {
-            w.inbox.push(InboxItem {
-                id: InboxItemId::from_random_bytes(util::random8()?),
-                workspace: w.meta.id,
-                created_at: util::now_ms(),
-                item,
-            });
+            w.push_item(item);
             self.save(w, Save::Inbox);
             self.publish_inbox(w);
         }
@@ -294,7 +376,7 @@ impl Daemon {
             session: mailbox,
             mail: view,
         }));
-        Ok((held, if held { None } else { mailbox }))
+        Ok((held, if held || orphan { None } else { mailbox }))
     }
 
     /// Wakes a `check --wait` and the wake engine for a session's new mail.
@@ -305,7 +387,8 @@ impl Daemon {
         self.poke_wake();
     }
 
-    /// Sends a mail this machine made (an agent's, the owner's, or a task result) to its destination.
+    /// Sends a mail this machine made (an agent's, the owner's, or a note smurg writes) to its
+    /// destination.
     pub(crate) fn send_mail(
         &self,
         ws: &WorkspaceId,
@@ -319,7 +402,10 @@ impl Daemon {
                 .workspaces
                 .get_mut(ws)
                 .ok_or_else(|| ApiError::not_found("no such workspace"))?;
-            if let Some(r) = w.mail.iter().find(|r| r.mail.id == mail.id) {
+            if let Some(r) = w.mail_get(&MailKey {
+                id: mail.id,
+                from: None,
+            }) {
                 return Ok(MailSendResult {
                     mail: r.mail.clone(),
                     queued: r.outbox.as_ref().is_some_and(|o| o.acked.is_empty()),
@@ -330,17 +416,19 @@ impl Daemon {
                 if Some(*t) == sender {
                     return Err(ApiError::bad("you cannot send mail to yourself"));
                 }
-                let exited = w
-                    .sessions
-                    .iter()
-                    .any(|r| r.info.id == *t && r.info.status == SessionStatus::Exited);
-                if exited && !matches!(mail.kind, MailKind::Result | MailKind::Escalation) {
+                if session_exited(w, t) && !matches!(mail.kind, MailKind::Result | MailKind::Escalation) {
                     return Err(ApiError::conflict(format!("the agent {} has exited", mail.to)));
                 }
             }
             if let Dest::Remote(machines) = dest {
+                let key = MailKey {
+                    id: mail.id,
+                    from: None,
+                };
                 let rec = MailRec {
                     seq: w.next_seq(),
+                    at: util::now_ms(),
+                    from_machine: None,
                     mailbox: None,
                     sender,
                     read: false,
@@ -354,7 +442,7 @@ impl Daemon {
                 };
                 let view = w.mail_view(&rec);
                 w.mail.push(rec);
-                self.save(w, Save::Mail);
+                self.save_mail(w, &key);
                 self.publish(Event::Mail(MailEvent {
                     workspace: *ws,
                     session: sender,
@@ -365,7 +453,7 @@ impl Daemon {
                 self.poke_outbox(ws);
                 return Ok(MailSendResult { mail, queued });
             }
-            let (_, notify) = self.accept(w, mail.clone(), &dest, sender, false)?;
+            let (_, notify) = self.accept(w, mail.clone(), &dest, sender, false, None)?;
             notify
         };
         if let Some(sid) = notify {
@@ -387,7 +475,8 @@ impl Daemon {
                 "--kind is status or question; smurg sets the other kinds",
             ));
         }
-        if p.body.trim().is_empty() {
+        let body = normalize(p.body);
+        if body.trim().is_empty() {
             return Err(ApiError::bad("the body is empty"));
         }
         let id = MailId::derive(&self.caller_scope(caller), &rid.to_string());
@@ -397,10 +486,18 @@ impl Daemon {
                 .workspaces
                 .get(&ws)
                 .ok_or_else(|| ApiError::not_found("no such workspace"))?;
-            if let Some(task) = &p.task
-                && !w.tasks.iter().any(|t| &t.task.id == task)
-            {
-                return Err(ApiError::not_found(format!("no task {task}")));
+            if let Some(task) = &p.task {
+                let t = w
+                    .task_get(task)
+                    .ok_or_else(|| ApiError::not_found(format!("no task {task}")))?;
+                if let Some(s) = caller.session()
+                    && t.requester != Some(s.id)
+                    && t.worker != Some(s.id)
+                {
+                    return Err(ApiError::forbidden(format!(
+                        "--task names a task you neither gave nor work on ({task})"
+                    )));
+                }
             }
             (
                 self.caller_address(w, caller),
@@ -415,7 +512,7 @@ impl Daemon {
             to: p.to,
             kind: p.kind,
             subject: p.subject,
-            body: p.body,
+            body,
             reply_to: None,
             thread: None,
             task: p.task,
@@ -431,7 +528,8 @@ impl Daemon {
         rid: &RequestId,
         p: MailReplyParams,
     ) -> ApiResult<MailSendResult> {
-        if p.body.trim().is_empty() {
+        let body = normalize(p.body);
+        if body.trim().is_empty() {
             return Err(ApiError::bad("the body is empty"));
         }
         let id = MailId::derive(&self.caller_scope(caller), &rid.to_string());
@@ -446,25 +544,26 @@ impl Daemon {
                 }
                 let me_addr = self.caller_address(w, caller);
                 let me_user = w.my_user(&self.machine_id).unwrap_or_else(crate::local_user);
-                let Some(orig) = w.mail_mut(&p.id) else { continue };
-                if orig.outbox.is_some() {
-                    continue;
-                }
-                let mine = match caller.session() {
-                    Some(s) => orig.mailbox == Some(s.id),
-                    None => orig.mailbox.is_none(),
+                let mine = |r: &MailRec| {
+                    r.mail.id == p.id
+                        && r.outbox.is_none()
+                        && !r.held
+                        && match caller.session() {
+                            Some(s) => r.mailbox == Some(s.id),
+                            None => r.mailbox.is_none(),
+                        }
                 };
-                if !mine || orig.held {
+                let Some(idx) = w.mail.iter().position(mine) else {
                     continue;
-                }
-                orig.read = true;
-                let o = orig.mail.clone();
+                };
+                w.mail[idx].read = true;
+                let key = w.mail[idx].key();
+                let o = w.mail[idx].mail.clone();
                 if caller.session().is_none() {
                     // The owner answers mail addressed to them: its inbox item is done.
                     let before = w.inbox.len();
-                    w.inbox.retain(
-                        |i| !matches!(&i.item, InboxItemKind::PersonMail { mail, .. } if mail.id == o.id),
-                    );
+                    w.inbox
+                        .retain(|i| !matches!(&i.item, StoredKind::PersonMail { mail } if *mail == key));
                     if w.inbox.len() != before {
                         self.save(w, Save::Inbox);
                         self.publish_inbox(w);
@@ -480,14 +579,14 @@ impl Daemon {
                         to: o.from.clone(),
                         kind: MailKind::Reply,
                         subject: re_subject(&o.subject),
-                        body: p.body.clone(),
+                        body: body.clone(),
                         reply_to: Some(o.id),
                         thread: Some(o.thread.unwrap_or(o.id)),
                         task: o.task,
                         created_at: util::now_ms(),
                     },
                 ));
-                self.save(w, Save::Mail);
+                self.save_mail(w, &key);
                 break;
             }
             found.ok_or_else(|| ApiError::not_found(format!("no mail {} for you", p.id)))?
@@ -501,13 +600,13 @@ impl Daemon {
         let Some(w) = st.workspaces.get_mut(&s.workspace) else {
             return Vec::new();
         };
-        let ids: Vec<MailId> = w.unread(&s.id).iter().map(|m| m.mail.id).collect();
-        if ids.is_empty() {
+        let keys: Vec<MailKey> = w.unread(&s.id).iter().map(|m| m.key()).collect();
+        if keys.is_empty() {
             return Vec::new();
         }
         let mut views = Vec::new();
-        for id in &ids {
-            if let Some(r) = w.mail.iter_mut().find(|r| &r.mail.id == id) {
+        for k in &keys {
+            if let Some(r) = w.mail_key_mut(k) {
                 if !peek {
                     r.read = true;
                 }
@@ -516,10 +615,12 @@ impl Daemon {
             }
         }
         if !peek {
-            self.save(w, Save::Mail);
+            for k in &keys {
+                self.save_mail(w, k);
+            }
             let mut m = lock(&s.meta);
-            for id in &ids {
-                m.woken_for.remove(id);
+            for k in &keys {
+                m.woken_for.remove(&k.id);
             }
         }
         views
@@ -544,7 +645,9 @@ impl Daemon {
                 .ok_or_else(|| ApiError::not_found("no such session on this machine"))?,
             (Caller::Owner, None) => return Err(ApiError::bad("name the session whose mail to read")),
         };
-        let first = self.take_unread(&s, p.peek);
+        // Without `ack` the mail is returned as by `peek`, and `mail.ack` marks it read later.
+        let peek = p.peek || !p.ack;
+        let first = self.take_unread(&s, peek);
         if !first.is_empty() || !p.wait {
             return Ok(MailCheckResult {
                 messages: first,
@@ -564,7 +667,7 @@ impl Daemon {
             if *closed.borrow() {
                 return Err(ApiError::new(ErrorCode::Timeout, "the caller went away"));
             }
-            let got = self.take_unread(&s, p.peek);
+            let got = self.take_unread(&s, peek);
             if !got.is_empty() {
                 return Ok(MailCheckResult {
                     messages: got,
@@ -589,6 +692,46 @@ impl Daemon {
                 }
             }
         }
+    }
+
+    /// `mail.ack`: marks mail of a session's mailbox read (after a `mail.check` with `ack: false`).
+    pub(crate) fn mail_ack(&self, caller: &Caller, p: smurg_proto::local::MailAckParams) -> ApiResult<()> {
+        let s = match (caller, p.session) {
+            (Caller::Session(s), None) => s.clone(),
+            (Caller::Session(s), Some(id)) if id == s.id => s.clone(),
+            (Caller::Session(_), Some(_)) => {
+                return Err(ApiError::forbidden("an agent reads only its own mail"));
+            }
+            (Caller::Owner, Some(id)) => self
+                .session(&id)
+                .ok_or_else(|| ApiError::not_found("no such session on this machine"))?,
+            (Caller::Owner, None) => return Err(ApiError::bad("name the session whose mail to mark")),
+        };
+        if p.ids.len() > 10_000 {
+            return Err(ApiError::too_large("too many ids"));
+        }
+        let mut st = self.state();
+        let w = st
+            .workspaces
+            .get_mut(&s.workspace)
+            .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+        let keys: Vec<MailKey> = w
+            .mail
+            .iter()
+            .filter(|r| r.mailbox == Some(s.id) && !r.read && !r.held && p.ids.contains(&r.mail.id))
+            .map(|r| r.key())
+            .collect();
+        for k in &keys {
+            if let Some(r) = w.mail_key_mut(k) {
+                r.read = true;
+            }
+            self.save_mail(w, k);
+        }
+        let mut m = lock(&s.meta);
+        for k in &keys {
+            m.woken_for.remove(&k.id);
+        }
+        Ok(())
     }
 
     /// The mail waiting in a workspace's outbox, with the machines that have not acknowledged it yet
@@ -627,7 +770,7 @@ impl Daemon {
             _ => false,
         };
         if changed {
-            self.save(w, Save::Mail);
+            self.save_mail(w, &MailKey { id: *id, from: None });
         }
     }
 
@@ -652,6 +795,158 @@ impl Daemon {
             messages: recs.into_iter().map(|r| w.mail_view(r)).collect(),
         })
     }
+
+    // --- mail whose reader is gone -----------------------------------------------------------------
+
+    /// A session of this machine is gone (it exited, or the daemon restarted under it): its unread
+    /// mail becomes inbox items for the owner, the sender of each unread question is told, and a task
+    /// it worked on becomes `lost`.
+    pub(crate) async fn session_gone(&self, ws: WorkspaceId, sid: SessionId) {
+        let (questions, task) = {
+            let mut st = self.state();
+            let Some(w) = st.workspaces.get_mut(&ws) else {
+                return;
+            };
+            let keys: Vec<MailKey> = w.unread(&sid).iter().map(|m| m.key()).collect();
+            let mut questions = Vec::new();
+            for k in &keys {
+                if let Some(r) = w.mail_key_mut(k) {
+                    r.read = true;
+                    if r.mail.kind == MailKind::Question {
+                        questions.push(r.clone());
+                    }
+                }
+                self.save_mail(w, k);
+                w.push_item(StoredKind::OrphanResult { mail: *k });
+            }
+            if !keys.is_empty() {
+                self.save(w, Save::Inbox);
+                self.publish_inbox(w);
+            }
+            let task = w.sessions.iter().find(|r| r.info.id == sid).and_then(|r| r.task);
+            (questions, task)
+        };
+        for q in questions {
+            self.notify_sender(&ws, &q, NOTICE_AGENT_EXITED);
+        }
+        if let Some(t) = task {
+            self.task_session_exited(ws, t, sid).await;
+        }
+    }
+
+    /// Tells the sender of `orig` (a mail this machine received) what became of it: an agent of this
+    /// machine gets the notice as a local `escalation`; an agent of another machine gets a notice its
+    /// own machine turns into the same text.
+    pub(crate) fn notify_sender(&self, ws: &WorkspaceId, orig: &MailRec, what: &str) {
+        let (me_name, me_user) = {
+            let st = self.state();
+            let Some(w) = st.workspaces.get(ws) else { return };
+            (
+                self.name_in(w),
+                w.my_user(&self.machine_id).unwrap_or_else(crate::local_user),
+            )
+        };
+        let mail = match (orig.from_machine, orig.sender) {
+            (None, Some(sender)) => {
+                let (subject, body) = notice_text(what, &orig.mail, &me_name);
+                Mail {
+                    id: MailId::derive(&self.machine_id.to_string(), &format!("{what}:{}", orig.mail.id)),
+                    workspace: *ws,
+                    from: Address::Machine(me_name),
+                    from_user: me_user,
+                    to: Address::Session(sender),
+                    kind: MailKind::Escalation,
+                    subject,
+                    body,
+                    reply_to: Some(orig.mail.id),
+                    thread: Some(orig.mail.thread.unwrap_or(orig.mail.id)),
+                    task: orig.mail.task,
+                    created_at: util::now_ms(),
+                }
+            }
+            (Some(_), _) if orig.mail.from.is_agent() => Mail {
+                id: MailId::derive(&self.machine_id.to_string(), &format!("{what}:{}", orig.mail.id)),
+                workspace: *ws,
+                from: Address::Machine(me_name),
+                from_user: me_user,
+                to: orig.mail.from.clone(),
+                kind: MailKind::Escalation,
+                subject: String::new(),
+                body: what.to_string(),
+                reply_to: Some(orig.mail.id),
+                thread: Some(orig.mail.thread.unwrap_or(orig.mail.id)),
+                task: orig.mail.task,
+                created_at: util::now_ms(),
+            },
+            _ => return,
+        };
+        if let Err(e) = self.send_mail(ws, mail, None) {
+            eprintln!("smurg daemon: cannot tell the sender of {}: {e}", orig.mail.id);
+        }
+    }
+
+    /// A notice from machine `m` about mail this machine sent it (checked by the peer layer: `kind`
+    /// escalation, `from` that machine, `reply_to` our mail to it, body a `NOTICE_*`): the text is
+    /// written here and goes to the agent that sent the mail (or to the owner's inbox).
+    pub(crate) fn notice_from_peer(&self, ws: &WorkspaceId, m: MachineId, notice: &Mail) -> ApiResult<()> {
+        let (orig, machine_name, me_user) = {
+            let st = self.state();
+            let w = st
+                .workspaces
+                .get(ws)
+                .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+            let orig = notice
+                .reply_to
+                .and_then(|r| w.mail_get(&MailKey { id: r, from: None }))
+                .cloned()
+                .ok_or_else(|| ApiError::not_found("no such mail"))?;
+            let name = w
+                .roster
+                .machine(&m)
+                .map(|x| x.name.clone())
+                .unwrap_or_else(|| m.to_string());
+            (
+                orig,
+                name,
+                w.my_user(&self.machine_id).unwrap_or_else(crate::local_user),
+            )
+        };
+        let (subject, body) = notice_text(&notice.body, &orig.mail, &machine_name);
+        let id = MailId::derive(
+            &m.to_string(),
+            &format!("notice:{}:{}", notice.body, orig.mail.id),
+        );
+        match orig.sender {
+            Some(s) => {
+                let mail = Mail {
+                    id,
+                    workspace: *ws,
+                    from: Address::Machine(machine_name),
+                    from_user: me_user,
+                    to: Address::Session(s),
+                    kind: MailKind::Escalation,
+                    subject,
+                    body,
+                    reply_to: Some(orig.mail.id),
+                    thread: Some(orig.mail.thread.unwrap_or(orig.mail.id)),
+                    task: orig.mail.task,
+                    created_at: util::now_ms(),
+                };
+                self.send_mail(ws, mail, None).map(|_| ())
+            }
+            None => {
+                self.note_problem(ws, body);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// True when the record of session `s` says it has exited.
+pub(crate) fn session_exited(w: &Ws, s: &SessionId) -> bool {
+    w.sessions
+        .iter()
+        .any(|r| &r.info.id == s && r.info.status == SessionStatus::Exited)
 }
 
 struct WaiterGuard {

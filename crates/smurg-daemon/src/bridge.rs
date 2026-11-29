@@ -118,7 +118,7 @@ pub(crate) async fn serve(d: Arc<Daemon>, l: TcpListener) {
                 }
                 let _ = sink.close().await;
             });
-            serve_conn(d, in_rx, out_tx).await;
+            serve_conn(d, in_rx, out_tx, crate::server::Peer::Bridge).await;
             reader.abort();
             let _ = writer.await;
         });

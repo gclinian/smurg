@@ -1,4 +1,5 @@
-//! The room socket of each workspace (section 5): connect with the session token, reconnect with
+//! The room socket of each workspace (section 5): connect with the session token and the machine's
+//! public key, prove the key ([`open_room`]: the relay's `challenge`, our `prove`), reconnect with
 //! backoff, ping, presence (`hello`, `peer.online`, `peer.offline`), `unreachable` and `bye`, and the
 //! routing of binary frames to one channel actor per other machine ([`crate::peers`]).
 //!
@@ -16,7 +17,7 @@ use smurg_proto::ids::{MachineId, SessionId, WorkspaceId};
 use smurg_proto::peer::PeerMsg;
 use smurg_proto::relay::{
     BYE_ACCOUNT_FULL, BYE_GOING_AWAY, BYE_MACHINE_TAKEN, BYE_REPLACED, BYE_ROOM_FULL, BYE_UNAUTHORIZED,
-    MachineMsg, PeerPresence, RelayMsg, decode_frame, ws_path,
+    Bytes32, MachineMsg, PeerPresence, RelayMsg, admission_mac, decode_frame, ws_path,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -35,6 +36,73 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const WRITE_QUEUE: usize = 1024;
 /// Frames queued for one channel actor; a peer that fills it is dropped.
 const ACTOR_QUEUE: usize = 256;
+/// How long the relay may take to send its admission challenge.
+const CHALLENGE_TIMEOUT: Duration = Duration::from_secs(10);
+
+const TOO_OLD: &str = "this relay is too old for this smurg: it does not ask for the machine key proof \
+                       (DESIGN.md section 5); update the relay";
+
+/// Opens a workspace's room socket and proves this machine's key (DESIGN.md section 5): connects with
+/// `?key=<our X25519 public key>`, waits for the relay's `challenge`, answers `prove` with the MAC
+/// keyed by our static private key. The relay then sends `hello` (read by the caller) or `bye 4006`.
+/// A relay that sends anything else first is too old.
+pub(crate) async fn open_room(
+    d: &Daemon,
+    origin: &net::Origin,
+    ws: &WorkspaceId,
+    bearer: &str,
+) -> Result<net::RoomSocket, WsError> {
+    let kp = d.keypair();
+    let path = ws_path(ws, &kp.public, None);
+    let mut sock = match net::ws_connect(origin, &path, bearer).await {
+        Ok(s) => s,
+        // An old relay reads only ?machine= and refuses the request without it.
+        Err(WsError::Refused {
+            status: 400, message, ..
+        }) if message.contains("?machine=") => return Err(WsError::Other(TOO_OLD.into())),
+        Err(e) => return Err(e),
+    };
+    let deadline = Instant::now() + CHALLENGE_TIMEOUT;
+    let (relay_key, nonce) = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let m = match tokio::time::timeout(left, sock.next()).await {
+            Err(_) => {
+                return Err(WsError::Other(
+                    "the relay sent no admission challenge in time".into(),
+                ));
+            }
+            Ok(Some(Ok(m))) => m,
+            Ok(_) => {
+                return Err(WsError::Other(
+                    "the room socket closed before the admission".into(),
+                ));
+            }
+        };
+        match m {
+            Message::Text(t) => match RelayMsg::from_json(t.as_str()) {
+                Ok(RelayMsg::Challenge { relay_key, nonce }) => break (relay_key.0, nonce.0),
+                Ok(RelayMsg::Bye { code, reason }) => {
+                    return Err(WsError::Other(format!(
+                        "the relay closed the room socket ({code}: {reason})"
+                    )));
+                }
+                // `hello` (or anything else) before a challenge: a relay without the proof.
+                _ => return Err(WsError::Other(TOO_OLD.into())),
+            },
+            Message::Ping(_) | Message::Pong(_) => {}
+            _ => return Err(WsError::Other(TOO_OLD.into())),
+        }
+    };
+    let mac = admission_mac(&kp.private, &relay_key, ws, &nonce, &kp.public, &relay_key)
+        .map_err(|_| WsError::Other("the relay sent an invalid admission key".into()))?;
+    let prove = MachineMsg::Prove { mac: Bytes32(mac) }
+        .to_json()
+        .map_err(|e| WsError::Other(e.to_string()))?;
+    sock.send(Message::Text(prove.into()))
+        .await
+        .map_err(|e| WsError::Other(format!("the room socket failed during the admission: {e}")))?;
+    Ok(sock)
+}
 
 /// The key of a remote terminal this machine's app watches.
 pub(crate) type ViewKey = (WorkspaceId, MachineId, SessionId);
@@ -231,7 +299,6 @@ fn jitter(d: Duration) -> Duration {
 
 async fn room_loop(d: Arc<Daemon>, shared: Arc<RoomShared>, mut stop: watch::Receiver<bool>) {
     let ws = shared.ws;
-    let me = d.machine_id();
     let mut backoff = Duration::from_secs(1);
     loop {
         if *stop.borrow() {
@@ -247,9 +314,8 @@ async fn room_loop(d: Arc<Daemon>, shared: Arc<RoomShared>, mut stop: watch::Rec
                 break;
             }
         };
-        let path = ws_path(&ws, &me, None);
         let mut wait = backoff;
-        match net::ws_connect(&origin, &path, &creds.session_token).await {
+        match open_room(&d, &origin, &ws, &creds.session_token).await {
             Ok(sock) => {
                 let started = Instant::now();
                 let end = run_socket(&d, &shared, sock, &mut stop).await;
@@ -282,7 +348,10 @@ async fn room_loop(d: Arc<Daemon>, shared: Arc<RoomShared>, mut stop: watch::Rec
                 if unclaimed && d.owns(&ws) {
                     match d.claim_workspace(&ws).await {
                         Ok(()) => continue,
-                        Err(e) => shared.inner().last_error = Some(e.message),
+                        Err(e) => {
+                            d.claim_failed(&ws, &e);
+                            shared.inner().last_error = Some(e.message);
+                        }
                     }
                 } else {
                     shared.inner().last_error =
@@ -425,11 +494,14 @@ fn on_control(
                 let _ = a.try_send(ActorIn::Unreachable);
             }
         }
-        RelayMsg::Pong => {}
+        // A second challenge after the admission is not part of the protocol: ignore it.
+        RelayMsg::Pong | RelayMsg::Challenge { .. } => {}
         RelayMsg::Bye { code, reason } => {
             let note = format!("the relay closed the room socket ({code}: {reason})");
             shared.inner().last_error = Some(note.clone());
             return Some(match code {
+                // A refused admission proof is not a login problem: try again later.
+                BYE_UNAUTHORIZED if reason.contains("admission") => End::Retry(Duration::from_secs(60)),
                 BYE_UNAUTHORIZED => End::Unauthorized(format!("{note}: log in again")),
                 BYE_REPLACED => End::Retry(Duration::from_secs(30)),
                 BYE_MACHINE_TAKEN | BYE_ROOM_FULL | BYE_ACCOUNT_FULL => End::Retry(Duration::from_secs(60)),

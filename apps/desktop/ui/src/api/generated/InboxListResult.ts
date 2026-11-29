@@ -6,6 +6,7 @@ import type { InboxItem } from "./InboxItem";
  */
 export type InboxListResult = { 
 /**
- * The items, oldest first.
+ * The items, oldest first, in their preview form: bodies and specs cut to
+ * [`crate::types::INBOX_PREVIEW_BYTES`] (`truncated` set); `inbox.show` gives one whole.
  */
 items: Array<InboxItem>, };

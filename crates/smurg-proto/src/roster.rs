@@ -86,6 +86,28 @@ pub struct Roster {
     pub members: Vec<Member>,
     /// The machines.
     pub machines: Vec<Machine>,
+    /// Machine keys the owner removed (`machine.remove`, `member.remove`): a join with one of these keys
+    /// is refused until the owner forgives it (`machine.forgive`). At most [`MAX_REMOVED_KEYS`], the
+    /// oldest dropped first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_keys: Vec<RemovedKey>,
+}
+
+/// The most removed machine keys a roster remembers.
+pub const MAX_REMOVED_KEYS: usize = 256;
+
+/// A machine key the owner removed from the workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RemovedKey {
+    /// `MachineId::from_noise_key(noise_key)`.
+    pub machine_id: MachineId,
+    /// The account the machine belonged to.
+    pub user_id: UserId,
+    /// The machine's name when it was removed.
+    pub name: String,
+    /// When it was removed (ms since the epoch).
+    pub removed_at: u64,
 }
 
 impl Roster {
@@ -107,6 +129,26 @@ impl Roster {
                 ..owner
             }],
             machines: vec![owner_machine],
+            removed_keys: Vec::new(),
+        }
+    }
+
+    /// True when the owner removed the machine with this id and has not forgiven it.
+    pub fn is_removed(&self, id: &MachineId) -> bool {
+        self.removed_keys.iter().any(|k| &k.machine_id == id)
+    }
+
+    /// Remembers a removed machine (the oldest is dropped beyond [`MAX_REMOVED_KEYS`]).
+    pub fn remember_removed(&mut self, m: &Machine, at: u64) {
+        self.removed_keys.retain(|k| k.machine_id != m.machine_id);
+        self.removed_keys.push(RemovedKey {
+            machine_id: m.machine_id,
+            user_id: m.user_id.clone(),
+            name: m.name.clone(),
+            removed_at: at,
+        });
+        while self.removed_keys.len() > MAX_REMOVED_KEYS {
+            self.removed_keys.remove(0);
         }
     }
 
@@ -153,7 +195,10 @@ impl Roster {
     /// every machine belongs to a listed member, every machine id matches its key, and the size bounds.
     pub fn validate(&self) -> Result<()> {
         let bad = |s: &str| Err(Error::InvalidRoster(s.to_string()));
-        if self.members.len() > MAX_MEMBERS || self.machines.len() > MAX_MACHINES {
+        if self.members.len() > MAX_MEMBERS
+            || self.machines.len() > MAX_MACHINES
+            || self.removed_keys.len() > MAX_REMOVED_KEYS
+        {
             return bad("too many members or machines");
         }
         if self
@@ -192,6 +237,7 @@ impl Roster {
         let mut r = self.clone();
         r.members.sort_by(|a, b| a.user_id.cmp(&b.user_id));
         r.machines.sort_by_key(|m| m.machine_id);
+        r.removed_keys.sort_by_key(|k| k.machine_id);
         rmp_serde::to_vec_named(&r).map_err(Error::encode)
     }
 }
@@ -397,6 +443,64 @@ mod tests {
         r.machines[1].name = "ian-laptop".into();
         assert!(r.validate().is_err());
         assert!(SignedRoster::sign(&r, &key(5)).is_err());
+    }
+
+    #[test]
+    fn removed_keys_are_signed_and_bounded() {
+        let mut r = sample();
+        let old = r.canonical_bytes().unwrap();
+        let m = r.machines[1].clone();
+        r.remember_removed(&m, 5);
+        r.remember_removed(&m, 6);
+        assert_eq!(r.removed_keys.len(), 1);
+        assert!(r.is_removed(&m.machine_id));
+        let s = SignedRoster::sign(&r, &key(5)).unwrap();
+        assert!(
+            s.verify(&key(5).verifying_key())
+                .unwrap()
+                .is_removed(&m.machine_id)
+        );
+        // a roster without removed keys keeps its old bytes
+        assert_eq!(sample().canonical_bytes().unwrap(), old);
+        for i in 0..(MAX_REMOVED_KEYS as u32 + 3) {
+            let mut x = machine("u2", "x", 1);
+            x.machine_id = MachineId::from_noise_key(&[
+                i as u8,
+                (i >> 8) as u8,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+                7,
+            ]);
+            r.remember_removed(&x, 7);
+        }
+        assert_eq!(r.removed_keys.len(), MAX_REMOVED_KEYS);
     }
 
     #[test]

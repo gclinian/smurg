@@ -9,7 +9,8 @@
 
 use crate::error::{FilesError, Result};
 use crate::guard::{
-    Located, Roots, check_rel_path, check_secret, file_type, is_git_name, is_secret_name, lstat_at, mtime_ms,
+    Located, Roots, check_rel_path, check_secret, check_tool_config, file_type, is_git_name,
+    is_secret_components, is_tool_config_path, lstat_at, mtime_ms, tool_config_refusal,
 };
 use crate::ignores::{IgnoreOptions, chain_for};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
@@ -59,34 +60,71 @@ pub fn require(role: Role, cap: Capability) -> Result<()> {
     }
 }
 
-/// Who calls: the role, and whether the secret rule applies ([`crate::guard::is_secret_name`]).
+/// Who calls: the role, whether the secret rule applies ([`crate::guard::is_secret_name`]) and whether
+/// tool configuration is read-only ([`crate::guard::is_tool_config_name`]).
 ///
-/// A [`Role`] converts into an `Access` without the secret rule (the machine's owner); the daemon uses
+/// A [`Role`] converts into an `Access` without either rule (the machine's owner); the daemon uses
 /// [`Access::peer`] for every request from another machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Access {
     /// The caller's role.
     pub role: Role,
-    /// Refuse `.env` files and the `.ssh`, `.aws`, `.gnupg`, `.smurg` folders (`forbidden` for a path
-    /// that names or resolves into one; hidden in listings).
+    /// Refuse secrets (`.env` files, keys, credential files, the `.ssh`, `.aws`, `.gnupg`, `.docker`,
+    /// `.kube`, `.smurg` folders: [`crate::guard::is_secret_name`]): `forbidden` for a path that names
+    /// or resolves into one; hidden in listings.
     pub hide_secrets: bool,
+    /// Refuse changes to tool configuration (`.claude`, `.vscode`, `CLAUDE.md`, `.envrc`, ...:
+    /// [`crate::guard::is_tool_config_name`]): write, create, rename (either end), delete and document
+    /// edits are `forbidden` for a path that names or resolves through one; reading stays allowed.
+    pub protect_tool_config: bool,
 }
 
 impl Access {
-    /// The machine's owner (or a caller the secret rule does not apply to).
+    /// The machine's owner (or a caller neither rule applies to).
     pub fn owner(role: Role) -> Access {
         Access {
             role,
             hide_secrets: false,
+            protect_tool_config: false,
         }
     }
 
-    /// Another machine: its member's role, with the secret rule.
+    /// Another machine: its member's role, with the secret rule; tool configuration is read-only for
+    /// every role below `agent` (an `agent` member may run code here anyway).
     pub fn peer(role: Role) -> Access {
         Access {
             role,
             hide_secrets: true,
+            protect_tool_config: role < Role::Agent,
         }
+    }
+
+    /// The located place may be changed by this caller (the tool configuration rule).
+    fn check_change(&self, named: &str, loc: &Located) -> Result<()> {
+        if self.protect_tool_config {
+            check_tool_config(named, loc)?;
+        }
+        Ok(())
+    }
+
+    /// Resolves a place to change: the secret rule, then the tool configuration rule on the path as
+    /// named (before it is resolved, so a refusal tells nothing about what exists) and on the path it
+    /// resolves to.
+    fn locate_for_change(&self, roots: &Roots, file: &FileRef, follow_last: bool) -> Result<Located> {
+        if self.hide_secrets && crate::guard::is_secret_path(&file.path) {
+            return Err(crate::guard::secret_refusal());
+        }
+        if self.protect_tool_config && is_tool_config_path(&file.path) {
+            return Err(tool_config_refusal());
+        }
+        let loc = locate_as(roots, file, follow_last, self.hide_secrets)?;
+        self.check_change(&file.path, &loc)?;
+        Ok(loc)
+    }
+
+    /// Whether a document at `loc` (named `named`) may be edited by this caller.
+    pub(crate) fn may_change(&self, named: &str, loc: &Located) -> bool {
+        self.role.allows(Capability::EditFiles) && self.check_change(named, loc).is_ok()
     }
 }
 
@@ -180,7 +218,7 @@ impl FileTree {
         require(access.role, Capability::EditFiles)?;
         let roots = self.roots();
         blocking(move || {
-            let loc = locate_as(&roots, &file, true, access.hide_secrets)?;
+            let loc = access.locate_for_change(&roots, &file, true)?;
             write_located(&loc, &data, if_modified).map(|(m, _)| m)
         })
         .await
@@ -193,9 +231,7 @@ impl FileTree {
         require(access.role, Capability::EditFiles)?;
         let roots = self.roots();
         blocking(move || {
-            if access.hide_secrets {
-                locate_as(&roots, &file, false, true)?;
-            }
+            access.locate_for_change(&roots, &file, false)?;
             create_blocking(&roots, &file, dir)
         })
         .await
@@ -208,15 +244,13 @@ impl FileTree {
         require(access.role, Capability::EditFiles)?;
         let roots = self.roots();
         blocking(move || {
-            if access.hide_secrets {
-                locate_as(&roots, &from, false, true)?;
-                check_rel_path(&to)?;
-                let to_ref = FileRef {
-                    worktree: from.worktree.clone(),
-                    path: to.clone(),
-                };
-                locate_as(&roots, &to_ref, false, true)?;
-            }
+            access.locate_for_change(&roots, &from, false)?;
+            check_rel_path(&to)?;
+            let to_ref = FileRef {
+                worktree: from.worktree.clone(),
+                path: to.clone(),
+            };
+            access.locate_for_change(&roots, &to_ref, false)?;
             rename_blocking(&roots, &from, &to)
         })
         .await
@@ -229,9 +263,7 @@ impl FileTree {
         require(access.role, Capability::EditFiles)?;
         let roots = self.roots();
         blocking(move || {
-            if access.hide_secrets {
-                locate_as(&roots, &file, false, true)?;
-            }
+            access.locate_for_change(&roots, &file, false)?;
             delete_blocking(&roots, &file)
         })
         .await
@@ -287,7 +319,15 @@ fn read_children(dir: &Located, dfd: &OwnedFd, hide_secrets: bool) -> Result<Vec
             continue;
         }
         let os = OsStr::from_bytes(raw);
-        if is_hidden_name(os) || (hide_secrets && is_secret_name(os)) {
+        if is_hidden_name(os)
+            || (hide_secrets
+                && is_secret_components(
+                    dir.components()
+                        .iter()
+                        .map(|c| c.as_os_str())
+                        .chain(std::iter::once(os)),
+                ))
+        {
             continue;
         }
         // Names that are not UTF-8 cannot be named in a FileRef: not shown.
@@ -339,9 +379,8 @@ fn link_target(dir: &Located, name: &OsStr, hide_secrets: bool) -> Option<(FileK
     let loc = dir.child(name).ok()?;
     let canon = std::fs::canonicalize(loc.abs_path()).ok()?;
     let rel = canon.strip_prefix(dir.root()).ok()?;
-    if rel
-        .components()
-        .any(|c| is_git_name(c.as_os_str()) || (hide_secrets && is_secret_name(c.as_os_str())))
+    if rel.components().any(|c| is_git_name(c.as_os_str()))
+        || (hide_secrets && is_secret_components(rel.components().map(|c| c.as_os_str())))
     {
         return None;
     }

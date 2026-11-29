@@ -1,17 +1,20 @@
 //! One workspace's room (DESIGN.md section 5): who is connected, presence, and the routing of binary
 //! frames between machines.
 //!
+//! Only sockets that proved their machine key ([`crate::admission`]) are in a room; a socket that is
+//! still waiting for its proof is not a member, gets no presence and sends nothing anywhere.
+//!
 //! The room does no I/O. Every call returns a list of [`Effect`]s that the shell executes in order
 //! (send a text or binary frame, close a socket). The room's whole state is the set of accepted
 //! connections and their [`Attachment`]s, so a shell that loses its memory (a Cloudflare Durable Object
 //! that hibernates) rebuilds the room with [`Room::from_connections`].
 
+use crate::admission::SocketState;
 use serde::{Deserialize, Serialize};
 use smurg_proto::ids::{MachineId, UserId};
 use smurg_proto::relay::{
-    BYE_ACCOUNT_FULL, BYE_BAD_FRAME, BYE_MACHINE_TAKEN, BYE_REPLACED, BYE_ROOM_FULL, MAX_FRAME_BYTES,
-    MAX_MACHINES_PER_ACCOUNT, MAX_MACHINES_PER_ROOM, MachineMsg, PeerPresence, RelayMsg, decode_frame,
-    rewrite_frame,
+    BYE_ACCOUNT_FULL, BYE_BAD_FRAME, BYE_REPLACED, BYE_ROOM_FULL, MAX_FRAME_BYTES, MAX_MACHINES_PER_ACCOUNT,
+    MAX_MACHINES_PER_ROOM, MachineMsg, PeerPresence, RelayMsg, decode_frame, rewrite_frame,
 };
 use std::collections::BTreeMap;
 
@@ -151,6 +154,22 @@ impl Room {
         (room, stale)
     }
 
+    /// [`Room::from_connections`] over what the shell stores per socket: only
+    /// [`SocketState::Member`] sockets are members; pending and gone sockets are skipped (a pending
+    /// socket's timer is the shell's, from its [`crate::admission::PendingProof::deadline_ms`]).
+    pub fn from_sockets(
+        owner_user: UserId,
+        sockets: impl IntoIterator<Item = SocketState>,
+    ) -> (Self, Vec<ConnId>) {
+        Room::from_connections(
+            owner_user,
+            sockets.into_iter().filter_map(|s| match s {
+                SocketState::Member(a) => Some(a),
+                SocketState::Pending(_) | SocketState::Gone => None,
+            }),
+        )
+    }
+
     /// The account that claimed the workspace.
     pub fn owner_user(&self) -> &UserId {
         &self.owner_user
@@ -189,13 +208,20 @@ impl Room {
         }
     }
 
-    /// A new socket (already authenticated by the shell) for `machine` under `user`.
+    /// A new socket for `machine` under `user`. The shell calls this only after the socket proved
+    /// the key behind `machine` ([`crate::admission::ProofOutcome::Proven`]).
     ///
-    /// - The same machine id under another account: refused with `bye 4002`.
-    /// - The same machine id under the same account: the old socket gets `bye 4001` and is closed; the
+    /// - The same machine id already connected (under any account): only the key holder can get here,
+    ///   so the new connection replaces the old one. The old socket gets `bye 4001` and is closed; the
     ///   others see `peer.offline` then `peer.online` (so they reset their channel to it).
     /// - More than [`MAX_MACHINES_PER_ROOM`] (`4003`) or [`MAX_MACHINES_PER_ACCOUNT`] (`4004`): refused.
     /// - Accepted: the new socket gets `hello`, every other socket `peer.online`.
+    ///
+    /// What the caps still allow: an account holder who knows a workspace id can occupy up to
+    /// [`MAX_MACHINES_PER_ACCOUNT`] slots with keys of their own (each proven, so they can never take a
+    /// member's machine id). The daemons ignore machines that are not in their roster, and the room is
+    /// not full until eight such accounts cooperate. Connection attempts and failed proofs are rate
+    /// limited per account and workspace ([`crate::Relay::admit`]).
     pub fn connect(&mut self, conn: ConnId, user: UserId, machine: MachineId) -> Connected {
         let refused = |code, reason: &str| Connected {
             accepted: None,
@@ -205,13 +231,11 @@ impl Room {
             // A shell bug (a reused handle); never let it overwrite another socket's entry.
             return refused(BYE_BAD_FRAME, "connection handle in use");
         }
-        let replaced = match self.by_machine.get(&machine).and_then(|c| self.conns.get(c)) {
-            Some(old) if old.user != user => {
-                return refused(BYE_MACHINE_TAKEN, "machine id is connected under another account");
-            }
-            Some(old) => Some(old.conn),
-            None => None,
-        };
+        let replaced = self
+            .by_machine
+            .get(&machine)
+            .and_then(|c| self.conns.get(c))
+            .map(|old| old.conn);
         let others = self.conns.len() - usize::from(replaced.is_some());
         if others >= MAX_MACHINES_PER_ROOM {
             return refused(BYE_ROOM_FULL, "room is full");
@@ -295,7 +319,8 @@ impl Room {
         }]
     }
 
-    /// A text frame from a socket: a [`MachineMsg`]. `ping` gets `pong`; anything else (or a frame
+    /// A text frame from a socket: a [`MachineMsg`]. `ping` gets `pong`, a repeated `prove` is ignored;
+    /// anything else (or a frame
     /// larger than [`MAX_FRAME_BYTES`]) closes the sender with `bye 4005`.
     pub fn text(&mut self, conn: ConnId, frame: &str) -> Vec<Effect> {
         if !self.conns.contains_key(&conn) {
@@ -306,6 +331,8 @@ impl Room {
         }
         match MachineMsg::from_json(frame) {
             Ok(MachineMsg::Ping) => vec![text(conn, &RelayMsg::Pong)],
+            // A repeated proof after admission changes nothing.
+            Ok(MachineMsg::Prove { .. }) => Vec::new(),
             Err(_) => self.drop_bad(conn, "unknown control message"),
         }
     }
@@ -466,24 +493,12 @@ mod tests {
     }
 
     #[test]
-    fn replace_same_account_refuse_other_account() {
+    fn a_proven_connection_replaces_whatever_holds_the_id() {
         let mut r = Room::new(u("owner"));
         r.connect(1, u("bob"), m(1));
         r.connect(2, u("owner"), m(2));
-        // another account with the same machine id: refused
+        // another account that proved the key of m(1): replaces it
         let c = r.connect(3, u("eve"), m(1));
-        assert!(c.accepted.is_none());
-        assert_eq!(closes(&c.effects), vec![(3, BYE_MACHINE_TAKEN)]);
-        assert_eq!(
-            msgs(&c.effects, 3)[0],
-            RelayMsg::Bye {
-                code: BYE_MACHINE_TAKEN,
-                reason: "machine id is connected under another account".into()
-            }
-        );
-        assert!(msgs(&c.effects, 2).is_empty());
-        // same account: replaces
-        let c = r.connect(4, u("bob"), m(1));
         assert!(c.accepted.is_some());
         assert_eq!(closes(&c.effects), vec![(1, BYE_REPLACED)]);
         assert!(matches!(
@@ -499,14 +514,19 @@ mod tests {
                 RelayMsg::PeerOffline { machine: m(1) },
                 RelayMsg::PeerOnline {
                     machine: m(1),
-                    user: u("bob"),
+                    user: u("eve"),
                     owner: false
                 }
             ]
         );
+        // the same account again: replaces too
+        let c = r.connect(4, u("bob"), m(1));
+        assert!(c.accepted.is_some());
+        assert_eq!(closes(&c.effects), vec![(3, BYE_REPLACED)]);
         assert_eq!(r.conn_of(&m(1)), Some(4));
-        // the old socket's close event later changes nothing
+        // the old sockets' close events later change nothing
         assert!(r.disconnect(1).is_empty());
+        assert!(r.disconnect(3).is_empty());
         assert_eq!(r.len(), 2);
         // reused handle refused
         assert!(r.connect(4, u("bob"), m(7)).accepted.is_none());
@@ -573,6 +593,42 @@ mod tests {
         assert_eq!(stale, vec![1]);
         assert_eq!(r3.conn_of(&m(3)), Some(2));
         assert!(!r3.attachment(2).unwrap().owner);
+    }
+
+    #[test]
+    fn rebuild_skips_pending_sockets() {
+        use crate::admission::{PendingProof, SocketState};
+        let mut r = Room::new(u("owner"));
+        r.connect(5, u("owner"), m(1));
+        let member = r.attachment(5).unwrap().clone();
+        let pending: PendingProof = serde_json::from_value(serde_json::json!({
+            "conn": 6,
+            "workspace": smurg_proto::ids::WorkspaceId::from_random_bytes([1; 16]),
+            "user": "bob",
+            "machine_key": "A".repeat(43),
+            "relay_key": "A".repeat(43),
+            "relay_secret": "A".repeat(43),
+            "nonce": "A".repeat(43),
+            "deadline_ms": 10,
+        }))
+        .unwrap();
+        // the stored form survives a round trip (the Durable Object attachment)
+        let states = vec![
+            SocketState::Member(member),
+            SocketState::Pending(pending),
+            SocketState::Gone,
+        ];
+        let states: Vec<SocketState> =
+            serde_json::from_str(&serde_json::to_string(&states).unwrap()).unwrap();
+        let (mut r2, stale) = Room::from_sockets(u("owner"), states);
+        assert!(stale.is_empty());
+        assert_eq!(r2.len(), 1);
+        assert!(r2.attachment(6).is_none());
+        // the pending socket gets no presence and cannot send frames
+        let c = r2.connect(7, u("carol"), m(3));
+        assert!(msgs(&c.effects, 6).is_empty());
+        assert!(r2.binary(6, encode_frame(&m(1), b"x").unwrap()).is_empty());
+        assert!(r2.text(6, r#"{"t":"ping"}"#).is_empty());
     }
 
     #[test]

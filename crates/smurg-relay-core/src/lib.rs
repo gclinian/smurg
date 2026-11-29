@@ -4,6 +4,7 @@
 //! (`smurg-relay-worker`, WASM). Everything they share is here:
 //!
 //! - [`room`]: one workspace's room, a state machine returning [`room::Effect`]s.
+//! - [`admission`]: the proof of the machine key a socket must give before it joins a room.
 //! - [`router`]: every HTTP route over plain [`http::Request`] / [`http::Response`] values, and
 //!   [`router::Relay::admit`] for the room socket's checks.
 //! - [`auth`]: configuration, accounts, session / identity / OAuth transaction tokens.
@@ -16,6 +17,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod admission;
 pub mod auth;
 pub mod device;
 pub mod http;
@@ -26,6 +28,7 @@ pub mod platform;
 pub mod room;
 pub mod router;
 
+pub use admission::{PendingProof, ProofOutcome, SocketState};
 pub use auth::{Account, GoogleConfig, RelayConfig};
 pub use http::{Request, Response};
 pub use platform::{

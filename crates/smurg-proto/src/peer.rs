@@ -127,6 +127,10 @@ pub enum PeerMsg {
     JoinAccepted(JoinAccepted),
     /// Join channel: the owner refuses (bad token, unknown or used-up invite, ...).
     JoinRefused(PeerError),
+    /// Join channel: the request is valid but adds a machine to an account that is already a member
+    /// (or the owner's own): it waits for the owner's approval in the owner's inbox. The joiner closes
+    /// the channel and sends the same request again later; the text is for people.
+    JoinPending(String),
 }
 
 impl PeerMsg {
@@ -694,6 +698,7 @@ mod tests {
             spec: "do it".into(),
             worktree: WorktreeSpec::New("fix".into()),
             created_at: 1,
+            depth: 1,
         };
         round_trip(PeerMsg::Req {
             id: 5,
@@ -780,6 +785,7 @@ mod tests {
             verify_key: [1; 32],
             roster,
         }));
+        round_trip(PeerMsg::JoinPending("waiting".into()));
         round_trip(PeerMsg::JoinRefused(PeerError::new(
             ErrorCode::InvalidInvite,
             "used up",
