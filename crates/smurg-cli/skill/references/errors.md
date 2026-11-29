@@ -1,0 +1,21 @@
+# smurg errors
+
+A failed command prints one line on stderr, `error: <code>: <message>`, and exits with 1 (2 for a
+usage error, 3 when the smurg daemon is not running). With `--json` the error line is the same.
+
+| Code | What it means | What to do |
+|---|---|---|
+| `daemon_not_running` (exit 3) | The smurg daemon on this computer is not running. | Tell your user. Do not start it yourself. |
+| `bad_request` | A flag or a value is wrong, or the command runs only inside a smurg session. | Read the message and fix the command. |
+| `invalid_address` | The `--to` value is not an address, or a machine was given where an agent or person is needed. | Use `<machine>/<session>`, `s_…`, `@<name>`, or for tasks `<machine>`. |
+| `not_found` | No such agent, person, machine, mail or task. | Run `smurg agents` and check the address or id. |
+| `conflict` | The thing is in the wrong state: the agent has exited, the task is not running, a worktree name is taken. | Read the message; pick another agent or name, or tell your user. |
+| `too_large` | A body or spec is over 256 KiB. | Shorten it, or point to a file the other agent can read. |
+| `forbidden` | The other machine's grant does not allow this. | Tell your user. Do not look for a way around it. |
+| `owner_only` | The command is for your user, not for an agent. | Ask your user to do it. |
+| `unavailable` | The other machine is not reachable now, or the feature is not available in this build. | Tell your user; try again later only if your user wants that. |
+| `timeout` | No answer came in time; the command may still have been done. | If the message names `--request-id`, run the same command again with it. |
+| `unauthorized` | The session token is wrong or the session has ended. | Tell your user. |
+
+`sent m_… to …` followed by "The recipient's machine is not reachable now" is not an error: the mail
+is stored and smurg delivers it when that machine is reachable. Do not send it again.

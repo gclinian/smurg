@@ -1,0 +1,948 @@
+//! `smurg`: the smurg 0.8.0 executable (section 9). People commands, agent commands, the daemon, the
+//! hook entry and the built-in skill guide.
+//!
+//! Output is text for people and JSON with `--json`. Errors are one line `error: <code>: <message>` on
+//! stderr with exit code 1; usage errors exit 2; "daemon not running" exits 3.
+
+#![forbid(unsafe_code)]
+
+mod attach;
+mod client;
+mod hook;
+mod render;
+mod skills;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use client::{CliError, Client, new_request_id};
+use serde::Serialize;
+use smurg_proto::ErrorCode;
+use smurg_proto::ids::{InboxItemId, MailId, SessionId, TaskId, WorkspaceId};
+use smurg_proto::local::*;
+use smurg_proto::types::{
+    Address, InboxAnswer, MailKind, MailPolicy, Role, SessionKind, TaskOutcome, WorktreeSpec,
+};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// The stub of `skills/smurg/SKILL.md`, written into the plugin directory by the daemon.
+pub const SKILL_STUB: &str = include_str!("../skill/SKILL.md");
+
+#[derive(Parser)]
+#[command(
+    name = "smurg",
+    version,
+    about = "smurg: Claude Code agents that talk to each other and give each other tasks, across computers",
+    disable_help_subcommand = false
+)]
+struct Cli {
+    /// Print JSON instead of text.
+    #[arg(long, global = true)]
+    json: bool,
+    /// The workspace (when this machine has several).
+    #[arg(long, global = true, value_name = "ID")]
+    workspace: Option<WorkspaceId>,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the daemon in the foreground.
+    Daemon {
+        /// Also serve the local API as a WebSocket on 127.0.0.1:<port> (development and tests).
+        #[arg(long, value_name = "PORT")]
+        ui_bridge: Option<u16>,
+    },
+    /// The daemon's state: this machine, the account and the workspaces.
+    Status,
+    /// Stop the daemon (its sessions end).
+    Stop,
+    /// Log in at a relay.
+    Login {
+        /// The relay origin.
+        #[arg(long)]
+        relay: Option<String>,
+    },
+    /// Forget the relay account.
+    Logout,
+    /// Create or list workspaces.
+    #[command(subcommand)]
+    Workspace(WorkspaceCmd),
+    /// Make an invite link (the owner's machine only).
+    Invite {
+        /// How many people it admits.
+        #[arg(long)]
+        uses: Option<u32>,
+        /// Days until it expires.
+        #[arg(long)]
+        days: Option<u32>,
+    },
+    /// Join a workspace with an invite link.
+    Join {
+        /// The invite link.
+        link: String,
+        /// The folder for the workspace on this machine.
+        folder: PathBuf,
+        /// This machine's name in the workspace.
+        #[arg(long)]
+        machine_name: Option<String>,
+    },
+    /// The members, their machines and the grants this machine gives them.
+    Members,
+    /// Set what a member may do on this machine.
+    Grant {
+        /// The member (name or account id).
+        member: String,
+        /// viewer, editor or agent.
+        #[arg(long)]
+        role: Option<RoleArg>,
+        /// ask or allow.
+        #[arg(long)]
+        mail: Option<MailArg>,
+    },
+    /// The inbox: held mail and tasks, mail to you, sessions that need you.
+    Inbox {
+        #[command(subcommand)]
+        cmd: Option<InboxCmd>,
+    },
+    /// Start, list or close sessions.
+    #[command(subcommand)]
+    Session(SessionCmd),
+    /// Watch and type into a session's terminal (Ctrl-] detaches).
+    Attach {
+        /// The session (name or id).
+        session: String,
+    },
+    /// Git worktrees of the workspace.
+    #[command(subcommand)]
+    Worktree(WorktreeCmd),
+    /// Every agent you can send mail to.
+    Agents,
+    /// Send mail to an agent or a person.
+    Send(SendArgs),
+    /// Read your unread mail (and mark it read).
+    Check(CheckArgs),
+    /// Reply to a mail.
+    Reply(ReplyArgs),
+    /// Give, list, show and finish tasks.
+    #[command(subcommand)]
+    Task(TaskCmd),
+    /// The guides built into this executable.
+    #[command(subcommand)]
+    Skills(SkillsCmd),
+    /// The Claude Code hook entry (used by the smurg plugin).
+    Hook {
+        /// The hook event.
+        event: String,
+    },
+    /// Print the version.
+    Version,
+}
+
+#[derive(Subcommand)]
+enum WorkspaceCmd {
+    /// Create a workspace in a folder.
+    Create {
+        /// The folder.
+        folder: PathBuf,
+        /// The name (the folder's name when left out).
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// The workspaces of this machine.
+    List,
+}
+
+#[derive(Subcommand)]
+enum InboxCmd {
+    /// Answer an item: allow, always, deny (held mail and tasks) or dismiss.
+    Answer {
+        /// The item id (i_…).
+        item: InboxItemId,
+        /// The answer.
+        answer: AnswerArg,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionCmd {
+    /// Start a session.
+    Start {
+        /// claude or shell.
+        #[arg(long, default_value = "claude")]
+        kind: KindArg,
+        /// The session name (claude-1 … when left out).
+        #[arg(long)]
+        name: Option<String>,
+        /// Run in this worktree instead of the workspace folder.
+        #[arg(long)]
+        worktree: Option<String>,
+        /// The title (claude --name).
+        #[arg(long)]
+        title: Option<String>,
+        /// A file with the first prompt.
+        #[arg(long, value_name = "FILE")]
+        prompt_file: Option<PathBuf>,
+    },
+    /// The sessions of this machine.
+    List,
+    /// End a session.
+    Close {
+        /// The session (name or id).
+        session: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorktreeCmd {
+    /// Create a worktree (branch smurg/<name>).
+    Create {
+        /// The name.
+        name: String,
+    },
+    /// The workspace folder and its worktrees.
+    List,
+    /// Remove a worktree (refused with uncommitted changes unless --force).
+    Remove {
+        /// The name.
+        name: String,
+        /// Remove even with uncommitted changes.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Args)]
+struct SendArgs {
+    /// The recipient: <machine>/<session>, a session id, or @<member name>.
+    #[arg(long)]
+    to: Address,
+    /// status (no answer needed) or question.
+    #[arg(long, default_value = "status")]
+    kind: SendKind,
+    /// The subject.
+    #[arg(long, default_value = "")]
+    subject: String,
+    #[command(flatten)]
+    body: BodyArgs,
+    /// The task this mail is about.
+    #[arg(long)]
+    task: Option<TaskId>,
+    /// Reuse the request id of an earlier try (the mail is then stored once).
+    #[arg(long)]
+    request_id: Option<String>,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct BodyArgs {
+    /// The body text.
+    #[arg(long)]
+    body: Option<String>,
+    /// A file with the body (`-` reads stdin).
+    #[arg(long, value_name = "FILE")]
+    body_file: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct CheckArgs {
+    /// Wait until mail arrives.
+    #[arg(long)]
+    wait: bool,
+    /// The longest wait in seconds (default 300).
+    #[arg(long, requires = "wait")]
+    timeout: Option<u64>,
+    /// Show unread mail without marking it read.
+    #[arg(long)]
+    peek: bool,
+}
+
+#[derive(Args)]
+struct ReplyArgs {
+    /// The mail to answer (m_…).
+    #[arg(long)]
+    id: MailId,
+    #[command(flatten)]
+    body: BodyArgs,
+    /// Reuse the request id of an earlier try.
+    #[arg(long)]
+    request_id: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum TaskCmd {
+    /// Give a task to a machine (a new claude session there).
+    Start {
+        /// A machine name, or an agent address (<machine>/<session>) for that agent's machine.
+        #[arg(long)]
+        to: Address,
+        #[command(flatten)]
+        spec: SpecArgs,
+        /// A short title.
+        #[arg(long)]
+        title: Option<String>,
+        /// current (the workspace folder) or new:<name> (a new worktree).
+        #[arg(long, default_value = "current")]
+        worktree: WorktreeSpec,
+        /// Reuse the request id of an earlier try.
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// The tasks you gave or work on.
+    List,
+    /// One task.
+    Show {
+        /// The task id (t_…).
+        id: TaskId,
+    },
+    /// Finish the task you work on.
+    Done {
+        /// The task id.
+        #[arg(long)]
+        id: TaskId,
+        /// succeeded or failed (failed: you could not do it).
+        #[arg(long)]
+        outcome: OutcomeArg,
+        #[command(flatten)]
+        body: BodyArgs,
+    },
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct SpecArgs {
+    /// The task text.
+    #[arg(long)]
+    spec: Option<String>,
+    /// A file with the task text (`-` reads stdin).
+    #[arg(long, value_name = "FILE")]
+    spec_file: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum SkillsCmd {
+    /// Print a guide.
+    Get {
+        /// The guide name (smurg).
+        name: String,
+        /// Print one reference of the guide instead.
+        #[arg(long, value_name = "FILE")]
+        reference: Option<String>,
+    },
+    /// The guides.
+    List,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum RoleArg {
+    Viewer,
+    Editor,
+    Agent,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum MailArg {
+    Ask,
+    Allow,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum AnswerArg {
+    Allow,
+    Always,
+    Deny,
+    Dismiss,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum KindArg {
+    Claude,
+    Shell,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SendKind {
+    Status,
+    Question,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OutcomeArg {
+    Succeeded,
+    Failed,
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    // The hook fast path: before any argument parsing.
+    if args.get(1).map(String::as_str) == Some("hook") {
+        std::process::exit(hook::run(args.get(2).map(String::as_str)));
+    }
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) => {
+            let code = if e.use_stderr() { 2 } else { 0 };
+            let _ = e.print();
+            std::process::exit(code);
+        }
+    };
+    let json = cli.json;
+    match run(cli) {
+        Ok(()) => {}
+        Err(e) => {
+            eprintln!("error: {}: {}", e.code, e.message);
+            let _ = json;
+            std::process::exit(e.exit_code());
+        }
+    }
+}
+
+fn read_text(inline: Option<String>, file: Option<PathBuf>, what: &str) -> Result<String, CliError> {
+    match (inline, file) {
+        (Some(t), _) => Ok(t),
+        (None, Some(f)) if f.as_os_str() == "-" => {
+            let mut s = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
+            Ok(s)
+        }
+        (None, Some(f)) => std::fs::read_to_string(&f).map_err(|e| {
+            CliError::new(
+                ErrorCode::BadRequest,
+                format!("cannot read the {what} file {}: {e}", f.display()),
+            )
+        }),
+        (None, None) => Err(CliError::new(
+            ErrorCode::BadRequest,
+            format!("give --{what} or --{what}-file"),
+        )),
+    }
+}
+
+fn print_json<T: Serialize>(v: &T) -> Result<(), CliError> {
+    let s = serde_json::to_string_pretty(v).map_err(|e| CliError::new(ErrorCode::Encode, e.to_string()))?;
+    println!("{s}");
+    Ok(())
+}
+
+fn need_session(what: &str) -> Result<(), CliError> {
+    if client::session_env().is_none() {
+        return Err(CliError::new(
+            ErrorCode::BadRequest,
+            format!(
+                "`smurg {what}` runs inside a smurg session (SMURG_SESSION and SMURG_SESSION_TOKEN are not set)"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Adds the retry hint to an error whose outcome is unknown.
+fn with_retry_hint(e: CliError, rid: &str) -> CliError {
+    if matches!(e.code, ErrorCode::Timeout | ErrorCode::Internal) {
+        CliError::new(
+            e.code,
+            format!(
+                "{} (it may have been done: to retry, run the same command with --request-id {rid})",
+                e.message
+            ),
+        )
+    } else {
+        e
+    }
+}
+
+/// Finds a session by name or id among this machine's sessions.
+fn find_session(c: &mut Client, ws: Option<WorkspaceId>, who: &str) -> Result<SessionId, CliError> {
+    if let Ok(id) = who.parse::<SessionId>() {
+        return Ok(id);
+    }
+    let list = c.call(SessionListParams {
+        workspace: ws,
+        machine: None,
+    })?;
+    let mut live = list
+        .sessions
+        .iter()
+        .filter(|s| s.name == who && s.status != smurg_proto::types::SessionStatus::Exited);
+    match live.next() {
+        Some(s) => Ok(s.id),
+        None => Err(CliError::new(
+            ErrorCode::NotFound,
+            format!("no running session named {who:?} on this machine"),
+        )),
+    }
+}
+
+fn run(cli: Cli) -> Result<(), CliError> {
+    let json = cli.json;
+    let ws = cli.workspace;
+    match cli.cmd {
+        Cmd::Hook { event } => {
+            // Reached only when `hook` is not the first argument (for example after --json).
+            std::process::exit(hook::run(Some(&event)));
+        }
+        Cmd::Version => {
+            if json {
+                print_json(&serde_json::json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "protocol": smurg_proto::PROTOCOL,
+                }))?;
+            } else {
+                println!(
+                    "smurg {} (protocol {})",
+                    env!("CARGO_PKG_VERSION"),
+                    smurg_proto::PROTOCOL
+                );
+            }
+            Ok(())
+        }
+        Cmd::Skills(cmd) => skills::run(cmd_skills(cmd), json),
+        Cmd::Daemon { ui_bridge } => run_daemon(ui_bridge),
+        Cmd::Status => {
+            let r = Client::connect()?.call(StatusParams {})?;
+            if json {
+                return print_json(&r);
+            }
+            println!("smurg {} running (pid {})", r.version, r.pid);
+            println!("machine: {} ({})", r.machine_name, r.machine_id);
+            match &r.account {
+                Some(a) => println!("account: {} <{}> at {}", a.name, a.email, a.relay),
+                None => println!("account: not logged in (local account)"),
+            }
+            render::workspaces(&r.workspaces);
+            Ok(())
+        }
+        Cmd::Stop => {
+            Client::connect()?.call(StopParams {})?;
+            if !json {
+                println!("the daemon is stopping");
+            } else {
+                print_json(&Empty {})?;
+            }
+            Ok(())
+        }
+        Cmd::Login { relay } => {
+            let r = Client::connect()?.call(LoginStartParams { relay })?;
+            if json {
+                return print_json(&r);
+            }
+            println!("Open {} and enter the code {}", r.verification_uri, r.user_code);
+            Ok(())
+        }
+        Cmd::Logout => {
+            Client::connect()?.call(LogoutParams {})?;
+            if json {
+                print_json(&Empty {})
+            } else {
+                println!("logged out");
+                Ok(())
+            }
+        }
+        Cmd::Workspace(WorkspaceCmd::Create { folder, name }) => {
+            let folder = std::path::absolute(&folder)?;
+            let r = Client::connect()?.call(WorkspaceCreateParams {
+                folder: folder.to_string_lossy().into_owned(),
+                name,
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            println!(
+                "created workspace {} ({}) in {}",
+                r.workspace.name, r.workspace.id, r.workspace.folder
+            );
+            Ok(())
+        }
+        Cmd::Workspace(WorkspaceCmd::List) => {
+            let r = Client::connect()?.call(WorkspaceListParams {})?;
+            if json {
+                return print_json(&r);
+            }
+            render::workspaces(&r.workspaces);
+            Ok(())
+        }
+        Cmd::Invite { uses, days } => {
+            let r = Client::connect()?.call(InviteCreateParams {
+                workspace: ws,
+                uses,
+                days,
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            println!("{}", r.link);
+            Ok(())
+        }
+        Cmd::Join {
+            link,
+            folder,
+            machine_name,
+        } => {
+            let folder = std::path::absolute(&folder)?;
+            let r = Client::connect()?.call(JoinParams {
+                link,
+                folder: folder.to_string_lossy().into_owned(),
+                machine_name,
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            println!("joined {} ({})", r.workspace.name, r.workspace.id);
+            Ok(())
+        }
+        Cmd::Members => {
+            let r = Client::connect()?.call(MembersParams { workspace: ws })?;
+            if json {
+                return print_json(&r);
+            }
+            render::members(&r);
+            Ok(())
+        }
+        Cmd::Grant { member, role, mail } => {
+            let r = Client::connect()?.call(GrantSetParams {
+                workspace: ws,
+                member,
+                role: role.map(|r| match r {
+                    RoleArg::Viewer => Role::Viewer,
+                    RoleArg::Editor => Role::Editor,
+                    RoleArg::Agent => Role::Agent,
+                }),
+                mail: mail.map(|m| match m {
+                    MailArg::Ask => MailPolicy::Ask,
+                    MailArg::Allow => MailPolicy::Allow,
+                }),
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            println!(
+                "{} now has role {} and mail {} on this machine",
+                r.user_id,
+                render::role(r.grant.role),
+                render::policy(r.grant.mail)
+            );
+            Ok(())
+        }
+        Cmd::Inbox { cmd: None } => {
+            let r = Client::connect()?.call(InboxListParams { workspace: ws })?;
+            if json {
+                return print_json(&r);
+            }
+            render::inbox(&r.items);
+            Ok(())
+        }
+        Cmd::Inbox {
+            cmd: Some(InboxCmd::Answer { item, answer }),
+        } => {
+            let answer = match answer {
+                AnswerArg::Allow => InboxAnswer::Allow,
+                AnswerArg::Always => InboxAnswer::Always,
+                AnswerArg::Deny => InboxAnswer::Deny,
+                AnswerArg::Dismiss => InboxAnswer::Dismiss,
+            };
+            Client::connect()?.call(InboxAnswerParams {
+                workspace: ws,
+                item,
+                answer,
+            })?;
+            if json {
+                print_json(&Empty {})
+            } else {
+                println!("answered {item}");
+                Ok(())
+            }
+        }
+        Cmd::Session(SessionCmd::Start {
+            kind,
+            name,
+            worktree,
+            title,
+            prompt_file,
+        }) => {
+            let prompt = match prompt_file {
+                Some(f) => Some(read_text(None, Some(f), "prompt")?),
+                None => None,
+            };
+            let (cols, rows) = match rustix::termios::tcgetwinsize(std::io::stdout()) {
+                Ok(w) if w.ws_col > 0 && w.ws_row > 0 => (Some(w.ws_col), Some(w.ws_row)),
+                _ => (None, None),
+            };
+            let r = Client::connect()?.call(SessionStartParams {
+                workspace: ws,
+                machine: None,
+                kind: match kind {
+                    KindArg::Claude => SessionKind::Claude,
+                    KindArg::Shell => SessionKind::Shell,
+                },
+                name,
+                worktree,
+                title,
+                prompt,
+                cols,
+                rows,
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            println!(
+                "started {} ({}); watch it with: smurg attach {}",
+                r.session.name, r.session.id, r.session.name
+            );
+            Ok(())
+        }
+        Cmd::Session(SessionCmd::List) => {
+            let r = Client::connect()?.call(SessionListParams {
+                workspace: ws,
+                machine: None,
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            render::sessions(&r.sessions);
+            Ok(())
+        }
+        Cmd::Session(SessionCmd::Close { session }) => {
+            let mut c = Client::connect()?;
+            let id = find_session(&mut c, ws, &session)?;
+            c.call(SessionCloseParams { session: id })?;
+            if json {
+                print_json(&Empty {})
+            } else {
+                println!("closing {id}");
+                Ok(())
+            }
+        }
+        Cmd::Attach { session } => {
+            let mut c = Client::connect()?;
+            let id = find_session(&mut c, ws, &session)?;
+            attach::run(c, id)
+        }
+        Cmd::Worktree(WorktreeCmd::Create { name }) => {
+            let r = Client::connect()?.call(WorktreeCreateParams {
+                workspace: ws,
+                machine: None,
+                name,
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            println!(
+                "created worktree {} on branch {}",
+                r.worktree.name,
+                r.worktree.branch.unwrap_or_default()
+            );
+            Ok(())
+        }
+        Cmd::Worktree(WorktreeCmd::List) => {
+            let r = Client::connect()?.call(WorktreeListParams {
+                workspace: ws,
+                machine: None,
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            render::worktrees(&r.worktrees);
+            Ok(())
+        }
+        Cmd::Worktree(WorktreeCmd::Remove { name, force }) => {
+            Client::connect()?.call(WorktreeRemoveParams {
+                workspace: ws,
+                machine: None,
+                name: name.clone(),
+                force,
+            })?;
+            if json {
+                print_json(&Empty {})
+            } else {
+                println!("removed worktree {name}");
+                Ok(())
+            }
+        }
+        Cmd::Agents => {
+            let r = Client::connect()?.call(AgentsParams { workspace: ws })?;
+            if json {
+                return print_json(&r);
+            }
+            render::agents(&r.agents);
+            Ok(())
+        }
+        Cmd::Send(a) => {
+            need_session("send")?;
+            let body = read_text(a.body.body, a.body.body_file, "body")?;
+            let rid = a.request_id.unwrap_or_else(new_request_id);
+            let kind = match a.kind {
+                SendKind::Status => MailKind::Status,
+                SendKind::Question => MailKind::Question,
+            };
+            let r = Client::connect()?
+                .call_id(
+                    RequestId::Str(rid.clone()),
+                    MailSendParams {
+                        workspace: ws,
+                        to: a.to,
+                        kind,
+                        subject: a.subject,
+                        body,
+                        task: a.task,
+                    },
+                    Duration::from_secs(60),
+                )
+                .map_err(|e| with_retry_hint(e, &rid))?;
+            if json {
+                return print_json(&r);
+            }
+            render::sent(&r, kind == MailKind::Question);
+            Ok(())
+        }
+        Cmd::Check(a) => {
+            need_session("check")?;
+            let timeout = a.wait.then(|| a.timeout.unwrap_or(300));
+            let read_cap = Duration::from_secs(timeout.unwrap_or(0) + 30);
+            let mut c = Client::connect()?;
+            let rid = RequestId::Str(new_request_id());
+            let r = c.call_id(
+                rid,
+                MailCheckParams {
+                    session: None,
+                    wait: a.wait,
+                    timeout_secs: timeout,
+                    peek: a.peek,
+                },
+                read_cap,
+            )?;
+            if json {
+                return print_json(&r);
+            }
+            render::check(&r, timeout, a.peek);
+            Ok(())
+        }
+        Cmd::Reply(a) => {
+            need_session("reply")?;
+            let body = read_text(a.body.body, a.body.body_file, "body")?;
+            let rid = a.request_id.unwrap_or_else(new_request_id);
+            let r = Client::connect()?
+                .call_id(
+                    RequestId::Str(rid.clone()),
+                    MailReplyParams { id: a.id, body },
+                    Duration::from_secs(60),
+                )
+                .map_err(|e| with_retry_hint(e, &rid))?;
+            if json {
+                return print_json(&r);
+            }
+            render::sent(&r, false);
+            Ok(())
+        }
+        Cmd::Task(TaskCmd::Start {
+            to,
+            spec,
+            title,
+            worktree,
+            request_id,
+        }) => {
+            need_session("task start")?;
+            let spec = read_text(spec.spec, spec.spec_file, "spec")?;
+            let rid = request_id.unwrap_or_else(new_request_id);
+            let r = Client::connect()?
+                .call_id(
+                    RequestId::Str(rid.clone()),
+                    TaskStartParams {
+                        workspace: ws,
+                        to,
+                        spec,
+                        title,
+                        worktree,
+                    },
+                    Duration::from_secs(180),
+                )
+                .map_err(|e| with_retry_hint(e, &rid))?;
+            if json {
+                return print_json(&r);
+            }
+            render::task_started(&r.task);
+            Ok(())
+        }
+        Cmd::Task(TaskCmd::List) => {
+            let r = Client::connect()?.call(TaskListParams { workspace: ws })?;
+            if json {
+                return print_json(&r);
+            }
+            render::tasks(&r.tasks);
+            Ok(())
+        }
+        Cmd::Task(TaskCmd::Show { id }) => {
+            let r = Client::connect()?.call(TaskShowParams { id })?;
+            if json {
+                return print_json(&r);
+            }
+            render::task(&r.task);
+            Ok(())
+        }
+        Cmd::Task(TaskCmd::Done { id, outcome, body }) => {
+            need_session("task done")?;
+            let body = read_text(body.body, body.body_file, "body")?;
+            let r = Client::connect()?.call(TaskDoneParams {
+                id,
+                outcome: match outcome {
+                    OutcomeArg::Succeeded => TaskOutcome::Succeeded,
+                    OutcomeArg::Failed => TaskOutcome::Failed,
+                },
+                body,
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            println!(
+                "Recorded: task {} is {}. The requester gets your result as mail. End your turn.",
+                r.task.id,
+                render::state(r.task.state)
+            );
+            Ok(())
+        }
+    }
+}
+
+fn cmd_skills(cmd: SkillsCmd) -> skills::Request {
+    match cmd {
+        SkillsCmd::Get { name, reference } => skills::Request::Get { name, reference },
+        SkillsCmd::List => skills::Request::List,
+    }
+}
+
+fn run_daemon(ui_bridge: Option<u16>) -> Result<(), CliError> {
+    let mut cfg = smurg_daemon::Config::from_env()?;
+    cfg.ui_bridge = ui_bridge;
+    cfg.skill_stub = SKILL_STUB.to_string();
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    rt.block_on(async move {
+        let handle = smurg_daemon::Daemon::start(cfg).await.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AddrInUse {
+                CliError::new(ErrorCode::Conflict, e.to_string())
+            } else {
+                CliError::new(ErrorCode::Internal, format!("cannot start the daemon: {e}"))
+            }
+        })?;
+        let d = handle.daemon().clone();
+        eprintln!(
+            "smurg daemon {} on {} ({}), socket {}",
+            env!("CARGO_PKG_VERSION"),
+            d.machine_name(),
+            d.machine_id(),
+            d.paths().socket().display()
+        );
+        if let Some(a) = handle.bridge_addr() {
+            eprintln!("ui bridge: ws://{a}/?token=<run/owner.token>");
+        }
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        let stopper = d.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            stopper.stop();
+        });
+        handle.wait().await;
+        Ok::<(), CliError>(())
+    })
+}

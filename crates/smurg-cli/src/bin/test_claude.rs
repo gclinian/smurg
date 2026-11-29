@@ -1,0 +1,311 @@
+//! `smurg-test-claude`: a stand-in for the Claude Code CLI in tests. It never talks to a model.
+//!
+//! It takes `--plugin-dir <dir>`, `--name <title>` and a first prompt (after `--`, or positional),
+//! loads `<dir>/hooks/hooks.json` and runs the hook commands the way Claude Code does: each command
+//! with its `args`, the hook JSON on stdin (`session_id`, `hook_event_name`, `cwd`, …), the JSON it
+//! prints read back. `SessionStart` runs at start; every submitted prompt runs `UserPromptSubmit`, a
+//! scripted turn, then `Stop`; a `Stop` answer with `hookSpecificOutput.additionalContext` runs another
+//! turn with that text (and `stop_hook_active: true`).
+//!
+//! A turn is scripted by the prompt text, line by line:
+//! - `run: <shell command>` runs the command (with `PreToolUse`/`PostToolUse` around it) and prints its
+//!   output; after a `smurg check…` command, every body line `reply: <text>` of a printed mail is
+//!   answered with `smurg reply --id <that mail> --body <text>`;
+//! - `task-done: <outcome> <text>` runs `smurg task done` for the task id found in the prompt;
+//! - `exit-now` exits the process;
+//! - `hook: <Event> [<notification_type>]` runs that hook alone (for example `hook: PermissionRequest`);
+//! - `hold: <seconds>` waits without output and without hooks;
+//! - any text containing `Run: smurg check` runs `smurg check` (with the same reply handling).
+//!
+//! Input is read typed (Enter submits) or as a bracketed paste (`ESC[200~ … ESC[201~`) followed by
+//! Enter. `FAKE_CLAUDE_NO_HOOKS=1`, or a first prompt that is exactly `no-hooks`, runs no hooks at all
+//! (a session that stays `starting`).
+
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
+struct Fake {
+    hooks: HashMap<String, Vec<(String, Vec<String>)>>,
+    no_hooks: bool,
+    session_id: String,
+    cwd: String,
+}
+
+fn out(text: &str) {
+    let mut o = std::io::stdout();
+    let _ = o.write_all(text.replace('\n', "\r\n").as_bytes());
+    let _ = o.flush();
+}
+
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+impl Fake {
+    fn hook(&self, event: &str, extra: Value) -> Option<Value> {
+        if self.no_hooks {
+            return None;
+        }
+        let mut input = json!({
+            "session_id": self.session_id,
+            "hook_event_name": event,
+            "cwd": self.cwd,
+            "transcript_path": "/dev/null",
+        });
+        if let (Some(m), Value::Object(e)) = (input.as_object_mut(), extra) {
+            m.extend(e);
+        }
+        let mut answer = None;
+        for (cmd, args) in self.hooks.get(event).into_iter().flatten() {
+            let child = Command::new(cmd)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn();
+            let Ok(mut child) = child else { continue };
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(input.to_string().as_bytes());
+            }
+            let Ok(o) = child.wait_with_output() else { continue };
+            if let Ok(v) = serde_json::from_slice::<Value>(&o.stdout) {
+                answer = Some(v);
+            }
+        }
+        answer
+    }
+
+    fn submit(&self, text: &str) {
+        out(&format!("\n[prompt] {text}\n"));
+        self.hook("UserPromptSubmit", json!({ "prompt": text }));
+        self.turn(text, text);
+        let mut active = false;
+        for _ in 0..5 {
+            let ans = self.hook("Stop", json!({ "stop_hook_active": active }));
+            let ctx = ans
+                .as_ref()
+                .and_then(|v| v.get("hookSpecificOutput"))
+                .and_then(|h| h.get("additionalContext"))
+                .and_then(|c| c.as_str())
+                .map(str::to_string);
+            match ctx {
+                Some(c) => {
+                    out(&format!("[stop-context] {c}\n"));
+                    self.turn(&c, &c);
+                    active = true;
+                }
+                None => break,
+            }
+        }
+        out("[idle]\n");
+    }
+
+    fn turn(&self, text: &str, whole: &str) {
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(cmd) = line.strip_prefix("run: ") {
+                self.tool(cmd);
+            } else if let Some(rest) = line.strip_prefix("hook: ") {
+                let mut it = rest.split_whitespace();
+                let event = it.next().unwrap_or("Notification");
+                let extra = match it.next() {
+                    Some(t) => json!({ "notification_type": t, "tool_name": "Bash" }),
+                    None => json!({ "tool_name": "Bash" }),
+                };
+                self.hook(event, extra);
+            } else if let Some(secs) = line.strip_prefix("hold: ") {
+                let secs: u64 = secs.trim().parse().unwrap_or(1);
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+            } else if line == "exit-now" {
+                out("[exiting]\n");
+                std::process::exit(0);
+            } else if let Some(rest) = line.strip_prefix("task-done: ") {
+                let (outcome, body) = rest.split_once(' ').unwrap_or((rest, "done"));
+                if let Some(id) = find_task_id(whole) {
+                    self.tool(&format!(
+                        "smurg task done --id {id} --outcome {outcome} --body {}",
+                        quote(body)
+                    ));
+                }
+            }
+        }
+        if text.contains("Run: smurg check") {
+            self.tool("smurg check");
+        }
+    }
+
+    fn tool(&self, cmd: &str) {
+        self.hook(
+            "PreToolUse",
+            json!({ "tool_name": "Bash", "tool_input": { "command": cmd } }),
+        );
+        out(&format!("$ {cmd}\n"));
+        let o = Command::new("sh")
+            .arg("-c")
+            .arg(cmd)
+            .stdin(Stdio::null())
+            .output();
+        let text = match o {
+            Ok(o) => format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+            Err(e) => format!("cannot run: {e}\n"),
+        };
+        out(&text);
+        self.hook(
+            "PostToolUse",
+            json!({ "tool_name": "Bash", "tool_input": { "command": cmd } }),
+        );
+        if cmd.starts_with("smurg check") {
+            let mut id: Option<String> = None;
+            for line in text.lines() {
+                if let Some(i) = line.strip_prefix("Id: ") {
+                    id = Some(i.trim().to_string());
+                } else if let (Some(r), Some(i)) = (line.strip_prefix("reply: "), &id) {
+                    self.tool(&format!("smurg reply --id {i} --body {}", quote(r.trim())));
+                }
+            }
+        }
+    }
+}
+
+fn find_task_id(text: &str) -> Option<String> {
+    let b = text.as_bytes();
+    (0..b.len().saturating_sub(17)).find_map(|i| {
+        let cand = &text.get(i..i + 18)?;
+        let ok = cand.starts_with("t_")
+            && cand[2..]
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+        ok.then(|| cand.to_string())
+    })
+}
+
+fn load_hooks(dir: &str) -> HashMap<String, Vec<(String, Vec<String>)>> {
+    let mut map = HashMap::new();
+    let Ok(text) = std::fs::read_to_string(format!("{dir}/hooks/hooks.json")) else {
+        return map;
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else {
+        return map;
+    };
+    let Some(events) = v.get("hooks").and_then(|h| h.as_object()) else {
+        return map;
+    };
+    for (event, groups) in events {
+        let mut cmds = Vec::new();
+        for g in groups.as_array().into_iter().flatten() {
+            for h in g.get("hooks").and_then(|h| h.as_array()).into_iter().flatten() {
+                let Some(cmd) = h.get("command").and_then(|c| c.as_str()) else {
+                    continue;
+                };
+                let args = h
+                    .get("args")
+                    .and_then(|a| a.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                cmds.push((cmd.to_string(), args));
+            }
+        }
+        map.insert(event.clone(), cmds);
+    }
+    map
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let mut plugin_dir = String::new();
+    let mut name = String::new();
+    let mut prompt: Option<String> = None;
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--plugin-dir" => plugin_dir = args.next().unwrap_or_default(),
+            "--name" => name = args.next().unwrap_or_default(),
+            "--" => {
+                prompt = args.next();
+                break;
+            }
+            other => prompt = Some(other.to_string()),
+        }
+    }
+    let fake = Fake {
+        hooks: load_hooks(&plugin_dir),
+        no_hooks: std::env::var("FAKE_CLAUDE_NO_HOOKS").is_ok_and(|v| v == "1")
+            || prompt.as_deref() == Some("no-hooks"),
+        session_id: format!("fake-{}", std::process::id()),
+        cwd: std::env::current_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    };
+    let stdin = std::io::stdin();
+    let saved = rustix::termios::tcgetattr(&stdin).ok();
+    if let Some(t) = &saved {
+        let mut raw = t.clone();
+        raw.make_raw();
+        let _ = rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &raw);
+    }
+    out("\x1b[?2004h");
+    out(&format!("fake-claude ready ({name})\n"));
+    fake.hook("SessionStart", json!({ "source": "startup" }));
+    if let Some(p) = prompt.filter(|p| p != "no-hooks") {
+        fake.submit(&p);
+    } else {
+        out("[idle]\n");
+    }
+    let mut pending: Vec<u8> = Vec::new();
+    let mut line = String::new();
+    let mut in_paste = false;
+    let mut buf = [0u8; 4096];
+    let mut input = std::io::stdin();
+    loop {
+        let n = match input.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        pending.extend_from_slice(&buf[..n]);
+        loop {
+            if pending.is_empty() {
+                break;
+            }
+            if pending.starts_with(PASTE_START) {
+                in_paste = true;
+                pending.drain(..PASTE_START.len());
+                continue;
+            }
+            if pending.starts_with(PASTE_END) {
+                in_paste = false;
+                pending.drain(..PASTE_END.len());
+                continue;
+            }
+            if pending[0] == 0x1b && (PASTE_START.starts_with(&pending) || PASTE_END.starts_with(&pending)) {
+                break; // an incomplete marker: wait for more bytes
+            }
+            let b = pending.remove(0);
+            match b {
+                b'\r' | b'\n' if in_paste => line.push('\n'),
+                b'\r' | b'\n' => {
+                    let text = std::mem::take(&mut line);
+                    if !text.trim().is_empty() {
+                        fake.submit(&text);
+                    }
+                }
+                0x7f | 0x08 => {
+                    line.pop();
+                }
+                b => {
+                    line.push(b as char);
+                    if !in_paste {
+                        out(&(b as char).to_string());
+                    }
+                }
+            }
+        }
+    }
+}

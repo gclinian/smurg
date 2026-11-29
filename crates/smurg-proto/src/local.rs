@@ -581,7 +581,10 @@ pub enum HookEvent {
     PreToolUse,
     /// `PostToolUse` → `working`.
     PostToolUse,
-    /// `Notification` → `waiting`.
+    /// `PermissionRequest` → `waiting` (only observed: the hook never decides).
+    PermissionRequest,
+    /// `Notification` → `idle` (`idle_prompt`) or `waiting` (`permission_prompt`,
+    /// `elicitation_dialog`, `agent_needs_input`).
     Notification,
     /// `Stop` → `idle`; may answer with a block (unread mail).
     Stop,
@@ -591,11 +594,12 @@ pub enum HookEvent {
 
 impl HookEvent {
     /// Every event, in the order of section 7.
-    pub const ALL: [HookEvent; 7] = [
+    pub const ALL: [HookEvent; 8] = [
         HookEvent::SessionStart,
         HookEvent::UserPromptSubmit,
         HookEvent::PreToolUse,
         HookEvent::PostToolUse,
+        HookEvent::PermissionRequest,
         HookEvent::Notification,
         HookEvent::Stop,
         HookEvent::SessionEnd,
@@ -608,6 +612,7 @@ impl HookEvent {
             HookEvent::UserPromptSubmit => "UserPromptSubmit",
             HookEvent::PreToolUse => "PreToolUse",
             HookEvent::PostToolUse => "PostToolUse",
+            HookEvent::PermissionRequest => "PermissionRequest",
             HookEvent::Notification => "Notification",
             HookEvent::Stop => "Stop",
             HookEvent::SessionEnd => "SessionEnd",
