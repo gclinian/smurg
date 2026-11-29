@@ -1,0 +1,24 @@
+[package]
+name = "smurg-files"
+description = "smurg file tree and shared-editor documents for one machine: path guard, files ops, watcher, yrs documents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ignore.workspace = true
+notify.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+similar.workspace = true
+smurg-proto = { path = "../smurg-proto", default-features = false }
+tokio.workspace = true
+yrs.workspace = true
+
+[dev-dependencies]
+hex.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

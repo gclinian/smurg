@@ -1,0 +1,103 @@
+# smurg-files
+
+The file tree and the shared editor's documents of one machine (DESIGN.md section 10), as a library
+with no knowledge of the daemon. This page is the wiring plan for `smurg-daemon`.
+
+## What the daemon holds, per workspace
+
+```rust
+let roots = Roots::new(&workspace_folder)?           // + .with_worktree(name, folder)? per worktree
+let tree  = Arc::new(FileTree::new(roots, IgnoreOptions::default()));
+let (docs, mut doc_rx) = Docs::<Client>::new(tree.clone(), DocsConfig::default());
+let (files_tx, mut files_rx) = tokio::sync::mpsc::channel(64);
+let watcher = FileWatcher::start(&tree.roots(), files_tx, WatchOptions::default())?;
+```
+
+- `Client` is the daemon's own key, for example `enum Client { App(ConnId), Peer(MachineId) }`
+  (any `Clone + Eq + Ord + Hash + Debug + Send + Sync`). A remote machine is one client.
+- `Role`: the role of the caller. A peer: the role of its member's grant here. The local app (owner auth):
+  `Role::Agent`. A session auth may not call `files.*`/`doc.*` (they are owner ops in `local.rs`).
+- The daemon still checks the grant first (`PeerReq::capability()`); every function here checks the role
+  again and refuses with `forbidden`.
+- When the worktree list changes: `tree.set_roots(new_roots)`, then drop `watcher` and start a new one.
+  Documents of a removed worktree are closed by the next maintenance round (`DocMsg::Closed`).
+- On shutdown: `docs.flush().await` (writes every unsaved document now).
+- Errors are `FilesError { code: ErrorCode, message }`: put them in `ErrorBody` / `PeerError` as they are.
+
+## Ops
+
+Local params carry `workspace` / `machine`; a `machine` other than this one is forwarded as the matching
+`PeerReq` (section 11). The table is what the machine that has the files does.
+
+| local op | `PeerReq` | call | reply |
+|---|---|---|---|
+| `files.list` | `FilesList { dir, recursive }` | `tree.list(role, dir, recursive).await` | `FilesListResult { entries }` / `PeerRes::Files(entries)` |
+| `files.read` | `FilesRead { file }` | `tree.read(role, file).await` | `{ data, modified }` / `PeerRes::FileData` (`FileData.binary` is not in the contract yet) |
+| `files.write` | `FilesWrite { file, data, if_modified }` | `tree.write(role, file, data, if_modified).await` | `{ modified }` / `PeerRes::FileWritten` |
+| `files.create` | `FilesCreate { file, dir }` | `tree.create(role, file, dir).await` | `Empty` / `PeerRes::Ok` |
+| `files.rename` | `FilesRename { from, to }` | `tree.rename(role, from, to).await` | `Empty` / `PeerRes::Ok` |
+| `files.delete` | `FilesDelete { file }` | `tree.delete(role, file).await` | `Empty` / `PeerRes::Ok` |
+| `doc.open` | `DocOpen { file }` | `docs.open(client, role, file).await` | `DocOpenResult { state, writable }` / `PeerRes::DocOpened { state }`; then send `opened.deliveries` |
+| `doc.sync` | `DocSync { file, message }` | `docs.sync(&client, role, &file, &message)` | `DocSyncResult { message: reply.reply }` / `PeerRes::DocSync`; then send `reply.deliveries` |
+| `doc.update` | `DocUpdate { file, update }` | `docs.update(&client, role, &file, &update)` | `Empty` / `PeerRes::Ok`; then send the returned deliveries |
+| `doc.awareness` | `DocAwareness { file, update }` | `docs.awareness(&client, role, &file, &update)` | `Empty` / `PeerRes::Ok`; then send the returned deliveries |
+| `doc.close` | `DocClose { file }` | `docs.close(&client, &file)` | `Empty` / `PeerRes::Ok`; then send the returned deliveries |
+
+`sync`, `update`, `awareness` and `close` are synchronous (CPU only, short): call them directly from the
+connection task. `open` and the `tree.*` calls are async (file work runs in `spawn_blocking`).
+
+## Sending deliveries
+
+Every `Delivery { to, file, msg }` goes to one client, with the `FileRef` that client used:
+
+| `msg` | local app connection (`App`) | remote peer (`Peer`) |
+|---|---|---|
+| `DocMsg::Update(u)` | `Event::Doc(DocEvent { kind: Update, data: u, file, workspace, machine: this })` | `PeerEvent::DocUpdate { file, update: u }` |
+| `DocMsg::Awareness(a)` | `DocEvent { kind: Awareness, data: a, .. }` | `PeerEvent::DocAwareness { file, update: a }` |
+| `DocMsg::Closed` | `DocEvent { kind: Closed, data: empty, .. }` | no peer event exists yet: send nothing, the peer finds out on its next call (`not_found`) |
+| `DocMsg::Conflict(text)` | not in the contract yet (proposal below) | not in the contract yet |
+| `DocMsg::SaveFailed(text)` | not in the contract yet | not in the contract yet |
+
+Send the deliveries of a call after its reply. Also run one task per workspace that drains `doc_rx`
+(disk merges, conflicts, closes, save failures) and sends each delivery the same way.
+
+A peer daemon that receives `PeerEvent::DocUpdate`/`DocAwareness` for a document its own app has open
+forwards it to its app as `Event::Doc` with `machine` set to the sending machine.
+
+## Files events
+
+Drain `files_rx`: each `FilesChanged { worktree, paths }` becomes
+`Event::Files(FilesEvent { workspace, machine: this, worktree, paths })` to the local app connections that
+subscribed to `files`, and `PeerEvent::FilesChanged { worktree, paths }` to every connected peer whose
+grant has `ReadFiles`. A path of `""` means "list again from the top". The UI lists the parent folders of
+the changed paths again.
+
+## When a connection or a peer goes away
+
+- A local app connection closes: `docs.client_gone(&Client::App(id))`, send the returned deliveries.
+- A peer channel closes, or its member's grant drops below `viewer`: `docs.client_gone(&Client::Peer(m))`.
+- A grant drops from `editor` to `viewer`: nothing to call; the next `update` is refused (the role is
+  checked on every call). The client keeps `writable: true` from its open until it opens again.
+
+## Client rules (for the UI)
+
+- `doc.open` returns the whole state as one Yjs v1 update: start a **fresh** `Y.Doc` on every open, apply
+  `state`, bind `doc.getText("content")` with y-monaco. Never merge an old `Y.Doc` into a reopened
+  document: a document dropped after its idle time is loaded again with new ids (`update` refuses such a
+  stale client with `conflict`: open again).
+- Send local changes with `doc.update` (the `update` event of the `Y.Doc`, origin not `"server"`), cursors
+  with `doc.awareness` (`encodeAwarenessUpdate`). `doc.sync` with `writeSyncStep1` re-syncs after a gap.
+- A file whose line endings are mixed may be normalized by Monaco itself; the engine keeps the text exactly
+  as the file has it (CRLF, a missing final newline).
+
+## Contract gaps (proposals for `smurg-proto`)
+
+- `DocEventKind::Conflict` / `SaveFailed` with a text, and the matching `PeerEvent`s; `PeerEvent::DocClosed { file }`.
+- `PeerRes::DocOpened` has no `writable` (the local `DocOpenResult` has it).
+- `FilesReadResult` / `PeerRes::FileData` have no `binary` flag.
+
+## Tests
+
+`cargo test -p smurg-files`. The interop fixtures in `tests/fixtures/yjs_vectors.json` come from the real
+`yjs` and `y-protocols` (`tests/fixtures/gen_yjs_vectors.cjs`); `tests/fixtures/check_rust_output.cjs`
+checks the other direction (see the comment at its top).
