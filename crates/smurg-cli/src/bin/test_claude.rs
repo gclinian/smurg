@@ -15,11 +15,13 @@
 //! - `exit-now` exits the process;
 //! - `hook: <Event> [<notification_type>]` runs that hook alone (for example `hook: PermissionRequest`);
 //! - `hold: <seconds>` waits without output and without hooks;
+//! - `cpr` writes a Cursor Position Report query and waits for the terminal's answer (`[cpr] …`);
 //! - any text containing `Run: smurg check` runs `smurg check` (with the same reply handling).
 //!
 //! Input is read typed (Enter submits) or as a bracketed paste (`ESC[200~ … ESC[201~`) followed by
-//! Enter. `FAKE_CLAUDE_NO_HOOKS=1`, or a first prompt that is exactly `no-hooks`, runs no hooks at all
-//! (a session that stays `starting`).
+//! Enter; Ctrl-C and Ctrl-U clear the line. `FAKE_CLAUDE_NO_HOOKS=1`, or a first prompt that is exactly
+//! `no-hooks`, runs no hooks at all (a session that stays `starting`). A first prompt `da-at-start` asks
+//! the terminal for its device attributes before anything else and waits for the answer.
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -121,6 +123,9 @@ impl Fake {
             } else if let Some(secs) = line.strip_prefix("hold: ") {
                 let secs: u64 = secs.trim().parse().unwrap_or(1);
                 std::thread::sleep(std::time::Duration::from_secs(secs));
+            } else if line == "cpr" {
+                // a terminal query: blocks until the terminal answers
+                out(&format!("[cpr] {}\n", query("\x1b[6n", b'R')));
             } else if line == "exit-now" {
                 out("[exiting]\n");
                 std::process::exit(0);
@@ -174,6 +179,22 @@ impl Fake {
             }
         }
     }
+}
+
+/// Writes a terminal query and reads the answer up to its final byte (blocking, like a real program).
+fn query(q: &str, last: u8) -> String {
+    let mut o = std::io::stdout();
+    let _ = o.write_all(q.as_bytes());
+    let _ = o.flush();
+    let mut got = Vec::new();
+    let mut b = [0u8; 1];
+    while std::io::stdin().read(&mut b).is_ok_and(|n| n == 1) {
+        got.push(b[0]);
+        if b[0] == last {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&got).replace('\x1b', "ESC")
 }
 
 fn find_task_id(text: &str) -> Option<String> {
@@ -252,6 +273,12 @@ fn main() {
         let _ = rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &raw);
     }
     out("\x1b[?2004h");
+    if prompt.as_deref() == Some("da-at-start") {
+        // like a program that asks for the device attributes before it shows anything
+        let a = query("\x1b[c", b'c');
+        out(&format!("[da] {a}\n"));
+        prompt = None;
+    }
     out(&format!("fake-claude ready ({name})\n"));
     fake.hook("SessionStart", json!({ "source": "startup" }));
     if let Some(p) = prompt.filter(|p| p != "no-hooks") {
@@ -299,6 +326,7 @@ fn main() {
                 0x7f | 0x08 => {
                     line.pop();
                 }
+                0x03 | 0x15 => line.clear(),
                 b => {
                     line.push(b as char);
                     if !in_paste {

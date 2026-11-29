@@ -6,9 +6,15 @@ import type { InviteId } from "./InviteId";
  */
 export type InviteCreateResult = { 
 /**
- * The link to send.
+ * The link to send: `https://<relay host>/join/<workspaceId>#k=…&s=…` (`http://` only for a loopback
+ * dev relay).
  */
 link: string, 
+/**
+ * The same invite as the app's deep link, `smurg://<relay host>/join/<workspaceId>#k=…&s=…`
+ * ([`crate::invite::Invite::to_app_link`]); `None` for a loopback dev relay, whose link is `http://`.
+ */
+app_link?: string | null, 
 /**
  * Its id.
  */

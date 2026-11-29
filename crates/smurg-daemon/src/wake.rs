@@ -2,8 +2,9 @@
 //! status changes, and every `recheck` (2 s):
 //!
 //! - an `idle` agent with unread mail it was not yet woken for, whose terminal nobody typed into for
-//!   `typing_quiet` (3 s), and that is not blocked in `check --wait`, gets the fixed note pasted and
-//!   Enter; no part of a message is ever typed;
+//!   `typing_quiet` (3 s), that has no unsubmitted draft (`draft`: a person typed text, cleared by
+//!   `UserPromptSubmit`, Ctrl-C, Ctrl-U or the session becoming `working`), and that is not blocked in
+//!   `check --wait`, gets the fixed note pasted and Enter; no part of a message is ever typed;
 //! - `working` falls back to `idle` after `silence_idle` (30 s) of terminal silence when the last hook
 //!   was not a tool start;
 //! - a session `starting` for longer than `starting_inbox` (10 s) becomes an inbox item.
@@ -66,6 +67,7 @@ fn note_if_due(d: &Arc<Daemon>, s: &Arc<Session>) {
         let mut m = lock(&s.meta);
         let typed_recently = m.last_input.is_some_and(|t: Instant| t.elapsed() < quiet);
         if m.info.status != SessionStatus::Idle
+            || m.draft
             || m.waiters > 0
             || m.noting
             || typed_recently

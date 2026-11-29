@@ -6,6 +6,6 @@ import type { MailView } from "./MailView";
  */
 export type MailListResult = { 
 /**
- * The mail, oldest first.
+ * This machine's copies of the mail, oldest first.
  */
 messages: Array<MailView>, };

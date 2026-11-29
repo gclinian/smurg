@@ -3,7 +3,7 @@ import { toBase64, utf8 } from '../api/base64.ts';
 import type { AttachView, SessionAttachResult, SessionInfo } from '../api/generated/index.ts';
 import { TerminalFeed, type FeedSink } from './terminal-feed.ts';
 
-const SESSION: SessionInfo = { id: 's_1', name: 'api', machine: 'm', kind: 'claude', status: 'idle', folder: 'f', created_at: 0 };
+const SESSION: SessionInfo = { id: 's_1', name: 'api', machine: 'm', kind: 'claude', status: 'idle', folder: 'f', created_at: 0, cols: 80, rows: 24 };
 const dec = new TextDecoder();
 
 function harness() {

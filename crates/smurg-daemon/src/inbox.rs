@@ -7,7 +7,7 @@ use smurg_proto::local::{
     GrantSetParams, GrantSetResult, InboxAnswerParams, InboxListResult, MachineView, MemberView,
     MembersResult,
 };
-use smurg_proto::types::{InboxAnswer, InboxItemKind, MailPolicy};
+use smurg_proto::types::{GrantView, InboxAnswer, InboxItemKind, MailPolicy};
 use std::sync::Arc;
 
 enum After {
@@ -68,8 +68,13 @@ impl Daemon {
                     self.save(w, Save::Mail);
                     After::Nothing
                 }
-                (InboxItemKind::HeldTask { task, .. }, InboxAnswer::Allow | InboxAnswer::Always) => {
-                    After::RunTask(task.id)
+                (InboxItemKind::HeldTask { task, .. }, InboxAnswer::Allow) => After::RunTask(task.id),
+                (InboxItemKind::HeldTask { .. }, InboxAnswer::Always) => {
+                    return Err(ApiError::bad(
+                        "always is for held mail; a task from a member without the agent role always asks. \
+                         To let this member's tasks run without asking, give them the agent role \
+                         (smurg grant <member> --role agent), then allow this one",
+                    ));
                 }
                 (InboxItemKind::HeldTask { task, .. }, InboxAnswer::Deny) => After::RefuseTask(task.id),
                 (
@@ -151,19 +156,32 @@ impl Daemon {
         }
         let grant = *g;
         self.save(w, Save::Grants);
-        let members = self.members_of(w);
-        self.publish(smurg_proto::local::Event::Roster(
-            smurg_proto::local::RosterEvent {
-                workspace: ws,
-                roster_version: w.roster.version,
-                members,
-            },
-        ));
+        let theirs: Vec<smurg_proto::ids::MachineId> =
+            w.roster.machines_of(&user).map(|m| m.machine_id).collect();
+        drop(st);
+        // Tell the member's machines what they may do here now.
+        let ev = smurg_proto::peer::PeerMsg::Ev(smurg_proto::peer::PeerEvent::Grants(GrantView {
+            machine: self.machine_id(),
+            grant,
+            own: false,
+        }));
+        for h in self.peer_handles(&ws) {
+            if theirs.contains(&h.machine) {
+                let _ = h.out.try_send(ev.clone());
+            }
+        }
+        self.publish_roster(&ws);
         Ok(GrantSetResult { user_id: user, grant })
     }
 
     fn members_of(&self, w: &crate::state::Ws) -> Vec<MemberView> {
         let me = w.my_user(&self.machine_id);
+        let present = self.present(&w.meta.id);
+        let grants_for_me: std::collections::HashMap<_, _> = self
+            .peer_handles(&w.meta.id)
+            .iter()
+            .map(|h| (h.machine, *crate::lock(&h.grants_for_me)))
+            .collect();
         w.roster
             .members
             .iter()
@@ -183,9 +201,9 @@ impl Daemon {
                             MachineView {
                                 machine_id: mm.machine_id,
                                 name: mm.name.clone(),
-                                online: this,
+                                online: this || present.contains_key(&mm.machine_id),
                                 this_machine: this,
-                                grants_for_you: None,
+                                grants_for_you: grants_for_me.get(&mm.machine_id).copied(),
                             }
                         })
                         .collect(),

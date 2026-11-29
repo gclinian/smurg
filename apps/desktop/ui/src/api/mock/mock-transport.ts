@@ -541,6 +541,8 @@ export class MockTransport extends BaseTransport {
           folder: worktree ?? 'checkout-app',
           branch: worktree ? `smurg/${worktree}` : 'main',
           created_at: Date.now(),
+          cols: 80,
+          rows: 24,
         };
         list.push(s);
         this.terminals.set(s.id, this.newTerminal(s));

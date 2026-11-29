@@ -12,6 +12,7 @@ use smurg_proto::ids::{InboxItemId, MachineId, MailId, SessionId, TaskId, Worksp
 use smurg_proto::local::{
     RequestId, TaskDoneParams, TaskListParams, TaskListResult, TaskOneResult, TaskShowParams, TaskStartParams,
 };
+use smurg_proto::peer::{PeerReq, PeerRes, is_offer_answer};
 use smurg_proto::types::{
     Address, Delivery, InboxItem, InboxItemKind, MAX_MAIL_BODY, MAX_TASK_SPEC, Mail, MailKind, SessionKind,
     Task, TaskOutcome, TaskResult, TaskSpec, TaskState, TaskUpdate, WorktreeSpec,
@@ -62,7 +63,7 @@ impl Daemon {
             .ok_or_else(|| ApiError::not_found("no such workspace"))?;
         match to {
             Address::Machine(name) => {
-                if name == &self.machine_name {
+                if name == &self.name_in(w) {
                     return Ok(self.machine_id);
                 }
                 w.roster
@@ -112,9 +113,6 @@ impl Daemon {
             return Ok(TaskOneResult { task: t.task });
         }
         let target = self.task_machine(&ws, &p.to)?;
-        if target != self.machine_id {
-            return Err(ApiError::other_machine());
-        }
         let (from, from_user) = {
             let st = self.state();
             let w = st
@@ -140,8 +138,106 @@ impl Daemon {
             worktree: p.worktree,
             created_at: util::now_ms(),
         };
-        let task = self.offer_task(ws, spec, caller.session().map(|s| s.id)).await?;
+        if target != self.machine_id {
+            let task = self
+                .offer_remote(ws, spec, target, caller.session().map(|s| s.id))
+                .await?;
+            return Ok(TaskOneResult { task });
+        }
+        let task = self
+            .offer_task(ws, spec, caller.session().map(|s| s.id), None)
+            .await?;
         Ok(TaskOneResult { task })
+    }
+
+    /// Offers a task to another machine: the record is kept first (state `offered`, so an update that
+    /// races the answer finds it), then the answer (`running`, `held` or `refused`) is applied. When the
+    /// machine is not reachable the record is dropped and the caller gets `unavailable`.
+    async fn offer_remote(
+        &self,
+        ws: WorkspaceId,
+        spec: TaskSpec,
+        target: MachineId,
+        requester: Option<SessionId>,
+    ) -> ApiResult<Task> {
+        let id = spec.id;
+        if self.peer_handle(&ws, &target).is_none() {
+            return Err(self.offline_error(&ws, &target));
+        }
+        {
+            let mut st = self.state();
+            let w = st
+                .workspaces
+                .get_mut(&ws)
+                .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+            let task = Task::offered(spec.clone(), target);
+            w.tasks.push(TaskRec {
+                task: task.clone(),
+                worker: None,
+                requester,
+                requester_machine: None,
+                update_pending: false,
+            });
+            self.save(w, Save::Tasks);
+            self.publish_task(ws, &task);
+        }
+        let answer = self
+            .peer_call(
+                &ws,
+                &target,
+                PeerReq::TaskOffer(spec),
+                std::time::Duration::from_secs(120),
+            )
+            .await;
+        let up = match answer {
+            Ok(PeerRes::Task(up)) if up.id == id && is_offer_answer(up.state) => up,
+            Ok(_) => {
+                self.drop_offer(&ws, &id);
+                return Err(ApiError::internal("the machine answered the task offer wrongly"));
+            }
+            Err(e) => {
+                self.drop_offer(&ws, &id);
+                return Err(e);
+            }
+        };
+        let mut st = self.state();
+        let w = st
+            .workspaces
+            .get_mut(&ws)
+            .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+        let rec = w
+            .task_mut(&id)
+            .ok_or_else(|| ApiError::not_found("no such task"))?;
+        if rec.task.state == TaskState::Offered {
+            rec.task.state = up.state;
+            if let Some(Address::Agent { .. }) = &up.session {
+                rec.task.session = up.session;
+            }
+            rec.task.updated_at = util::now_ms();
+        }
+        let task = rec.task.clone();
+        self.save(w, Save::Tasks);
+        self.publish_task(ws, &task);
+        Ok(task)
+    }
+
+    fn drop_offer(&self, ws: &WorkspaceId, id: &TaskId) {
+        let mut st = self.state();
+        if let Some(w) = st.workspaces.get_mut(ws) {
+            w.tasks
+                .retain(|t| !(t.task.id == *id && t.task.state == TaskState::Offered));
+            self.save(w, Save::Tasks);
+        }
+    }
+
+    /// Marks a task of another machine's requester as changed (sent as a `TaskUpdate`).
+    fn mark_update(rec: &mut TaskRec) -> bool {
+        if rec.requester_machine.is_some() {
+            rec.update_pending = true;
+            true
+        } else {
+            false
+        }
     }
 
     fn find_task(&self, ws: &WorkspaceId, id: &TaskId) -> Option<TaskRec> {
@@ -158,7 +254,7 @@ impl Daemon {
     /// it starts now or waits in the inbox. The peer layer must first check that `spec.from_user` is
     /// the account of the channel's machine. Idempotent by task id.
     pub async fn incoming_task(self: &Arc<Self>, ws: WorkspaceId, spec: TaskSpec) -> ApiResult<TaskUpdate> {
-        let t = self.offer_task(ws, spec, None).await?;
+        let t = self.offer_task(ws, spec, None, None).await?;
         Ok(TaskUpdate {
             id: t.id,
             state: t.state,
@@ -168,11 +264,22 @@ impl Daemon {
         })
     }
 
+    /// A task offered by another machine (`TaskOffer`, already checked by the peer layer).
+    pub(crate) async fn offer_task_from(
+        self: &Arc<Self>,
+        ws: WorkspaceId,
+        spec: TaskSpec,
+        requester_machine: Option<MachineId>,
+    ) -> ApiResult<Task> {
+        self.offer_task(ws, spec, None, requester_machine).await
+    }
+
     async fn offer_task(
         self: &Arc<Self>,
         ws: WorkspaceId,
         spec: TaskSpec,
         requester: Option<SessionId>,
+        requester_machine: Option<MachineId>,
     ) -> ApiResult<Task> {
         if spec.workspace != ws {
             return Err(ApiError::bad("the task is for another workspace"));
@@ -212,6 +319,8 @@ impl Daemon {
                 task: task.clone(),
                 worker: None,
                 requester,
+                requester_machine,
+                update_pending: false,
             });
             self.save(w, Save::Tasks);
             self.publish_task(ws, &task);
@@ -277,8 +386,11 @@ impl Daemon {
                 return Err(e);
             }
         };
-        let addr = self.agent_address(&s.name());
         let mut st = self.state();
+        let addr = match st.workspaces.get(&ws) {
+            Some(w) => self.agent_address(w, &s.name()),
+            None => return Err(ApiError::not_found("no such workspace")),
+        };
         let w = st
             .workspaces
             .get_mut(&ws)
@@ -290,9 +402,14 @@ impl Daemon {
         rec.task.session = Some(addr);
         rec.task.updated_at = util::now_ms();
         rec.worker = Some(s.id);
+        let remote = Self::mark_update(rec);
         let task = rec.task.clone();
         self.save(w, Save::Tasks);
         self.publish_task(ws, &task);
+        drop(st);
+        if remote {
+            self.poke_outbox(&ws);
+        }
         Ok(task)
     }
 
@@ -309,9 +426,14 @@ impl Daemon {
             mail: None,
         });
         rec.task.updated_at = util::now_ms();
+        let remote = Self::mark_update(rec);
         let task = rec.task.clone();
         self.save(w, Save::Tasks);
         self.publish_task(ws, &task);
+        drop(st);
+        if remote {
+            self.poke_outbox(&ws);
+        }
     }
 
     /// Mails `body` to the requester of a task, from the worker's address.
@@ -329,7 +451,7 @@ impl Daemon {
             (
                 task.session
                     .clone()
-                    .unwrap_or_else(|| Address::Machine(self.machine_name.clone())),
+                    .unwrap_or_else(|| Address::Machine(self.name_in(w))),
                 w.my_user(&self.machine_id).unwrap_or_else(crate::local_user),
             )
         };
@@ -397,6 +519,7 @@ impl Daemon {
                     mail: Some(mid),
                 });
                 rec.task.updated_at = util::now_ms();
+                Self::mark_update(rec);
                 let task = rec.task.clone();
                 self.save(w, Save::Tasks);
                 found = Some((*wid, task, worker));
@@ -405,6 +528,7 @@ impl Daemon {
             found.ok_or_else(|| ApiError::not_found(format!("no task {}", p.id)))?
         };
         self.publish_task(ws, &task);
+        self.poke_outbox(&ws);
         let word = match p.outcome {
             TaskOutcome::Succeeded => "succeeded",
             TaskOutcome::Failed => "failed",
@@ -441,6 +565,7 @@ impl Daemon {
             }
             rec.task.state = TaskState::Lost;
             rec.task.updated_at = util::now_ms();
+            Self::mark_update(rec);
             let t = rec.task.clone();
             self.save(w, Save::Tasks);
             t
@@ -450,7 +575,7 @@ impl Daemon {
             "The session working on task {id} (\"{title}\") on {machine} exited without `smurg task done`, so there is no result.\n\
              Look at what it left (its worktree, if it had one) and decide whether to start the task again. If you cannot decide, tell your user.",
             title = task.title,
-            machine = self.machine_name,
+            machine = self.name_in_ws(&ws),
         );
         self.task_mail(
             ws,
@@ -478,6 +603,7 @@ impl Daemon {
             }
             rec.task.state = TaskState::Refused;
             rec.task.updated_at = util::now_ms();
+            Self::mark_update(rec);
             let t = rec.task.clone();
             self.save(w, Save::Tasks);
             t
@@ -485,7 +611,9 @@ impl Daemon {
         self.publish_task(ws, &task);
         let body = format!(
             "The owner of {} refused task {} (\"{}\"). It will not run there.",
-            self.machine_name, task.id, task.title
+            self.name_in_ws(&ws),
+            task.id,
+            task.title
         );
         self.task_mail(
             ws,

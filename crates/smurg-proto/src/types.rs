@@ -123,6 +123,21 @@ pub struct SessionInfo {
     pub branch: Option<String>,
     /// ms since the epoch.
     pub created_at: u64,
+    /// The terminal's columns now. A resize is announced in the `sessions` event, so a remote viewer
+    /// learns the size without a snapshot.
+    #[serde(default = "default_cols")]
+    pub cols: u16,
+    /// The terminal's rows now.
+    #[serde(default = "default_rows")]
+    pub rows: u16,
+}
+
+fn default_cols() -> u16 {
+    80
+}
+
+fn default_rows() -> u16 {
+    24
 }
 
 /// Where mail and tasks go (section 8). Serializes as its text form:
@@ -935,6 +950,8 @@ mod tests {
                     folder: "app".into(),
                     branch: Some("main".into()),
                     created_at: 1,
+                    cols: 120,
+                    rows: 32,
                 },
             },
         };

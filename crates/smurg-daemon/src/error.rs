@@ -52,10 +52,6 @@ impl ApiError {
     pub fn too_large(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::TooLarge, message)
     }
-    /// The answer for an op that names another machine (the peer step adds forwarding).
-    pub fn other_machine() -> Self {
-        Self::unavailable("that machine is not reachable: machine-to-machine channels are not built yet")
-    }
 }
 
 impl fmt::Display for ApiError {

@@ -37,6 +37,15 @@ pub fn derive_psk(secret: &[u8; SECRET_LEN]) -> [u8; 32] {
 }
 
 /// A parsed (or new) invite link.
+///
+/// Two forms carry the same invite:
+/// - the link people send: `https://<relay host>/join/<workspaceId>#k=…&s=…` ([`Invite::to_link`]; a
+///   browser opens the relay's join page, which says to open the link in the app);
+/// - the app's deep link: `smurg://<relay host>/join/<workspaceId>#k=…&s=…` ([`Invite::to_app_link`]),
+///   registered by the desktop app; `smurg://` always means an `https://` relay, so a loopback dev relay
+///   (`http://`) has no deep link.
+///
+/// [`Invite::parse`] reads both.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Invite {
     /// The relay's origin, for example `https://relay.smurg.ai` or `http://127.0.0.1:8787` (no trailing
@@ -94,6 +103,14 @@ impl Invite {
             self.key_fingerprint,
             b64::url_encode(&self.secret)
         )
+    }
+
+    /// The app's deep link `smurg://<relay host>/join/<workspaceId>#k=…&s=…`; `None` when the relay is
+    /// not `https://` (a loopback dev relay).
+    pub fn to_app_link(&self) -> Option<String> {
+        self.relay
+            .strip_prefix("https://")
+            .map(|host| format!("smurg://{host}{}", &self.to_link()[self.relay.len()..]))
     }
 
     /// Parses a link (see the module docs for the accepted forms).
@@ -281,6 +298,9 @@ mod tests {
         assert!(!back.matches_key(&SigningKey::from_bytes(&[5; 32]).verifying_key()));
         let app = link.replacen("https://", "smurg://", 1);
         assert_eq!(Invite::parse(&app).unwrap(), inv);
+        assert_eq!(inv.to_app_link().as_deref(), Some(app.as_str()));
+        let dev = Invite::new("http://127.0.0.1:8787", ws, &vk(), [9; 32]).unwrap();
+        assert_eq!(dev.to_app_link(), None);
     }
 
     #[test]

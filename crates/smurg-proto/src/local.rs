@@ -395,6 +395,14 @@ ops! {
     WorkspaceList = "workspace.list", Owner, WorkspaceListParams => WorkspaceListResult;
     /// Make an invite link (owner's machine only).
     InviteCreate = "invite.create", Owner, InviteCreateParams => InviteCreateResult;
+    /// The invites the owner's machine keeps (owner's machine only).
+    InviteList = "invite.list", Owner, InviteListParams => InviteListResult;
+    /// Revoke an invite (owner's machine only).
+    InviteRevoke = "invite.revoke", Owner, InviteRevokeParams => Empty;
+    /// Remove a member and all their machines from the roster (owner's machine only).
+    MemberRemove = "member.remove", Owner, MemberRemoveParams => MembersResult;
+    /// Remove one machine from the roster (owner's machine only).
+    MachineRemove = "machine.remove", Owner, MachineRemoveParams => MembersResult;
     /// Join a workspace with an invite link.
     Join = "join", Owner, JoinParams => WorkspaceResult;
     /// The members, their machines and the grants on this machine.
@@ -427,7 +435,7 @@ ops! {
     MailCheck = "mail.check", Any, MailCheckParams => MailCheckResult;
     /// Reply to a mail (`smurg reply`).
     MailReply = "mail.reply", Any, MailReplyParams => MailSendResult;
-    /// The mail of an agent (the app's view).
+    /// The mail of an agent as this machine keeps it (the app's view; this machine's copies only).
     MailList = "mail.list", Owner, MailListParams => MailListResult;
     /// Give a task (`smurg task start`).
     TaskStart = "task.start", Any, TaskStartParams => TaskOneResult;
@@ -818,14 +826,86 @@ pub struct InviteCreateParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct InviteCreateResult {
-    /// The link to send.
+    /// The link to send: `https://<relay host>/join/<workspaceId>#k=…&s=…` (`http://` only for a loopback
+    /// dev relay).
     pub link: String,
+    /// The same invite as the app's deep link, `smurg://<relay host>/join/<workspaceId>#k=…&s=…`
+    /// ([`crate::invite::Invite::to_app_link`]); `None` for a loopback dev relay, whose link is `http://`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_link: Option<String>,
     /// Its id.
     pub invite_id: InviteId,
     /// ms since the epoch.
     pub expires_at: u64,
     /// How many new members it admits.
     pub uses: u32,
+}
+
+/// `invite.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct InviteListParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+}
+
+/// One invite as the owner's machine keeps it (never the secret or the psk).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct InviteView {
+    /// The id.
+    pub invite_id: InviteId,
+    /// ms since the epoch.
+    pub created_at: u64,
+    /// ms since the epoch.
+    pub expires_at: u64,
+    /// Joins of new members left (a member adding a machine uses none).
+    pub uses_left: u32,
+    /// True when it has expired or is used up (kept until revoked or pruned).
+    pub spent: bool,
+}
+
+/// `invite.list` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct InviteListResult {
+    /// The invites, newest first.
+    pub invites: Vec<InviteView>,
+}
+
+/// `invite.revoke`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct InviteRevokeParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The invite.
+    pub invite_id: InviteId,
+}
+
+/// `member.remove`: signs a roster without the member and their machines. Every machine drops its
+/// channels to those machines once it has the new roster.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MemberRemoveParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The member: a user id or a member name (a name two members share is refused).
+    pub member: String,
+}
+
+/// `machine.remove`: signs a roster without that machine.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MachineRemoveParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine: its name or its id.
+    pub machine: String,
 }
 
 /// `join`.
@@ -1145,7 +1225,9 @@ pub struct MailReplyParams {
     pub body: String,
 }
 
-/// `mail.list`.
+/// `mail.list`: the copies of mail this machine keeps (mail its sessions and its owner sent or received).
+/// Mail between two other machines is not here, and a mail sent to another machine is listed as the
+/// sender's outbox copy.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct MailListParams {
@@ -1161,7 +1243,7 @@ pub struct MailListParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct MailListResult {
-    /// The mail, oldest first.
+    /// This machine's copies of the mail, oldest first.
     pub messages: Vec<MailView>,
 }
 

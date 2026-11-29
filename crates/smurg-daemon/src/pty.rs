@@ -10,7 +10,7 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -87,6 +87,7 @@ struct Term {
     /// The offset of the next byte.
     next: u64,
     last_output: Instant,
+    queries: crate::termq::Scanner,
 }
 
 /// A running (or ended) terminal.
@@ -97,6 +98,18 @@ pub struct Pty {
     master: Mutex<Box<dyn MasterPty + Send>>,
     pid: Option<u32>,
     exited: Arc<AtomicBool>,
+    /// Viewers of this machine's own app (local API attaches): while there is one, its terminal
+    /// answers the program's queries.
+    owner_viewers: AtomicUsize,
+}
+
+/// Counts an owner viewer for as long as it lives.
+pub struct ViewerGuard(Arc<Pty>);
+
+impl Drop for ViewerGuard {
+    fn drop(&mut self) {
+        self.0.owner_viewers.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -157,12 +170,14 @@ impl Pty {
                 tail_start: 0,
                 next: 0,
                 last_output: Instant::now(),
+                queries: crate::termq::Scanner::default(),
             }),
             out,
             input: Mutex::new(Some(in_tx)),
             master: Mutex::new(master),
             pid,
             exited: exited.clone(),
+            owner_viewers: AtomicUsize::new(0),
         });
 
         // Reader thread: PTY bytes to the coalescer.
@@ -240,7 +255,20 @@ impl Pty {
 
     fn commit(&self, data: &[u8]) {
         let mut t = lock(&self.term);
-        t.parser.process(data);
+        let queries = t.queries.feed(data);
+        let mut answers = Vec::new();
+        if queries.is_empty() || self.owner_viewers.load(Ordering::SeqCst) > 0 {
+            t.parser.process(data);
+        } else {
+            // Answer from the screen as it is right after each query.
+            let mut from = 0;
+            for (end, q) in queries {
+                t.parser.process(&data[from..end]);
+                from = end;
+                answers.extend(crate::termq::answer(q, t.parser.screen().cursor_position()));
+            }
+            t.parser.process(&data[from..]);
+        }
         t.tail.extend(data.iter().copied());
         if t.tail.len() > RAW_TAIL_BYTES {
             let drop = t.tail.len() - RAW_TAIL_BYTES;
@@ -254,6 +282,23 @@ impl Pty {
             offset,
             data: data.to_vec(),
         }));
+        drop(t);
+        if !answers.is_empty() {
+            self.write(answers);
+        }
+    }
+
+    /// Counts a viewer of this machine's own app until the guard is dropped.
+    pub fn owner_viewer(self: &Arc<Self>) -> ViewerGuard {
+        self.owner_viewers.fetch_add(1, Ordering::SeqCst);
+        ViewerGuard(self.clone())
+    }
+
+    /// The terminal size now (columns, rows).
+    pub fn size(&self) -> (u16, u16) {
+        let t = lock(&self.term);
+        let (rows, cols) = t.parser.screen().size();
+        (cols.get(), rows.get())
     }
 
     /// The snapshot (or the tail since `have_offset`) and a receiver of the output that follows it,

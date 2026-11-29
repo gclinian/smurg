@@ -463,6 +463,96 @@ pub enum PeerEvent {
     Worktrees(Vec<WorktreeInfo>),
 }
 
+/// The payload of a relay binary frame between two machines (section 6): one kind byte, then the body.
+///
+/// | Kind | Body |
+/// |---|---|
+/// | [`Wire::HandshakeStart`] (1) | the first `XX` message; replaces any channel or handshake the receiver has with the sender |
+/// | [`Wire::Handshake`] (2) | a later `XX` or `XXpsk3` handshake message |
+/// | [`Wire::JoinStart`] (3) | the invite id (16 bytes), then the first `XXpsk3` message |
+/// | [`Wire::Record`] (4) | one Noise transport record |
+/// | [`Wire::Close`] (5) | empty: the sender dropped the channel or refused the handshake |
+/// | [`Wire::Connect`] (6) | empty: the sender (the higher machine id) asks the receiver to start a handshake |
+///
+/// The invite id travels in clear so the owner's daemon can pick the psk before the handshake; it is a
+/// hash of the invite secret and tells nothing about the psk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wire<'a> {
+    /// The first `XX` handshake message.
+    HandshakeStart(&'a [u8]),
+    /// A later handshake message.
+    Handshake(&'a [u8]),
+    /// The first message of a join.
+    JoinStart {
+        /// The invite the joiner uses.
+        invite_id: InviteId,
+        /// The Noise message.
+        message: &'a [u8],
+    },
+    /// A transport record.
+    Record(&'a [u8]),
+    /// The channel is gone.
+    Close,
+    /// Please start a handshake.
+    Connect,
+}
+
+impl<'a> Wire<'a> {
+    /// The kind byte.
+    pub fn kind(&self) -> u8 {
+        match self {
+            Wire::HandshakeStart(_) => 1,
+            Wire::Handshake(_) => 2,
+            Wire::JoinStart { .. } => 3,
+            Wire::Record(_) => 4,
+            Wire::Close => 5,
+            Wire::Connect => 6,
+        }
+    }
+
+    /// The payload bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        let body: &[u8] = match self {
+            Wire::HandshakeStart(b) | Wire::Handshake(b) | Wire::Record(b) => b,
+            Wire::JoinStart { message, .. } => message,
+            Wire::Close | Wire::Connect => &[],
+        };
+        let mut v = Vec::with_capacity(1 + InviteId::LEN + body.len());
+        v.push(self.kind());
+        if let Wire::JoinStart { invite_id, .. } = self {
+            v.extend_from_slice(invite_id.as_bytes());
+        }
+        v.extend_from_slice(body);
+        v
+    }
+
+    /// Parses a payload. Unknown kinds, a short join start and a body on `Close`/`Connect` are errors.
+    pub fn decode(payload: &'a [u8]) -> Result<Self> {
+        let bad = |s: &str| Error::Framing(s.to_string());
+        let (&kind, body) = payload.split_first().ok_or_else(|| bad("empty frame"))?;
+        Ok(match kind {
+            1 => Wire::HandshakeStart(body),
+            2 => Wire::Handshake(body),
+            3 => {
+                if body.len() < InviteId::LEN {
+                    return Err(bad("join start without an invite id"));
+                }
+                let (id, message) = body.split_at(InviteId::LEN);
+                let mut a = [0u8; InviteId::LEN];
+                a.copy_from_slice(id);
+                Wire::JoinStart {
+                    invite_id: InviteId::from_bytes(a),
+                    message,
+                }
+            }
+            4 => Wire::Record(body),
+            5 if body.is_empty() => Wire::Close,
+            6 if body.is_empty() => Wire::Connect,
+            _ => return Err(bad("unknown frame kind")),
+        })
+    }
+}
+
 /// The workspace a channel is for, used in the Noise prologue (`"smurg/8" ‖ workspaceId`).
 pub fn prologue(workspace: &WorkspaceId) -> Vec<u8> {
     let mut p = b"smurg/8".to_vec();
@@ -683,6 +773,29 @@ mod tests {
         )
         .unwrap();
         assert!(ok.check(&other_ws).is_err());
+    }
+
+    #[test]
+    fn wire_frames() {
+        let id = InviteId::from_bytes([7; 16]);
+        for w in [
+            Wire::HandshakeStart(b"abc"),
+            Wire::Handshake(b""),
+            Wire::JoinStart {
+                invite_id: id,
+                message: b"m1",
+            },
+            Wire::Record(&[1, 2, 3]),
+            Wire::Close,
+            Wire::Connect,
+        ] {
+            let b = w.encode();
+            assert_eq!(Wire::decode(&b).unwrap(), w);
+        }
+        assert!(Wire::decode(&[]).is_err());
+        assert!(Wire::decode(&[9, 1]).is_err());
+        assert!(Wire::decode(&[3, 1, 2]).is_err());
+        assert!(Wire::decode(&[5, 0]).is_err());
     }
 
     #[test]

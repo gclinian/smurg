@@ -57,19 +57,29 @@ enum Cmd {
     Status,
     /// Stop the daemon (its sessions end).
     Stop,
-    /// Log in at a relay.
+    /// Log in at a relay (a browser page confirms the code), or at a dev relay with --dev-name and
+    /// --dev-email.
     Login {
         /// The relay origin.
         #[arg(long)]
         relay: Option<String>,
+        /// The display name for a dev relay's login (no browser).
+        #[arg(long, requires = "dev_email")]
+        dev_name: Option<String>,
+        /// The email for a dev relay's login.
+        #[arg(long, requires = "dev_name")]
+        dev_email: Option<String>,
     },
     /// Forget the relay account.
     Logout,
     /// Create or list workspaces.
     #[command(subcommand)]
     Workspace(WorkspaceCmd),
-    /// Make an invite link (the owner's machine only).
+    /// Make an invite link, or list and revoke invites (the owner's machine only).
+    #[command(args_conflicts_with_subcommands = true)]
     Invite {
+        #[command(subcommand)]
+        cmd: Option<InviteCmd>,
         /// How many people it admits.
         #[arg(long)]
         uses: Option<u32>,
@@ -77,6 +87,12 @@ enum Cmd {
         #[arg(long)]
         days: Option<u32>,
     },
+    /// Remove a member (and all their machines) from the workspace (the owner's machine only).
+    #[command(subcommand)]
+    Member(MemberCmd),
+    /// Remove one machine from the workspace (the owner's machine only).
+    #[command(subcommand)]
+    Machine(MachineCmd),
     /// Join a workspace with an invite link.
     Join {
         /// The invite link.
@@ -151,6 +167,35 @@ enum WorkspaceCmd {
     },
     /// The workspaces of this machine.
     List,
+}
+
+#[derive(Subcommand)]
+enum InviteCmd {
+    /// The invites this machine keeps.
+    List,
+    /// Revoke an invite.
+    Revoke {
+        /// The invite id.
+        id: smurg_proto::ids::InviteId,
+    },
+}
+
+#[derive(Subcommand)]
+enum MemberCmd {
+    /// Remove a member and all their machines.
+    Remove {
+        /// The member (name or account id).
+        member: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum MachineCmd {
+    /// Remove one machine.
+    Remove {
+        /// The machine (name or id).
+        machine: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -521,12 +566,42 @@ fn run(cli: Cli) -> Result<(), CliError> {
             }
             Ok(())
         }
-        Cmd::Login { relay } => {
-            let r = Client::connect()?.call(LoginStartParams { relay })?;
+        Cmd::Login {
+            relay,
+            dev_name,
+            dev_email,
+        } => {
+            let mut c = Client::connect()?;
+            let r = match (dev_name, dev_email) {
+                (Some(name), Some(email)) => c.call_id(
+                    RequestId::Str(new_request_id()),
+                    LoginDevParams { relay, name, email },
+                    Duration::from_secs(60),
+                )?,
+                _ => {
+                    let s = c.call(LoginStartParams { relay })?;
+                    if json {
+                        print_json(&s)?;
+                    } else {
+                        println!("Open {} and confirm the code {}", s.verification_uri, s.user_code);
+                        println!("Waiting for the login…");
+                    }
+                    c.call_id(
+                        RequestId::Str(new_request_id()),
+                        LoginWaitParams {
+                            timeout_secs: Some(s.expires_in),
+                        },
+                        Duration::from_secs(s.expires_in + 30),
+                    )?
+                }
+            };
             if json {
                 return print_json(&r);
             }
-            println!("Open {} and enter the code {}", r.verification_uri, r.user_code);
+            println!(
+                "logged in as {} <{}> at {}",
+                r.account.name, r.account.email, r.account.relay
+            );
             Ok(())
         }
         Cmd::Logout => {
@@ -561,7 +636,37 @@ fn run(cli: Cli) -> Result<(), CliError> {
             render::workspaces(&r.workspaces);
             Ok(())
         }
-        Cmd::Invite { uses, days } => {
+        Cmd::Invite {
+            cmd: Some(InviteCmd::List),
+            ..
+        } => {
+            let r = Client::connect()?.call(InviteListParams { workspace: ws })?;
+            if json {
+                return print_json(&r);
+            }
+            render::invites(&r.invites);
+            Ok(())
+        }
+        Cmd::Invite {
+            cmd: Some(InviteCmd::Revoke { id }),
+            ..
+        } => {
+            Client::connect()?.call(InviteRevokeParams {
+                workspace: ws,
+                invite_id: id,
+            })?;
+            if json {
+                print_json(&Empty {})
+            } else {
+                println!("revoked {id}");
+                Ok(())
+            }
+        }
+        Cmd::Invite {
+            cmd: None,
+            uses,
+            days,
+        } => {
             let r = Client::connect()?.call(InviteCreateParams {
                 workspace: ws,
                 uses,
@@ -571,6 +676,31 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 return print_json(&r);
             }
             println!("{}", r.link);
+            if let Some(app) = &r.app_link {
+                println!("in the app: {app}");
+            }
+            Ok(())
+        }
+        Cmd::Member(MemberCmd::Remove { member }) => {
+            let r = Client::connect()?.call(MemberRemoveParams {
+                workspace: ws,
+                member,
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            render::members(&r);
+            Ok(())
+        }
+        Cmd::Machine(MachineCmd::Remove { machine }) => {
+            let r = Client::connect()?.call(MachineRemoveParams {
+                workspace: ws,
+                machine,
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            render::members(&r);
             Ok(())
         }
         Cmd::Join {

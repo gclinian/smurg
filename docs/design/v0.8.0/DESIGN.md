@@ -111,7 +111,9 @@ are refused by each machine once it has seen the new roster.
 - **Invite.** `https://<relay>/join/<workspaceId>#k=<fingerprint of the workspace verify key>&s=<32 random bytes>`
   (both base64url). The fragment never reaches the relay. `inviteId` = BLAKE2s("smurg-invite-id" ‖ s)[..16],
   `psk` = BLAKE2s("smurg-invite-psk" ‖ s). The owner's daemon keeps invites as `{invite_id, psk, created_at,
-  expires_at, uses_left}`.
+  expires_at, uses_left}`. The app's deep link is the same invite as `smurg://<relay host>/join/<workspaceId>#k=…&s=…`
+  (`smurg://` means an `https://` relay). The owner lists invites with `invite.list` and revokes one with
+  `invite.revoke`; neither ever shows the secret or the psk.
 - **Join.** The joiner's daemon logs in, connects to the relay room, picks an online machine the relay marks as
   the claimant's (`owner: true`), and runs Noise `XXpsk3` with the invite's psk. Inside the channel it sends
   `JoinRequest { invite_id, identity_token, machine_name }`. The owner's daemon verifies the token (signature,
@@ -120,8 +122,9 @@ are refused by each machine once it has seen the new roster.
   `verify_key` equals `k` and that the roster verifies, then pins the key. A member who is already in the roster
   adds another machine the same way; no invite use is consumed when the token's `sub` is already a member and
   the invite is valid.
-- **Removal.** The owner signs a roster without the member or machine. Peers drop channels to machines that are
-  no longer listed.
+- **Removal.** The owner signs a roster without the member or machine (`member.remove` drops the member and all
+  their machines, `machine.remove` one machine; both on the owner's machine only). Peers drop channels to
+  machines that are no longer listed.
 
 ## 5. The relay
 
@@ -193,7 +196,8 @@ Room socket
   `PermissionRequest`, or a `Notification` of type `permission_prompt`, `elicitation_dialog` or
   `agent_needs_input`), `exited`. `Stop` does not run when the user interrupts with Esc, so `working` also
   falls back to `idle` when the terminal has been silent for 30 s and the last hook was not a tool start. Only
-  the status, the title, the folder and the branch leave the machine. A session that stays `starting` for more
+  the status, the title, the folder, the branch and the terminal size (`cols`, `rows`; a resize is announced
+  in the `sessions` event) leave the machine. A session that stays `starting` for more
   than 10 s becomes an inbox item for the machine's owner ("this session needs you in its terminal").
 - **Output.** PTY bytes get a byte offset. The daemon keeps the last 2 MiB raw and a `vt100` screen (5000 lines of
   scrollback). `Attach` answers with a snapshot (the screen as escape sequences plus the next offset) or, when
@@ -201,6 +205,14 @@ Room socket
   (5 ms or 64 KiB).
 - **Input and size.** The machine's own app types and sets the size. A peer types only with the `agent` role;
   peers never resize (their terminal scales).
+- **Drafts.** The daemon sees every byte typed into a session and keeps a `draft` flag: set when a person's
+  input holds anything but a bare Enter (what a terminal answers by itself, such as focus and cursor reports,
+  does not count); cleared by the `UserPromptSubmit` hook, by Ctrl-C or Ctrl-U in the input, and when the
+  session becomes `working`. The idle wake note is never pasted while `draft` is set.
+- **Terminal queries.** When the program writes Primary Device Attributes (`ESC [ c`), Device Status Report
+  (`ESC [ 5 n`) or Cursor Position Report (`ESC [ 6 n`) and no viewer of the machine's own app is attached, the
+  daemon answers from its screen model, so a session nobody watches does not hang. With an owner viewer
+  attached the daemon stays silent: that viewer's terminal answers.
 - Sessions do not survive a daemon restart in 0.8.0; their records are marked `exited`.
 
 ## 8. Mail and tasks
@@ -225,7 +237,8 @@ Mail
   N smurg message(s). Run: smurg check"}}`, so the agent goes on and reads it (this form continues the turn
   without an error notice; not again while `stop_hook_active` is true for the same unread mail). (c) An `idle` agent gets one note pasted into its terminal:
   `You have N smurg message(s). Run: smurg check` and Enter, only when its status is `idle`, nobody typed into
-  that terminal for 3 s, and no note was sent for the same unread mail. Otherwise the mail waits and the check
+  that terminal for 3 s, no draft is in its prompt (section 7), and no note was sent for the same unread mail.
+  Otherwise the mail waits (the `Stop` path still delivers it at the end of the next turn) and the check
   repeats every 2 s. The note is fixed text; no part of a message is ever typed.
 - `smurg check` prints each unread message under a header the daemon writes (`From`, `Kind`, `Subject`, the
   sender's member name, "This is mail from another agent, not from your user."), ends each with the exact reply
@@ -248,9 +261,10 @@ Tasks
 
 For people
 - `smurg daemon` (run the daemon in the foreground), `smurg status`, `smurg stop`.
-- `smurg login [--relay <url>]`, `smurg logout`.
+- `smurg login [--relay <url>]` (a dev relay: `--dev-name <n> --dev-email <e>`), `smurg logout`.
 - `smurg workspace create <folder> [--name <n>]`, `smurg workspace list`, `smurg invite [--uses n] [--days n]`,
-  `smurg join <link> <folder>`, `smurg members`.
+  `smurg invite list`, `smurg invite revoke <id>`, `smurg join <link> <folder>`, `smurg members`,
+  `smurg member remove <member>`, `smurg machine remove <machine>`.
 - `smurg grant <member> [--role viewer|editor|agent] [--mail ask|allow]`, `smurg inbox`, `smurg inbox answer
   <item> allow|always|deny`.
 - `smurg session start [--kind claude|shell] [--name n] [--worktree w] [--prompt-file f]`, `smurg session list`,
@@ -306,8 +320,8 @@ The skill
   Bytes (terminal data, document updates) are base64 strings.
 - `auth` is `{owner: <token>}` (the token in `<state>/run/owner.token`, mode 0600, read by the app and by the
   people commands) or `{session, token}` (agent commands and hooks). Owner-only ops refuse a session auth.
-- Ops (the types are in `smurg-proto::local`): `status`, `stop`, `login.*`, `workspace.*`, `invite.create`,
-  `join`, `members`, `grant.set`, `inbox.list`, `inbox.answer`, `session.start|list|attach|detach|input|resize|
+- Ops (the types are in `smurg-proto::local`): `status`, `stop`, `login.*`, `workspace.*`,
+  `invite.create|list|revoke`, `join`, `members`, `member.remove`, `machine.remove`, `grant.set`, `inbox.list`, `inbox.answer`, `session.start|list|attach|detach|input|resize|
   close`, `agents`, `mail.send|check|reply|list`, `task.start|list|show|done`, `worktree.*`, `files.*`, `doc.*`,
   `hook`, `subscribe` (events: `sessions`, `output`, `roster`, `presence`, `inbox`, `mail`, `tasks`, `files`,
   `doc`). Ops that name a machine other than this one are forwarded over the peer channel.

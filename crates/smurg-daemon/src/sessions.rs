@@ -46,6 +46,8 @@ pub(crate) struct Meta {
     pub noting: bool,
     /// The inbox item for `starting` too long or `waiting`.
     pub status_item: Option<InboxItemId>,
+    /// A person typed something that is not submitted yet: the idle note waits (section 8).
+    pub draft: bool,
 }
 
 impl Session {
@@ -95,10 +97,28 @@ const DROP_ENV: &[&str] = &[
 const DROP_ENV_PREFIX: &[&str] = &["SMURG_", "CLAUDE_AGENT_SDK_", "CLAUDE_PREVIEW_"];
 
 impl Daemon {
+    /// This machine's name in a workspace: the roster's (the owner may have made it unique at the
+    /// join), else the configured name.
+    pub(crate) fn name_in(&self, ws: &Ws) -> String {
+        ws.roster
+            .machine(&self.machine_id)
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| self.machine_name.clone())
+    }
+
+    /// [`Daemon::name_in`] by workspace id.
+    pub(crate) fn name_in_ws(&self, ws: &WorkspaceId) -> String {
+        self.state()
+            .workspaces
+            .get(ws)
+            .map(|w| self.name_in(w))
+            .unwrap_or_else(|| self.machine_name.clone())
+    }
+
     /// The agent address of a local session.
-    pub(crate) fn agent_address(&self, name: &str) -> Address {
+    pub(crate) fn agent_address(&self, ws: &Ws, name: &str) -> Address {
         Address::Agent {
-            machine: self.machine_name.clone(),
+            machine: self.name_in(ws),
             session: name.to_string(),
         }
     }
@@ -243,7 +263,11 @@ impl Daemon {
             folder: display,
             branch,
             created_at: util::now_ms(),
+            cols: 0,
+            rows: 0,
         };
+        let (cols, rows) = pty.size();
+        let info = SessionInfo { cols, rows, ..info };
         let session = Arc::new(Session {
             id,
             workspace: req.ws,
@@ -260,6 +284,7 @@ impl Daemon {
                 waiters: 0,
                 noting: false,
                 status_item: None,
+                draft: false,
             }),
             mail_notify: Notify::new(),
         });
@@ -359,6 +384,9 @@ impl Daemon {
         let (changed, old) = {
             let mut m = lock(&s.meta);
             let old = m.info.status;
+            if status == SessionStatus::Working {
+                m.draft = false;
+            }
             if old == SessionStatus::Exited || old == status {
                 (false, old)
             } else {
@@ -418,7 +446,13 @@ impl Daemon {
             },
             HookEvent::SessionEnd => None,
         };
-        lock(&s.meta).last_hook = Some(p.event);
+        {
+            let mut m = lock(&s.meta);
+            m.last_hook = Some(p.event);
+            if p.event == HookEvent::UserPromptSubmit {
+                m.draft = false;
+            }
+        }
         if let Some(st) = status {
             self.set_status(s, st);
         }
@@ -449,7 +483,13 @@ impl Daemon {
         if s.pty.has_exited() {
             return Err(ApiError::conflict("the session has exited"));
         }
-        lock(&s.meta).last_input = Some(Instant::now());
+        {
+            let mut m = lock(&s.meta);
+            m.last_input = Some(Instant::now());
+            if let Some(d) = crate::termq::draft_change(&bytes) {
+                m.draft = d;
+            }
+        }
         if s.pty.write(bytes) {
             Ok(())
         } else {
@@ -477,6 +517,32 @@ impl Daemon {
             .ok_or_else(|| ApiError::not_found("no such session on this machine"))?;
         let (data, rx) = s.pty.attach(have_offset);
         Ok((s.info(), data, rx))
+    }
+
+    /// Sets a terminal's size and announces it (the `sessions` event carries `cols` and `rows`).
+    pub(crate) fn resize_session(&self, s: &Session, cols: u16, rows: u16) -> ApiResult<()> {
+        s.pty.resize(cols, rows)?;
+        let (cols, rows) = s.pty.size();
+        let mut st = self.state();
+        {
+            let mut m = lock(&s.meta);
+            if m.info.cols == cols && m.info.rows == rows {
+                return Ok(());
+            }
+            m.info.cols = cols;
+            m.info.rows = rows;
+        }
+        if let Some(ws) = st.workspaces.get_mut(&s.workspace) {
+            update_record(ws, s);
+            self.save(ws, Save::Sessions);
+            self.publish_sessions(ws);
+        }
+        Ok(())
+    }
+
+    /// True while a person's typed text is not submitted (tests and diagnostics).
+    pub fn session_draft(&self, id: &SessionId) -> Option<bool> {
+        self.session(id).map(|s| lock(&s.meta).draft)
     }
 
     /// Looks a session up in the records of a workspace (live or exited) by name.

@@ -3,7 +3,9 @@ import type { SessionId } from "./SessionId";
 import type { WorkspaceId } from "./WorkspaceId";
 
 /**
- * `mail.list`.
+ * `mail.list`: the copies of mail this machine keeps (mail its sessions and its owner sent or received).
+ * Mail between two other machines is not here, and a mail sent to another machine is listed as the
+ * sender's outbox copy.
  */
 export type MailListParams = { 
 /**

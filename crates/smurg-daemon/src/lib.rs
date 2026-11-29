@@ -4,10 +4,10 @@
 //! WebSocket bridge for the desktop UI in development), the terminals (`claude` and shell sessions),
 //! their hooks and status, mail and tasks between agents, grants, the inbox and git worktrees.
 //!
-//! Machine-to-machine traffic is the next build step. The entry points it will call are public on
-//! [`Daemon`]: [`Daemon::incoming_mail`], [`Daemon::incoming_task`], [`Daemon::local_sessions`],
-//! [`Daemon::attach_local`], [`Daemon::admit_member`]; mail for another machine waits in the outbox
-//! ([`state::MailRec::outbox`]) until a channel takes it.
+//! Between machines (sections 4 to 6): the relay login and the room socket of each workspace
+//! (`room`), one Noise channel per pair of machines (`peers`), the serving of a peer's requests with the
+//! grant check first (`serve`), invites, joins and removals (`join`). Mail for another machine waits in
+//! the outbox ([`state::MailRec::outbox`]) until that machine acknowledges it.
 
 #![forbid(unsafe_code)]
 
@@ -18,14 +18,21 @@ pub mod pty;
 pub mod state;
 pub mod util;
 
+mod account;
 mod api;
 mod bridge;
 mod inbox;
+mod join;
 mod mail;
+pub mod net;
+mod peers;
 mod plugin;
+mod room;
+mod serve;
 mod server;
 mod sessions;
 mod tasks;
+pub mod termq;
 mod wake;
 mod worktree;
 
@@ -61,6 +68,8 @@ pub struct Daemon {
     persist: persist::Persister,
     shutdown: watch::Sender<bool>,
     wake: Notify,
+    net: room::Net,
+    default_relay: Option<String>,
 }
 
 /// The daemon's in-memory state.
@@ -105,6 +114,7 @@ impl DaemonHandle {
     /// Ends every session, stops the servers and writes the state.
     pub async fn shutdown(self) {
         let _ = self.daemon.shutdown.send(true);
+        self.daemon.stop_rooms();
         self.daemon.close_all_sessions();
         for t in &self.tasks {
             t.abort();
@@ -154,6 +164,8 @@ impl Daemon {
             persist,
             shutdown,
             wake: Notify::new(),
+            net: room::Net::default(),
+            default_relay: loaded.relay,
         });
         plugin::write_plugin(&daemon).await?;
 
@@ -167,6 +179,7 @@ impl Daemon {
             tasks.push(tokio::spawn(bridge::serve(daemon.clone(), l)));
         }
         tasks.push(tokio::spawn(wake::run(daemon.clone())));
+        daemon.start_rooms();
         Ok(DaemonHandle {
             daemon,
             bridge: bridge_addr,
@@ -264,6 +277,7 @@ impl Daemon {
             Save::Tasks => ("tasks.json", json_bytes(&ws.tasks)),
             Save::Inbox => ("inbox.json", json_bytes(&ws.inbox)),
             Save::Sessions => ("sessions.json", json_bytes(&ws.sessions)),
+            Save::Invites => ("invites.json", json_bytes(&ws.invites)),
             Save::Roster => match ws.signed.to_bytes() {
                 Ok(b) => ("roster.bin", b),
                 Err(e) => {
@@ -278,10 +292,17 @@ impl Daemon {
     // --- events ------------------------------------------------------------------------------------
 
     pub(crate) fn publish_sessions(&self, ws: &Ws) {
+        let sessions: Vec<SessionInfo> = ws.sessions.iter().map(|s| s.info.clone()).collect();
+        // Every member has at least the viewer role, which lists sessions: all peers get the list.
+        self.broadcast_peers(
+            &ws.meta.id,
+            &smurg_proto::peer::PeerMsg::Ev(smurg_proto::peer::PeerEvent::Sessions(sessions.clone())),
+            &[],
+        );
         self.publish(Event::Sessions(SessionsEvent {
             workspace: ws.meta.id,
             machine: self.machine_id,
-            sessions: ws.sessions.iter().map(|s| s.info.clone()).collect(),
+            sessions,
         }));
     }
 
@@ -336,7 +357,43 @@ impl Daemon {
         w.roster = r;
         w.signed = signed;
         self.save(w, Save::Roster);
-        Ok(w.roster.version)
+        let v = w.roster.version;
+        drop(st);
+        self.publish_roster(ws);
+        self.roster_changed(ws, &[]);
+        Ok(v)
+    }
+
+    /// The signed roster this machine holds for a workspace.
+    pub fn signed_roster(&self, ws: &WorkspaceId) -> Option<SignedRoster> {
+        self.state().workspaces.get(ws).map(|w| w.signed.clone())
+    }
+
+    /// True when a channel to machine `m` finished its hello.
+    pub fn has_channel(&self, ws: &WorkspaceId, m: &MachineId) -> bool {
+        self.peer_handle(ws, m).is_some()
+    }
+
+    /// Sets when an invite expires (tests; the app may use it to shorten an invite).
+    pub fn set_invite_expiry(
+        &self,
+        ws: &WorkspaceId,
+        id: &smurg_proto::ids::InviteId,
+        expires_at: u64,
+    ) -> ApiResult<()> {
+        let mut st = self.state();
+        let w = st
+            .workspaces
+            .get_mut(ws)
+            .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+        let i = w
+            .invites
+            .iter_mut()
+            .find(|i| &i.invite_id == id)
+            .ok_or_else(|| ApiError::not_found("no such invite"))?;
+        i.expires_at = expires_at;
+        self.save(w, Save::Invites);
+        Ok(())
     }
 
     /// Ends every session of this daemon (signals only the process groups it spawned).
@@ -360,6 +417,7 @@ pub(crate) enum Save {
     Inbox,
     Sessions,
     Roster,
+    Invites,
 }
 
 pub(crate) fn local_account() -> Account {
@@ -378,6 +436,7 @@ pub(crate) fn local_user() -> UserId {
 }
 
 struct Loaded {
+    relay: Option<String>,
     keypair: StaticKeypair,
     machine_name: String,
     credentials: Option<Credentials>,
@@ -439,6 +498,7 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
         }
     }
     Ok(Loaded {
+        relay: cfg.relay.clone(),
         keypair,
         machine_name,
         credentials,

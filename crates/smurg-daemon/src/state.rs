@@ -5,6 +5,7 @@
 use crate::config::StatePaths;
 use serde::{Deserialize, Serialize};
 use smurg_proto::ids::{InboxItemId, MachineId, MailId, SessionId, TaskId, UserId, WorkspaceId};
+use smurg_proto::invite::InviteRecord;
 use smurg_proto::local::{Account, WorkspaceInfo};
 use smurg_proto::roster::{Roster, SignedRoster};
 use smurg_proto::types::{Grant, InboxItem, Mail, MailView, SessionInfo, SessionStatus, Task};
@@ -25,6 +26,9 @@ pub struct WorkspaceMeta {
     pub created_at: u64,
     /// The pinned workspace verify key (hex).
     pub verify_key: String,
+    /// The relay origin the workspace lives at (set when it was created while logged in, or joined).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
 }
 
 /// A mail as this machine keeps it.
@@ -59,6 +63,9 @@ pub struct Outbox {
     /// The machines that acknowledged it.
     #[serde(default)]
     pub acked: Vec<MachineId>,
+    /// The machines that refused it for good (no such agent, not allowed, too large): not resent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<MachineId>,
 }
 
 /// A task as this machine keeps it.
@@ -72,6 +79,12 @@ pub struct TaskRec {
     /// The local session that gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requester: Option<SessionId>,
+    /// The machine that offered it (a task this machine runs for another machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester_machine: Option<MachineId>,
+    /// A state change the requester's machine has not acknowledged yet (`TaskUpdate`).
+    #[serde(default)]
+    pub update_pending: bool,
 }
 
 /// A session record (`sessions.json`).
@@ -108,6 +121,8 @@ pub struct Ws {
     pub inbox: Vec<InboxItem>,
     /// `sessions.json`.
     pub sessions: Vec<SessionRec>,
+    /// `invites.json` (only on the owner's machine).
+    pub invites: Vec<InviteRecord>,
 }
 
 /// The most exited sessions kept in `sessions.json`.
@@ -286,6 +301,7 @@ pub fn load_workspace(dir: &Path) -> std::io::Result<(Ws, bool)> {
     let tasks: Vec<TaskRec> = read_json(&dir.join("tasks.json"))?;
     let inbox: Vec<InboxItem> = read_json(&dir.join("inbox.json"))?;
     let mut sessions: Vec<SessionRec> = read_json(&dir.join("sessions.json"))?;
+    let invites: Vec<InviteRecord> = read_json(&dir.join("invites.json"))?;
     let mut changed = false;
     for s in &mut sessions {
         if s.info.status != SessionStatus::Exited {
@@ -305,6 +321,7 @@ pub fn load_workspace(dir: &Path) -> std::io::Result<(Ws, bool)> {
             tasks,
             inbox,
             sessions,
+            invites,
         },
         changed,
     ))
@@ -385,6 +402,7 @@ mod tests {
             folder: d.path().to_path_buf(),
             created_at: 0,
             verify_key: hex::encode(key.verifying_key().to_bytes()),
+            relay: None,
         };
         std::fs::write(d.path().join("workspace.json"), json_bytes(&meta)).unwrap();
         std::fs::write(d.path().join("roster.bin"), signed.to_bytes().unwrap()).unwrap();
@@ -399,6 +417,8 @@ mod tests {
                 folder: "w".into(),
                 branch: None,
                 created_at: 1,
+                cols: 80,
+                rows: 24,
             },
             cwd: d.path().to_path_buf(),
             task: None,

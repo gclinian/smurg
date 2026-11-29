@@ -115,6 +115,8 @@ const session = (id: string, machine: MachineId, name: string, rest: Partial<Ses
   folder: 'checkout-app',
   branch: 'main',
   created_at: min(90),
+  cols: 80,
+  rows: 24,
   ...rest,
 });
 

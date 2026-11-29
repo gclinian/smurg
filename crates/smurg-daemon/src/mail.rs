@@ -95,7 +95,7 @@ impl Daemon {
     /// The address a caller sends from.
     pub(crate) fn caller_address(&self, ws: &Ws, caller: &Caller) -> Address {
         match caller {
-            Caller::Session(s) => self.agent_address(&s.name()),
+            Caller::Session(s) => self.agent_address(ws, &s.name()),
             Caller::Owner => {
                 let user = ws.my_user(&self.machine_id).unwrap_or_else(crate::local_user);
                 Address::Person(ws.member_name(&user))
@@ -115,7 +115,7 @@ impl Daemon {
     pub(crate) fn route(&self, ws: &Ws, to: &Address) -> ApiResult<Dest> {
         match to {
             Address::Agent { machine, session } => {
-                if machine == &self.machine_name {
+                if machine == &self.name_in(ws) {
                     Daemon::find_by_name(ws, session)
                         .map(Dest::Session)
                         .ok_or_else(|| {
@@ -191,6 +191,17 @@ impl Daemon {
     /// another machine. The peer layer must first check that `mail.from_user` is the account the
     /// channel's machine belongs to. Idempotent by mail id. Returns whether the mail is held.
     pub fn incoming_mail(&self, ws: &WorkspaceId, mail: Mail) -> ApiResult<bool> {
+        self.incoming_mail_from(ws, mail, false)
+    }
+
+    /// [`Daemon::incoming_mail`]; `solicited` mail (a reply to mail this machine sent, mail about a task
+    /// it gave) is delivered without asking.
+    pub(crate) fn incoming_mail_from(
+        &self,
+        ws: &WorkspaceId,
+        mail: Mail,
+        solicited: bool,
+    ) -> ApiResult<bool> {
         if &mail.workspace != ws {
             return Err(ApiError::bad("the mail is for another workspace"));
         }
@@ -208,7 +219,7 @@ impl Daemon {
             if matches!(dest, Dest::Remote(_)) {
                 return Err(ApiError::not_found("the recipient is not on this machine"));
             }
-            let (held, notify) = self.accept(w, mail, &dest, None)?;
+            let (held, notify) = self.accept(w, mail, &dest, None, solicited)?;
             if held {
                 return Ok(true);
             }
@@ -228,9 +239,10 @@ impl Daemon {
         mail: Mail,
         dest: &Dest,
         sender: Option<SessionId>,
+        solicited: bool,
     ) -> ApiResult<(bool, Option<SessionId>)> {
         let grant = self.grant_for(w, &mail.from_user)?;
-        let held = grant.is_some_and(|g| g.mail_delivery() == Delivery::Hold);
+        let held = !solicited && grant.is_some_and(|g| g.mail_delivery() == Delivery::Hold);
         let from_member = w.member_name(&mail.from_user);
         let mailbox = match dest {
             Dest::Session(s) => Some(*s),
@@ -334,8 +346,9 @@ impl Daemon {
                     read: false,
                     held: false,
                     outbox: Some(Outbox {
-                        machines,
+                        machines: machines.clone(),
                         acked: Vec::new(),
+                        refused: Vec::new(),
                     }),
                     mail: mail.clone(),
                 };
@@ -347,9 +360,12 @@ impl Daemon {
                     session: sender,
                     mail: view,
                 }));
-                return Ok(MailSendResult { mail, queued: true });
+                drop(st);
+                let queued = !machines.iter().any(|m| self.peer_handle(ws, m).is_some());
+                self.poke_outbox(ws);
+                return Ok(MailSendResult { mail, queued });
             }
-            let (_, notify) = self.accept(w, mail.clone(), &dest, sender)?;
+            let (_, notify) = self.accept(w, mail.clone(), &dest, sender, false)?;
             notify
         };
         if let Some(sid) = notify {
@@ -443,6 +459,17 @@ impl Daemon {
                 }
                 orig.read = true;
                 let o = orig.mail.clone();
+                if caller.session().is_none() {
+                    // The owner answers mail addressed to them: its inbox item is done.
+                    let before = w.inbox.len();
+                    w.inbox.retain(
+                        |i| !matches!(&i.item, InboxItemKind::PersonMail { mail, .. } if mail.id == o.id),
+                    );
+                    if w.inbox.len() != before {
+                        self.save(w, Save::Inbox);
+                        self.publish_inbox(w);
+                    }
+                }
                 found = Some((
                     *wid,
                     Mail {
@@ -578,7 +605,7 @@ impl Daemon {
                 let left: Vec<MachineId> = o
                     .machines
                     .iter()
-                    .filter(|m| !o.acked.contains(m))
+                    .filter(|m| !o.acked.contains(m) && !o.refused.contains(m))
                     .copied()
                     .collect();
                 (!left.is_empty()).then(|| (r.mail.clone(), left))

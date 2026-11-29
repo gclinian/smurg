@@ -115,13 +115,46 @@ pub fn members(r: &MembersResult) {
                     m.user_id.to_string(),
                     m.machines
                         .iter()
-                        .map(|x| x.name.clone())
+                        .map(|x| {
+                            if x.this_machine {
+                                format!("{} (this)", x.name)
+                            } else if x.online {
+                                format!("{} (online)", x.name)
+                            } else {
+                                x.name.clone()
+                            }
+                        })
                         .collect::<Vec<_>>()
                         .join(", "),
                     match &m.grant {
                         Some(g) => format!("{}, mail {}", role(g.role), policy(g.mail)),
                         None => "-".into(),
                     },
+                ]
+            })
+            .collect(),
+    );
+}
+
+pub fn invites(list: &[smurg_proto::local::InviteView]) {
+    if list.is_empty() {
+        println!("no invites: make one with `smurg invite`");
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    table(
+        &["INVITE", "USES LEFT", "EXPIRES IN", "STATE"],
+        list.iter()
+            .map(|i| {
+                let left_h = i.expires_at.saturating_sub(now) / 3_600_000;
+                vec![
+                    i.invite_id.to_string(),
+                    i.uses_left.to_string(),
+                    format!("{}d {}h", left_h / 24, left_h % 24),
+                    if i.spent { "spent" } else { "open" }.into(),
                 ]
             })
             .collect(),

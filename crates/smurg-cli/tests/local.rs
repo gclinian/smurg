@@ -313,19 +313,19 @@ async fn plugin_dir_and_skill_stub() {
         let mode = std::fs::metadata(ws_dir.join(f)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "{f}");
     }
-    // the commands that need the relay exist and say it is not available yet
-    for args in [
-        vec!["login"],
-        vec!["invite", "--uses", "2"],
-        vec!["join", "https://relay.example/join/ws_x#k=a&s=b", "/tmp/x"],
+    // the commands that need the relay say what is missing (no relay is contacted here)
+    for (args, code) in [
+        (vec!["invite", "--uses", "2"], "not_logged_in"),
+        (
+            vec!["join", "https://relay.example/join/ws_x#k=a&s=b", "/tmp/x"],
+            "invalid_invite",
+        ),
+        (vec!["login", "--relay", "http://relay.example"], "bad_request"),
     ] {
         let o = e.cli(&args).await;
         assert_eq!(o.status.code(), Some(1), "{args:?}");
         let err = String::from_utf8_lossy(&o.stderr);
-        assert!(
-            err.starts_with("error: unavailable: ") && err.contains("not available yet"),
-            "{err}"
-        );
+        assert!(err.starts_with(&format!("error: {code}: ")), "{args:?}: {err}");
     }
     let m = e.api(MembersParams::default()).await.unwrap();
     assert_eq!(m.roster_version, 1);
@@ -518,20 +518,19 @@ async fn wake_by_idle_note() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn idle_note_waits_for_typing_to_stop() {
+async fn idle_note_waits_for_typing_to_stop_and_for_a_draft() {
     let e = env().await;
     let b = e.start("b", None).await;
     e.wait_status(&b.id, SessionStatus::Idle).await;
-    // a person is typing (no Enter)
-    e.api(SessionInputParams {
+    let input = |bytes: &[u8]| SessionInputParams {
         workspace: None,
         machine: None,
         session: b.id,
-        data: Base64Bytes::new(b"abc".to_vec()),
-    })
-    .await
-    .unwrap();
-    let sent = Instant::now();
+        data: Base64Bytes::new(bytes.to_vec()),
+    };
+    // a person is typing (no Enter): a draft
+    e.api(input(b"abc")).await.unwrap();
+    assert_eq!(e.d.session_draft(&b.id), Some(true));
     let r = e
         .api(MailSendParams {
             workspace: None,
@@ -544,12 +543,90 @@ async fn idle_note_waits_for_typing_to_stop() {
         .await
         .unwrap();
     assert!(!r.queued);
+    // what a terminal answers by itself (focus, cursor reports) is not typing; the draft stays
+    e.api(input(b"\x1b[I\x1b[3;4R")).await.unwrap();
+    assert_eq!(e.d.session_draft(&b.id), Some(true));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        !e.output(&b.id).contains("smurg message(s)"),
+        "no note while a draft is in the prompt"
+    );
+    // Ctrl-U clears it: the note follows once nobody typed for 3 s
+    e.api(input(b"\x15")).await.unwrap();
+    assert_eq!(e.d.session_draft(&b.id), Some(false));
+    let cleared = Instant::now();
     e.wait_output(&b.id, "smurg message(s). Run: smurg check").await;
     assert!(
-        sent.elapsed() >= Duration::from_millis(2900),
+        cleared.elapsed() >= Duration::from_millis(2900),
         "{:?}",
-        sent.elapsed()
+        cleared.elapsed()
     );
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    // a submitted prompt clears the draft (UserPromptSubmit), a bare Enter changes nothing
+    e.api(input(b"x")).await.unwrap();
+    assert_eq!(e.d.session_draft(&b.id), Some(true));
+    e.api(input(b"\x03")).await.unwrap();
+    assert_eq!(e.d.session_draft(&b.id), Some(false));
+    e.api(input(b"\r")).await.unwrap();
+    assert_eq!(e.d.session_draft(&b.id), Some(false));
+    e.api(input(b"run: echo typed-$((1+1))\r")).await.unwrap();
+    e.wait_output(&b.id, "typed-2").await;
+    wait_for("the draft cleared by the submit", 10, || {
+        e.d.session_draft(&b.id) == Some(false)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminal_queries_are_answered_only_without_an_owner_viewer() {
+    let e = env().await;
+    // a program that asks for the device attributes before anything else does not hang
+    let a = e.start("a", Some("da-at-start")).await;
+    e.wait_output(&a.id, "[da] ESC[?1;2c").await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    let input = |bytes: &[u8]| SessionInputParams {
+        workspace: None,
+        machine: None,
+        session: a.id,
+        data: Base64Bytes::new(bytes.to_vec()),
+    };
+    // nobody watches: the daemon answers the cursor position report from its screen
+    e.api(input(b"cpr\r")).await.unwrap();
+    e.wait_output(&a.id, "[cpr] ESC[").await;
+    assert!(e.output(&a.id).contains("R\r\n"), "{}", e.output(&a.id));
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    // with a viewer of this machine's app attached, the daemon stays silent: the viewer answers
+    let mut viewer = e.conn().await;
+    let id = viewer
+        .send(
+            SessionAttachParams {
+                workspace: None,
+                machine: None,
+                session: a.id,
+                have_offset: None,
+            },
+            e.owner(),
+        )
+        .await;
+    assert!(viewer.response(&id).await.ok);
+    e.api(input(b"cpr\r")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        e.output(&a.id).matches("[cpr]").count(),
+        1,
+        "the daemon did not answer"
+    );
+    e.api(input(b"\x1b[5;7R")).await.unwrap();
+    e.wait_output(&a.id, "[cpr] ESC[5;7R").await;
+    // the viewer leaves: the daemon answers again
+    drop(viewer);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    e.api(input(b"cpr\r")).await.unwrap();
+    wait_for("a third answer", 20, || {
+        e.output(&a.id).matches("[cpr]").count() == 3
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1316,5 +1393,18 @@ async fn one_bad_client_does_not_hurt_another() {
         })
         .await
         .unwrap_err();
-    assert_eq!(other.code, smurg_proto::ErrorCode::Unavailable);
+    assert_eq!(other.code, smurg_proto::ErrorCode::NotFound);
+    // a machine of the roster that has no channel: unavailable, with a clear message
+    let (_, member, machine) = ann();
+    let ann_machine = machine.machine_id;
+    e.d.admit_member(&e.ws, member, Some(machine)).unwrap();
+    let off = e
+        .api(SessionListParams {
+            workspace: None,
+            machine: Some(ann_machine),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(off.code, smurg_proto::ErrorCode::Unavailable);
+    assert!(off.message.contains("ann-pc is not reachable"), "{}", off.message);
 }

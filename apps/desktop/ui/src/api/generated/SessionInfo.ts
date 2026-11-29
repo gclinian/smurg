@@ -44,4 +44,13 @@ branch?: string | null,
 /**
  * ms since the epoch.
  */
-created_at: number, };
+created_at: number, 
+/**
+ * The terminal's columns now. A resize is announced in the `sessions` event, so a remote viewer
+ * learns the size without a snapshot.
+ */
+cols: number, 
+/**
+ * The terminal's rows now.
+ */
+rows: number, };

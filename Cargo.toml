@@ -30,6 +30,16 @@ tempfile = "=3.27.0"
 tokio = { version = "=1.54.1", features = ["full"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 vt100 = "=0.18.1"
+# TLS for wss:// and https:// relays (rustls with ring: no system OpenSSL)
+httparse = "=1.10.1"
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "=0.26.6", default-features = false }
+webpki-roots = "=1.0.12"
+# smurg-files (the file tree and the shared editor's documents)
+ignore = "=0.4.35"
+notify = { version = "=9.0.0", default-features = false, features = ["macos_fsevent"] }
+similar = "=3.2.1"
+yrs = "=0.28.2"
 # the relay (smurg-relay-core, smurg-relay-dev, smurg-relay-worker)
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "ws", "query"] }
 sha2 = { version = "=0.11.2", default-features = false }

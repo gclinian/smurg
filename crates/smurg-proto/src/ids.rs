@@ -296,6 +296,9 @@ impl TaskId {
 pub struct InviteId([u8; 16]);
 
 impl InviteId {
+    /// The length in bytes.
+    pub const LEN: usize = 16;
+
     /// Wraps 16 bytes.
     pub fn from_bytes(bytes: [u8; 16]) -> Self {
         InviteId(bytes)
