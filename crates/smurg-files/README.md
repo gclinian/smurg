@@ -15,8 +15,10 @@ let watcher = FileWatcher::start(&tree.roots(), files_tx, WatchOptions::default(
 
 - `Client` is the daemon's own key, for example `enum Client { App(ConnId), Peer(MachineId) }`
   (any `Clone + Eq + Ord + Hash + Debug + Send + Sync`). A remote machine is one client.
-- `Role`: the role of the caller. A peer: the role of its member's grant here. The local app (owner auth):
-  `Role::Agent`. A session auth may not call `files.*`/`doc.*` (they are owner ops in `local.rs`).
+- `Access`: the role of the caller, and the secret rule. A peer: `Access::peer(role of its member's grant
+  here)`, which refuses `.env`, `.env.*` and anything under `.ssh`, `.aws`, `.gnupg`, `.smurg` (named or
+  reached through a link; hidden in listings). The local app (owner auth): `Role::Agent` (a `Role` converts
+  into an `Access` without the rule). A session auth may not call `files.*`/`doc.*` (owner ops in `local.rs`).
 - The daemon still checks the grant first (`PeerReq::capability()`); every function here checks the role
   again and refuses with `forbidden`.
 - When the worktree list changes: `tree.set_roots(new_roots)`, then drop `watcher` and start a new one.
@@ -32,12 +34,12 @@ Local params carry `workspace` / `machine`; a `machine` other than this one is f
 | local op | `PeerReq` | call | reply |
 |---|---|---|---|
 | `files.list` | `FilesList { dir, recursive }` | `tree.list(role, dir, recursive).await` | `FilesListResult { entries }` / `PeerRes::Files(entries)` |
-| `files.read` | `FilesRead { file }` | `tree.read(role, file).await` | `{ data, modified }` / `PeerRes::FileData` (`FileData.binary` is not in the contract yet) |
+| `files.read` | `FilesRead { file }` | `tree.read(role, file).await` | `{ data, modified, binary }` / `PeerRes::FileData` |
 | `files.write` | `FilesWrite { file, data, if_modified }` | `tree.write(role, file, data, if_modified).await` | `{ modified }` / `PeerRes::FileWritten` |
 | `files.create` | `FilesCreate { file, dir }` | `tree.create(role, file, dir).await` | `Empty` / `PeerRes::Ok` |
 | `files.rename` | `FilesRename { from, to }` | `tree.rename(role, from, to).await` | `Empty` / `PeerRes::Ok` |
 | `files.delete` | `FilesDelete { file }` | `tree.delete(role, file).await` | `Empty` / `PeerRes::Ok` |
-| `doc.open` | `DocOpen { file }` | `docs.open(client, role, file).await` | `DocOpenResult { state, writable }` / `PeerRes::DocOpened { state }`; then send `opened.deliveries` |
+| `doc.open` | `DocOpen { file }` | `docs.open(client, role, file).await` (a peer: `open_limited(.., Some(16))`) | `DocOpenResult { state, writable }` / `PeerRes::DocOpened { state, writable }`; then send `opened.deliveries` |
 | `doc.sync` | `DocSync { file, message }` | `docs.sync(&client, role, &file, &message)` | `DocSyncResult { message: reply.reply }` / `PeerRes::DocSync`; then send `reply.deliveries` |
 | `doc.update` | `DocUpdate { file, update }` | `docs.update(&client, role, &file, &update)` | `Empty` / `PeerRes::Ok`; then send the returned deliveries |
 | `doc.awareness` | `DocAwareness { file, update }` | `docs.awareness(&client, role, &file, &update)` | `Empty` / `PeerRes::Ok`; then send the returned deliveries |
@@ -54,9 +56,11 @@ Every `Delivery { to, file, msg }` goes to one client, with the `FileRef` that c
 |---|---|---|
 | `DocMsg::Update(u)` | `Event::Doc(DocEvent { kind: Update, data: u, file, workspace, machine: this })` | `PeerEvent::DocUpdate { file, update: u }` |
 | `DocMsg::Awareness(a)` | `DocEvent { kind: Awareness, data: a, .. }` | `PeerEvent::DocAwareness { file, update: a }` |
-| `DocMsg::Closed` | `DocEvent { kind: Closed, data: empty, .. }` | no peer event exists yet: send nothing, the peer finds out on its next call (`not_found`) |
-| `DocMsg::Conflict(text)` | not in the contract yet (proposal below) | not in the contract yet |
-| `DocMsg::SaveFailed(text)` | not in the contract yet | not in the contract yet |
+| `DocMsg::Closed` | `DocEvent { kind: Closed, data: empty, .. }` | `PeerEvent::DocClosed { file }` |
+| `DocMsg::Conflict(text)` | `kind: Conflict`, data: the UTF-8 text | `PeerEvent::DocConflict { file, message }` |
+| `DocMsg::SaveFailed(text)` | `kind: SaveFailed`, data: the UTF-8 text | `PeerEvent::DocSaveFailed { file, message }` |
+| `DocMsg::Saved` | `kind: Saved` (after a write, to every client) | `PeerEvent::DocSaved { file }` |
+| `DocMsg::Reloaded` | `kind: Reloaded` (after the `Update` with the disk change) | `PeerEvent::DocReloaded { file }` |
 
 Send the deliveries of a call after its reply. Also run one task per workspace that drains `doc_rx`
 (disk merges, conflicts, closes, save failures) and sends each delivery the same way.
@@ -90,11 +94,10 @@ the changed paths again.
 - A file whose line endings are mixed may be normalized by Monaco itself; the engine keeps the text exactly
   as the file has it (CRLF, a missing final newline).
 
-## Contract gaps (proposals for `smurg-proto`)
+A daemon that relays another machine's document to several local connections uses
+`sync_message_update`, `awareness_entries` and `awareness_removal` (the other machine sees it as one client).
 
-- `DocEventKind::Conflict` / `SaveFailed` with a text, and the matching `PeerEvent`s; `PeerEvent::DocClosed { file }`.
-- `PeerRes::DocOpened` has no `writable` (the local `DocOpenResult` has it).
-- `FilesReadResult` / `PeerRes::FileData` have no `binary` flag.
+The daemon's side of all this is `crates/smurg-daemon/src/files.rs`.
 
 ## Tests
 

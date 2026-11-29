@@ -34,6 +34,7 @@ smurg-relay-dev = { path = "../smurg-relay-dev" }
 tempfile.workspace = true
 tokio-tungstenite = { workspace = true, features = ["connect"] }
 futures-util.workspace = true
+yrs.workspace = true
 
 [lints]
 workspace = true

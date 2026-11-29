@@ -68,6 +68,8 @@ struct PeerCaller {
 
 enum After {
     Watch(SessionId, broadcast::Receiver<Arc<Chunk>>),
+    /// Document messages for other clients (after the answer).
+    Deliver(Vec<smurg_files::Delivery<crate::files::Client>>),
 }
 
 impl Daemon {
@@ -114,8 +116,10 @@ impl Daemon {
         tokio::spawn(async move {
             let (result, after) = self.serve_peer(&h, body).await;
             let _ = h.out.send(PeerMsg::Res { id, result }).await;
-            if let Some(After::Watch(session, rx)) = after {
-                self.forward_output(&h, session, rx);
+            match after {
+                Some(After::Watch(session, rx)) => self.forward_output(&h, session, rx),
+                Some(After::Deliver(dels)) => self.deliver(h.ws, dels),
+                None => {}
             }
             drop(permit);
         });
@@ -127,34 +131,61 @@ impl Daemon {
         body: PeerReq,
     ) -> (Result<PeerRes, PeerError>, Option<After>) {
         let ws = h.ws;
-        // 1. Who is asking, and with which grant: from the roster and the grants as they are now.
-        let caller = match self.peer_caller(&ws, &h.machine) {
+        let caller = match self.checked_caller(&ws, &h.machine, &body) {
             Ok(c) => c,
             Err(e) => return (Err(e), None),
         };
-        // 2. The grant check, before anything else.
-        if let Some(cap) = body.capability()
-            && !caller.grant.allows(cap)
-        {
-            return (
-                Err(forbidden(format!(
-                    "{} needs the {} role on {}; you have {}",
-                    cap_word(cap),
-                    role_word(cap.min_role()),
-                    self.name_in_ws(&ws),
-                    role_word(caller.grant.role)
-                ))),
-                None,
-            );
-        }
         match body {
             PeerReq::Attach { session, have_offset } => match self.serve_attach(h, &ws, session, have_offset)
             {
                 Ok((res, rx)) => (Ok(res), Some(After::Watch(session, rx))),
                 Err(e) => (Err(e), None),
             },
+            b @ (PeerReq::FilesList { .. }
+            | PeerReq::FilesRead { .. }
+            | PeerReq::FilesWrite { .. }
+            | PeerReq::FilesCreate { .. }
+            | PeerReq::FilesRename { .. }
+            | PeerReq::FilesDelete { .. }
+            | PeerReq::DocOpen { .. }) => {
+                let (r, dels) = self.serve_files(&ws, h.machine, caller.grant.role, b).await;
+                (r, Some(After::Deliver(dels)))
+            }
             other => (self.serve_simple(&ws, h, &caller, other).await, None),
         }
+    }
+
+    /// 1. Who is asking, and with which grant: from the roster and the grants as they are now.
+    /// 2. The grant check, before anything else.
+    fn checked_caller(
+        &self,
+        ws: &WorkspaceId,
+        m: &MachineId,
+        body: &PeerReq,
+    ) -> Result<PeerCaller, PeerError> {
+        let caller = self.peer_caller(ws, m)?;
+        if let Some(cap) = body.capability()
+            && !caller.grant.allows(cap)
+        {
+            return Err(forbidden(format!(
+                "{} needs the {} role on {}; you have {}",
+                cap_word(cap),
+                role_word(cap.min_role()),
+                self.name_in_ws(ws),
+                role_word(caller.grant.role)
+            )));
+        }
+        Ok(caller)
+    }
+
+    /// The grant check of a request (as [`Daemon::serve_peer`] does it); the caller's role now.
+    pub(crate) fn peer_grant_check(
+        &self,
+        ws: &WorkspaceId,
+        m: &MachineId,
+        body: &PeerReq,
+    ) -> Result<Role, PeerError> {
+        self.checked_caller(ws, m, body).map(|c| c.grant.role)
     }
 
     async fn serve_simple(
@@ -236,16 +267,18 @@ impl Daemon {
             }
             PeerReq::WorktreeCreate { name } => {
                 let folder = self.folder_of(ws).map_err(api)?;
-                Ok(PeerRes::Worktree(
-                    worktree::create(&folder, &name).await.map_err(api)?,
-                ))
+                let w = worktree::create(&folder, &name).await.map_err(api)?;
+                self.files_roots_changed(ws).await;
+                Ok(PeerRes::Worktree(w))
             }
             PeerReq::WorktreeRemove { name, force } => {
                 let folder = self.folder_of(ws).map_err(api)?;
                 self.worktree_in_use(&name, force).map_err(api)?;
                 worktree::remove(&folder, &name, force).await.map_err(api)?;
+                self.files_roots_changed(ws).await;
                 Ok(PeerRes::Ok)
             }
+            // Served in `serve_peer` (files, open) and by the channel actor (the other doc messages).
             PeerReq::FilesList { .. }
             | PeerReq::FilesRead { .. }
             | PeerReq::FilesWrite { .. }
@@ -256,10 +289,7 @@ impl Daemon {
             | PeerReq::DocSync { .. }
             | PeerReq::DocUpdate { .. }
             | PeerReq::DocClose { .. }
-            | PeerReq::DocAwareness { .. } => Err(PeerError::new(
-                ErrorCode::Unavailable,
-                "the file tree and the shared editor are not available yet in this build",
-            )),
+            | PeerReq::DocAwareness { .. } => Err(PeerError::new(ErrorCode::Internal, "misrouted request")),
         }
     }
 

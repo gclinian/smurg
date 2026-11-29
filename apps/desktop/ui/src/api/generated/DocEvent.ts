@@ -22,10 +22,11 @@ machine: MachineId,
  */
 file: FileRef, 
 /**
- * Update, awareness or closed.
+ * What happened.
  */
 kind: DocEventKind, 
 /**
- * The bytes (empty for `closed`).
+ * The bytes: the update or awareness update; a UTF-8 message for `conflict` and `save_failed`;
+ * empty for `closed`, `saved` and `reloaded`.
  */
 data: Base64Bytes, };

@@ -12,4 +12,8 @@ data: Base64Bytes,
 /**
  * Last change, ms since the epoch.
  */
-modified: number, };
+modified: number, 
+/**
+ * Not a text file the shared editor opens: a NUL byte in the first 8000 bytes, or not UTF-8.
+ */
+binary: boolean, };

@@ -218,6 +218,49 @@ pub fn agents(list: &[AgentInfo]) {
     );
 }
 
+/// How long ago a time (ms since the epoch) was, roughly.
+fn ago(ms: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let s = now.saturating_sub(ms) / 1000;
+    match s {
+        0..60 => format!("{s}s ago"),
+        60..3600 => format!("{}m ago", s / 60),
+        3600..86_400 => format!("{}h ago", s / 3600),
+        _ => format!("{}d ago", s / 86_400),
+    }
+}
+
+pub fn files(list: &[smurg_proto::types::FileEntry]) {
+    use smurg_proto::types::FileKind;
+    if list.is_empty() {
+        println!("(empty)");
+        return;
+    }
+    table(
+        &["PATH", "SIZE", "MODIFIED"],
+        list.iter()
+            .map(|e| {
+                vec![
+                    if e.kind == FileKind::Dir {
+                        format!("{}/", e.path)
+                    } else {
+                        e.path.clone()
+                    },
+                    if e.kind == FileKind::Dir {
+                        String::new()
+                    } else {
+                        e.size.to_string()
+                    },
+                    ago(e.modified),
+                ]
+            })
+            .collect(),
+    );
+}
+
 pub fn worktrees(list: &[WorktreeInfo]) {
     table(
         &["NAME", "BRANCH", "CHANGES", ""],

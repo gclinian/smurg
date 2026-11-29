@@ -21,6 +21,7 @@ pub mod util;
 mod account;
 mod api;
 mod bridge;
+mod files;
 mod inbox;
 mod join;
 mod mail;
@@ -69,6 +70,7 @@ pub struct Daemon {
     shutdown: watch::Sender<bool>,
     wake: Notify,
     net: room::Net,
+    files: files::Files,
     default_relay: Option<String>,
 }
 
@@ -120,6 +122,7 @@ impl DaemonHandle {
             t.abort();
         }
         let _ = std::fs::remove_file(self.daemon.paths.socket());
+        self.daemon.flush_files().await;
         self.daemon.persist.flush().await;
     }
 }
@@ -165,6 +168,7 @@ impl Daemon {
             shutdown,
             wake: Notify::new(),
             net: room::Net::default(),
+            files: files::Files::default(),
             default_relay: loaded.relay,
         });
         plugin::write_plugin(&daemon).await?;

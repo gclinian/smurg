@@ -304,11 +304,22 @@ The skill
   Peers with the `agent` role may create one; everyone with `viewer` sees the list.
 - **Files.** A tree of the workspace folder and its worktrees (respecting `.gitignore`, never following links out
   of the folder, never showing `.git`), read (`viewer`), write/create/rename/delete (`editor`). Every path is
-  resolved and checked to stay inside the folder before any file call.
+  resolved and checked to stay inside the folder before any file call. Files hidden by ignore rules stay
+  readable when named directly. For other machines (never for the owner) the daemon refuses `.env` and
+  `.env.*` and anything under a folder named `.ssh`, `.aws`, `.gnupg` or `.smurg`: in listings, reads, writes,
+  creates, renames, deletes, document opens and `FilesChanged` events, whether the path names it or a link
+  inside the folder leads to it.
 - **Shared editor.** One Yjs document per open text file on the machine that has the file (`yrs`); peers and the
   machine's own app sync with the y-protocols sync messages over `Doc*` requests and events; the daemon writes
   the file 1 s after the last change and reloads when the file changes on disk and no one has unsaved edits.
-  The app uses Monaco with `y-monaco`.
+  The app uses Monaco with `y-monaco`. The `doc` event kinds: `update`, `awareness`, `closed` (the file was
+  deleted, the channel to its machine went down, or the client was too slow and was dropped: open again),
+  `conflict` (the file changed on disk while there were unsaved edits; the document's text was kept and
+  written; data: a UTF-8 message), `save_failed` (data: a UTF-8 message), `saved` (to every client after a
+  write), `reloaded` (after the `update` that took a change from disk). Between machines the same as
+  `PeerEvent::DocUpdate`, `DocAwareness`, `DocClosed`, `DocConflict`, `DocSaveFailed`, `DocSaved`,
+  `DocReloaded`. A peer has at most 16 documents open on a machine, and its document messages are
+  rate-limited.
 - **Inbox** (per person, per machine): held mail and tasks from members without the grant; mail addressed to the
   person (`@name`); a session that is `waiting`; a task result or escalation for a session that has exited.
   Items are answered in the app or with `smurg inbox answer`.

@@ -1417,6 +1417,9 @@ pub struct FilesReadResult {
     pub data: Base64Bytes,
     /// Last change, ms since the epoch.
     pub modified: u64,
+    /// Not a text file the shared editor opens: a NUL byte in the first 8000 bytes, or not UTF-8.
+    #[serde(default)]
+    pub binary: bool,
 }
 
 /// `files.write`.
@@ -1797,8 +1800,19 @@ pub enum DocEventKind {
     Update,
     /// An awareness update.
     Awareness,
-    /// The document was closed by its machine (for example the file was deleted).
+    /// The document was closed by its machine (for example the file was deleted), or this connection
+    /// was too slow to keep up and was dropped from it: open it again.
     Closed,
+    /// The file changed on disk while the document had unsaved changes; the document's text was kept
+    /// and written over the file. `data`: a UTF-8 message.
+    Conflict,
+    /// Writing the file failed. `data`: a UTF-8 message.
+    SaveFailed,
+    /// The document's text is on disk now (`data` empty).
+    Saved,
+    /// The document took a change made to the file on disk; the `update` with the change comes first
+    /// (`data` empty).
+    Reloaded,
 }
 
 /// `doc` event data.
@@ -1811,9 +1825,10 @@ pub struct DocEvent {
     pub machine: MachineId,
     /// The file.
     pub file: FileRef,
-    /// Update, awareness or closed.
+    /// What happened.
     pub kind: DocEventKind,
-    /// The bytes (empty for `closed`).
+    /// The bytes: the update or awareness update; a UTF-8 message for `conflict` and `save_failed`;
+    /// empty for `closed`, `saved` and `reloaded`.
     pub data: Base64Bytes,
 }
 

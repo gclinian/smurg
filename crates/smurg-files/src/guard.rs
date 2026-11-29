@@ -198,6 +198,54 @@ pub fn is_git_name(name: &OsStr) -> bool {
     trimmed.eq_ignore_ascii_case(".git") || trimmed.eq_ignore_ascii_case("git~1")
 }
 
+/// A name as a case-insensitive or normalizing file system may see it: without the Unicode characters
+/// HFS+ ignores, without trailing dots or spaces (NTFS), in ASCII lower case.
+fn folded(name: &OsStr) -> String {
+    let s = name.to_string_lossy();
+    let cleaned: String = s
+        .chars()
+        .filter(|c| {
+            !matches!(c,
+                '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{206A}'..='\u{206F}' | '\u{FEFF}')
+        })
+        .collect();
+    cleaned.to_ascii_lowercase()
+}
+
+/// The folders whose content is never served to another machine (see [`is_secret_name`]).
+pub const SECRET_FOLDERS: [&str; 4] = [".ssh", ".aws", ".gnupg", ".smurg"];
+
+/// True for a name the path guard keeps from other machines when [`crate::Access::hide_secrets`] is
+/// on (the daemon turns it on for every peer, never for the machine's owner): `.env` and `.env.*`
+/// (any letter case), and the folders `.ssh`, `.aws`, `.gnupg`, `.smurg`. Look-alikes are folded the
+/// way [`is_git_name`] folds them.
+pub fn is_secret_name(name: &OsStr) -> bool {
+    let f = folded(name);
+    let trimmed = f.trim_end_matches(['.', ' ']);
+    trimmed == ".env" || f.starts_with(".env.") || SECRET_FOLDERS.contains(&trimmed)
+}
+
+/// True when any component of a relative `/`-separated path is a secret name ([`is_secret_name`]).
+pub fn is_secret_path(path: &str) -> bool {
+    !path.is_empty() && path.split('/').any(|c| is_secret_name(OsStr::new(c)))
+}
+
+/// Refuses (`forbidden`) a path the caller may not see because of the secret rule: the path as the
+/// caller named it, or where it resolved to.
+pub(crate) fn check_secret(named: &str, loc: &Located) -> Result<()> {
+    if is_secret_path(named) || loc.comps.iter().any(|c| is_secret_name(c)) {
+        return Err(secret_refusal());
+    }
+    Ok(())
+}
+
+/// The refusal of the secret rule.
+pub(crate) fn secret_refusal() -> FilesError {
+    FilesError::forbidden(
+        "this file is not shared with other machines (.env files, .ssh, .aws, .gnupg and .smurg folders)",
+    )
+}
+
 /// Canonicalizes `root/dir_part` as far as it exists and returns the canonical components relative to
 /// the root. Parts that do not exist yet are appended literally (they are syntactically checked) unless
 /// `must_exist`.

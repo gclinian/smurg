@@ -723,3 +723,103 @@ async fn removed_worktree_closes_its_documents() {
         ErrorCode::NotFound
     );
 }
+
+#[tokio::test]
+async fn saved_and_reloaded_reach_every_client() {
+    let mut e = env_with(manual(), &[("a.txt", b"one\n")]);
+    let a = Client::from_state(&e.docs.open("a", OWNER, f("a.txt")).await.unwrap().state);
+    let _b = e.docs.open("b", OWNER, f("a.txt")).await.unwrap();
+    let u = a.edit(|t, txn| t.insert(txn, 0, "zero "));
+    e.docs.update(&"a", OWNER, &f("a.txt"), &u).unwrap();
+    e.docs.maintain().await;
+    assert_eq!(
+        std::fs::read_to_string(e.root.join("a.txt")).unwrap(),
+        "zero one\n"
+    );
+    let ds = drain(&mut e.rx);
+    let saved: Vec<C> = ds
+        .iter()
+        .filter(|d| d.msg == DocMsg::Saved)
+        .map(|d| d.to)
+        .collect();
+    assert_eq!(saved, vec!["a", "b"], "{ds:?}");
+    // A change on disk: the update, then `reloaded`, to both.
+    std::fs::write(e.root.join("a.txt"), "zero one two\n").unwrap();
+    e.docs.maintain().await;
+    let ds = drain(&mut e.rx);
+    for who in ["a", "b"] {
+        let mine: Vec<&DocMsg> = ds.iter().filter(|d| d.to == who).map(|d| &d.msg).collect();
+        assert_eq!(mine.len(), 2, "{ds:?}");
+        assert!(
+            matches!(mine[0], DocMsg::Update(_)) && *mine[1] == DocMsg::Reloaded,
+            "{ds:?}"
+        );
+    }
+    assert!(
+        !ds.iter().any(|d| d.msg == DocMsg::Saved),
+        "a reload is not a save: {ds:?}"
+    );
+}
+
+#[tokio::test]
+async fn open_limited_counts_the_documents_of_one_client() {
+    use smurg_files::Access;
+    let e = env_with(
+        manual(),
+        &[
+            ("1.txt", b"1"),
+            ("2.txt", b"2"),
+            ("3.txt", b"3"),
+            (".env", b"S=1"),
+        ],
+    );
+    let peer = Access::peer(Role::Viewer);
+    e.docs.open_limited("p", peer, f("1.txt"), Some(2)).await.unwrap();
+    e.docs.open_limited("p", peer, f("2.txt"), Some(2)).await.unwrap();
+    // Opening one of its documents again is fine; a third is not.
+    e.docs.open_limited("p", peer, f("1.txt"), Some(2)).await.unwrap();
+    let err = e
+        .docs
+        .open_limited("p", peer, f("3.txt"), Some(2))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::TooLarge);
+    // Another client is counted on its own; after a close there is room again.
+    e.docs.open_limited("q", peer, f("3.txt"), Some(2)).await.unwrap();
+    e.docs.close(&"p", &f("2.txt"));
+    e.docs.open_limited("p", peer, f("3.txt"), Some(2)).await.unwrap();
+    assert_eq!(e.docs.files_of(&"p"), vec![f("1.txt"), f("3.txt")]);
+    // The secret rule applies to documents too; the owner opens the file.
+    let err = e.docs.open("q", peer, f(".env")).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Forbidden);
+    e.docs.open("o", OWNER, f(".env")).await.unwrap();
+}
+
+#[test]
+fn awareness_and_sync_helpers() {
+    use smurg_files::{awareness_entries, awareness_removal, sync_message_update};
+    let removal = awareness_removal(&[(7, 3), (9, 0)]).unwrap();
+    let es = awareness_entries(&removal).unwrap();
+    assert_eq!(es.len(), 2);
+    assert!(es.iter().all(|e| e.removed));
+    assert_eq!((es[0].id, es[0].clock), (7, 4));
+    assert!(awareness_removal(&[]).is_none());
+    assert!(awareness_entries(b"\xff\xff").is_err());
+    let doc = Doc::new();
+    let t = doc.get_or_insert_text(TEXT_NAME);
+    t.insert(&mut doc.transact_mut(), 0, "x");
+    let u = doc.transact().encode_state_as_update_v1(&StateVector::default());
+    assert_eq!(
+        sync_message_update(&SyncMessage::Update(u.clone()).encode_v1()),
+        Some(u.clone())
+    );
+    assert_eq!(
+        sync_message_update(&SyncMessage::SyncStep2(u.clone()).encode_v1()),
+        Some(u)
+    );
+    assert_eq!(
+        sync_message_update(&SyncMessage::SyncStep1(StateVector::default()).encode_v1()),
+        None
+    );
+    let _ = AwarenessUpdate::decode_v1(&removal).unwrap();
+}

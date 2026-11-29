@@ -335,6 +335,8 @@ struct Client {
     r: BufReader<tokio::net::unix::OwnedReadHalf>,
     w: tokio::net::unix::OwnedWriteHalf,
     next: u64,
+    /// Events that came while a response was awaited.
+    events: std::collections::VecDeque<Event>,
 }
 
 impl Client {
@@ -345,6 +347,7 @@ impl Client {
             r: BufReader::new(r),
             w,
             next: 1,
+            events: std::collections::VecDeque::new(),
         }
     }
 
@@ -369,10 +372,10 @@ impl Client {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             assert!(Instant::now() < deadline, "no response");
-            if let Some(ServerMessage::Response(r)) = self.try_next_msg(60).await
-                && &r.id == id
-            {
-                return r;
+            match self.try_next_msg(60).await {
+                Some(ServerMessage::Response(r)) if &r.id == id => return r,
+                Some(ServerMessage::Event(e)) => self.events.push_back(e),
+                _ => {}
             }
         }
     }
@@ -384,6 +387,11 @@ impl Client {
 
     /// The next event that `f` takes, within `secs`.
     async fn event<T>(&mut self, secs: u64, mut f: impl FnMut(&Event) -> Option<T>) -> T {
+        while let Some(e) = self.events.pop_front() {
+            if let Some(t) = f(&e) {
+                return t;
+            }
+        }
         let deadline = Instant::now() + Duration::from_secs(secs);
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -1568,5 +1576,384 @@ async fn device_code_login_and_logout() {
     assert!(!a.online().await);
     assert!(a.api(StatusParams {}).await.unwrap().account.is_none());
     drop(a);
+    r.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Files and the shared editor across machines. `yrs` plays the part of the browser's Yjs.
+
+struct YDoc {
+    doc: yrs::Doc,
+}
+
+impl YDoc {
+    fn from_state(state: &[u8]) -> YDoc {
+        use yrs::updates::decoder::Decode;
+        use yrs::{Transact, Update};
+        let doc = yrs::Doc::new();
+        doc.get_or_insert_text("content");
+        doc.transact_mut()
+            .apply_update(Update::decode_v1(state).unwrap())
+            .unwrap();
+        YDoc { doc }
+    }
+    fn text(&self) -> String {
+        use yrs::{GetString, Transact};
+        let t = self.doc.get_or_insert_text("content");
+        t.get_string(&self.doc.transact())
+    }
+    fn insert(&self, at: u32, s: &str) -> Vec<u8> {
+        use yrs::{Text, Transact};
+        let t = self.doc.get_or_insert_text("content");
+        let mut txn = self.doc.transact_mut();
+        t.insert(&mut txn, at, s);
+        txn.encode_update_v1()
+    }
+    fn apply(&self, update: &[u8]) {
+        use yrs::updates::decoder::Decode;
+        use yrs::{Transact, Update};
+        self.doc
+            .transact_mut()
+            .apply_update(Update::decode_v1(update).unwrap())
+            .unwrap();
+    }
+    fn end(&self) -> u32 {
+        self.text().len() as u32
+    }
+    fn step1(&self) -> Vec<u8> {
+        use yrs::ReadTxn;
+        use yrs::Transact;
+        use yrs::updates::encoder::Encode;
+        yrs::sync::SyncMessage::SyncStep1(self.doc.transact().state_vector()).encode_v1()
+    }
+}
+
+fn awareness(id: u64, clock: u32, json: &str) -> Vec<u8> {
+    use yrs::sync::awareness::{AwarenessUpdate, AwarenessUpdateEntry};
+    use yrs::updates::encoder::Encode;
+    let mut u = AwarenessUpdate {
+        clients: std::collections::HashMap::new(),
+    };
+    u.clients.insert(
+        yrs::block::ClientID::new(id),
+        AwarenessUpdateEntry {
+            clock,
+            json: Arc::from(json),
+        },
+    );
+    u.encode_v1()
+}
+
+fn fref(path: &str) -> FileRef {
+    FileRef {
+        worktree: None,
+        path: path.into(),
+    }
+}
+
+fn doc_event(e: &Event, machine: MachineId, path: &str, kind: DocEventKind) -> Option<Vec<u8>> {
+    match e {
+        Event::Doc(d) if d.machine == machine && d.file.path == path && d.kind == kind => {
+            Some(d.data.clone().into_inner())
+        }
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_and_shared_documents_across_machines() {
+    let r = relay().await;
+    let (a, mut b) = team(&r).await;
+    let am = a.d.machine_id();
+    std::fs::create_dir_all(a.proj.join("src")).unwrap();
+    std::fs::write(a.proj.join("notes.txt"), "hello\n").unwrap();
+    std::fs::write(a.proj.join("src/lib.rs"), "pub fn x() {}\n").unwrap();
+    std::fs::write(a.proj.join(".env"), "TOKEN=secret\n").unwrap();
+    std::fs::create_dir_all(a.proj.join(".ssh")).unwrap();
+    std::fs::write(a.proj.join(".ssh/id_ed25519"), "KEY").unwrap();
+    for i in 0..17 {
+        std::fs::write(a.proj.join(format!("src/f{i}.txt")), format!("{i}\n")).unwrap();
+    }
+    let ob = b.owner();
+    let oa = a.owner();
+    let mut bc = b.conn().await;
+    bc.call(
+        SubscribeParams {
+            workspace: None,
+            topics: vec![Topic::Files],
+        },
+        ob.clone(),
+    )
+    .await
+    .unwrap();
+
+    // Bob (viewer, the default) lists and reads Alice's files; the secret rule hides .env and .ssh
+    let list = bc
+        .call(
+            FilesListParams {
+                workspace: None,
+                machine: Some(am),
+                dir: fref(""),
+                recursive: false,
+            },
+            ob.clone(),
+        )
+        .await
+        .unwrap();
+    let names: Vec<&str> = list.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(names, vec!["src", "notes.txt"], "{names:?}");
+    let read = bc
+        .call(
+            FilesReadParams {
+                workspace: None,
+                machine: Some(am),
+                file: fref("notes.txt"),
+            },
+            ob.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read.data.as_ref(), b"hello\n");
+    assert!(!read.binary);
+    for p in [".env", ".ssh/id_ed25519", ".ENV"] {
+        let e = bc
+            .call(
+                FilesReadParams {
+                    workspace: None,
+                    machine: Some(am),
+                    file: fref(p),
+                },
+                ob.clone(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, smurg_proto::ErrorCode::Forbidden, "{p}: {e:?}");
+    }
+    let e = bc
+        .call(
+            DocOpenParams {
+                workspace: None,
+                machine: Some(am),
+                file: fref(".env"),
+            },
+            ob.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, smurg_proto::ErrorCode::Forbidden);
+    // the CLI on Bob's machine, by machine name
+    let out = tokio::process::Command::new(SMURG)
+        .args(["files", "read", "notes.txt", "--machine", "a-box"])
+        .env("SMURG_HOME", &b.home)
+        .env_remove("SMURG_SESSION")
+        .env_remove("SMURG_SESSION_TOKEN")
+        .env_remove("SMURG_SOCKET")
+        .output()
+        .await
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.stdout, b"hello\n");
+    let out = tokio::process::Command::new(SMURG)
+        .args(["files", "list", "--machine", "a-box", "src"])
+        .env("SMURG_HOME", &b.home)
+        .env_remove("SMURG_SESSION")
+        .env_remove("SMURG_SESSION_TOKEN")
+        .env_remove("SMURG_SOCKET")
+        .output()
+        .await
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("src/lib.rs"));
+
+    // a viewer's write and document update are refused
+    let write = |data: &[u8]| FilesWriteParams {
+        workspace: None,
+        machine: Some(am),
+        file: fref("from-bob.txt"),
+        data: Base64Bytes::new(data.to_vec()),
+        if_modified: None,
+    };
+    let e = bc.call(write(b"no"), ob.clone()).await.unwrap_err();
+    assert_eq!(e.code, smurg_proto::ErrorCode::Forbidden);
+    assert!(!a.proj.join("from-bob.txt").exists());
+    let open_a = |p: &str| DocOpenParams {
+        workspace: None,
+        machine: Some(am),
+        file: fref(p),
+    };
+    let s = bc.call(open_a("notes.txt"), ob.clone()).await.unwrap();
+    assert!(!s.writable);
+    let yb = YDoc::from_state(s.state.as_ref());
+    assert_eq!(yb.text(), "hello\n");
+    let up_b = |u: Vec<u8>| DocUpdateParams {
+        workspace: None,
+        machine: Some(am),
+        file: fref("notes.txt"),
+        update: Base64Bytes::new(u),
+    };
+    let e = bc.call(up_b(yb.insert(0, "bob ")), ob.clone()).await.unwrap_err();
+    assert_eq!(e.code, smurg_proto::ErrorCode::Forbidden);
+    // a viewer may still sync (step 1) and point
+    let sync = bc
+        .call(
+            DocSyncParams {
+                workspace: None,
+                machine: Some(am),
+                file: fref("notes.txt"),
+                message: Base64Bytes::new(YDoc::from_state(s.state.as_ref()).step1()),
+            },
+            ob.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(sync.message.is_some());
+
+    // Alice makes Bob an editor: the write and the edits go through
+    a.grant("Bob", Some(Role::Editor), None).await;
+    bc.call(write(b"from bob\n"), ob.clone()).await.unwrap();
+    assert_eq!(std::fs::read(a.proj.join("from-bob.txt")).unwrap(), b"from bob\n");
+    // a write on Alice's machine shows as a `files` event on Bob's
+    bc.event(10, |ev| match ev {
+        Event::Files(f) if f.machine == am && f.paths.iter().any(|p| p == "from-bob.txt") => Some(()),
+        _ => None,
+    })
+    .await;
+    // Bob opens again (fresh Y.Doc), Alice's app opens it too; both edit
+    let s = bc.call(open_a("notes.txt"), ob.clone()).await.unwrap();
+    assert!(s.writable);
+    let yb = YDoc::from_state(s.state.as_ref());
+    let mut ac = a.conn().await;
+    let sa = ac
+        .call(
+            DocOpenParams {
+                workspace: None,
+                machine: None,
+                file: fref("notes.txt"),
+            },
+            oa.clone(),
+        )
+        .await
+        .unwrap();
+    let ya = YDoc::from_state(sa.state.as_ref());
+    bc.call(up_b(yb.insert(0, "bob: ")), ob.clone()).await.unwrap();
+    let got = ac
+        .event(15, |ev| doc_event(ev, am, "notes.txt", DocEventKind::Update))
+        .await;
+    ya.apply(&got);
+    assert_eq!(ya.text(), "bob: hello\n");
+    let u = ya.insert(ya.end(), "alice\n");
+    ac.call(
+        DocUpdateParams {
+            workspace: None,
+            machine: None,
+            file: fref("notes.txt"),
+            update: Base64Bytes::new(u),
+        },
+        oa.clone(),
+    )
+    .await
+    .unwrap();
+    let got = bc
+        .event(15, |ev| doc_event(ev, am, "notes.txt", DocEventKind::Update))
+        .await;
+    yb.apply(&got);
+    assert_eq!(yb.text(), "bob: hello\nalice\n");
+    // saved on Alice's disk; `saved` reaches Bob too
+    bc.event(15, |ev| doc_event(ev, am, "notes.txt", DocEventKind::Saved))
+        .await;
+    assert_eq!(
+        std::fs::read_to_string(a.proj.join("notes.txt")).unwrap(),
+        "bob: hello\nalice\n"
+    );
+    // Bob's cursor reaches Alice's app
+    let aw = awareness(777, 1, r#"{"user":{"name":"Bob"}}"#);
+    bc.call(
+        DocAwarenessParams {
+            workspace: None,
+            machine: Some(am),
+            file: fref("notes.txt"),
+            update: Base64Bytes::new(aw.clone()),
+        },
+        ob.clone(),
+    )
+    .await
+    .unwrap();
+    let got = ac
+        .event(15, |ev| doc_event(ev, am, "notes.txt", DocEventKind::Awareness))
+        .await;
+    assert_eq!(got, aw);
+
+    // at most 16 documents from one machine at once (notes.txt is one)
+    for i in 0..15 {
+        bc.call(open_a(&format!("src/f{i}.txt")), ob.clone())
+            .await
+            .unwrap();
+    }
+    let e = bc.call(open_a("src/f16.txt"), ob.clone()).await.unwrap_err();
+    assert_eq!(e.code, smurg_proto::ErrorCode::TooLarge, "{e:?}");
+    bc.call(
+        DocCloseParams {
+            workspace: None,
+            machine: Some(am),
+            file: fref("src/f0.txt"),
+        },
+        ob.clone(),
+    )
+    .await
+    .unwrap();
+    bc.call(open_a("src/f16.txt"), ob.clone()).await.unwrap();
+
+    // Alice lowers Bob to viewer in the middle of the edit: his next update is refused
+    a.grant("Bob", Some(Role::Viewer), None).await;
+    let e = bc
+        .call(up_b(yb.insert(0, "late ")), ob.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, smurg_proto::ErrorCode::Forbidden);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        !std::fs::read_to_string(a.proj.join("notes.txt"))
+            .unwrap()
+            .contains("late")
+    );
+    let e = bc.call(write(b"again"), ob.clone()).await.unwrap_err();
+    assert_eq!(e.code, smurg_proto::ErrorCode::Forbidden);
+
+    // Bob's machine goes away: his cursor is removed on Alice's side
+    let bm = b.d.machine_id();
+    drop(bc);
+    b.stop_daemon().await;
+    let removal = ac
+        .event(40, |ev| doc_event(ev, am, "notes.txt", DocEventKind::Awareness))
+        .await;
+    assert!(String::from_utf8_lossy(&removal).contains("null"), "{removal:?}");
+    wait_for("Bob's channel gone", 30, || !a.d.has_channel(&a.ws(), &bm)).await;
+
+    // Bob comes back; then Alice's machine goes offline: unavailable
+    b.restart().await;
+    connected(&a, &b).await;
+    let bc = &mut b.conn().await;
+    let ob = b.owner();
+    let again = bc.call(open_a("notes.txt"), ob.clone()).await;
+    assert!(again.is_ok(), "Bob opens again after the restart: {again:?}");
+    drop(ac);
+    drop(a);
+    wait_for("Alice gone", 30, || !b.channel_to_id(&am)).await;
+    let e = bc
+        .call(
+            FilesListParams {
+                workspace: None,
+                machine: Some(am),
+                dir: fref(""),
+                recursive: false,
+            },
+            ob.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, smurg_proto::ErrorCode::Unavailable, "{e:?}");
+    let e = bc.call(up_b(yb.insert(0, "x")), ob.clone()).await.unwrap_err();
+    assert_eq!(e.code, smurg_proto::ErrorCode::Unavailable, "{e:?}");
+    drop(b);
     r.shutdown().await;
 }

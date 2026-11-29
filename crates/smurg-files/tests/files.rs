@@ -368,3 +368,129 @@ async fn watcher_bounds_its_pending_set() {
     }
     assert!(got_rescan);
 }
+
+/// The secret rule for other machines: `.env` files and the `.ssh`, `.aws`, `.gnupg`, `.smurg` folders
+/// are refused (and hidden from listings) with `Access::peer`; the owner sees and reads everything.
+#[tokio::test]
+async fn secret_files_are_kept_from_peers() {
+    use smurg_files::{Access, is_secret_path};
+    let (_t, root, tree) = setup();
+    for d in [".ssh", ".aws", ".gnupg", ".smurg/run", "config", "src"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    for (p, c) in [
+        (".env", "TOKEN=1"),
+        (".env.local", "TOKEN=2"),
+        ("config/.ENV.Production", "TOKEN=3"),
+        (".ssh/id_ed25519", "KEY"),
+        (".aws/credentials", "AWS"),
+        (".gnupg/x", "G"),
+        (".smurg/run/owner.token", "T"),
+        ("src/main.rs", "fn main() {}"),
+        (".envrc", "use nix"),
+        ("env.txt", "ok"),
+    ] {
+        std::fs::write(root.join(p), c).unwrap();
+    }
+    std::os::unix::fs::symlink(root.join(".env"), root.join("src/innocent.txt")).unwrap();
+    std::os::unix::fs::symlink(root.join(".ssh"), root.join("keys")).unwrap();
+
+    let peer = Access::peer(Role::Editor);
+    let viewer = Access::peer(Role::Viewer);
+    // Listings: hidden for a peer, shown to the owner.
+    let all = paths(&tree.list(OWNER, f(""), true).await.unwrap());
+    for p in [
+        ".env",
+        ".env.local",
+        ".ssh/id_ed25519",
+        "config/.ENV.Production",
+        "keys",
+    ] {
+        assert!(all.contains(&p.to_string()), "owner sees {p}: {all:?}");
+    }
+    let seen = paths(&tree.list(viewer, f(""), true).await.unwrap());
+    assert_eq!(
+        seen,
+        vec!["config", "src", "src/main.rs", ".envrc", "env.txt"],
+        "{seen:?}"
+    );
+    for dir in [".ssh", "keys", ".smurg/run", ".SSH."] {
+        let e = tree.list(viewer, f(dir), false).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::Forbidden, "{dir}: {e}");
+    }
+    // A secret path that does not exist is refused the same way (nothing is told about what exists).
+    let e = tree.read(viewer, f(".ssh/id_rsa_missing")).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden);
+    // Reads: named directly, through a different letter case or a link: refused for a peer.
+    for p in [
+        ".env",
+        ".env.local",
+        "config/.ENV.Production",
+        ".ssh/id_ed25519",
+        "keys/id_ed25519",
+        ".aws/credentials",
+        ".gnupg/x",
+        ".smurg/run/owner.token",
+        "src/innocent.txt",
+    ] {
+        let e = tree.read(viewer, f(p)).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::Forbidden, "{p}: {e}");
+        assert!(tree.read(OWNER, f(p)).await.is_ok(), "the owner reads {p}");
+    }
+    assert!(tree.read(viewer, f(".envrc")).await.is_ok());
+    assert!(tree.read(viewer, f("src/main.rs")).await.is_ok());
+    // Writes, creates, renames and deletes: refused for a peer with the editor role too.
+    for p in [
+        ".env",
+        ".ssh/authorized_keys",
+        "src/innocent.txt",
+        "config/.env.new",
+    ] {
+        let e = tree.write(peer, f(p), b"x".to_vec(), None).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::Forbidden, "write {p}: {e}");
+    }
+    assert_eq!(std::fs::read(root.join(".env")).unwrap(), b"TOKEN=1");
+    assert!(!root.join(".ssh/authorized_keys").exists());
+    let e = tree.create(peer, f(".aws/config"), false).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden);
+    let e = tree
+        .rename(peer, f("env.txt"), ".env.prod".into())
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden);
+    let e = tree
+        .rename(peer, f(".env"), "visible.txt".into())
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden);
+    let e = tree.delete(peer, f(".gnupg/x")).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden);
+    assert!(root.join(".gnupg/x").exists() && root.join(".env").exists());
+    // Ordinary files stay editable for the peer.
+    tree.write(peer, f("src/new.rs"), b"// hi".to_vec(), None)
+        .await
+        .unwrap();
+    tree.rename(peer, f("src/new.rs"), "src/renamed.rs".into())
+        .await
+        .unwrap();
+    tree.delete(peer, f("src/renamed.rs")).await.unwrap();
+
+    for (p, secret) in [
+        (".env", true),
+        ("a/.env", true),
+        (".Env.local", true),
+        (".env.", true),
+        (".env ", true),
+        ("x/.ssh/y", true),
+        (".aws", true),
+        (".smurg", true),
+        (".gnupg/pubring.kbx", true),
+        (".envrc", false),
+        ("env", false),
+        ("my.env", false),
+        ("ssh/config", false),
+        ("", false),
+    ] {
+        assert_eq!(is_secret_path(p), secret, "{p:?}");
+    }
+}

@@ -71,11 +71,35 @@ pub(crate) struct PeerHandle {
     pub watching: Mutex<HashMap<SessionId, JoinHandle<()>>>,
     /// Bounds the requests from this peer served at once.
     pub busy: Arc<Semaphore>,
+    /// Document updates and sync messages from this peer.
+    pub doc_rate: Mutex<Bucket>,
+    /// Awareness updates from this peer.
+    pub awareness_rate: Mutex<Bucket>,
+}
+
+/// The document updates (and sync messages) one peer may send: a burst, then per second.
+pub(crate) const DOC_UPDATE_BURST: f64 = 400.0;
+pub(crate) const DOC_UPDATES_PER_SEC: f64 = 200.0;
+/// The awareness updates one peer may send: a burst, then per second.
+pub(crate) const AWARENESS_BURST: f64 = 100.0;
+pub(crate) const AWARENESS_PER_SEC: f64 = 50.0;
+
+/// A request on its way: the answer comes on `rx`.
+pub(crate) struct Pending {
+    id: u64,
+    rx: oneshot::Receiver<Result<PeerRes, PeerError>>,
 }
 
 impl PeerHandle {
     /// Sends a request and waits for its answer.
     pub async fn call(&self, body: PeerReq, timeout: Duration) -> ApiResult<PeerRes> {
+        let p = self.send_req(body).await?;
+        self.wait(p, timeout).await
+    }
+
+    /// Queues a request (requests leave in the order they were queued); [`PeerHandle::wait`] takes the
+    /// answer.
+    pub async fn send_req(&self, body: PeerReq) -> ApiResult<Pending> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         {
@@ -95,6 +119,12 @@ impl PeerHandle {
                 "the channel to that machine is busy or closed",
             ));
         }
+        Ok(Pending { id, rx })
+    }
+
+    /// The answer to a queued request.
+    pub async fn wait(&self, p: Pending, timeout: Duration) -> ApiResult<PeerRes> {
+        let Pending { id, rx } = p;
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(Ok(res))) => Ok(res),
             Ok(Ok(Err(e))) => Err(ApiError::new(e.code, clip(&e.message))),
@@ -133,7 +163,7 @@ pub(crate) fn clip(s: &str) -> String {
 }
 
 /// A token bucket.
-struct Bucket {
+pub(crate) struct Bucket {
     tokens: f64,
     cap: f64,
     per_sec: f64,
@@ -141,7 +171,7 @@ struct Bucket {
 }
 
 impl Bucket {
-    fn new(cap: f64, per_sec: f64) -> Self {
+    pub(crate) fn new(cap: f64, per_sec: f64) -> Self {
         Bucket {
             tokens: cap,
             cap,
@@ -150,7 +180,7 @@ impl Bucket {
         }
     }
 
-    fn take(&mut self) -> bool {
+    pub(crate) fn take(&mut self) -> bool {
         let now = Instant::now();
         self.tokens =
             (self.tokens + now.duration_since(self.last).as_secs_f64() * self.per_sec).min(self.cap);
@@ -571,7 +601,13 @@ impl Actor {
             }
             (P::Ready, PeerMsg::Req { id, body }) => {
                 if let Some(h) = &self.handle {
-                    self.d.clone().spawn_serve(h.clone(), id, body);
+                    // Document messages are served here, in the order they came: a Yjs update that
+                    // overtook the one it builds on would not apply.
+                    if crate::files::served_in_order(&body) {
+                        self.d.clone().serve_doc_now(h, id, body);
+                    } else {
+                        self.d.clone().spawn_serve(h.clone(), id, body);
+                    }
                 }
             }
             (P::Ready, PeerMsg::Res { id, result }) => {
@@ -632,6 +668,8 @@ impl Actor {
             outbox: Notify::new(),
             watching: Mutex::new(HashMap::new()),
             busy: Arc::new(Semaphore::new(MAX_SERVING)),
+            doc_rate: Mutex::new(Bucket::new(DOC_UPDATE_BURST, DOC_UPDATES_PER_SEC)),
+            awareness_rate: Mutex::new(Bucket::new(AWARENESS_BURST, AWARENESS_PER_SEC)),
         });
         if let Chan::Up { phase, deadline, .. } = &mut self.chan {
             *phase = Phase::Ready;
@@ -677,6 +715,18 @@ impl Actor {
                     *lock(&h.grants_for_me) = g;
                     self.d.publish_roster(&self.ws);
                 }
+            }
+            PeerEvent::FilesChanged { worktree, paths } => {
+                self.d.remote_files_changed(&self.ws, self.peer, worktree, paths);
+            }
+            PeerEvent::DocUpdate { .. }
+            | PeerEvent::DocAwareness { .. }
+            | PeerEvent::DocClosed { .. }
+            | PeerEvent::DocConflict { .. }
+            | PeerEvent::DocSaveFailed { .. }
+            | PeerEvent::DocSaved { .. }
+            | PeerEvent::DocReloaded { .. } => {
+                self.d.remote_doc_event(&self.ws, self.peer, e);
             }
             PeerEvent::Presence(p) if p.len() <= 1000 => {
                 self.d.publish(smurg_proto::local::Event::Presence(
@@ -814,6 +864,7 @@ impl Daemon {
     /// A channel ended: forget the peer's sessions and the terminals watched there.
     pub(crate) fn peer_gone(&self, ws: &WorkspaceId, peer: MachineId) {
         lock(&self.net.views).retain(|(w, m, _), _| !(w == ws && *m == peer));
+        self.files_peer_gone(ws, peer);
         self.publish_remote_sessions(ws, peer, Vec::new());
         self.publish_roster(ws);
     }

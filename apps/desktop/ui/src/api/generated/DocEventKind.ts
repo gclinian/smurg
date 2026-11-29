@@ -3,4 +3,4 @@
 /**
  * What a `doc` event carries.
  */
-export type DocEventKind = "update" | "awareness" | "closed";
+export type DocEventKind = "update" | "awareness" | "closed" | "conflict" | "save_failed" | "saved" | "reloaded";

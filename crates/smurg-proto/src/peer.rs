@@ -391,6 +391,9 @@ pub enum PeerRes {
         data: Vec<u8>,
         /// Last change, ms since the epoch.
         modified: u64,
+        /// Not a text file the shared editor opens (a NUL byte in the first 8000 bytes, or not UTF-8).
+        #[serde(default)]
+        binary: bool,
     },
     /// `FilesWrite`.
     FileWritten {
@@ -402,6 +405,9 @@ pub enum PeerRes {
         /// The Yjs update (the whole state).
         #[serde(with = "serde_bytes")]
         state: Vec<u8>,
+        /// The caller may edit (its member has the `editor` role or more here, as of this open).
+        #[serde(default)]
+        writable: bool,
     },
     /// `DocSync`: the answer sync message, if any.
     DocSync {
@@ -451,6 +457,37 @@ pub enum PeerEvent {
         /// The awareness update.
         #[serde(with = "serde_bytes")]
         update: Vec<u8>,
+    },
+    /// The document was closed on the sending machine (its file was deleted, or the receiver was too
+    /// slow and was dropped from it): forget it, open it again to go on.
+    DocClosed {
+        /// The file.
+        file: FileRef,
+    },
+    /// The file of an open document changed on disk while it had unsaved changes; the document's
+    /// text was kept and written over the file.
+    DocConflict {
+        /// The file.
+        file: FileRef,
+        /// A message for people.
+        message: String,
+    },
+    /// Writing the file of an open document failed.
+    DocSaveFailed {
+        /// The file.
+        file: FileRef,
+        /// A message for people.
+        message: String,
+    },
+    /// The text of an open document is on disk now.
+    DocSaved {
+        /// The file.
+        file: FileRef,
+    },
+    /// An open document took a change made to its file on disk (the `DocUpdate` with it came first).
+    DocReloaded {
+        /// The file.
+        file: FileRef,
     },
     /// Files changed on disk.
     FilesChanged {
@@ -704,6 +741,32 @@ mod tests {
             data: vec![1; 100],
         }));
         round_trip(PeerMsg::Ev(PeerEvent::Roster(roster.clone())));
+        round_trip(PeerMsg::Res {
+            id: 9,
+            result: Ok(PeerRes::DocOpened {
+                state: vec![0, 0],
+                writable: true,
+            }),
+        });
+        round_trip(PeerMsg::Res {
+            id: 10,
+            result: Ok(PeerRes::FileData {
+                data: vec![0, 1],
+                modified: 5,
+                binary: true,
+            }),
+        });
+        round_trip(PeerMsg::Ev(PeerEvent::DocClosed { file: file.clone() }));
+        round_trip(PeerMsg::Ev(PeerEvent::DocConflict {
+            file: file.clone(),
+            message: "both changed".into(),
+        }));
+        round_trip(PeerMsg::Ev(PeerEvent::DocSaveFailed {
+            file: file.clone(),
+            message: "disk full".into(),
+        }));
+        round_trip(PeerMsg::Ev(PeerEvent::DocSaved { file: file.clone() }));
+        round_trip(PeerMsg::Ev(PeerEvent::DocReloaded { file: file.clone() }));
         round_trip(PeerMsg::Ev(PeerEvent::FilesChanged {
             worktree: None,
             paths: vec!["a".into()],

@@ -29,9 +29,12 @@ mod textdiff;
 pub mod tree;
 pub mod watch;
 
-pub use docs::{ClientKey, Delivery, DocMsg, DocOpened, Docs, DocsConfig, SyncReply, TEXT_NAME};
+pub use docs::{
+    AwarenessEntry, ClientKey, Delivery, DocMsg, DocOpened, Docs, DocsConfig, SyncReply, TEXT_NAME,
+    awareness_entries, awareness_removal, sync_message_update,
+};
 pub use error::{FilesError, Result};
-pub use guard::{Located, Roots, is_git_name};
+pub use guard::{Located, Roots, SECRET_FOLDERS, is_git_name, is_secret_name, is_secret_path};
 pub use ignores::IgnoreOptions;
-pub use tree::{FileData, FileTree, MAX_LIST_ENTRIES, is_binary, require};
+pub use tree::{Access, FileData, FileTree, MAX_LIST_ENTRIES, is_binary, require};
 pub use watch::{FileWatcher, FilesChanged, WatchOptions};

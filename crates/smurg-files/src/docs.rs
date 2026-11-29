@@ -40,7 +40,7 @@ use crate::error::{FilesError, Result};
 use crate::guard::Located;
 use crate::textdiff;
 use crate::tree::{
-    FileTree, Fingerprint, blocking, fingerprint, read_located, require, stat_located, write_located,
+    Access, FileTree, Fingerprint, blocking, fingerprint, read_located, require, stat_located, write_located,
 };
 use smurg_proto::peer::MAX_FILE_BYTES;
 use smurg_proto::types::{Capability, FileRef, Role};
@@ -111,11 +111,17 @@ pub enum DocMsg {
     /// A y-protocols awareness update (kind `awareness`, `PeerEvent::DocAwareness`).
     Awareness(Vec<u8>),
     /// The file changed on disk while the document had unsaved changes; the document's text was kept
-    /// and is written over the file. Sent once per such episode. Not in the contract yet.
+    /// and is written over the file. Sent once per such episode (kind `conflict`).
     Conflict(String),
     /// Writing the file failed (for example the text grew over the file size limit). Sent once until a
-    /// save succeeds. Not in the contract yet.
+    /// save succeeds (kind `save_failed`).
     SaveFailed(String),
+    /// The document's text is on disk now: after a write, or when the unsaved changes came back to the
+    /// text the file has (kind `saved`). To every client of the document.
+    Saved,
+    /// The document took a change made to the file on disk; the [`DocMsg::Update`] with the change
+    /// comes first (kind `reloaded`). To every client of the document.
+    Reloaded,
     /// The document was closed by this machine (its file was deleted, or it became binary); the
     /// client must forget it (kind `closed`).
     Closed,
@@ -410,16 +416,32 @@ impl<C: ClientKey> Docs<C> {
 
     /// `doc.open` / `DocOpen` (`viewer`). Loads the file on the first open; refuses folders, binary
     /// and non-UTF-8 files (`bad_request`) and files over the size limit (`too_large`). Opening again
-    /// is harmless (the full state is returned again).
-    pub async fn open(&self, client: C, role: Role, file: FileRef) -> Result<DocOpened<C>> {
+    /// is harmless (the full state is returned again). With [`Access::hide_secrets`] the secret rule
+    /// applies to the path.
+    pub async fn open(&self, client: C, access: impl Into<Access>, file: FileRef) -> Result<DocOpened<C>> {
+        self.open_limited(client, access, file, None).await
+    }
+
+    /// [`Docs::open`], refused with `too_large` when the client has `limit` other documents open (a
+    /// limit per peer machine; the check and the open are one step).
+    pub async fn open_limited(
+        &self,
+        client: C,
+        access: impl Into<Access>,
+        file: FileRef,
+        limit: Option<usize>,
+    ) -> Result<DocOpened<C>> {
+        let access = access.into();
+        let role = access.role;
         require(role, Capability::ReadFiles)?;
         let writable = role.allows(Capability::EditFiles);
         let roots = self.shared.tree.roots();
         let f2 = file.clone();
-        let loc = blocking(move || roots.locate(&f2, true)).await?;
-        if let Some(opened) = self.attach(&client, &file, &loc, writable)? {
+        let loc = blocking(move || crate::tree::locate_as(&roots, &f2, true, access.hide_secrets)).await?;
+        if let Some(opened) = self.attach(&client, &file, &loc, writable, limit)? {
             return Ok(opened);
         }
+        self.check_limit(&client, &loc, limit)?;
         if self.shared.lock().docs.len() >= self.shared.cfg.max_docs {
             return Err(FilesError::too_large("too many open documents on this machine"));
         }
@@ -453,8 +475,12 @@ impl<C: ClientKey> Docs<C> {
                 );
             }
         }
-        self.attach(&client, &file, &loc, writable)?
+        self.attach(&client, &file, &loc, writable, limit)?
             .ok_or_else(|| FilesError::internal("the document went away while it was opened"))
+    }
+
+    fn check_limit(&self, client: &C, loc: &Located, limit: Option<usize>) -> Result<()> {
+        limit_check(&self.shared.lock(), client, loc, limit)
     }
 
     /// Adds the client to an open document; `None` when the document is not open.
@@ -464,9 +490,14 @@ impl<C: ClientKey> Docs<C> {
         file: &FileRef,
         loc: &Located,
         writable: bool,
+        limit: Option<usize>,
     ) -> Result<Option<DocOpened<C>>> {
         let mut st = self.shared.lock();
         let max_clients = self.shared.cfg.max_clients_per_doc;
+        if !st.docs.contains_key(loc) {
+            return Ok(None);
+        }
+        limit_check(&st, client, loc, limit)?;
         let Some(d) = st.docs.get_mut(loc) else {
             return Ok(None);
         };
@@ -687,6 +718,19 @@ impl<C: ClientKey> Docs<C> {
         out
     }
 
+    /// The documents a client has open, as it named them.
+    pub fn files_of(&self, client: &C) -> Vec<FileRef> {
+        let st = self.shared.lock();
+        let mut v: Vec<FileRef> = st
+            .refs
+            .keys()
+            .filter(|(c, _)| c == client)
+            .map(|(_, f)| f.clone())
+            .collect();
+        v.sort_by(|a, b| (&a.worktree, &a.path).cmp(&(&b.worktree, &b.path)));
+        v
+    }
+
     /// The files with an open document and their clients' count (for presence and tests).
     pub fn open_documents(&self) -> Vec<(String, usize)> {
         let st = self.shared.lock();
@@ -724,6 +768,22 @@ impl<C: ClientKey> Docs<C> {
         }
         maintain(&self.shared).await;
     }
+}
+
+/// Refuses when `client` has `limit` documents open other than `loc`.
+fn limit_check<C: ClientKey>(st: &State<C>, client: &C, loc: &Located, limit: Option<usize>) -> Result<()> {
+    let Some(limit) = limit else { return Ok(()) };
+    let open = st
+        .docs
+        .iter()
+        .filter(|(k, d)| *k != loc && d.clients.contains_key(client))
+        .count();
+    if open >= limit {
+        return Err(FilesError::too_large(format!(
+            "at most {limit} documents open at once from one machine"
+        )));
+    }
+    Ok(())
 }
 
 async fn drive<C: ClientKey>(weak: Weak<Shared<C>>, tick: Duration) {
@@ -828,6 +888,7 @@ async fn maintain<C: ClientKey>(shared: &Arc<Shared<C>>) {
                         } else if !d.unsaved() {
                             if let Some(u) = merge_disk(d, &new) {
                                 background.extend(d.to_all(DocMsg::Update(u)));
+                                background.extend(d.to_all(DocMsg::Reloaded));
                             }
                             d.disk_text = new;
                             d.disk_fp = fp;
@@ -857,6 +918,7 @@ async fn maintain<C: ClientKey>(shared: &Arc<Shared<C>>) {
                 let text = d.text_now();
                 if text == d.disk_text {
                     d.saved_rev = d.rev;
+                    background.extend(d.to_all(DocMsg::Saved));
                     continue;
                 }
                 saves.push((d.loc.clone(), d.rev, d.disk_fp, text));
@@ -889,6 +951,7 @@ async fn maintain<C: ClientKey>(shared: &Arc<Shared<C>>) {
                 }
                 d.conflict_reported = false;
                 d.save_failed_reported = false;
+                background.extend(d.to_all(DocMsg::Saved));
             }
             Ok(None) => {}
             Err(e) => {
@@ -938,4 +1001,62 @@ fn merge_disk<C: ClientKey>(d: &mut DocState<C>, new: &str) -> Option<Vec<u8>> {
         }
     }
     Some(txn.encode_update_v1())
+}
+
+/// The Yjs update a y-protocols sync message carries (step 2 or update); `None` for step 1 or bytes
+/// that are not a sync message. For a daemon that relays one machine's document to several local
+/// connections.
+pub fn sync_message_update(message: &[u8]) -> Option<Vec<u8>> {
+    match SyncMessage::decode_v1(message).ok()? {
+        SyncMessage::SyncStep1(_) => None,
+        SyncMessage::SyncStep2(u) | SyncMessage::Update(u) => Some(u),
+    }
+}
+
+/// One state of an awareness update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AwarenessEntry {
+    /// The awareness client id.
+    pub id: u64,
+    /// Its clock.
+    pub clock: u32,
+    /// The state is `null` (the client left).
+    pub removed: bool,
+}
+
+/// The states in a y-protocols awareness update (`bad_request` when it is not one).
+pub fn awareness_entries(update: &[u8]) -> Result<Vec<AwarenessEntry>> {
+    let parsed = AwarenessUpdate::decode_v1(update)
+        .map_err(|e| FilesError::bad(format!("not an awareness update: {e}")))?;
+    let mut v: Vec<AwarenessEntry> = parsed
+        .clients
+        .iter()
+        .map(|(id, e)| AwarenessEntry {
+            id: id.get(),
+            clock: e.clock,
+            removed: &*e.json == "null",
+        })
+        .collect();
+    v.sort_by_key(|e| e.id);
+    Ok(v)
+}
+
+/// An awareness update that removes these states (`null` with the next clock); `None` when empty.
+pub fn awareness_removal(states: &[(u64, u32)]) -> Option<Vec<u8>> {
+    if states.is_empty() {
+        return None;
+    }
+    let mut u = AwarenessUpdate {
+        clients: HashMap::new(),
+    };
+    for (id, clock) in states {
+        u.clients.insert(
+            ClientID::new(*id),
+            AwarenessUpdateEntry {
+                clock: clock.wrapping_add(1),
+                json: Arc::from("null"),
+            },
+        );
+    }
+    Some(u.encode_v1())
 }

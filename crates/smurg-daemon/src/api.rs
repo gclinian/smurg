@@ -23,6 +23,8 @@ use tokio::task::JoinHandle;
 
 /// One client connection's state.
 pub(crate) struct Conn {
+    /// The connection's id (documents it opened are keyed by it).
+    pub id: crate::files::ConnId,
     pub out: mpsc::Sender<String>,
     pub closed: watch::Receiver<bool>,
     pub subs: Vec<JoinHandle<()>>,
@@ -32,6 +34,7 @@ pub(crate) struct Conn {
 impl Conn {
     pub fn new(out: mpsc::Sender<String>, closed: watch::Receiver<bool>) -> Self {
         Conn {
+            id: crate::files::new_conn_id(),
             out,
             closed,
             subs: Vec::new(),
@@ -75,10 +78,6 @@ pub(crate) fn respond(id: RequestId, r: ApiResult<serde_json::Value>) -> String 
     })
 }
 
-fn not_built(what: &str) -> ApiError {
-    ApiError::unavailable(format!("{what} is not available yet in this build"))
-}
-
 /// The timeout of a request forwarded to another machine.
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -89,7 +88,11 @@ fn unexpected() -> ApiError {
 impl Daemon {
     /// The other machine an op names: `None` for this machine (or when left out). A machine the
     /// roster does not list is `not_found`.
-    fn remote_target(&self, ws: &WorkspaceId, m: Option<MachineId>) -> ApiResult<Option<MachineId>> {
+    pub(crate) fn remote_target(
+        &self,
+        ws: &WorkspaceId,
+        m: Option<MachineId>,
+    ) -> ApiResult<Option<MachineId>> {
         match m {
             Some(m) if m != self.machine_id() => {
                 if self.roster_lists(ws, &m) {
@@ -185,6 +188,14 @@ impl Daemon {
             Op::Stop(_) => {
                 let _ = conn.out.send(respond(id, empty())).await;
                 self.request_stop();
+                None
+            }
+            op @ (Op::DocOpen(_)
+            | Op::DocSync(_)
+            | Op::DocUpdate(_)
+            | Op::DocClose(_)
+            | Op::DocAwareness(_)) => {
+                self.doc_op(conn, &caller, id, op).await;
                 None
             }
             op => {
@@ -652,9 +663,9 @@ impl Daemon {
                     };
                 }
                 let folder = self.ws_folder(caller, p.workspace)?;
-                ok(&WorktreeResult {
-                    worktree: worktree::create(&folder, &p.name).await?,
-                })
+                let worktree = worktree::create(&folder, &p.name).await?;
+                self.files_roots_changed(&ws).await;
+                ok(&WorktreeResult { worktree })
             }
             Op::WorktreeRemove(p) => {
                 let ws = self.resolve_ws(caller, p.workspace)?;
@@ -669,16 +680,17 @@ impl Daemon {
                 let folder = self.ws_folder(caller, p.workspace)?;
                 self.worktree_in_use(&p.name, p.force)?;
                 worktree::remove(&folder, &p.name, p.force).await?;
+                self.files_roots_changed(&ws).await;
                 empty()
             }
-            Op::FilesList(_)
+            op @ (Op::FilesList(_)
             | Op::FilesRead(_)
             | Op::FilesWrite(_)
             | Op::FilesCreate(_)
             | Op::FilesRename(_)
-            | Op::FilesDelete(_) => Err(not_built("the file tree")),
+            | Op::FilesDelete(_)) => self.files_op(caller, op).await,
             Op::DocOpen(_) | Op::DocSync(_) | Op::DocUpdate(_) | Op::DocClose(_) | Op::DocAwareness(_) => {
-                Err(not_built("the shared editor"))
+                Err(ApiError::internal("doc ops answer by themselves"))
             }
             Op::Hook(p) => match caller.session() {
                 Some(s) => ok(&self.hook(s, p)),

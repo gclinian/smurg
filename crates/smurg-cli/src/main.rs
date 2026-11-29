@@ -132,6 +132,9 @@ enum Cmd {
     /// Git worktrees of the workspace.
     #[command(subcommand)]
     Worktree(WorktreeCmd),
+    /// The files of the workspace folder, here or on another machine.
+    #[command(subcommand)]
+    Files(FilesCmd),
     /// Every agent you can send mail to.
     Agents,
     /// Send mail to an agent or a person.
@@ -236,6 +239,37 @@ enum SessionCmd {
         /// The session (name or id).
         session: String,
     },
+}
+
+#[derive(Subcommand)]
+enum FilesCmd {
+    /// List a folder (the workspace folder when no path is given).
+    List {
+        /// The folder, relative to the workspace folder (or the worktree).
+        path: Option<String>,
+        /// The whole tree under it.
+        #[arg(long, short)]
+        recursive: bool,
+        #[command(flatten)]
+        at: FilesAt,
+    },
+    /// Print a file.
+    Read {
+        /// The file, relative to the workspace folder (or the worktree).
+        path: String,
+        #[command(flatten)]
+        at: FilesAt,
+    },
+}
+
+#[derive(Args)]
+struct FilesAt {
+    /// The machine that has the files (its name or id); this machine when left out.
+    #[arg(long, value_name = "MACHINE")]
+    machine: Option<String>,
+    /// A worktree instead of the workspace folder.
+    #[arg(long, value_name = "NAME")]
+    worktree: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -888,6 +922,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 Ok(())
             }
         }
+        Cmd::Files(cmd) => cmd_files(cmd, ws, json),
         Cmd::Agents => {
             let r = Client::connect()?.call(AgentsParams { workspace: ws })?;
             if json {
@@ -1028,6 +1063,80 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 render::state(r.task.state)
             );
             Ok(())
+        }
+    }
+}
+
+/// A machine named by its name or id, among the workspace's machines.
+fn find_machine(
+    c: &mut Client,
+    ws: Option<WorkspaceId>,
+    who: &str,
+) -> Result<smurg_proto::ids::MachineId, CliError> {
+    let r = c.call(MembersParams { workspace: ws })?;
+    let machines: Vec<&MachineView> = r.members.iter().flat_map(|m| m.machines.iter()).collect();
+    if let Some(m) = machines.iter().find(|m| m.machine_id.to_string() == who) {
+        return Ok(m.machine_id);
+    }
+    let named: Vec<&&MachineView> = machines.iter().filter(|m| m.name == who).collect();
+    match named.as_slice() {
+        [m] => Ok(m.machine_id),
+        [] => Err(CliError::new(
+            ErrorCode::NotFound,
+            format!("no machine named {who:?} in this workspace"),
+        )),
+        _ => Err(CliError::new(
+            ErrorCode::BadRequest,
+            format!("several machines are named {who:?}; give its id"),
+        )),
+    }
+}
+
+fn cmd_files(cmd: FilesCmd, ws: Option<WorkspaceId>, json: bool) -> Result<(), CliError> {
+    let mut c = Client::connect()?;
+    let (path, at) = match &cmd {
+        FilesCmd::List { path, at, .. } => (path.clone().unwrap_or_default(), at),
+        FilesCmd::Read { path, at } => (path.clone(), at),
+    };
+    // A path as people type it: no leading `./` or `/`, no trailing `/`.
+    let path = path.trim_start_matches("./").trim_matches('/').to_string();
+    let path = if path == "." { String::new() } else { path };
+    let machine = match &at.machine {
+        Some(m) => Some(find_machine(&mut c, ws, m)?),
+        None => None,
+    };
+    let file = smurg_proto::types::FileRef {
+        worktree: at.worktree.clone(),
+        path,
+    };
+    match cmd {
+        FilesCmd::List { recursive, .. } => {
+            let r = c.call(FilesListParams {
+                workspace: ws,
+                machine,
+                dir: file,
+                recursive,
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            render::files(&r.entries);
+            Ok(())
+        }
+        FilesCmd::Read { .. } => {
+            let r = c.call(FilesReadParams {
+                workspace: ws,
+                machine,
+                file,
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            use std::io::Write as _;
+            let mut out = std::io::stdout().lock();
+            out.write_all(r.data.as_ref())
+                .and_then(|_| out.flush())
+                .map_err(|e| CliError::new(ErrorCode::Internal, e.to_string()))
         }
     }
 }

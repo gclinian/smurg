@@ -173,4 +173,5 @@ pub(crate) async fn serve_conn(
         }
     }
     let _ = closed_tx.send(true);
+    d.conn_gone(conn.id);
 }

@@ -1866,6 +1866,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "yrs",
 ]
 
 [[package]]
@@ -1881,6 +1882,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "smurg-files",
  "smurg-proto",
  "tempfile",
  "tokio",

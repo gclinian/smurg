@@ -8,7 +8,9 @@
 #![allow(clippy::unnecessary_cast)]
 
 use crate::error::{FilesError, Result};
-use crate::guard::{Located, Roots, check_rel_path, file_type, is_git_name, lstat_at, mtime_ms};
+use crate::guard::{
+    Located, Roots, check_rel_path, check_secret, file_type, is_git_name, is_secret_name, lstat_at, mtime_ms,
+};
 use crate::ignores::{IgnoreOptions, chain_for};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use smurg_proto::peer::MAX_FILE_BYTES;
@@ -34,7 +36,8 @@ pub struct FileData {
     pub data: Vec<u8>,
     /// Last change, ms since the epoch: pass it back as `if_modified` to detect a conflicting write.
     pub modified: u64,
-    /// Not text: a NUL byte in the first 8000 bytes, or not valid UTF-8. Not in the contract yet.
+    /// Not text: a NUL byte in the first 8000 bytes, or not valid UTF-8 (`FilesReadResult::binary`,
+    /// `PeerRes::FileData::binary`).
     pub binary: bool,
 }
 
@@ -53,6 +56,43 @@ pub fn require(role: Role, cap: Capability) -> Result<()> {
             "the {role:?} role may not do this (needs {:?})",
             cap.min_role()
         )))
+    }
+}
+
+/// Who calls: the role, and whether the secret rule applies ([`crate::guard::is_secret_name`]).
+///
+/// A [`Role`] converts into an `Access` without the secret rule (the machine's owner); the daemon uses
+/// [`Access::peer`] for every request from another machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Access {
+    /// The caller's role.
+    pub role: Role,
+    /// Refuse `.env` files and the `.ssh`, `.aws`, `.gnupg`, `.smurg` folders (`forbidden` for a path
+    /// that names or resolves into one; hidden in listings).
+    pub hide_secrets: bool,
+}
+
+impl Access {
+    /// The machine's owner (or a caller the secret rule does not apply to).
+    pub fn owner(role: Role) -> Access {
+        Access {
+            role,
+            hide_secrets: false,
+        }
+    }
+
+    /// Another machine: its member's role, with the secret rule.
+    pub fn peer(role: Role) -> Access {
+        Access {
+            role,
+            hide_secrets: true,
+        }
+    }
+}
+
+impl From<Role> for Access {
+    fn from(role: Role) -> Access {
+        Access::owner(role)
     }
 }
 
@@ -97,18 +137,32 @@ impl FileTree {
     /// `recursive` lists the whole tree under it in tree order (a folder, then its content). Hides
     /// `.git`, ignored paths, links that lead outside, special files, names that are not UTF-8 and this
     /// crate's temporary files.
-    pub async fn list(&self, role: Role, dir: FileRef, recursive: bool) -> Result<Vec<FileEntry>> {
-        require(role, Capability::ReadFiles)?;
+    ///
+    /// With [`Access::hide_secrets`] the secret names are left out too, and listing a secret folder is
+    /// `forbidden`.
+    pub async fn list(
+        &self,
+        access: impl Into<Access>,
+        dir: FileRef,
+        recursive: bool,
+    ) -> Result<Vec<FileEntry>> {
+        let access = access.into();
+        require(access.role, Capability::ReadFiles)?;
         let roots = self.roots();
         let ignore = self.ignore;
-        blocking(move || list_blocking(&roots, &dir, recursive, ignore)).await
+        blocking(move || list_as(&roots, &dir, recursive, ignore, access.hide_secrets)).await
     }
 
     /// `files.read` / `FilesRead` (`viewer`).
-    pub async fn read(&self, role: Role, file: FileRef) -> Result<FileData> {
-        require(role, Capability::ReadFiles)?;
+    pub async fn read(&self, access: impl Into<Access>, file: FileRef) -> Result<FileData> {
+        let access = access.into();
+        require(access.role, Capability::ReadFiles)?;
         let roots = self.roots();
-        blocking(move || read_blocking(&roots, &file)).await
+        blocking(move || {
+            let loc = locate_as(&roots, &file, true, access.hide_secrets)?;
+            read_located(&loc)
+        })
+        .await
     }
 
     /// `files.write` / `FilesWrite` (`editor`): atomic (temporary file in the same folder, fsync,
@@ -117,39 +171,89 @@ impl FileTree {
     /// Returns the new `modified`.
     pub async fn write(
         &self,
-        role: Role,
+        access: impl Into<Access>,
         file: FileRef,
         data: Vec<u8>,
         if_modified: Option<u64>,
     ) -> Result<u64> {
-        require(role, Capability::EditFiles)?;
+        let access = access.into();
+        require(access.role, Capability::EditFiles)?;
         let roots = self.roots();
-        blocking(move || write_blocking(&roots, &file, &data, if_modified)).await
+        blocking(move || {
+            let loc = locate_as(&roots, &file, true, access.hide_secrets)?;
+            write_located(&loc, &data, if_modified).map(|(m, _)| m)
+        })
+        .await
     }
 
     /// `files.create` / `FilesCreate` (`editor`): an empty file, or a folder with `dir`. Never
     /// overwrites (`conflict`); the parent folder must exist.
-    pub async fn create(&self, role: Role, file: FileRef, dir: bool) -> Result<()> {
-        require(role, Capability::EditFiles)?;
+    pub async fn create(&self, access: impl Into<Access>, file: FileRef, dir: bool) -> Result<()> {
+        let access = access.into();
+        require(access.role, Capability::EditFiles)?;
         let roots = self.roots();
-        blocking(move || create_blocking(&roots, &file, dir)).await
+        blocking(move || {
+            if access.hide_secrets {
+                locate_as(&roots, &file, false, true)?;
+            }
+            create_blocking(&roots, &file, dir)
+        })
+        .await
     }
 
     /// `files.rename` / `FilesRename` (`editor`): within the same root; never overwrites; a link is
     /// renamed itself.
-    pub async fn rename(&self, role: Role, from: FileRef, to: String) -> Result<()> {
-        require(role, Capability::EditFiles)?;
+    pub async fn rename(&self, access: impl Into<Access>, from: FileRef, to: String) -> Result<()> {
+        let access = access.into();
+        require(access.role, Capability::EditFiles)?;
         let roots = self.roots();
-        blocking(move || rename_blocking(&roots, &from, &to)).await
+        blocking(move || {
+            if access.hide_secrets {
+                locate_as(&roots, &from, false, true)?;
+                check_rel_path(&to)?;
+                let to_ref = FileRef {
+                    worktree: from.worktree.clone(),
+                    path: to.clone(),
+                };
+                locate_as(&roots, &to_ref, false, true)?;
+            }
+            rename_blocking(&roots, &from, &to)
+        })
+        .await
     }
 
     /// `files.delete` / `FilesDelete` (`editor`): a file, a link (itself, never what it points to) or
     /// an empty folder (a folder with content is a `conflict`: the contract has no recursive delete).
-    pub async fn delete(&self, role: Role, file: FileRef) -> Result<()> {
-        require(role, Capability::EditFiles)?;
+    pub async fn delete(&self, access: impl Into<Access>, file: FileRef) -> Result<()> {
+        let access = access.into();
+        require(access.role, Capability::EditFiles)?;
         let roots = self.roots();
-        blocking(move || delete_blocking(&roots, &file)).await
+        blocking(move || {
+            if access.hide_secrets {
+                locate_as(&roots, &file, false, true)?;
+            }
+            delete_blocking(&roots, &file)
+        })
+        .await
     }
+}
+
+/// Resolves a reference; with `hide_secrets` a path that names a secret is refused before it is
+/// resolved (so a refusal tells nothing about what exists), and one that resolves into a secret after.
+pub(crate) fn locate_as(
+    roots: &Roots,
+    file: &FileRef,
+    follow_last: bool,
+    hide_secrets: bool,
+) -> Result<Located> {
+    if hide_secrets && crate::guard::is_secret_path(&file.path) {
+        return Err(crate::guard::secret_refusal());
+    }
+    let loc = roots.locate(file, follow_last)?;
+    if hide_secrets {
+        check_secret(&file.path, &loc)?;
+    }
+    Ok(loc)
 }
 
 /// Runs blocking file work off the async runtime.
@@ -173,7 +277,7 @@ struct Child {
     real_dir: bool,
 }
 
-fn read_children(dir: &Located, dfd: &OwnedFd) -> Result<Vec<Child>> {
+fn read_children(dir: &Located, dfd: &OwnedFd, hide_secrets: bool) -> Result<Vec<Child>> {
     let mut out = Vec::new();
     let mut d = rustix::fs::Dir::read_from(dfd).map_err(|e| FilesError::errno(&dir.rel_string(), e))?;
     while let Some(ent) = d.read() {
@@ -183,7 +287,7 @@ fn read_children(dir: &Located, dfd: &OwnedFd) -> Result<Vec<Child>> {
             continue;
         }
         let os = OsStr::from_bytes(raw);
-        if is_hidden_name(os) {
+        if is_hidden_name(os) || (hide_secrets && is_secret_name(os)) {
             continue;
         }
         // Names that are not UTF-8 cannot be named in a FileRef: not shown.
@@ -212,7 +316,7 @@ fn read_children(dir: &Located, dfd: &OwnedFd) -> Result<Vec<Child>> {
                 modified: mtime_ms(&st),
                 real_dir: true,
             },
-            FileType::Symlink => match link_target(dir, os) {
+            FileType::Symlink => match link_target(dir, os, hide_secrets) {
                 Some((kind, size, modified)) => Child {
                     name: name.to_string(),
                     kind,
@@ -231,11 +335,14 @@ fn read_children(dir: &Located, dfd: &OwnedFd) -> Result<Vec<Child>> {
 
 /// A link in a listing: shown as what it points to when that stays inside the root, is not in `.git`
 /// and is a regular file or a folder; otherwise hidden.
-fn link_target(dir: &Located, name: &OsStr) -> Option<(FileKind, u64, u64)> {
+fn link_target(dir: &Located, name: &OsStr, hide_secrets: bool) -> Option<(FileKind, u64, u64)> {
     let loc = dir.child(name).ok()?;
     let canon = std::fs::canonicalize(loc.abs_path()).ok()?;
     let rel = canon.strip_prefix(dir.root()).ok()?;
-    if rel.components().any(|c| is_git_name(c.as_os_str())) {
+    if rel
+        .components()
+        .any(|c| is_git_name(c.as_os_str()) || (hide_secrets && is_secret_name(c.as_os_str())))
+    {
         return None;
     }
     let st = rustix::fs::stat(&canon).ok()?;
@@ -263,9 +370,19 @@ pub fn list_blocking(
     recursive: bool,
     ignore: IgnoreOptions,
 ) -> Result<Vec<FileEntry>> {
-    let loc = roots.locate(dir, true)?;
+    list_as(roots, dir, recursive, ignore, false)
+}
+
+fn list_as(
+    roots: &Roots,
+    dir: &FileRef,
+    recursive: bool,
+    ignore: IgnoreOptions,
+    hide_secrets: bool,
+) -> Result<Vec<FileEntry>> {
+    let loc = locate_as(roots, dir, true, hide_secrets)?;
     let mut out = Vec::new();
-    list_into(&loc, &dir.path, recursive, ignore, &mut out)?;
+    list_into(&loc, &dir.path, recursive, ignore, hide_secrets, &mut out)?;
     Ok(out)
 }
 
@@ -274,6 +391,7 @@ fn list_into(
     shown: &str,
     recursive: bool,
     ignore: IgnoreOptions,
+    hide_secrets: bool,
     out: &mut Vec<FileEntry>,
 ) -> Result<()> {
     let dfd = loc.dir_fd()?;
@@ -282,7 +400,7 @@ fn list_into(
         return Ok(());
     }
     let dir_abs = loc.abs_path();
-    let mut kids = read_children(loc, &dfd)?;
+    let mut kids = read_children(loc, &dfd, hide_secrets)?;
     kids.retain(|c| !chain.ignored(&dir_abs.join(&c.name), c.kind == FileKind::Dir));
     sort_children(&mut kids);
     for c in kids {
@@ -304,7 +422,7 @@ fn list_into(
         });
         if recursive && c.real_dir {
             let child = loc.child(OsStr::new(&c.name))?;
-            list_into(&child, &path, true, ignore, out)?;
+            list_into(&child, &path, true, ignore, hide_secrets, out)?;
         }
     }
     Ok(())
