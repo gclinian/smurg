@@ -37,7 +37,7 @@ describe('the inbox', () => {
     expect(mock.tasks.find((t) => t.id === 't_00000000000000a3')?.state).toBe('refused');
   });
 
-  it('answers mail addressed to this person and then dismisses it', async () => {
+  it('answers mail addressed to this person; the reply clears the item without a dismiss', async () => {
     const user = userEvent.setup();
     const { renderApp, mock } = await withApp();
     renderApp(<InboxPanel />);
@@ -47,7 +47,9 @@ describe('the inbox', () => {
     await user.click(within(card).getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(mock.log.some((l) => l.op === 'mail.reply')).toBe(true));
     expect(mock.log.find((l) => l.op === 'mail.reply')?.params).toEqual({ id: 'm_0000000000000004', body: 'Yes, bump it.' });
-    await waitFor(() => expect(answers(mock.log).at(-1)).toMatchObject({ item: 'i_0000000000000003', answer: 'dismiss' }));
+    await waitFor(() => expect(screen.queryByRole('article', { name: 'Mail for you from Mei' })).toBeNull());
+    expect(mock.inbox.some((i) => i.id === 'i_0000000000000003')).toBe(false);
+    expect(answers(mock.log).some((a) => a.item === 'i_0000000000000003')).toBe(false);
   });
 
   it('opens the terminal of a waiting session', async () => {

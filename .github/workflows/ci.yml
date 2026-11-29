@@ -2,6 +2,9 @@
 # (apps/desktop/ui) on Linux. The same commands run locally: `pnpm check:rust` and `pnpm check:ui`
 # (docs/DEVELOPMENT.md).
 #
+# The e2e job runs the interface against two real daemons and a dev relay in the runner's own Google Chrome
+# (apps/desktop/e2e, `pnpm check:e2e`).
+#
 # Not checked here: the Tauri shell (apps/desktop/src-tauri, its own Cargo workspace, which needs the WebKitGTK
 # system libraries), the Worker under wrangler, and apps/site (the 0.7.0 site, kept unchanged until it is
 # rewritten). No job deploys or releases anything.
@@ -122,3 +125,50 @@ jobs:
           # shellcheck source=/dev/null
           source scripts/env.sh
           pnpm --filter @smurg/desktop-ui run build
+
+  e2e:
+    name: Desktop interface end to end
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      NVM_DIR: /dev/null/no-nvm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install || rustup show
+          rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Repo-local pnpm
+        run: scripts/bootstrap-tools.sh
+
+      - name: Install dependencies
+        run: |
+          # shellcheck source=/dev/null
+          source scripts/env.sh
+          pnpm install --frozen-lockfile
+
+      - name: Chrome from the runner image
+        run: /usr/bin/google-chrome --version
+
+      - name: End-to-end tests
+        # Builds smurg, smurg-test-claude and smurg-relay-dev, then drives the built interface in headless Chrome
+        # against two daemons and a dev relay on loopback. No `claude`, no account, no network beyond loopback.
+        run: |
+          # shellcheck source=/dev/null
+          source scripts/env.sh
+          pnpm check:e2e

@@ -11,7 +11,7 @@
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "tauri": "cd .. && tauri"
+    "tauri": "TAURI_FRONTEND_PATH=. TAURI_APP_PATH=../src-tauri tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",

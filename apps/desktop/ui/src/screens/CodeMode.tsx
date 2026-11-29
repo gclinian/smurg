@@ -10,7 +10,7 @@ import { EditorPane } from '../editor/EditorPane.tsx';
 import { canWriteFiles } from '../editor/rights.ts';
 import { useT } from '../i18n/i18n.ts';
 import { notify } from '../state/notices.ts';
-import { useStore } from '../state/store.ts';
+import { createStore, useStore, type Store } from '../state/store.ts';
 import { Icon } from '../ui/icons.tsx';
 import { Badge, Button, Dialog, Empty, Field, IconButton, Select, TextInput, cx } from '../ui/kit.tsx';
 import {
@@ -28,6 +28,20 @@ import {
   type Tabs,
 } from './code-files.ts';
 
+/** The worktree and the open files of code mode: kept while the person looks at terminals or settings, so the files
+ * are open again (and catch up) when they come back. Reset when another machine is chosen. */
+interface CodeState {
+  readonly machine: MachineId | null;
+  readonly worktree: string | null;
+  readonly tabs: Tabs;
+}
+const codeStates = new WeakMap<object, Store<CodeState>>();
+function codeStateOf(model: object): Store<CodeState> {
+  let store = codeStates.get(model);
+  if (!store) codeStates.set(model, (store = createStore<CodeState>({ machine: null, worktree: null, tabs: NO_TABS })));
+  return store;
+}
+
 export function CodeMode() {
   const { model, ui } = useApp();
   const t = useT();
@@ -36,16 +50,22 @@ export function CodeMode() {
   const chosen = useStore(ui, (s) => s.codeMachine);
   const machine = chosen ?? thisMachine;
   const machines = machinesOf(members).filter(({ machine: m }) => m.online || m.machine_id === machine);
-  const [worktree, setWorktree] = useState<string | null>(null);
-  const [tabs, setTabs] = useState<Tabs>(NO_TABS);
+  const codeState = codeStateOf(model);
+  const kept = useStore(codeState);
+  const current = kept.machine === machine ? kept : { machine, worktree: null, tabs: NO_TABS };
+  const worktree = current.worktree;
+  const tabs = current.tabs;
+  const setWorktree = useCallback((next: string | null) => codeState.set((s) => ({ ...(s.machine === machine ? s : { tabs: NO_TABS }), machine, worktree: next })), [codeState, machine]);
+  const setTabs = useCallback(
+    (change: (s: Tabs) => Tabs) => codeState.set((s) => (s.machine === machine ? { ...s, tabs: change(s.tabs) } : { machine, worktree: null, tabs: change(NO_TABS) })),
+    [codeState, machine],
+  );
   const [dirty, setDirty] = useState<Readonly<Record<string, boolean>>>({});
   const [revisions, setRevisions] = useState<Readonly<Record<string, number>>>({});
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
 
   useEffect(() => {
-    setWorktree(null);
-    setTabs(NO_TABS);
     setDirty({});
   }, [machine]);
 
@@ -63,8 +83,8 @@ export function CodeMode() {
     [model, machine],
   );
 
-  const open = useCallback((file: FileRef) => setTabs((s) => openTab(s, file, (key) => dirtyRef.current[key] === true)), []);
-  const close = useCallback((key: string) => setTabs((s) => closeTab(s, key)), []);
+  const open = useCallback((file: FileRef) => setTabs((s) => openTab(s, file, (key) => dirtyRef.current[key] === true)), [setTabs]);
+  const close = useCallback((key: string) => setTabs((s) => closeTab(s, key)), [setTabs]);
   const markDirty = useCallback((key: string, value: boolean) => setDirty((all) => (all[key] === value ? all : { ...all, [key]: value })), []);
 
   // Ctrl+Shift+W (the app's "close" shortcut) closes the open file here, before the app would close a terminal pane.

@@ -1,6 +1,8 @@
 packages:
   # the desktop interface (@smurg/desktop-ui)
   - apps/desktop/ui
+  # the end-to-end tests of the interface against the real daemon (@smurg/desktop-e2e)
+  - apps/desktop/e2e
   # smurg.ai (@smurg/site): still the 0.7.0 site, kept as it is until it is rewritten; not part of `pnpm check`
   - apps/site
 

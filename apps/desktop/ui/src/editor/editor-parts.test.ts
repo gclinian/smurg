@@ -87,3 +87,13 @@ describe('chunks', () => {
     expect(readdirSync(join(SRC, 'editor'))).toContain('monaco-setup.ts');
   });
 });
+
+describe('which files the editor opens', () => {
+  it('takes the machine’s binary verdict, then the size', async () => {
+    const { classifyRead, EDITOR_MAX_BYTES } = await import('./EditorPane.tsx');
+    expect(classifyRead({ binary: true }, 10)).toEqual({ kind: 'binary', size: 10 });
+    expect(classifyRead({ binary: false }, 10)).toEqual({ kind: 'text' });
+    expect(classifyRead({}, 10)).toEqual({ kind: 'text' });
+    expect(classifyRead({ binary: false }, EDITOR_MAX_BYTES + 1)).toEqual({ kind: 'large', size: EDITOR_MAX_BYTES + 1 });
+  });
+});

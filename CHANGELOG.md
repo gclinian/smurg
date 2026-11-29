@@ -17,8 +17,12 @@ at the tag `v0.7.0`.
   wake an agent, tasks, grants per machine and member, the inbox, git worktrees), the machine-to-machine channel
   (Noise over the relay, a signed roster, invites), the relay (a native dev relay and a Cloudflare Worker), and a
   skill that teaches agents the commands. A desktop app (Tauri, React, xterm.js) watches and types into sessions.
-- **Not wired yet:** the file tree and the shared editor exist as a library and in the interface, but the daemon
-  answers `unavailable` for them.
+- **Files and the shared editor:** each machine serves its workspace's file tree and one shared document per open
+  text file (Yjs), here and to teammates (`viewer` reads, `editor` edits); `.env` files and anything under `.ssh`,
+  `.aws`, `.gnupg` and `.smurg` are never served to teammates. `smurg files list|read` reads them from a terminal.
+- **The desktop app** lists and revokes invites, removes members and machines (on the owner's machine), and starts
+  only a `smurg` 0.8; its Linux package carries `smurg`. End-to-end tests drive it in Chrome against two real
+  daemons (`pnpm check:e2e`).
 - **No upgrade.** Nothing of 0.7.0 is read, upgraded or kept compatible: 0.8.0 keeps its state in
   `~/.smurg/node` (0.7.0's `~/.smurg/workspaces` is not read) and speaks a new protocol (8).
 

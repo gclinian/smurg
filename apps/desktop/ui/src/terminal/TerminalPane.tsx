@@ -1,6 +1,8 @@
 // One session in a pane: attaches with session.attach, follows `output` by offset (TerminalFeed), types with
-// session.input when this person may (this machine, or the `agent` role there), resizes the PTY only for sessions
-// on this machine, and scales the terminal to fit for every other one.
+// session.input when this person may (this machine, or the `agent` role there, while that machine is reachable),
+// resizes the PTY only for sessions on this machine, and for every other one renders at the PTY size the machine
+// announces (SessionInfo.cols/rows, kept current by `sessions` events) and scales the terminal to fit. When the
+// other machine goes offline the pane says so, stays read-only, and attaches again when it is back.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { textToBase64 } from '../api/base64.ts';
 import { addressOf, canType, findMachine } from '../api/adapters.ts';
@@ -39,13 +41,22 @@ export function TerminalPane({
   const { model, openLink } = useApp();
   const t = useT();
   const theme = useTheme();
-  const session = useStore(model.sessions, (all) => all[pane.machine]?.find((s) => s.id === pane.session) ?? null);
+  const listed = useStore(model.sessions, (all) => all[pane.machine]?.find((s) => s.id === pane.session) ?? null);
+  const seen = useStore(model.seenSessions, (all) => all[pane.machine]?.find((s) => s.id === pane.session) ?? null);
   const members = useStore(model.roster, (r) => r.members);
   const thisMachine = useStore(model.status, (s) => s?.machine_id ?? null);
   const connected = useStore(model.connection, (c) => c.state === 'connected');
   const local = pane.machine === thisMachine;
-  const writable = session ? canType(members, thisMachine, session) : false;
   const owner = findMachine(members, pane.machine);
+  const machineOnline = local || (owner?.machine.online ?? false);
+  // An offline machine lists nothing: show the session as it was last seen.
+  const session = listed ?? (machineOnline ? null : seen);
+  const writable = session && machineOnline ? canType(members, thisMachine, session) : false;
+  /** The session was live when its machine went offline: if it comes back `exited`, its smurg restarted. */
+  const [lostWithMachine, setLostWithMachine] = useState(() => !local && !machineOnline && session !== null && session.status !== 'exited');
+  const sizeRef = useRef<TerminalSize | null>(null);
+  sizeRef.current = session && session.cols > 0 && session.rows > 0 ? { cols: session.cols, rows: session.rows } : null;
+  const feedRef = useRef<{ reattach: () => void } | null>(null);
 
   const outerRef = useRef<HTMLDivElement>(null);
   const scalerRef = useRef<HTMLDivElement>(null);
@@ -78,6 +89,12 @@ export function TerminalPane({
     viewerRef.current = viewer;
     const term = viewer.term;
     let ptySize: TerminalSize | null = null;
+    // Another machine's terminal: its PTY size, as announced, before any byte is drawn (a tail has no size).
+    const announced = sizeRef.current;
+    if (!local && announced) {
+      ptySize = announced;
+      viewer.resize(announced.cols, announced.rows);
+    }
 
     const target = (): Record<string, unknown> => ({ ...model.machineParam(pane.machine), session: pane.session });
     const feed = new TerminalFeed(
@@ -174,8 +191,15 @@ export function TerminalPane({
       if (model.connection.get().state !== 'connected') feed.connectionLost();
     });
     if (model.connection.get().state === 'connected') attach();
+    feedRef.current = {
+      reattach: () => {
+        feed.connectionLost();
+        if (model.connection.get().state === 'connected') attach();
+      },
+    };
 
     return () => {
+      feedRef.current = null;
       disposed = true;
       if (resizeTimer) clearTimeout(resizeTimer);
       observer?.disconnect();
@@ -190,6 +214,29 @@ export function TerminalPane({
     };
     // The terminal is made once per session; theme and writability are applied by the effects above.
   }, [pane.machine, pane.session, local]);
+
+  // Another machine's PTY was resized there (the `sessions` event): render at its size, the scale follows.
+  const remoteCols = !local ? (session?.cols ?? 0) : 0;
+  const remoteRows = !local ? (session?.rows ?? 0) : 0;
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || remoteCols <= 0 || remoteRows <= 0) return;
+    if (viewer.term.cols !== remoteCols || viewer.term.rows !== remoteRows) viewer.resize(remoteCols, remoteRows);
+  }, [remoteCols, remoteRows]);
+
+  // The other machine went away and came back: the daemon dropped the attachment with the channel, attach again.
+  const status = session?.status ?? null;
+  const wasOnline = useRef(machineOnline);
+  useEffect(() => {
+    const before = wasOnline.current;
+    wasOnline.current = machineOnline;
+    if (local || before === machineOnline) return;
+    if (!machineOnline) {
+      if (status !== null && status !== 'exited') setLostWithMachine(true);
+      return;
+    }
+    if (status !== 'exited') feedRef.current?.reattach();
+  }, [local, machineOnline, status]);
 
   const focusTerminal = (): void => {
     onFocus();
@@ -218,7 +265,7 @@ export function TerminalPane({
           </span>
         )}
         {session?.kind === 'shell' && <Badge>{t('session.kindShell')}</Badge>}
-        {!writable && session && !exited && (
+        {!writable && session && !exited && machineOnline && (
           <span className="pane-readonly" title={t('terminal.readOnlyHint', { member: owner?.member.name ?? '' })}>
             <Icon name="eye" size={12} />
             {t('terminal.watchOnly')}
@@ -245,21 +292,37 @@ export function TerminalPane({
           <div className="term-host" ref={hostRef} />
         </div>
         {!connected && <div className="pane-overlay">{t('terminal.reconnecting')}</div>}
-        {problem && connected && (
+        {problem && connected && machineOnline && !exited && (
           <div className="pane-overlay pane-overlay-error" role="status">
             {t('terminal.attachFailed', { message: problem })}
           </div>
         )}
       </div>
-      <PaneFoot session={session} writable={writable} local={local} ownerName={owner?.member.name ?? ''} />
+      <PaneFoot
+        session={session}
+        writable={writable}
+        local={local}
+        ownerName={owner?.member.name ?? ''}
+        machineName={owner?.machine.name ?? ''}
+        machineOnline={machineOnline}
+        restarted={lostWithMachine && exited && machineOnline}
+      />
     </section>
   );
 }
 
-function PaneFoot({ session, writable, local, ownerName }: { session: SessionInfo | null; writable: boolean; local: boolean; ownerName: string }) {
+function PaneFoot(props: { session: SessionInfo | null; writable: boolean; local: boolean; ownerName: string; machineName: string; machineOnline: boolean; restarted: boolean }) {
+  const { session, writable, local, ownerName, machineName, machineOnline, restarted } = props;
   const t = useT();
   if (!session) return <p className="pane-foot">{t('terminal.gone')}</p>;
+  if (restarted) return <p className="pane-foot pane-foot-attn">{t('terminal.endedRestart', { machine: machineName })}</p>;
   if (session.status === 'exited') return <p className="pane-foot">{t('terminal.ended')}</p>;
+  if (!machineOnline)
+    return (
+      <p className="pane-foot pane-foot-attn">
+        <Icon name="lock" size={12} /> {t('terminal.machineOffline', { machine: machineName })}
+      </p>
+    );
   if (local && session.status === 'starting') return <p className="pane-foot pane-foot-attn">{t('terminal.trustHint')}</p>;
   if (!writable)
     return (

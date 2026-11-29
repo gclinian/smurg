@@ -179,7 +179,8 @@ function PersonMailCard({ item, mail, fromMember, onDismiss, busy }: { item: Inb
     try {
       await model.replyMail(mail.id, text);
       notify(t('mail.replySent'));
-      await model.answerInbox(item.id, 'dismiss').catch(() => {});
+      // The daemon clears the item itself when the person replies (its `inbox` event follows); drop it here at once.
+      model.inbox.set((all) => all.filter((i) => i.id !== item.id));
     } catch (error) {
       notify(t('mail.replyFailed', { message: toTransportError(error).message }), 'error');
     } finally {

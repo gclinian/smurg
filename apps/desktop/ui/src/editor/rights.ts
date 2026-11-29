@@ -8,7 +8,8 @@ export function canWriteFiles(role: Role, isThisMachine: boolean): boolean {
   return isThisMachine || role === 'editor' || role === 'agent';
 }
 
-export type DocPhase = 'opening' | 'synced' | 'resyncing' | 'offline' | 'closed' | 'failed';
+/** `reopening`: the machine dropped this client from the document (`closed` event) and it is opened again. */
+export type DocPhase = 'opening' | 'synced' | 'resyncing' | 'reopening' | 'offline' | 'closed' | 'failed';
 
 export interface AccessInput {
   /** The role this person has on the machine (`agent` on this machine and on their own machines). */
@@ -21,18 +22,19 @@ export interface AccessInput {
   readonly phase: DocPhase;
 }
 
-export type ReadOnlyReason = 'viewer' | 'offline' | 'closed' | 'syncing' | 'failed';
+export type ReadOnlyReason = 'viewer' | 'offline' | 'reopening' | 'closed' | 'syncing' | 'failed';
 
 export type Access = { readonly canEdit: true } | { readonly canEdit: false; readonly reason: ReadOnlyReason };
 
 /**
  * Whether the editor takes typing now. Read-only until the first sync (typing into a document that has not received
  * the file's content would duplicate it), while the machine is offline (nothing could be sent; it resyncs when it is
- * back), after the machine closed the document, and for a `viewer` (or when the machine itself says no).
+ * back), while the document is opened again after the machine dropped this client, after the file is gone, and for a `viewer` (or when the machine itself says no).
  */
 export function editorAccess(input: AccessInput): Access {
   if (input.phase === 'closed') return { canEdit: false, reason: 'closed' };
   if (!input.online || input.phase === 'offline') return { canEdit: false, reason: 'offline' };
+  if (input.phase === 'reopening') return { canEdit: false, reason: 'reopening' };
   if (!canWriteFiles(input.role, input.isThisMachine) || input.daemonWritable === false) return { canEdit: false, reason: 'viewer' };
   if (input.phase === 'failed') return { canEdit: false, reason: 'failed' };
   // A resync after a lost update keeps the content: typing goes on and is sent once it is done.

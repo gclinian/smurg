@@ -21,7 +21,7 @@ export default defineConfig({
   // app's origin, which the Tauri CSP allows with worker-src 'self' (no blob:, no inline worker).
   server: {
     host: 'localhost',
-    // 5173 is the legacy web app's; tauri.conf.json `devUrl` points here.
+    // tauri.conf.json `devUrl` points here.
     port: 5174,
     strictPort: true,
   },

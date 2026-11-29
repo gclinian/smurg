@@ -37,6 +37,8 @@ export class DocHost {
   private readonly awarenessOwners = new Map<string, Set<number>>();
   private readonly options: DocHostOptions;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The file was deleted: opens answer `not_found`. */
+  private gone = false;
 
   constructor(options: DocHostOptions) {
     this.options = options;
@@ -59,6 +61,7 @@ export class DocHost {
   }
 
   open(key: string, client: DocClient, writable: boolean): { state: string; writable: boolean } {
+    if (this.gone) throw new TransportError('not_found', 'no such file');
     this.clients.set(key, client);
     const others = [...this.awareness.getStates().keys()];
     if (others.length > 0) {
@@ -115,11 +118,17 @@ export class DocHost {
     for (const client of this.clients.values()) client.deliver('awareness', removal);
   }
 
-  /** The machine closes the document (the file was deleted or moved). */
+  /** The machine closes the document for everyone (a channel went down, a slow client was dropped): opening again works. */
   closeAll(): void {
     for (const client of this.clients.values()) client.deliver('closed', new Uint8Array());
     this.clients.clear();
     this.awarenessOwners.clear();
+  }
+
+  /** The file was deleted: the document closes and opening it again answers `not_found`. */
+  deleteFile(): void {
+    this.gone = true;
+    this.closeAll();
   }
 
   /** The file changed on disk and no one has unsaved changes: the machine replaces the content (as one change). */

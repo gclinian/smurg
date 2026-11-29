@@ -40,8 +40,11 @@ export interface DecodedOutput {
   readonly data: Uint8Array;
 }
 
-/** Every topic the app follows (`doc`: the shared editor's DocProvider reads those events itself). */
-export const APP_TOPICS: readonly Topic[] = ['sessions', 'output', 'roster', 'presence', 'inbox', 'mail', 'tasks', 'files', 'doc'];
+/**
+ * Every topic the app follows. Not `doc`: the daemon sends a document's events only to the connection that opened
+ * it, whatever it subscribed to (each open document's DocProvider reads them from the transport).
+ */
+export const APP_TOPICS: readonly Topic[] = ['sessions', 'output', 'roster', 'presence', 'inbox', 'mail', 'tasks', 'files'];
 
 const WORKSPACE_KEY = 'smurg.workspace';
 
@@ -54,6 +57,11 @@ export class AppModel {
   readonly workspaceId = createStore<WorkspaceId | null>(null);
   readonly roster = createStore<RosterState>({ version: 0, members: [] });
   readonly sessions = createStore<Readonly<Record<MachineId, readonly SessionInfo[]>>>({});
+  /**
+   * Every session seen per machine, never removed while the app runs: when a machine goes offline its daemon's list
+   * of it empties, but an open pane still shows what it was (and says the machine is offline).
+   */
+  readonly seenSessions = createStore<Readonly<Record<MachineId, readonly SessionInfo[]>>>({});
   /** Machines whose session list could not be read, with the error code (`forbidden`, `unavailable`, …). */
   readonly sessionErrors = createStore<Readonly<Record<MachineId, string>>>({});
   readonly presence = createStore<Readonly<Record<MachineId, readonly Presence[]>>>({});
@@ -70,6 +78,19 @@ export class AppModel {
   constructor(transport: Transport) {
     this.transport = transport;
     this.connection = createStore(transport.connection());
+    this.sessions.subscribe(() => {
+      const now = this.sessions.get();
+      this.seenSessions.set((seen) => {
+        let next: Record<MachineId, readonly SessionInfo[]> | null = null;
+        for (const [machine, list] of Object.entries(now)) {
+          if (list.length === 0) continue;
+          let merged = seen[machine] ?? [];
+          for (const s of list) merged = upsert(merged, s, (x) => x.id === s.id);
+          next = { ...(next ?? seen), [machine]: merged };
+        }
+        return next ?? seen;
+      });
+    });
   }
 
   /** Starts following the transport; loads now if it is connected. */
@@ -151,6 +172,16 @@ export class AppModel {
     await this.reload();
   }
 
+  /** `status` again (this machine's relay connection, the workspaces), without reloading the rest. */
+  async refreshStatus(): Promise<void> {
+    try {
+      const status = await this.transport.request('status', {});
+      this.status.set(status);
+    } catch {
+      // the next reload or roster event tries again
+    }
+  }
+
   async refreshAllSessions(): Promise<void> {
     const me = this.thisMachine();
     const machines = new Set<MachineId>(me ? [me] : []);
@@ -184,9 +215,13 @@ export class AppModel {
     const data = event.data as { workspace?: WorkspaceId };
     if (!this.forThisWorkspace(data.workspace)) return;
     switch (event.event) {
-      case 'sessions':
-        this.sessions.set((all) => ({ ...all, [event.data.machine]: event.data.sessions }));
+      case 'sessions': {
+        const { machine, sessions } = event.data;
+        // An offline machine's empty list is "unknown", not "none": its open panes wait for it to be back.
+        if (sessions.length === 0 && this.isOffline(machine)) this.forgetSessions(machine);
+        else this.sessions.set((all) => ({ ...all, [machine]: sessions }));
         return;
+      }
       case 'output': {
         const listeners = this.outputListeners.get(outputKey(event.data.machine, event.data.session));
         if (!listeners || listeners.size === 0) return;
@@ -197,6 +232,9 @@ export class AppModel {
       case 'roster': {
         const before = new Set(this.roster.get().members.flatMap((m) => m.machines.filter((x) => x.online).map((x) => x.machine_id)));
         this.roster.set({ version: event.data.roster_version, members: event.data.members });
+        for (const member of event.data.members) for (const m of member.machines) if (!m.online && m.machine_id !== this.thisMachine()) this.forgetSessions(m.machine_id);
+        // The relay connection of this machine (WorkspaceInfo.online) is in `status`, which no event carries.
+        void this.refreshStatus();
         for (const member of event.data.members) {
           for (const m of member.machines) if (m.online && !before.has(m.machine_id) && m.machine_id !== this.thisMachine()) void this.refreshSessions(m.machine_id);
         }
@@ -225,6 +263,19 @@ export class AppModel {
         // `doc` (each open document's DocProvider listens on the transport) and anything newer than this build.
         return;
     }
+  }
+
+  private isOffline(machine: MachineId): boolean {
+    if (machine === this.thisMachine()) return false;
+    return !this.roster.get().members.some((m) => m.machines.some((x) => x.machine_id === machine && x.online));
+  }
+
+  private forgetSessions(machine: MachineId): void {
+    this.sessions.set((all) => {
+      if (!(machine in all)) return all;
+      const { [machine]: _gone, ...rest } = all;
+      return rest;
+    });
   }
 
   onOutput(machine: MachineId, session: SessionId, listener: (output: DecodedOutput) => void): () => void {

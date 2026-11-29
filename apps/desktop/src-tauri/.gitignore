@@ -1,0 +1,3 @@
+# The smurg sidecar for `bundle.externalBin` (scripts/stage-smurg.sh copies the built one here; build.rs writes a
+# placeholder when it is missing).
+/binaries/

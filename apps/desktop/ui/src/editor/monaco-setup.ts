@@ -1,6 +1,5 @@
 // Monaco for the shared editor. HEAVY: reached only through `loadEngine()` in editor/engine.ts (a dynamic import),
-// so the terminal-first start of the app never loads it. Verified on monaco-editor 0.57.0 + Vite 8.3.1 (the legacy
-// web app's pins, apps/web/src/lib/monaco.ts):
+// so the terminal-first start of the app never loads it. Verified on monaco-editor 0.57.0 + Vite 8.3.1:
 //  - the tree-shakeable entry points of monaco >= 0.56: the editor core, its editor features, and the Monarch
 //    tokenizers of the languages in editor/language.ts only (each its own lazy chunk); no language-service workers
 //    (the TypeScript worker alone is 6.8 MB and IntelliSense is not a goal);

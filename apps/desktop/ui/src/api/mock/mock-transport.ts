@@ -10,6 +10,7 @@ import type {
   FileEntry,
   FileRef,
   InboxItem,
+  InviteView,
   MachineId,
   MailView,
   MemberView,
@@ -100,6 +101,7 @@ export class MockTransport extends BaseTransport {
   private seq = 100;
   private loginPending = false;
   private rosterVersion = fx.WORKSPACE.roster_version;
+  private invites: InviteView[] = [];
 
   constructor(options: MockOptions = {}) {
     super();
@@ -263,7 +265,8 @@ export class MockTransport extends BaseTransport {
   // ---- events --------------------------------------------------------------------------------------------
 
   private emit(event: Event): void {
-    if (!this.topics.has(event.event as Topic)) return;
+    // As the daemon: `doc` events go to the connection that opened the document, subscribed or not.
+    if (event.event !== 'doc' && !this.topics.has(event.event as Topic)) return;
     if (this.connection().state !== 'connected') return;
     this.later(() => this.emitEvent(event));
   }
@@ -507,12 +510,50 @@ export class MockTransport extends BaseTransport {
       case 'invite.create': {
         if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine can invite');
         const secret = this.newId('s').slice(2);
+        const invite: InviteView = {
+          invite_id: secret.padEnd(32, '0'),
+          created_at: Date.now(),
+          expires_at: Date.now() + ((params['days'] as number | null) ?? 7) * 86_400_000,
+          uses_left: (params['uses'] as number | null) ?? 1,
+          spent: false,
+        };
+        this.invites.unshift(invite);
         return {
           link: `https://relay.smurg.ai/join/${fx.WORKSPACE.id}#k=Zm9vYmFyZmluZ2VycHJpbnQ&s=${secret}`,
-          invite_id: secret.padEnd(32, '0'),
-          expires_at: Date.now() + ((params['days'] as number | null) ?? 7) * 86_400_000,
-          uses: (params['uses'] as number | null) ?? 1,
+          app_link: `smurg://relay.smurg.ai/join/${fx.WORKSPACE.id}#k=Zm9vYmFyZmluZ2VycHJpbnQ&s=${secret}`,
+          invite_id: invite.invite_id,
+          expires_at: invite.expires_at,
+          uses: invite.uses_left,
         };
+      }
+      case 'invite.list':
+        if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine keeps invites');
+        return { invites: [...this.invites] };
+      case 'invite.revoke': {
+        if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine keeps invites');
+        const before = this.invites.length;
+        this.invites = this.invites.filter((i) => i.invite_id !== params['invite_id']);
+        if (this.invites.length === before) throw new TransportError('not_found', 'no such invite');
+        return {};
+      }
+      case 'member.remove': {
+        if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine removes members');
+        const member = this.roster.find((m) => m.user_id === params['member'] || m.name === params['member']);
+        if (!member) throw new TransportError('not_found', 'no such member');
+        if (member.you) throw new TransportError('bad_request', 'the owner cannot remove themselves');
+        this.roster = this.roster.filter((m) => m !== member);
+        this.emitRoster();
+        return { roster_version: this.rosterVersion, members: structuredClone(this.roster) };
+      }
+      case 'machine.remove': {
+        if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine removes machines');
+        const wanted = String(params['machine'] ?? '');
+        const member = this.roster.find((m) => m.machines.some((x) => x.machine_id === wanted || x.name === wanted));
+        if (!member) throw new TransportError('not_found', 'no such machine');
+        if (member.machines.some((x) => (x.machine_id === wanted || x.name === wanted) && x.this_machine)) throw new TransportError('bad_request', 'this machine cannot be removed');
+        member.machines = member.machines.filter((x) => x.machine_id !== wanted && x.name !== wanted);
+        this.emitRoster();
+        return { roster_version: this.rosterVersion, members: structuredClone(this.roster) };
       }
       case 'inbox.list':
         return { items: [...this.inbox] };
@@ -584,6 +625,10 @@ export class MockTransport extends BaseTransport {
         const term = this.terminals.get(s.id) as Terminal;
         term.cols = Number(params['cols']);
         term.rows = Number(params['rows']);
+        // The size leaves the machine in the `sessions` event (remote viewers scale to it).
+        s.cols = term.cols;
+        s.rows = term.rows;
+        this.emitSessions(s.machine);
         return {};
       }
       case 'session.close': {
@@ -626,6 +671,10 @@ export class MockTransport extends BaseTransport {
         };
         this.mail.push(reply);
         this.emit({ event: 'mail', data: { workspace: fx.WORKSPACE.id, session: null, mail: reply } });
+        // A reply to mail addressed to the person clears its inbox item (as the daemon does).
+        const before = this.inbox.length;
+        this.inbox = this.inbox.filter((i) => !(i.item.kind === 'person_mail' && i.item.mail.id === original.mail.id));
+        if (this.inbox.length !== before) this.emitInbox();
         return { mail: reply.mail, queued: false };
       }
       case 'mail.send':
@@ -679,10 +728,10 @@ export class MockTransport extends BaseTransport {
         this.reachable(params['machine'] as string | null);
         const path = (params['file'] as { path: string }).path;
         const bytes = this.bytes[path];
-        if (bytes) return { data: toBase64(bytes), modified: fx.NOW };
+        if (bytes) return { data: toBase64(bytes), modified: fx.NOW, binary: bytes.includes(0) };
         const text = this.files[path];
         if (text === undefined) throw new TransportError('not_found', 'no such file');
-        return { data: toBase64(utf8(text)), modified: fx.NOW - 3_600_000 };
+        return { data: toBase64(utf8(text)), modified: fx.NOW - 3_600_000, binary: false };
       }
       case 'files.create':
       case 'files.write':
@@ -724,6 +773,8 @@ export class MockTransport extends BaseTransport {
     if ((answer === 'allow' || answer === 'always' || answer === 'deny') && k.kind !== 'held_mail' && k.kind !== 'held_task') {
       throw new TransportError('bad_request', 'only held mail and tasks are allowed or denied');
     }
+    // As the daemon: a task from a member without the agent role always asks, so "always" means nothing for it.
+    if (answer === 'always' && k.kind === 'held_task') throw new TransportError('bad_request', 'a held task is allowed once or denied');
     if (k.kind === 'held_mail') {
       const m = this.mail.find((x) => x.mail.id === k.mail.id);
       if (m) {
@@ -739,8 +790,8 @@ export class MockTransport extends BaseTransport {
         this.later(() => this.emit({ event: 'tasks', data: { workspace: fx.WORKSPACE.id, task: { ...task } } }));
       }
     }
-    if (answer === 'always' && (k.kind === 'held_mail' || k.kind === 'held_task')) {
-      const from = k.kind === 'held_mail' ? k.mail.from_user : k.task.from_user;
+    if (answer === 'always' && k.kind === 'held_mail') {
+      const from = k.mail.from_user;
       const member = this.roster.find((m) => m.user_id === from);
       if (member?.grant) {
         member.grant = { ...member.grant, mail: 'allow' };

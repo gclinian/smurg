@@ -22,7 +22,7 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 - 這些 session 裡的 agent 可以透過 smurg 互寄訊息（mail）、互派任務（task），同一台電腦或跨電腦都行。smurg
   會給每個 session 一個 skill，agent 從裡面學會怎麼做。
 - 隊友可以看彼此的 Claude Code session。要在別人的 session 裡打字，必須先拿到那台電腦主人給的授權（grant）。
-- 每台電腦另外提供 git worktree、個人收件匣（inbox），以及這個版本預計要有的檔案樹和共用編輯器。
+- 每台電腦另外提供 git worktree、個人收件匣（inbox），以及檔案樹和共用編輯器：好幾個人可以同時編輯同一個檔案。
 
 電腦之間靠一個小小的 relay 連線。relay 只轉送加密過的位元組，看不到內容。
 
@@ -36,18 +36,33 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 - `smurg` 執行檔、daemon 和開發用 relay，都有自動化測試：單機的情況，以及在同一個測試裡跑一個 relay 加兩到三個
   daemon（包含一個惡意的對端）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的
   dev login。
-- 真正的 Claude Code CLI 只在 smurg session 裡手動啟動過一次。除此之外沒有任何東西對真正的 `claude` 跑過。
+- 檔案樹和共用編輯器，在 daemon 裡單機和跨機器都測過（Rust 測試；Yjs 文件也和 JavaScript 版 yjs 產生的位元組比對過）。
+- 桌面介面（React）有單元測試，對象是記憶體裡模擬的 daemon；另外有端對端測試（`pnpm check:e2e`，見
+  [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)），對象是真的東西：一個開發用 relay、兩個用
+  Claude Code 替身的 daemon，以及在無頭（headless）Chrome 裡跑的建置後介面，每個 daemon 一個頁面。涵蓋的範圍：新
+  daemon 的第一個畫面；建立工作區、邀請（以及撤銷邀請）和加入，兩個頁面都顯示同樣在線上的成員和機器；從對話框開
+  session，在它的終端機打一個提示就跑一輪（先 working 再 idle）；隊友以主人的終端機尺寸唯讀觀看，主人給了 agent
+  權限後就能打字；兩個 agent 之間的 mail 先被擋在收件匣、允許一次、得到回覆，兩邊的 mail 面板都看得到這串對話；
+  一個 task 先被擋住，從收件匣在新的 worktree 裡執行，結果出現在發出者的 tasks 面板；以 viewer 身分讀隊友的檔案
+  （看不到 `.env`）、有 editor 權限後一起編輯同一個檔案（兩邊都看到彼此的文字和游標名字、磁碟上是合併後的內容、
+  直接在磁碟上的修改兩個編輯器都收到）；以及一個 daemon 停掉再啟動（另一頁顯示那台機器離線，終端機和編輯器變唯讀
+  並附說明，之後恢復，並說明被重新啟動結束的 session）。
+- 真正的 Claude Code CLI 只在 smurg session 裡手動啟動過一次，並且到了 `idle`。從來沒有送過任何提示給它，除此之外
+  也沒有任何東西對真正的 `claude` 跑過。
 - Cloudflare Worker 在 `wrangler dev` 底下跑過，用的是和原生開發用 relay 同一套 smoke test。
-- 桌面介面（React）有單元測試，對象是記憶體裡模擬的 daemon。
+- Tauri shell 的單元測試，以及它的 Linux 套件：`tauri build --debug --bundles deb` 會做出一個 `.deb`，`smurg` 裝在
+  app 旁邊（`/usr/bin/smurg`）。shell 只會啟動自稱 0.8 的 `smurg`（`PATH` 上較舊的會被跳過，找不到其他的時候 app
+  會說「找不到 smurg 0.8」）。
 
 沒驗證過
 
-- 桌面視窗從來沒打開過：開發環境沒有螢幕。Tauri shell 可以編譯，也有單元測試；但視窗本身、`smurg://` 邀請連結
-  和打包後的 app 都沒試過。
+- 桌面視窗從來沒打開過：開發環境沒有螢幕（也沒有 `xvfb-run`）。介面只透過 daemon 的 WebSocket bridge 在 Chrome
+  裡跑過；視窗本身、真正 webview 裡的 shell bridge、`smurg://` 邀請連結，以及安裝或啟動那個 `.deb`，都沒試過。
+  AppImage 和正式（release）建置也沒做過。
 - Cloudflare Durable Object 的休眠（hibernation）和 Google 登入都沒實際跑過，連到真正 relay 的 TLS 也沒有。預設的
   relay 位址 `https://relay.smurg.ai` 上目前並沒有確定在跑的 0.8.0 relay：請用開發用 relay。
-- 檔案樹和共用編輯器：引擎（`crates/smurg-files`）和介面裡的編輯器都已經有了，也各自測試過，但這個分支上的
-  daemon 對 `files.*` 和 `doc.*` 一律回 `unavailable`。
+- 介面裡只有上面端對端測試做過的事情對 daemon 跑過。沒有在那裡跑過的：移除成員或機器、在程式碼模式裡建立
+  worktree、重新命名或刪除檔案、文件衝突或存檔失敗、超過兩台機器，以及繁體中文的文字（這些最多只有對模擬 daemon 的單元測試）。
 - 只支援 Unix（Linux；macOS 應該可以，但開發時沒跑過）。不支援 Windows。
 - 沒有安裝程式，也沒有正式的發行版本。
 
@@ -160,7 +175,8 @@ pnpm --filter @smurg/desktop-ui dev
 SMURG_BIN=$PWD/target/debug/smurg pnpm --filter @smurg/desktop-ui tauri dev
 ```
 
-這個 shell 會連到 daemon 的 socket，沒有 daemon 在跑時會自己啟動 `smurg daemon`。這條路還沒在有螢幕的環境試過（見「目前狀態」）。
+這個 shell 會連到 daemon 的 socket，沒有 daemon 在跑時會自己啟動 `smurg daemon`：先用 `SMURG_BIN`，再來是 app 旁邊的
+`smurg`，最後是 `PATH` 上第一個自稱 0.8 的（`smurg version`）。這條路還沒在有螢幕的環境試過（見「目前狀態」）。
 
 ## 架構
 
@@ -171,7 +187,7 @@ crates/
   smurg-relay-dev/      開發和測試用的原生 relay：smurg-relay-dev
   smurg-relay-worker/   包住 smurg-relay-core 的 Cloudflare Worker（workers-rs、Durable Objects）
   smurg-daemon/         daemon：狀態、session、hook、mail、task、對端、名冊、worktree、收件匣、本機 API
-  smurg-files/          檔案樹和共用編輯器的文件（Yjs），還沒接進 daemon
+  smurg-files/          檔案樹和共用編輯器的文件（Yjs），由 daemon 提供
   smurg-cli/            smurg 執行檔：daemon、給人和給 agent 用的指令、hook 入口、skill
 apps/
   desktop/              桌面 app：src-tauri/（Tauri 2 shell）和 ui/（React、xterm.js、Monaco）
@@ -230,6 +246,8 @@ Unix socket 跟 daemon 溝通。設計文件在 [docs/design/v0.8.0/DESIGN.md](d
 | `smurg worktree create <NAME>` | 建立 worktree（分支 `smurg/<NAME>`） |
 | `smurg worktree list` | 工作區資料夾和它的 worktree |
 | `smurg worktree remove <NAME> [--force]` | 移除 worktree（有未提交的變更時會拒絕，除非加 `--force`） |
+| `smurg files list [PATH] [--recursive] [--machine <MACHINE>] [--worktree <NAME>]` | 列出工作區裡的一個資料夾（沒給路徑就是工作區資料夾），本機或另一台機器上的都行 |
+| `smurg files read <PATH> [--machine <MACHINE>] [--worktree <NAME>]` | 印出工作區裡的一個檔案，本機或另一台機器上的都行 |
 | `smurg version` | 印出版本 |
 
 給 agent 用的（在 smurg 啟動的 session 裡）

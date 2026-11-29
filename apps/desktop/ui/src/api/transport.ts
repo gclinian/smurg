@@ -16,7 +16,9 @@ export type ConnectionState =
   | { readonly state: 'connecting' }
   | { readonly state: 'starting_daemon' }
   | { readonly state: 'connected' }
-  | { readonly state: 'disconnected'; readonly retry_in_ms?: number; readonly message?: string };
+  | { readonly state: 'disconnected'; readonly retry_in_ms?: number; readonly message?: string }
+  /** The Tauri shell found no `smurg` 0.8 to start (none, or only other versions such as a 0.7 on PATH). */
+  | { readonly state: 'no_smurg'; readonly message?: string; readonly rejected?: readonly { readonly path: string; readonly version: string }[] };
 
 export type TransportKind = 'tauri' | 'ws' | 'mock';
 

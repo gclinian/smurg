@@ -1,0 +1,18 @@
+{
+  "name": "@smurg/desktop-e2e",
+  "version": "0.8.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "End-to-end tests of the desktop interface against the real smurg daemon: a dev relay, two daemons with the stand-in Claude Code, the built interface in headless system Chrome (playwright-core, no browser download).",
+  "scripts": {
+    "test": "pnpm --filter @smurg/desktop-ui run build && vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.4",
+    "playwright-core": "1.63.0",
+    "typescript": "7.0.2",
+    "vitest": "5.0.2"
+  }
+}

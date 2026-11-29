@@ -1,7 +1,7 @@
 // Settings: grants per member on this machine, invites, joining by link, the account, language and look.
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { isInviteLink } from '../../api/adapters.ts';
-import type { InviteCreateResult, LoginStartResult } from '../../api/generated/index.ts';
+import type { InviteCreateResult, InviteView, LoginStartResult, MachineView, MemberView } from '../../api/generated/index.ts';
 import { toTransportError } from '../../api/transport.ts';
 import { useApp } from '../../app/context.tsx';
 import { SHORTCUTS, shortcutText } from '../../app/shortcuts.ts';
@@ -68,7 +68,11 @@ function GrantsSection() {
   const t = useT();
   const members = useStore(model.roster, (r) => r.members);
   const machineName = useStore(model.status, (s) => s?.machine_name ?? '');
+  const workspace = useStore(model.status, (s) => s?.workspaces.find((w) => w.id === model.workspaceId.get()) ?? null);
+  const isOwner = workspace?.owner ?? false;
+  const me = members.find((m) => m.you) ?? null;
   const others = members.filter((m) => !m.you);
+  const otherOwnMachines = me ? me.machines.filter((m) => !m.this_machine) : [];
   const [open, setOpen] = useState<string | null>(others[0]?.user_id ?? null);
   return (
     <section aria-labelledby="grants-title">
@@ -98,11 +102,88 @@ function GrantsSection() {
                 <Badge>{grant.mail === 'ask' ? t('grant.mailAsk') : t('grant.mailAllow')}</Badge>
               </button>
               {expanded && <GrantsForm member={member} machineName={machineName} />}
+              {expanded && isOwner && <RemoveMember member={member} workspaceName={workspace?.name ?? ''} />}
             </li>
           );
         })}
       </ul>
+      {isOwner && otherOwnMachines.length > 0 && me && (
+        <div className="remove-box">
+          <h4 className="field-label">{t('remove.ownMachinesTitle')}</h4>
+          <ul className="remove-machines">
+            {otherOwnMachines.map((m) => (
+              <li key={m.machine_id}>
+                <OnlineGlyph online={m.online} /> {m.name} <RemoveMachineButton member={me} machine={m} workspaceName={workspace?.name ?? ''} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </section>
+  );
+}
+
+/** The owner's machine signs a roster without the member (all their machines) or without one machine. */
+function RemoveMember({ member, workspaceName }: { member: MemberView; workspaceName: string }) {
+  const { model } = useApp();
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const remove = async (): Promise<void> => {
+    const machines = member.machines.map((m) => m.name).join(', ') || t('remove.noMachines');
+    if (!window.confirm(t('remove.memberConfirm', { member: member.name, workspace: workspaceName, machines }))) return;
+    setBusy(true);
+    try {
+      const ws = model.workspaceId.get();
+      const result = await model.transport.request('member.remove', { ...(ws ? { workspace: ws } : {}), member: member.user_id });
+      model.roster.set({ version: result.roster_version, members: result.members });
+      notify(t('remove.memberDone', { member: member.name }));
+    } catch (error) {
+      notify(t('remove.failed', { message: toTransportError(error).message }), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="remove-box">
+      {member.machines.length > 1 && (
+        <ul className="remove-machines">
+          {member.machines.map((m) => (
+            <li key={m.machine_id}>
+              <OnlineGlyph online={m.online} /> {m.name} <RemoveMachineButton member={member} machine={m} workspaceName={workspaceName} />
+            </li>
+          ))}
+        </ul>
+      )}
+      <Button variant="danger" size="sm" disabled={busy} onClick={() => void remove()}>
+        {t('remove.member', { member: member.name })}
+      </Button>
+      <p className="field-hint">{t('remove.memberHint', { member: member.name })}</p>
+    </div>
+  );
+}
+
+function RemoveMachineButton({ member, machine, workspaceName }: { member: MemberView; machine: MachineView; workspaceName: string }) {
+  const { model } = useApp();
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const remove = async (): Promise<void> => {
+    if (!window.confirm(t('remove.machineConfirm', { machine: machine.name, member: member.name, workspace: workspaceName }))) return;
+    setBusy(true);
+    try {
+      const ws = model.workspaceId.get();
+      const result = await model.transport.request('machine.remove', { ...(ws ? { workspace: ws } : {}), machine: machine.machine_id });
+      model.roster.set({ version: result.roster_version, members: result.members });
+      notify(t('remove.machineDone', { machine: machine.name }));
+    } catch (error) {
+      notify(t('remove.failed', { message: toTransportError(error).message }), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Button variant="ghost" size="sm" disabled={busy} onClick={() => void remove()}>
+      {t('remove.machine', { machine: machine.name })}
+    </Button>
   );
 }
 
@@ -114,6 +195,33 @@ function InvitesSection() {
   const [days, setDays] = useState('7');
   const [invite, setInvite] = useState<InviteCreateResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [list, setList] = useState<readonly InviteView[] | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const isOwner = workspace?.owner ?? false;
+  const loadList = useCallback(() => {
+    if (!isOwner) return;
+    const ws = model.workspaceId.get();
+    model.transport
+      .request('invite.list', ws ? { workspace: ws } : {})
+      .then((r) => {
+        setList(r.invites);
+        setListError(null);
+      })
+      .catch((e: unknown) => setListError(toTransportError(e).message));
+  }, [model, isOwner]);
+  useEffect(loadList, [loadList]);
+  const revoke = (view: InviteView): void => {
+    if (!window.confirm(t('invite.revokeConfirm', { id: view.invite_id.slice(0, 8) }))) return;
+    const ws = model.workspaceId.get();
+    model.transport
+      .request('invite.revoke', { ...(ws ? { workspace: ws } : {}), invite_id: view.invite_id })
+      .then(() => {
+        if (invite?.invite_id === view.invite_id) setInvite(null);
+        notify(t('invite.revoked'));
+        loadList();
+      })
+      .catch((e: unknown) => notify(toTransportError(e).message, 'error'));
+  };
   const usesN = Number(uses);
   const daysN = Number(days);
   const valid = Number.isInteger(usesN) && usesN >= 1 && usesN <= 100 && Number.isInteger(daysN) && daysN >= 1 && daysN <= 30;
@@ -122,6 +230,7 @@ function InvitesSection() {
     try {
       const ws = model.workspaceId.get();
       setInvite(await model.transport.request('invite.create', { ...(ws ? { workspace: ws } : {}), uses: usesN, days: daysN }));
+      loadList();
     } catch (error) {
       notify(t('invite.failed', { message: toTransportError(error).message }), 'error');
     } finally {
@@ -163,8 +272,44 @@ function InvitesSection() {
               onClick={() => void copyText(invite.link).then((ok) => notify(ok ? t('common.copied') : t('common.copyFailed'), ok ? 'info' : 'error'))}
             />
           </div>
+          {invite.app_link && (
+            <>
+              <p className="field-label">{t('invite.appLinkLabel')}</p>
+              <div className="copy-row">
+                <code className="copy-text">{invite.app_link}</code>
+                <IconButton
+                  icon="copy"
+                  label={t('invite.copyAppLink')}
+                  onClick={() => void copyText(invite.app_link ?? '').then((ok) => notify(ok ? t('common.copied') : t('common.copyFailed'), ok ? 'info' : 'error'))}
+                />
+              </div>
+            </>
+          )}
           <p className="field-hint">{t('invite.linkHint', { uses: invite.uses, expires: formatTime(invite.expires_at) })}</p>
         </div>
+      )}
+      {isOwner && (
+        <section className="invite-list" aria-labelledby="invite-list-title">
+          <h4 id="invite-list-title" className="field-label">
+            {t('invite.listTitle')}
+          </h4>
+          {listError && <p className="panel-error">{listError}</p>}
+          {list && list.length === 0 && <p className="panel-note">{t('invite.listEmpty')}</p>}
+          {list && list.length > 0 && (
+            <ul className="invites">
+              {list.map((view) => (
+                <li key={view.invite_id} className={cx('invite-row', view.spent && 'invite-spent')}>
+                  <code className="mono">{view.invite_id.slice(0, 8)}</code>
+                  <span>{view.spent ? t('invite.spent') : t('invite.usesLeft', { n: view.uses_left })}</span>
+                  <span className="muted">{t('invite.expires', { when: formatTime(view.expires_at) })}</span>
+                  <Button variant="ghost" size="sm" onClick={() => revoke(view)}>
+                    {t('invite.revoke')}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       )}
     </section>
   );

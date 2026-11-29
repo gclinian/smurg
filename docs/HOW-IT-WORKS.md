@@ -124,13 +124,16 @@ start in a worktree. Everyone with `viewer` sees the list; members with `agent` 
 
 ## Files and the shared editor
 
-The design gives each machine a **file tree** of the workspace folder and its worktrees (respecting `.gitignore`,
-never showing `.git`, never leaving the folder) and a **shared editor**: one shared document per open text file,
-kept on the machine that has the file, edited at the same time by several people in the app (Monaco with Yjs). The
-machine writes the file 1 s after the last change.
+Each machine offers a **file tree** of the workspace folder and its worktrees (respecting `.gitignore`, never
+showing `.git`, never leaving the folder) and a **shared editor**: one shared document per open text file, kept on
+the machine that has the file, edited at the same time by several people in the app (Monaco with Yjs; everyone sees
+the others' cursors with their names). The machine writes the file 1 s after the last change, and when the file
+changes on disk while nobody has unsaved changes, the open editors show the new content.
 
-On this branch the engine for this (`crates/smurg-files`) and the editor in the interface exist and are tested on
-their own, but the daemon does not serve them yet: `files.*` and `doc.*` answer `unavailable`.
+Teammates read files with `viewer` and edit them with `editor`. Some files are never shown to teammates, only to the
+machine's owner: `.env` and `.env.*`, and anything under a folder named `.ssh`, `.aws`, `.gnupg` or `.smurg`. In
+the app, code mode shows another machine's files; from a terminal, `smurg files list` and `smurg files read`
+(`--machine <name>`) do the same. A peer has at most 16 documents open on one machine.
 
 ## The relay
 

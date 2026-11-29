@@ -97,7 +97,7 @@ describe('AppModel', () => {
   it('sets a grant with only the changed fields and updates the roster', async () => {
     const { model, mock } = await loaded();
     await model.setGrant('u_ravi', { role: 'agent' });
-    expect(mock.log.at(-1)).toEqual({ op: 'grant.set', params: { workspace: WORKSPACE.id, member: 'u_ravi', role: 'agent' } });
+    expect(mock.log.filter((l) => l.op === 'grant.set').at(-1)).toEqual({ op: 'grant.set', params: { workspace: WORKSPACE.id, member: 'u_ravi', role: 'agent' } });
     expect(model.roster.get().members.find((m) => m.user_id === 'u_ravi')?.grant).toEqual({ role: 'agent', mail: 'ask' });
   });
 });

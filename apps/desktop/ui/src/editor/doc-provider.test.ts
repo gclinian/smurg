@@ -299,6 +299,21 @@ describe('DocProvider', () => {
     expect(host.text()).toBe('read me');
   });
 
+  it('opens again when the role starts allowing edits, so the new grant takes effect', async () => {
+    const host = setup('abc');
+    const t = new FakeTransport(host, 'g', false);
+    const p = new DocProvider({ transport: t, workspace: WS, machine: MACHINE, local: false, file: FILE, user: { id: 'u', name: 'u' }, batchMs: 2 });
+    providers.push(p);
+    p.setEditable(false);
+    await until(() => p.status.get().phase === 'synced');
+    expect(p.status.get().writable).toBe(false);
+    (t as { writable: boolean }).writable = true; // the owner gave the editor role
+    p.setEditable(true);
+    await until(() => p.status.get().writable === true);
+    p.text.insert(3, 'd');
+    await until(() => host.text() === 'abcd');
+  });
+
   it('does not send when the screen says no, even if the machine would allow it', async () => {
     const host = setup('');
     const a = connect(host, 'a');
@@ -406,13 +421,127 @@ describe('DocProvider', () => {
     await until(() => a.p.status.get().phase === 'synced' && a.p.status.get().resyncs === 1);
   });
 
-  it('closes when the machine closes the document, and says so', async () => {
+  it('opens again after the machine dropped it (closed is not final), and keeps typing going', async () => {
+    const host = setup('kept');
+    const a = connect(host, 'a');
+    const b = connect(host, 'b');
+    await until(() => a.p.status.get().phase === 'synced' && b.p.status.get().phase === 'synced');
+    const phases: string[] = [];
+    a.p.status.subscribe(() => phases.push(a.p.status.get().phase));
+    host.closeAll(); // the channel went down, or the connection was too slow
+    await until(() => phases.includes('reopening'));
+    await until(() => a.p.status.get().phase === 'synced' && b.p.status.get().phase === 'synced');
+    expect(a.p.status.get().notice).toBeNull();
+    expect(a.t.sent.filter((s) => s.op === 'doc.open')).toHaveLength(2);
+    a.p.text.insert(4, '!');
+    await until(() => b.p.text.toString() === 'kept!');
+    expect(host.text()).toBe('kept!');
+  });
+
+  it('waits for the machine before opening again after a drop', async () => {
+    const host = setup('x');
+    const a = connect(host, 'a');
+    await until(() => a.p.status.get().phase === 'synced');
+    a.p.setMachineOnline(false);
+    host.closeAll();
+    await settle();
+    expect(a.t.sent.filter((s) => s.op === 'doc.open')).toHaveLength(1);
+    a.p.setMachineOnline(true);
+    await until(() => a.p.status.get().phase === 'synced' && a.t.sent.filter((s) => s.op === 'doc.open').length === 2);
+  });
+
+  it('closes for good only when the file is gone (not_found on the reopen), and says so', async () => {
     const host = setup('gone');
     const a = connect(host, 'a');
     await until(() => a.p.status.get().phase === 'synced');
-    host.closeAll();
+    host.deleteFile();
     await until(() => a.p.status.get().phase === 'closed');
     expect(a.p.status.get().notice).toEqual({ kind: 'closed' });
+    expect(a.p.status.get().error?.code).toBe('not_found');
+    await settle(100);
+    expect(a.t.sent.filter((s) => s.op === 'doc.open')).toHaveLength(2); // no retry loop
+  });
+
+  it('applies doc events that arrive before the doc.open answer, after the answer', async () => {
+    const host = setup('ab');
+    const t = new FakeTransport(host, 'early');
+    // The open's answer is held back while an update for the file arrives on the connection.
+    const writer = new Y.Doc();
+    Y.applyUpdate(writer, Y.encodeStateAsUpdate(host.doc));
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const plain = t.request.bind(t);
+    t.request = (async (op: OpName, params: never) => {
+      if (op === 'doc.open') {
+        const answer = await plain(op, params);
+        await gate;
+        return answer;
+      }
+      return plain(op, params);
+    }) as typeof t.request;
+    const p = new DocProvider({ transport: t, workspace: WS, machine: MACHINE, local: true, file: FILE, user: { id: 'u', name: 'u' }, batchMs: 2 });
+    providers.push(p);
+    await until(() => t.sent.some((s) => s.op === 'doc.open'));
+    // Someone types after the machine made the open's state: the update comes before the answer.
+    const before = Y.encodeStateVector(writer);
+    writer.getText('content').insert(2, 'c');
+    const update = Y.encodeStateAsUpdate(writer, before);
+    t.emit({ event: 'doc', data: { workspace: WS, machine: MACHINE, file: { ...FILE }, kind: 'update', data: toBase64(update) } } as Event);
+    expect(p.text.toString()).toBe(''); // kept, not applied to an empty document
+    release();
+    await until(() => p.status.get().phase === 'synced');
+    expect(p.text.toString()).toBe('abc');
+    expect(p.status.get().resyncs).toBe(0);
+  });
+
+  it('sends a null awareness state for the old client id before it starts a fresh document', async () => {
+    const host = setup('hello');
+    const a = connect(host, 'a', { name: 'Ian' });
+    await until(() => a.p.status.get().phase === 'synced');
+    await settle();
+    const oldId = a.p.doc.clientID;
+    a.t.setConnected(false);
+    a.t.host = setup('hello'); // the daemon loaded the file again: new ids
+    a.t.setConnected(true);
+    await until(() => a.p.status.get().generation === 1 && a.p.status.get().phase === 'synced');
+    await settle();
+    const states = a.t.sent
+      .filter((s) => s.op === 'doc.awareness')
+      .map((s) => {
+        const d = decoding.createDecoder(fromBase64(String(s.params['update'])));
+        decoding.readVarUint(d);
+        const id = decoding.readVarUint(d);
+        decoding.readVarUint(d);
+        return { id, state: JSON.parse(decoding.readVarString(d)) as unknown };
+      });
+    const leave = states.findIndex((x) => x.id === oldId && x.state === null);
+    const fresh = states.findIndex((x) => x.id === a.p.doc.clientID && x.state !== null);
+    expect(leave).toBeGreaterThanOrEqual(0);
+    expect(fresh).toBeGreaterThan(leave);
+    expect(a.p.doc.clientID).not.toBe(oldId);
+  });
+
+  it('backs off on unavailable (the rate limit) and resyncs, nothing lost', async () => {
+    const host = setup('r');
+    const a = connect(host, 'a');
+    await until(() => a.p.status.get().phase === 'synced');
+    const plain = a.t.request.bind(a.t);
+    let refused = 0;
+    a.t.request = ((op: OpName, params: never) => {
+      if (op === 'doc.update' && refused === 0) {
+        refused++;
+        a.t.sent.push({ op, params: {} });
+        return Promise.reject(new TransportError('unavailable', 'too many document messages from your machine: slow down'));
+      }
+      return plain(op, params);
+    }) as typeof a.t.request;
+    a.p.text.insert(1, 's');
+    await until(() => a.p.status.get().error?.code === 'unavailable');
+    const opens = a.t.sent.filter((s) => s.op === 'doc.open').length;
+    await settle(40);
+    expect(a.t.sent.filter((s) => s.op === 'doc.open').length).toBe(opens); // waits first
+    await until(() => host.text() === 'rs', 3000);
+    expect(a.p.status.get().phase).toBe('synced');
   });
 
   it('shows the conflict notice the daemon sends, and a change on disk', async () => {

@@ -81,6 +81,19 @@ describe('TauriTransport', () => {
     expect(transport.connection().state).toBe('connected');
   });
 
+  it('takes the shell’s no_smurg state (no smurg 0.8 found) as it is, on load and later', async () => {
+    const lost: ConnectionState = { state: 'no_smurg', message: 'smurg 0.8 was not found next to the app or on PATH; /home/x/.local/bin/smurg is smurg 0.7.0', rejected: [{ path: '/home/x/.local/bin/smurg', version: 'smurg 0.7.0 (protocol v6, daemon 0.7.0, node 22.23.4)' }] };
+    const shell = fakeShell(lost);
+    const transport = new TauriTransport({ invoke: shell.invoke, listen: shell.listen });
+    await transport.ready;
+    expect(transport.connection()).toEqual(lost);
+    shell.emit(SHELL_EVENTS.connection, { state: 'connected' });
+    expect(transport.connection().state).toBe('connected');
+    shell.emit(SHELL_EVENTS.connection, lost);
+    expect(transport.connection().state).toBe('no_smurg');
+    transport.close();
+  });
+
   it('forwards daemon events and ignores what is not an event', async () => {
     const shell = fakeShell();
     const transport = new TauriTransport(shell);

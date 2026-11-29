@@ -13,11 +13,12 @@
     "node": "^22.18.0 || ^24.0.0"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json && pnpm --filter @smurg/desktop-ui run typecheck",
+    "typecheck": "tsc -p tsconfig.json && pnpm --filter @smurg/desktop-ui run typecheck && pnpm --filter @smurg/desktop-e2e run typecheck",
     "test": "vitest run",
     "build": "pnpm --filter @smurg/desktop-ui run build",
     "dev:ui": "pnpm --filter @smurg/desktop-ui run dev",
     "check:ui": "pnpm run typecheck && pnpm --filter @smurg/desktop-ui run test && pnpm --filter @smurg/desktop-ui run build",
+    "check:e2e": "pnpm --filter @smurg/desktop-e2e test",
     "check:rust": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo check -p smurg-relay-worker --target wasm32-unknown-unknown",
     "check": "pnpm run check:ui && pnpm run check:rust"
   },

@@ -33,6 +33,13 @@ What a grant gives, per member, on one machine:
 Note the default: **every member of a workspace can watch the terminals of every session on your machine** unless
 you remove them from the workspace. Do not show secrets in a smurg session that you would not show your team.
 
+**Files teammates never get.** Whatever their role, your daemon refuses other machines `.env` and `.env.*` files
+and anything under a folder named `.ssh`, `.aws`, `.gnupg` or `.smurg`, anywhere in the workspace folder or its
+worktrees: they are left out of listings and change events, and reading, writing, creating, renaming, deleting or
+opening them in the shared editor is refused (`forbidden`; the app says "this file is not shared"), whether the
+path names them or a link inside the folder leads to them. You yourself see and edit them as usual. Every other
+file of the workspace folder, including ones `.gitignore` hides, is readable by a `viewer` who names it.
+
 Mail: `ask` (default) holds mail from a member without `agent` in your inbox until you allow it once, allow it
 always (`mail: allow`) or deny it. A task from a member without `agent` always waits for you. Your own other
 machines count as `agent` with `mail: allow`.
@@ -98,8 +105,9 @@ Said plainly:
   machine has seen the new roster. A machine that has not yet talked to the owner's machine (or to one that has the
   new roster) still accepts them.
 - **The relay can stop smurg working**: it can drop or delay traffic and refuse logins. It cannot read content.
-- **Not verified**: the Cloudflare relay's production login (Google) and TLS to a real relay were not exercised;
-  the file tree and shared editor are not served by the daemon on this branch, so their access rules are tested only
-  in their own crate.
+- **Not verified**: the Cloudflare relay's production login (Google) and TLS to a real relay were not exercised. The
+  file rules above are tested in the daemon's tests and, for listings, in the app's end-to-end tests; the files that
+  are refused are a fixed list, so a secret under another name (`credentials.json`, a private key outside `.ssh`) is
+  readable by every member with `viewer`.
 
 Reporting a vulnerability: see [SECURITY.md](../SECURITY.md).

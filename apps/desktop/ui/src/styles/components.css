@@ -1725,3 +1725,34 @@
 .icon {
   flex: none;
 }
+
+/* Settings: the invites the owner's machine keeps, and removing a member or a machine. */
+.invite-list {
+  margin-block-start: var(--space-5, 20px);
+}
+.invites,
+.remove-machines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.invite-row,
+.remove-machines li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.invite-spent {
+  opacity: 0.6;
+}
+.remove-box {
+  margin: 10px 0 4px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--line, rgba(127, 127, 127, 0.25));
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}

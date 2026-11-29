@@ -70,7 +70,6 @@ describe('the mock daemon applies the rules the screens depend on', () => {
 
   it('lets a simulated teammate with the editor role type, and refuses one with the viewer role', async () => {
     const mock = await connected();
-    await mock.subscribe(['doc']);
     const updates: string[] = [];
     mock.onEvent((e) => {
       if (e.event === 'doc') updates.push(e.data.kind);

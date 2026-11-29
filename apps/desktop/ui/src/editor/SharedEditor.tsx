@@ -73,7 +73,19 @@ export default function SharedEditor({ machine, file, writable, onDirty }: Share
   const access = editorAccess({ role: writable ? role : 'viewer', isThisMachine: isThisMachine && writable, daemonWritable: status.writable, online: machineOnline && connected, phase: status.phase });
   const reason: ReadOnlyReason | null = access.canEdit ? null : access.reason;
   const offlineWhy = !connected ? t('editor.disconnected') : t('editor.offline');
-  const readOnlyText = reason === 'viewer' ? t('editor.viewer', { owner: owner || t('editor.theOwner') }) : reason === 'offline' ? offlineWhy : reason === 'closed' ? t('editor.closed') : null;
+  const readOnlyText =
+    reason === 'viewer'
+      ? t('editor.viewer', { owner: owner || t('editor.theOwner') })
+      : reason === 'offline'
+        ? status.error?.code === 'unavailable' && machineOnline && connected
+          ? t('editor.busy')
+          : offlineWhy
+        : reason === 'reopening'
+          ? t('editor.reopening')
+          : reason === 'closed'
+            ? t('editor.closed')
+            : null;
+  const failure = status.error ? (status.error.code === 'forbidden' ? t('editor.notShared') : status.error.code === 'too_large' ? t('editor.tooMany') : t('editor.openFailed', { message: status.error.message })) : null;
 
   const dirty = status.unsent || status.save === 'saving';
   useEffect(() => onDirty?.(dirty), [onDirty, dirty]);
@@ -145,9 +157,9 @@ export default function SharedEditor({ machine, file, writable, onDirty }: Share
       <style>{css}</style>
       <header className="editor-head">
         <span className="mono editor-path">{file.path}</span>
-        {!access.canEdit && <Badge tone={reason === 'offline' || reason === 'closed' ? 'warn' : 'neutral'}>{t('editor.readOnly')}</Badge>}
+        {!access.canEdit && <Badge tone={reason === 'offline' || reason === 'closed' || reason === 'reopening' ? 'warn' : 'neutral'}>{t('editor.readOnly')}</Badge>}
         <span className="editor-save" role="status" aria-live="polite">
-          {status.phase === 'opening' ? t('editor.opening') : status.phase === 'resyncing' ? t('editor.catchingUp') : access.canEdit || dirty ? (dirty ? t('common.saving') : t('editor.saved')) : ''}
+          {status.phase === 'opening' ? t('editor.opening') : status.phase === 'resyncing' || status.phase === 'reopening' ? t('editor.catchingUp') : access.canEdit || dirty ? (dirty ? t('common.saving') : t('editor.saved')) : ''}
         </span>
         <span className="editor-people" aria-label={t('editor.people')}>
           {cursors.map((c) => (
@@ -163,9 +175,9 @@ export default function SharedEditor({ machine, file, writable, onDirty }: Share
           {readOnlyText}
         </p>
       )}
-      {status.phase === 'failed' && status.error && (
+      {status.phase === 'failed' && failure && (
         <p className="editor-note editor-note-warn" role="alert">
-          {t('editor.openFailed', { message: status.error.message })}{' '}
+          {failure}{' '}
           <Button size="sm" variant="ghost" onClick={() => void provider?.resync()}>
             {t('common.retry')}
           </Button>

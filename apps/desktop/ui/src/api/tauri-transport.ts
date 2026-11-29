@@ -28,7 +28,7 @@ export const SHELL_EVENTS = {
   deepLink: 'smurg:deep-link',
 } as const;
 
-const STATES = new Set(['connecting', 'starting_daemon', 'connected', 'disconnected']);
+const STATES = new Set(['connecting', 'starting_daemon', 'connected', 'disconnected', 'no_smurg']);
 
 function asConnectionState(value: unknown): ConnectionState | null {
   if (!value || typeof value !== 'object') return null;

@@ -27,6 +27,8 @@ describe('who may edit', () => {
     expect(editorAccess({ ...base, phase: 'opening', daemonWritable: null })).toEqual({ canEdit: false, reason: 'syncing' });
     expect(editorAccess({ ...base, phase: 'failed' })).toEqual({ canEdit: false, reason: 'failed' });
     expect(editorAccess({ ...base, phase: 'resyncing' })).toEqual({ canEdit: true });
+    // Dropped by the machine (`closed`): read-only until it is open again.
+    expect(editorAccess({ ...base, phase: 'reopening' })).toEqual({ canEdit: false, reason: 'reopening' });
     // Offline beats the role: the note says why it is read-only now.
     expect(editorAccess({ ...base, role: 'viewer', online: false })).toEqual({ canEdit: false, reason: 'offline' });
   });

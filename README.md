@@ -24,8 +24,8 @@ smurg is a workspace for a small team that works with Claude Code.
   computer or across computers. They learn how from a skill that smurg gives every session.
 - Teammates can watch each other's Claude Code sessions. Typing into someone else's session needs a grant from
   the owner of that computer.
-- Each computer also offers git worktrees, a personal inbox, and (planned for this version) a file tree with a
-  shared editor.
+- Each computer also offers git worktrees, a personal inbox, and a file tree with a shared editor in which several
+  people edit the same file at once.
 
 A small relay connects the computers. It passes encrypted bytes between them and never sees their content.
 
@@ -39,19 +39,39 @@ Verified
 - The `smurg` executable, the daemon and the dev relay, by automated tests: one machine, and two or three daemons
   with a relay in one test (a hostile peer included). The tests use a stand-in program for Claude Code
   (`smurg-test-claude`) and the dev relay's dev login.
-- The real Claude Code CLI was started once by hand inside a smurg session. Nothing else ran against the real
-  `claude`.
+- The file tree and the shared editor, in the daemon on one machine and across machines (the Rust tests, with the
+  Yjs documents checked against bytes made by the JavaScript yjs).
+- The desktop interface (React) by its unit tests against an in-memory mock of the daemon, and by end-to-end tests
+  (`pnpm check:e2e`, [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)) against the real thing: a
+  dev relay, two daemons with the stand-in for Claude Code, and the built interface in headless Chrome, one page per
+  daemon. They cover: the first screen of a new daemon; creating a workspace, inviting (and revoking an invite) and
+  joining, with both pages showing the same members and machines online; starting a session from the dialog, a
+  prompt typed into its terminal running a turn (working, then idle); a teammate watching it read-only at the
+  owner's terminal size, then typing into it after the owner gives the agent role; mail between two agents held in
+  the inbox, allowed once, answered, and the thread in both mail panels; a task held, run in a new worktree from the
+  inbox, and its result in the requester's tasks panel; reading a teammate's files as a viewer (`.env` not listed),
+  editing one file together with the editor role (both texts and both cursor names on both sides, the merged text
+  on disk, a change made on disk reaching both editors); and a daemon that stops and starts again (its machine
+  offline on the other page, the terminal and the editor read-only with a note, then back, and the session that the
+  restart ended said so).
+- The real Claude Code CLI was started once by hand inside a smurg session and reached `idle`. No prompt was ever
+  sent to it, and nothing else ran against the real `claude`.
 - The Cloudflare Worker ran under `wrangler dev` against the same smoke test as the native dev relay.
-- The desktop interface (React) by its unit tests, against an in-memory mock of the daemon.
+- The Tauri shell's unit tests, and its Linux package: `tauri build --debug --bundles deb` builds a `.deb` with
+  `smurg` installed next to the app (`/usr/bin/smurg`). The shell starts only a `smurg` that says it is 0.8 (an
+  older one on `PATH` is skipped, and the app says "smurg 0.8 was not found" when there is no other).
 
 Not verified
 
-- The desktop window never opened: the build session had no display. The Tauri shell compiles and has unit
-  tests; the window, the `smurg://` invite links and the packaged app were not tried.
+- The desktop window never opened: the build session had no display (and no `xvfb-run`). The interface ran only in
+  Chrome over the daemon's WebSocket bridge; the window, the shell's bridge from a real webview, the `smurg://`
+  invite links, and installing or starting the `.deb` were not tried. The AppImage and a release build were not
+  made.
 - Cloudflare's Durable Object hibernation and the Google login were not exercised. TLS to a real relay was not
   exercised. No 0.8.0 relay is known to run at the default address `https://relay.smurg.ai`: use a dev relay.
-- The file tree and the shared editor: the engine (`crates/smurg-files`) and the editor in the interface exist and
-  are tested on their own, but the daemon on this branch answers `unavailable` for `files.*` and `doc.*`.
+- In the interface, only what the end-to-end tests above do ran against a daemon. Not driven there: removing a
+  member or a machine, worktrees made from code mode, renaming or deleting files, a document conflict or a failed
+  save, more than two machines, and the Traditional Chinese text (at most unit tests against the mock).
 - Only Unix (Linux; macOS is expected to work but was not run during the build). There is no Windows support.
 - There is no installer and no release build.
 
@@ -171,7 +191,8 @@ As the desktop app (Tauri 2; on Linux it needs the system libraries listed in
 SMURG_BIN=$PWD/target/debug/smurg pnpm --filter @smurg/desktop-ui tauri dev
 ```
 
-The shell connects to the daemon's socket and starts `smurg daemon` when none runs. This path was not tried with a
+The shell connects to the daemon's socket and starts `smurg daemon` when none runs: `SMURG_BIN`, else the `smurg`
+next to the app, else the first one on `PATH` that says it is 0.8 (`smurg version`). This path was not tried with a
 display (see Status).
 
 ## How it is built
@@ -183,7 +204,7 @@ crates/
   smurg-relay-dev/      a native relay for development and tests: smurg-relay-dev
   smurg-relay-worker/   the Cloudflare Worker (workers-rs, Durable Objects) around smurg-relay-core
   smurg-daemon/         the daemon: state, sessions, hooks, mail, tasks, peers, roster, worktrees, inbox, local API
-  smurg-files/          the file tree and the shared editor's documents (Yjs), not yet wired into the daemon
+  smurg-files/          the file tree and the shared editor's documents (Yjs), served by the daemon
   smurg-cli/            the smurg executable: daemon, people and agent commands, hook entry, the skill
 apps/
   desktop/              the desktop app: src-tauri/ (Tauri 2 shell) and ui/ (React, xterm.js, Monaco)
@@ -246,6 +267,8 @@ For people
 | `smurg worktree create <NAME>` | Create a worktree (branch `smurg/<NAME>`) |
 | `smurg worktree list` | The workspace folder and its worktrees |
 | `smurg worktree remove <NAME> [--force]` | Remove a worktree (refused with uncommitted changes unless `--force`) |
+| `smurg files list [PATH] [--recursive] [--machine <MACHINE>] [--worktree <NAME>]` | List a folder of the workspace (the workspace folder when no path is given), here or on another machine |
+| `smurg files read <PATH> [--machine <MACHINE>] [--worktree <NAME>]` | Print a file of the workspace, here or on another machine |
 | `smurg version` | Print the version |
 
 For agents (inside a session started by smurg)

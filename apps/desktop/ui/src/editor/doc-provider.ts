@@ -2,27 +2,37 @@
 // ops (DESIGN.md section 10). Not y-websocket: the local API is request/response plus events, and every byte string
 // is base64 (api/base64.ts). The document's text is the Y.Text named "content".
 //
-// The exchange, as this client speaks it (the daemon's engine is written against the same contract; the hand-off
-// report lists these assumptions so both sides can be checked):
+// The exchange, as this client speaks it (checked against the daemon of crates/smurg-daemon/src/files.rs and the
+// end-to-end tests in apps/desktop/e2e):
 //  - `doc.open` -> `{state, writable}`: `state` is the document's whole state as ONE Yjs update (v1 encoding),
 //    applied as is. Its state vector (Y.encodeStateVectorFromUpdate) tells this client what the machine has.
+//    `doc` events of the file may arrive BEFORE the open's answer (for a file on another machine this connection
+//    joins the document before the machine answers): they are kept and applied right after the answer's state.
 //  - then `doc.sync` with a y-protocols SyncStep2 carrying what this client has and the machine lacks (only when
-//    writable), and a SyncStep1 (this client's state vector) to catch anything that changed since the open. A
-//    `doc.sync` answer is itself a y-protocols sync message; when it is a SyncStep1 (the machine asking for what
-//    it lacks), the SyncStep2 this client writes is sent back with another `doc.sync`, until there is no answer.
-//    Messages are the bare y-protocols sync messages (varuint type + varuint8array), with no y-websocket prefix.
+//    writable), and a SyncStep1 (this client's state vector) to catch anything that changed since the open; the
+//    answer (a SyncStep2) is applied. The daemon never answers with a SyncStep1; were it to, this client answers it
+//    once more, but nothing depends on that. Messages are the bare y-protocols sync messages (varuint type +
+//    varuint8array), with no y-websocket prefix.
 //  - local changes: `doc.update` with a bare Yjs update (v1), in order, one request at a time, the changes of a few
 //    milliseconds merged into one. Never dropped: when a request fails, the provider resyncs (open again, then
-//    send the difference), which carries every change the failed request held.
-//  - `doc` events for this file: `update` (a bare Yjs update from someone else or a reload from disk), `awareness`
-//    (a y-protocols awareness update, the encodeAwarenessUpdate bytes with no prefix), `closed` (the machine closed
-//    the document: the file was deleted or moved). A kind this build does not know is ignored, except the ones it
-//    is ready for: `conflict` (data: an optional UTF-8 text), `saved`, `reloaded`.
-//  - `doc.awareness` sends this client's awareness update (cursor and selection, the member's name and id).
+//    send the difference), which carries every change the failed request held. `unavailable` (the machine's rate
+//    limit, or the machine went away) waits before that resync, with a growing delay.
+//  - `doc` events arrive only on the connection that opened the document (no `subscribe` topic is needed or used):
+//    `update` (a bare Yjs update from someone else or a reload from disk), `awareness` (a y-protocols awareness
+//    update, the encodeAwarenessUpdate bytes with no prefix), `closed`, `conflict` (data: an optional UTF-8 text),
+//    `save_failed`, `saved`, `reloaded`. A kind this build does not know is ignored.
+//  - `closed` is not final: the machine also sends it when the channel to the file's machine went down or this
+//    connection was too slow and was dropped from the document. The provider opens the document again as soon as
+//    the machine is reachable; only a `not_found` answer to that open (the file is gone) closes it for good.
+//  - `doc.awareness` sends this client's awareness update (cursor and selection, the member's name and id). The
+//    machine keeps at most 8 awareness ids per client and document: before a Y.Doc is replaced by a fresh one (new
+//    client id), a null state for the old id is sent, so the slot is freed at once.
 //  - `doc.close` when the editor goes; this client's awareness state is removed first.
 //  - after the connection to the daemon comes back, or the machine comes back online: open again and resync.
 //  - an incoming update that cannot be applied because an earlier one never arrived (Yjs keeps it pending) also
 //    leads to a resync: a lost update is repaired, never left as a silent divergence.
+//  - refusals the screen explains: `forbidden` on open (a protected path such as `.env`: "this file is not
+//    shared"), `too_large` (more than 16 documents open on that machine), `not_found` (the file is gone).
 import * as decoding from 'lib0/decoding';
 import * as encoding from 'lib0/encoding';
 import * as awarenessProtocol from 'y-protocols/awareness';
@@ -30,7 +40,7 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as Y from 'yjs';
 import { base64ToText, fromBase64, toBase64 } from '../api/base64.ts';
 import type { DocEvent, Event, FileRef, FilesEvent, MachineId, WorkspaceId } from '../api/generated/index.ts';
-import { toTransportError, type ConnectionState, type Transport, type TransportError } from '../api/transport.ts';
+import { toTransportError, type ConnectionState, type Result, type Transport, type TransportError } from '../api/transport.ts';
 import { createStore, type Store } from '../state/store.ts';
 import type { DocPhase } from './rights.ts';
 import type { PresenceUser } from './presence.ts';
@@ -102,7 +112,16 @@ function countOpen(transport: object, key: string, delta: 1 | -1): number {
   else counts.set(key, next);
   return next;
 }
-const MAX_SYNC_ROUNDS = 6;
+const MAX_SYNC_ROUNDS = 2;
+
+/** `doc.open` itself failed (its `not_found` means the file is gone; a later op's means the document is not open). */
+class OpenFailed extends Error {
+  readonly error: TransportError;
+  constructor(error: TransportError) {
+    super(error.message);
+    this.error = error;
+  }
+}
 const RETRY_MS = [500, 1000, 2000, 5000, 10_000];
 
 /**
@@ -163,6 +182,13 @@ export class DocProvider {
   private synced = false;
   private destroyed = false;
   private closed = false;
+  /** The machine dropped this client from the document (`closed`); it is opened again when it can be. */
+  private detached = false;
+  /** `doc.open` is on its way: `doc` events of this file wait in `early` until its answer is applied. */
+  private opening = false;
+  private early: DocEvent[] = [];
+  /** When the machine dropped this client from the document lately (the delay before opening again grows). */
+  private recentDrops: number[] = [];
   /** This provider is counted in openCounts (from its first `doc.open` until it goes). */
   private counted = false;
   private retries = 0;
@@ -193,7 +219,11 @@ export class DocProvider {
 
   /** The screen's role check: when false, local changes are never sent (a viewer). */
   setEditable(editable: boolean): void {
+    const was = this.editable;
     this.editable = editable;
+    // The role now allows editing but the machine's last answer said read-only (it was given for the old grant):
+    // open again, the new answer carries the new `writable`.
+    if (editable && !was && this.status.get().writable === false && this.synced && !this.closed) void this.resync();
   }
 
   /** The machine's presence from the roster: offline pauses, back online resyncs. */
@@ -242,6 +272,7 @@ export class DocProvider {
     const unsent = this.hasUnsent() && mine !== this.settledText;
     const base = this.settledText;
     this.queue = [];
+    this.sendLeave();
     this.dropDoc();
     this.makeDoc();
     Y.applyUpdate(this.doc, state, ORIGIN_REMOTE);
@@ -271,18 +302,31 @@ export class DocProvider {
     this.syncing = true;
     this.clearRetry();
     const first = !this.synced;
-    this.patch({ phase: first ? 'opening' : 'resyncing' });
+    this.patch({ phase: first ? 'opening' : this.detached ? 'reopening' : 'resyncing' });
     try {
       if (!this.counted) {
         this.counted = true;
         countOpen(this.options.transport, this.openKey(), 1);
       }
-      const opened = await this.options.transport.request('doc.open', this.params());
+      let opened: Result<'doc.open'>;
+      this.opening = true;
+      try {
+        opened = await this.options.transport.request('doc.open', this.params());
+      } catch (error) {
+        this.early = [];
+        throw new OpenFailed(toTransportError(error));
+      } finally {
+        this.opening = false;
+      }
       if (this.destroyed) return;
       const state = fromBase64(opened.state);
       const writable = opened.writable;
+      this.detached = false;
       this.patch({ writable });
       this.applyOpened(state);
+      // What came for this file while the open was on its way (already in `state` or newer: applying is idempotent).
+      for (const event of this.early.splice(0)) this.onDocEvent(event);
+      if (this.closed || this.detached) return;
       if (writable && this.editable) {
         // Everything queued so far is in the difference; what changes from here on is queued again.
         this.queue = [];
@@ -298,7 +342,8 @@ export class DocProvider {
       this.patch({ phase: 'synced', error: null, resyncs: this.status.get().resyncs + (first ? 0 : 1) });
       this.sendAwarenessNow();
     } catch (error) {
-      this.syncFailed(toTransportError(error));
+      if (error instanceof OpenFailed) this.syncFailed(error.error, true);
+      else this.syncFailed(toTransportError(error), false);
     } finally {
       this.syncing = false;
       if (!this.destroyed) {
@@ -316,7 +361,7 @@ export class DocProvider {
   /** Sends what is still queued, removes this client's cursor, closes the document. */
   destroy(): void {
     if (this.destroyed) return;
-    const wasOpen = this.synced && !this.closed && this.transportUp && this.machineUp;
+    const wasOpen = this.synced && !this.closed && !this.detached && this.transportUp && this.machineUp;
     // A last flush of queued changes; when it fails the machine still has everything acknowledged so far, and the
     // change that was typed in the last few milliseconds before closing is lost only if the daemon is unreachable.
     if (wasOpen && this.queue.length > 0 && this.canSend()) {
@@ -360,7 +405,7 @@ export class DocProvider {
   };
 
   private canSend(): boolean {
-    return this.editable && this.status.get().writable !== false && !this.closed && (this.synced || this.syncing);
+    return this.editable && this.status.get().writable !== false && !this.closed && !this.detached && (this.synced || this.syncing);
   }
 
   private scheduleFlush(): void {
@@ -373,7 +418,7 @@ export class DocProvider {
 
   private flush(): void {
     if (this.destroyed || this.inflight || this.syncing || this.queue.length === 0) return;
-    if (!this.transportUp || !this.machineUp || this.closed) return;
+    if (!this.transportUp || !this.machineUp || this.closed || this.detached) return;
     const batch = this.queue;
     this.queue = [];
     const update = batch.length === 1 ? (batch[0] as Uint8Array) : Y.mergeUpdates(batch);
@@ -397,7 +442,11 @@ export class DocProvider {
         }
         // Lost: the next sync carries it (the difference is computed from the document, not from the queue).
         this.queue = batch.concat(this.queue);
-        void this.resync();
+        if (e.code === 'unavailable') {
+          // The machine's rate limit (or it went away): wait, then resync.
+          this.patch({ error: { code: e.code, message: e.message } });
+          this.retryLater();
+        } else void this.resync();
       },
     );
   }
@@ -433,11 +482,20 @@ export class DocProvider {
   };
 
   private sendAwarenessNow(): void {
-    if (this.destroyed || !this.synced || this.closed || !this.transportUp || !this.machineUp) return;
+    if (this.destroyed || !this.synced || this.closed || this.detached || !this.transportUp || !this.machineUp) return;
     const update = awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID]);
     this.options.transport.request('doc.awareness', { ...this.params(), update: toBase64(update) }).catch(() => {
       // Cursors are best effort: the next move or the 15 s renewal sends them again.
     });
+  }
+
+  /** A null state for this Y.Doc's client id, before the doc is dropped: the machine frees its awareness slot. */
+  private sendLeave(): void {
+    if (this.destroyed || this.closed || !this.transportUp || !this.machineUp) return;
+    this.awareness.off('update', this.onAwarenessUpdate);
+    this.awareness.setLocalState(null);
+    const leave = awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID]);
+    this.options.transport.request('doc.awareness', { ...this.params(), update: toBase64(leave) }).catch(() => {});
   }
 
   // ---- incoming ---------------------------------------------------------------------------------------------
@@ -452,7 +510,8 @@ export class DocProvider {
     if (event.event === 'doc') {
       const data = event.data;
       if (!this.matches(data) || (data.file.worktree ?? null) !== (this.options.file.worktree ?? null) || data.file.path !== this.options.file.path) return;
-      this.onDocEvent(data);
+      if (this.opening) this.early.push(data);
+      else this.onDocEvent(data);
     } else if (event.event === 'files') {
       const data = event.data;
       if (!this.matches(data) || (data.worktree ?? null) !== (this.options.file.worktree ?? null) || !data.paths.includes(this.options.file.path)) return;
@@ -464,7 +523,7 @@ export class DocProvider {
     const kind = data.kind as string;
     switch (kind) {
       case 'update': {
-        if (this.closed) return;
+        if (this.closed || this.detached) return;
         Y.applyUpdate(this.doc, fromBase64(data.data), ORIGIN_REMOTE);
         this.checkPending();
         return;
@@ -473,10 +532,7 @@ export class DocProvider {
         awarenessProtocol.applyAwarenessUpdate(this.awareness, fromBase64(data.data), ORIGIN_REMOTE);
         return;
       case 'closed':
-        this.closed = true;
-        this.queue = [];
-        this.patch({ phase: 'closed', notice: { kind: 'closed' }, unsent: false });
-        awarenessProtocol.removeAwarenessStates(this.awareness, [...this.awareness.getStates().keys()].filter((id) => id !== this.doc.clientID), ORIGIN_REMOTE);
+        this.dropped();
         return;
       case 'conflict': {
         let message: string | null = null;
@@ -511,6 +567,12 @@ export class DocProvider {
 
   private onFileChanged(_data: FilesEvent): void {
     if (this.closed) return;
+    if (this.detached) {
+      // Dropped from the document and the file changed: open again now (a `not_found` says it is gone).
+      this.clearRetry();
+      void this.resync();
+      return;
+    }
     const now = this.now();
     const kind = classifyFileChange(now, this.lastLocalChange, this.lastRemoteChange);
     if (kind === 'own_save') {
@@ -542,6 +604,28 @@ export class DocProvider {
     else if (this.machineUp) void this.resync();
   }
 
+  /**
+   * The machine dropped this client from the document (`closed`): the file was deleted, the channel to its machine
+   * went down, or this connection was too slow. Not final: the document is opened again when the machine is
+   * reachable (a `not_found` then means the file is gone). Changes not yet sent stay and go with that resync.
+   */
+  private dropped(): void {
+    if (this.closed || this.destroyed) return;
+    this.detached = true;
+    this.patch({ phase: 'reopening' });
+    const others = [...this.awareness.getStates().keys()].filter((id) => id !== this.doc.clientID);
+    if (others.length > 0) awarenessProtocol.removeAwarenessStates(this.awareness, others, ORIGIN_REMOTE);
+    const now = this.now();
+    this.recentDrops = [...this.recentDrops.filter((at) => now - at < 30_000), now];
+    if (!this.transportUp || !this.machineUp) return; // reopened when it is back (onConnection, setMachineOnline)
+    const delay = this.recentDrops.length <= 1 ? 0 : (RETRY_MS[Math.min(this.recentDrops.length - 2, RETRY_MS.length - 1)] as number);
+    this.clearRetry();
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.resync();
+    }, delay);
+  }
+
   private goOffline(): void {
     if (this.closed || this.destroyed) return;
     this.patch({ phase: 'offline' });
@@ -550,22 +634,38 @@ export class DocProvider {
     if (others.length > 0) awarenessProtocol.removeAwarenessStates(this.awareness, others, ORIGIN_REMOTE);
   }
 
-  private syncFailed(error: TransportError): void {
+  private syncFailed(error: TransportError, onOpen: boolean): void {
     if (this.destroyed) return;
     const failure = { code: error.code, message: error.message };
     if (error.code === 'unavailable' || error.code === 'daemon_not_running' || error.code === 'timeout') {
-      this.patch({ phase: 'offline', error: failure });
-    } else if (error.code === 'not_found') {
+      // The machine is not reachable, or its rate limit said "slow down": the same wait, then again.
+      this.patch({ phase: this.detached ? 'reopening' : 'offline', error: failure });
+    } else if (error.code === 'not_found' && onOpen) {
+      // The file is gone (deleted or moved): final.
       this.closed = true;
-      this.patch({ phase: 'closed', notice: { kind: 'closed' }, error: failure });
+      this.detached = false;
+      this.queue = [];
+      this.patch({ phase: 'closed', notice: { kind: 'closed' }, error: failure, unsent: false });
+      awarenessProtocol.removeAwarenessStates(this.awareness, [...this.awareness.getStates().keys()].filter((id) => id !== this.doc.clientID), ORIGIN_REMOTE);
       return;
+    } else if (error.code === 'not_found') {
+      // "The document is not open": the machine dropped it between the open and the sync. Open again.
+      this.detached = true;
+      this.patch({ phase: 'reopening', error: failure });
     } else if (error.code === 'forbidden' || error.code === 'too_large' || error.code === 'bad_request') {
+      // A protected path ("this file is not shared"), too many open documents on that machine: the screen says so
+      // and offers to try again.
       this.patch({ phase: 'failed', error: failure });
       return;
     } else {
       this.patch({ phase: 'failed', error: failure });
     }
-    // Try again later; a reconnect or the machine coming back also resyncs at once.
+    this.retryLater();
+  }
+
+  /** Resync after a growing delay; a reconnect or the machine coming back also resyncs at once. */
+  private retryLater(): void {
+    if (this.destroyed || this.closed) return;
     const delay = RETRY_MS[Math.min(this.retries, RETRY_MS.length - 1)] as number;
     this.retries++;
     this.clearRetry();
@@ -599,7 +699,7 @@ export class DocProvider {
     return encoding.toUint8Array(encoder);
   }
 
-  /** One `doc.sync`, then answers to the answers until the machine has nothing more to say. */
+  /** One `doc.sync` and its answer applied (a SyncStep1 answer, which the daemon never sends, is answered once). */
   private async exchange(first: Uint8Array): Promise<void> {
     let message: Uint8Array | null = first;
     for (let round = 0; message && round < MAX_SYNC_ROUNDS; round++) {

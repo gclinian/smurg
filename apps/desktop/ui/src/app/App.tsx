@@ -123,9 +123,18 @@ function ConnectionPill() {
   const { model } = useApp();
   const t = useT();
   const c = useStore(model.connection);
-  const text = c.state === 'connected' ? t('conn.connected') : c.state === 'starting_daemon' ? t('conn.starting') : c.state === 'connecting' ? t('conn.connecting') : t('conn.disconnected');
+  const text =
+    c.state === 'connected'
+      ? t('conn.connected')
+      : c.state === 'starting_daemon'
+        ? t('conn.starting')
+        : c.state === 'connecting'
+          ? t('conn.connecting')
+          : c.state === 'no_smurg'
+            ? t('conn.noSmurg')
+            : t('conn.disconnected');
   return (
-    <span className={cx('conn', `conn-${c.state}`)} role="status" title={c.state === 'disconnected' && c.message ? c.message : text}>
+    <span className={cx('conn', `conn-${c.state}`)} role="status" title={(c.state === 'disconnected' || c.state === 'no_smurg') && c.message ? c.message : text}>
       <span className="conn-dot" aria-hidden="true" />
       <span>{text}</span>
       {model.transport.kind === 'mock' && <span className="conn-mock">{t('conn.mock')}</span>}
@@ -146,6 +155,14 @@ function ConnectionBanner() {
         <Button size="sm" onClick={() => void model.reload()}>
           {t('common.retry')}
         </Button>
+      </div>
+    );
+  }
+  if (c.state === 'no_smurg') {
+    return (
+      <div className="banner banner-error" role="alert">
+        <span>{t('conn.bannerNoSmurg')}</span>
+        {c.message && <span className="banner-detail">{c.message}</span>}
       </div>
     );
   }
@@ -290,11 +307,17 @@ function useDeepLinks(): void {
   );
 }
 
-/** A session that is gone from a machine whose list is known leaves its pane. */
+/**
+ * A session that is gone from a machine whose list is known leaves its pane. Not while its machine is offline (its
+ * list is empty then): the pane stays and says the machine is offline; when it is back, its list decides.
+ */
 function usePrunePanes(): void {
   const { model, ui } = useApp();
   const sessions = useStore(model.sessions);
+  const members = useStore(model.roster, (r) => r.members);
+  const thisMachine = useStore(model.status, (s) => s?.machine_id ?? null);
   useEffect(() => {
-    ui.set((s) => dropMissing(s, (ref) => !(ref.machine in sessions) || (sessions[ref.machine] ?? []).some((x) => x.id === ref.session)));
-  }, [sessions, ui]);
+    const offline = (machine: string): boolean => machine !== thisMachine && !(members.some((m) => m.machines.some((x) => x.machine_id === machine && x.online)));
+    ui.set((s) => dropMissing(s, (ref) => offline(ref.machine) || !(ref.machine in sessions) || (sessions[ref.machine] ?? []).some((x) => x.id === ref.session)));
+  }, [sessions, members, thisMachine, ui]);
 }
