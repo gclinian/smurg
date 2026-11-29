@@ -32,3 +32,6 @@ blob-report/
 *.swp
 .idea/
 .vscode/
+
+# Rust build output
+/target

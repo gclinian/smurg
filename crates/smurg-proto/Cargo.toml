@@ -1,0 +1,37 @@
+[package]
+name = "smurg-proto"
+description = "smurg wire types: ids, roster, invites, Noise channel, relay frames, peer and local API messages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["noise", "rand"]
+# The Noise channel (snow). Not available for wasm32-unknown-unknown.
+noise = ["dep:snow", "rand"]
+# Random generation helpers (`generate()` functions) through the operating system's RNG.
+rand = ["dep:getrandom"]
+# `ts_rs::TS` derives for the local API and the shared types.
+ts = ["dep:ts-rs"]
+
+[dependencies]
+base64.workspace = true
+blake2.workspace = true
+ed25519-dalek.workspace = true
+getrandom = { workspace = true, optional = true }
+hex.workspace = true
+rmp-serde.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+serde_json.workspace = true
+snow = { workspace = true, optional = true }
+thiserror.workspace = true
+ts-rs = { workspace = true, optional = true }
+
+[[test]]
+name = "export_ts"
+required-features = ["ts"]
+
+[lints]
+workspace = true

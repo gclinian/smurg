@@ -1,0 +1,1966 @@
+//! The local API between the app or the CLI and the daemon (section 11).
+//!
+//! Transport: the Unix socket `<state>/run/daemon.sock` (mode 0600), newline-delimited JSON; the app's
+//! WebSocket bridge carries the same JSON, one message per WebSocket text frame.
+//!
+//! - Request: `{"id": …, "op": "session.start", "params": {…}, "auth": {…}}` ([`Request`]). `params` is
+//!   always an object (`{}` for ops without parameters). `id` is a number or a string the client
+//!   chooses.
+//! - Response: `{"id": …, "ok": true, "result": {…}}` or `{"id": …, "ok": false, "error": {"code": …,
+//!   "message": …}}` ([`Response`]).
+//! - Event (after `subscribe`): `{"event": "sessions", "data": {…}}` ([`Event`]).
+//! - Bytes are standard base64 strings ([`Base64Bytes`]).
+//!
+//! Every op has a params struct that implements [`LocalOp`], which names the op string, who may call it
+//! ([`OpAuth`]) and the result type. [`Op`] is the enum a server matches on; [`OPS`] lists every op for
+//! tooling (the TypeScript `OpTypes` map is generated from it).
+//!
+//! Ops with a `workspace` parameter use the only workspace when it is left out (and fail with
+//! `no_workspace` when there are several); with a session auth the session's workspace is used and a
+//! different one is refused. Ops with a `machine` parameter act on this machine when it is left out and
+//! are forwarded over the peer channel otherwise.
+
+use crate::b64::Base64Bytes;
+use crate::error::ErrorCode;
+use crate::ids::{InboxItemId, InviteId, MachineId, MailId, SessionId, TaskId, UserId, WorkspaceId};
+use crate::roster::MemberRole;
+use crate::types::{
+    AgentInfo, FileEntry, FileRef, Grant, GrantView, InboxAnswer, InboxItem, MailKind, MailPolicy, MailView,
+    Presence, Role, SessionInfo, SessionKind, Task, TaskOutcome, WorktreeInfo, WorktreeSpec,
+};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// The largest line the daemon reads (16 MiB).
+pub const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+/// The socket file name under `<state>/run/`.
+pub const SOCKET_NAME: &str = "daemon.sock";
+/// The owner token file name under `<state>/run/`.
+pub const OWNER_TOKEN_NAME: &str = "owner.token";
+/// The hook's time cap (section 7): 1.5 s.
+pub const HOOK_TIMEOUT_MS: u64 = 1500;
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Envelope
+
+/// A request id: a number or a string chosen by the client, echoed in the response. Mail and task ids
+/// are derived from it ([`MailId::derive`], [`TaskId::derive`]), so a retry must reuse it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(untagged)]
+pub enum RequestId {
+    /// A number.
+    Num(u64),
+    /// A string.
+    Str(String),
+}
+
+impl fmt::Display for RequestId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RequestId::Num(n) => write!(f, "{n}"),
+            RequestId::Str(s) => f.write_str(s),
+        }
+    }
+}
+
+impl From<u64> for RequestId {
+    fn from(n: u64) -> Self {
+        RequestId::Num(n)
+    }
+}
+
+impl From<&str> for RequestId {
+    fn from(s: &str) -> Self {
+        RequestId::Str(s.to_string())
+    }
+}
+
+/// Who calls. `{"owner": <token>}` (the app and the people commands, token from `run/owner.token`) or
+/// `{"session": <id>, "token": <token>}` (agent commands and hooks, from `SMURG_SESSION` and
+/// `SMURG_SESSION_TOKEN`). Owner-only ops refuse a session auth with `owner_only`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(untagged)]
+pub enum Auth {
+    /// The machine owner.
+    Owner {
+        /// The owner token.
+        owner: String,
+    },
+    /// A session (an agent or its hooks).
+    Session {
+        /// The session id.
+        session: SessionId,
+        /// The session token.
+        token: String,
+    },
+}
+
+impl fmt::Debug for Auth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Auth::Owner { .. } => f.write_str("Auth::Owner(<redacted>)"),
+            Auth::Session { session, .. } => write!(f, "Auth::Session({session}, <redacted>)"),
+        }
+    }
+}
+
+/// Who may call an op.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum OpAuth {
+    /// Only the owner auth (section 3 rule 5).
+    Owner,
+    /// The owner auth or a session auth (the agent commands of section 9 and the hook).
+    Any,
+}
+
+impl OpAuth {
+    /// True when `auth` may call an op with this rule (the token itself is checked by the daemon).
+    pub fn permits(self, auth: &Auth) -> bool {
+        matches!(
+            (self, auth),
+            (OpAuth::Any, _) | (OpAuth::Owner, Auth::Owner { .. })
+        )
+    }
+}
+
+/// A request: `{id, op, params, auth}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Request {
+    /// The request id.
+    pub id: RequestId,
+    /// The op and its params (`op` and `params` on the wire).
+    #[serde(flatten)]
+    pub op: Op,
+    /// Who calls.
+    pub auth: Auth,
+}
+
+impl Request {
+    /// A request for a typed op.
+    pub fn new(id: impl Into<RequestId>, params: impl LocalOp, auth: Auth) -> Self {
+        Request {
+            id: id.into(),
+            op: params.into_op(),
+            auth,
+        }
+    }
+
+    /// The JSON line (with the trailing newline).
+    pub fn to_line(&self) -> crate::Result<String> {
+        to_line(self)
+    }
+
+    /// Parses one JSON line.
+    pub fn from_line(line: &str) -> crate::Result<Self> {
+        from_line(line)
+    }
+
+    /// True when the auth kind may call the op (owner-only ops refuse a session auth).
+    pub fn auth_permitted(&self) -> bool {
+        self.op.auth().permits(&self.auth)
+    }
+}
+
+/// The error of a failed request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[error("{code}: {message}")]
+pub struct ErrorBody {
+    /// The code.
+    pub code: ErrorCode,
+    /// A human-readable message.
+    pub message: String,
+}
+
+impl From<crate::Error> for ErrorBody {
+    fn from(e: crate::Error) -> Self {
+        ErrorBody {
+            code: e.code(),
+            message: e.to_string(),
+        }
+    }
+}
+
+/// A response: `{id, ok: true, result}` or `{id, ok: false, error}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Response {
+    /// The request's id.
+    pub id: RequestId,
+    /// True on success.
+    pub ok: bool,
+    /// The result (the op's result type) when `ok`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(type = "unknown"))]
+    pub result: Option<serde_json::Value>,
+    /// The error when not `ok`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorBody>,
+}
+
+impl Response {
+    /// A success with a typed result.
+    pub fn success<T: Serialize>(id: RequestId, result: &T) -> crate::Result<Self> {
+        let v = serde_json::to_value(result).map_err(crate::Error::encode)?;
+        Ok(Response {
+            id,
+            ok: true,
+            result: Some(v),
+            error: None,
+        })
+    }
+
+    /// A failure.
+    pub fn failure(id: RequestId, code: ErrorCode, message: impl Into<String>) -> Self {
+        Response {
+            id,
+            ok: false,
+            result: None,
+            error: Some(ErrorBody {
+                code,
+                message: message.into(),
+            }),
+        }
+    }
+
+    /// The typed result, or the error.
+    pub fn into_result<T: DeserializeOwned>(self) -> Result<T, ErrorBody> {
+        if self.ok {
+            let v = self
+                .result
+                .unwrap_or(serde_json::Value::Object(Default::default()));
+            serde_json::from_value(v).map_err(|e| ErrorBody {
+                code: ErrorCode::Decode,
+                message: format!("result: {e}"),
+            })
+        } else {
+            Err(self.error.unwrap_or(ErrorBody {
+                code: ErrorCode::Internal,
+                message: "no error body".into(),
+            }))
+        }
+    }
+
+    /// The JSON line (with the trailing newline).
+    pub fn to_line(&self) -> crate::Result<String> {
+        to_line(self)
+    }
+}
+
+/// Anything the daemon writes on the socket: a response or an event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(untagged)]
+#[allow(clippy::large_enum_variant)] // a transient value, parsed and matched at once
+pub enum ServerMessage {
+    /// A response.
+    Response(Response),
+    /// An event.
+    Event(Event),
+}
+
+impl ServerMessage {
+    /// Parses one JSON line.
+    pub fn from_line(line: &str) -> crate::Result<Self> {
+        from_line(line)
+    }
+}
+
+fn to_line<T: Serialize>(v: &T) -> crate::Result<String> {
+    let mut s = serde_json::to_string(v).map_err(crate::Error::encode)?;
+    s.push('\n');
+    Ok(s)
+}
+
+fn from_line<T: DeserializeOwned>(line: &str) -> crate::Result<T> {
+    if line.len() > MAX_LINE_BYTES {
+        return Err(crate::Error::TooLarge("local API line".into()));
+    }
+    serde_json::from_str(line.trim_end_matches(['\n', '\r'])).map_err(crate::Error::decode)
+}
+
+/// A params struct of one op.
+pub trait LocalOp: Serialize + DeserializeOwned {
+    /// The op name on the wire, for example `"session.start"`.
+    const OP: &'static str;
+    /// Who may call it.
+    const AUTH: OpAuth;
+    /// The result type.
+    type Result: Serialize + DeserializeOwned;
+    /// Wraps the params in [`Op`].
+    fn into_op(self) -> Op;
+}
+
+/// One row of [`OPS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpInfo {
+    /// The op name.
+    pub name: &'static str,
+    /// Who may call it.
+    pub auth: OpAuth,
+    /// The params type name.
+    pub params: &'static str,
+    /// The result type name.
+    pub result: &'static str,
+}
+
+/// The result of ops that return nothing: `{}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Empty {}
+
+macro_rules! ops {
+    ($( $(#[$doc:meta])* $variant:ident = $name:literal, $auth:ident, $params:ident => $result:ident; )*) => {
+        /// Every op with its params. On the wire: `"op": <name>, "params": <params>`.
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+        #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+        #[serde(tag = "op", content = "params")]
+        pub enum Op {
+            $( $(#[$doc])* #[serde(rename = $name)] $variant($params), )*
+        }
+
+        impl Op {
+            /// The op name.
+            pub fn name(&self) -> &'static str {
+                match self { $( Op::$variant(_) => $name, )* }
+            }
+
+            /// Who may call it.
+            pub fn auth(&self) -> OpAuth {
+                match self { $( Op::$variant(_) => OpAuth::$auth, )* }
+            }
+        }
+
+        $(
+            impl LocalOp for $params {
+                const OP: &'static str = $name;
+                const AUTH: OpAuth = OpAuth::$auth;
+                type Result = $result;
+                fn into_op(self) -> Op { Op::$variant(self) }
+            }
+            impl From<$params> for Op {
+                fn from(p: $params) -> Op { Op::$variant(p) }
+            }
+        )*
+
+        /// Every op: name, auth rule, params and result type names.
+        pub const OPS: &[OpInfo] = &[
+            $( OpInfo { name: $name, auth: OpAuth::$auth, params: stringify!($params), result: stringify!($result) }, )*
+        ];
+
+        /// Writes the TypeScript definitions of the local API into `cfg`'s directory.
+        #[cfg(feature = "ts")]
+        pub fn export_ts(cfg: &ts_rs::Config) -> Result<(), ts_rs::ExportError> {
+            use ts_rs::TS;
+            $( <$params as TS>::export_all(cfg)?; <$result as TS>::export_all(cfg)?; )*
+            <Request as TS>::export_all(cfg)?;
+            <Response as TS>::export_all(cfg)?;
+            <ServerMessage as TS>::export_all(cfg)?;
+            <Event as TS>::export_all(cfg)?;
+            <OpAuth as TS>::export_all(cfg)?;
+            <crate::types::InboxItemKind as TS>::export_all(cfg)?;
+            <crate::types::Capability as TS>::export_all(cfg)?;
+            <crate::types::Delivery as TS>::export_all(cfg)?;
+            Ok(())
+        }
+    };
+}
+
+ops! {
+    /// The daemon's state.
+    Status = "status", Owner, StatusParams => StatusResult;
+    /// Stop the daemon.
+    Stop = "stop", Owner, StopParams => Empty;
+    /// Start the device-code login.
+    LoginStart = "login.start", Owner, LoginStartParams => LoginStartResult;
+    /// Wait until the device-code login completes.
+    LoginWait = "login.wait", Owner, LoginWaitParams => LoginResult;
+    /// Log in at a dev relay.
+    LoginDev = "login.dev", Owner, LoginDevParams => LoginResult;
+    /// Forget the account.
+    LoginLogout = "login.logout", Owner, LogoutParams => Empty;
+    /// Create a workspace in a folder.
+    WorkspaceCreate = "workspace.create", Owner, WorkspaceCreateParams => WorkspaceResult;
+    /// The workspaces of this machine.
+    WorkspaceList = "workspace.list", Owner, WorkspaceListParams => WorkspaceListResult;
+    /// Make an invite link (owner's machine only).
+    InviteCreate = "invite.create", Owner, InviteCreateParams => InviteCreateResult;
+    /// Join a workspace with an invite link.
+    Join = "join", Owner, JoinParams => WorkspaceResult;
+    /// The members, their machines and the grants on this machine.
+    Members = "members", Owner, MembersParams => MembersResult;
+    /// Set the grant of a member on this machine.
+    GrantSet = "grant.set", Owner, GrantSetParams => GrantSetResult;
+    /// The inbox.
+    InboxList = "inbox.list", Owner, InboxListParams => InboxListResult;
+    /// Answer an inbox item.
+    InboxAnswer = "inbox.answer", Owner, InboxAnswerParams => Empty;
+    /// Start a session.
+    SessionStart = "session.start", Owner, SessionStartParams => SessionResult;
+    /// The sessions of a machine.
+    SessionList = "session.list", Owner, SessionListParams => SessionListResult;
+    /// Watch a terminal; `output` events follow.
+    SessionAttach = "session.attach", Owner, SessionAttachParams => SessionAttachResult;
+    /// Stop watching a terminal.
+    SessionDetach = "session.detach", Owner, SessionDetachParams => Empty;
+    /// Type into a terminal.
+    SessionInput = "session.input", Owner, SessionInputParams => Empty;
+    /// Set a terminal's size (this machine's sessions only).
+    SessionResize = "session.resize", Owner, SessionResizeParams => Empty;
+    /// End a session (this machine's sessions only).
+    SessionClose = "session.close", Owner, SessionCloseParams => Empty;
+    /// Every agent the caller may see (`smurg agents`).
+    Agents = "agents", Any, AgentsParams => AgentsResult;
+    /// Send mail (`smurg send`).
+    MailSend = "mail.send", Any, MailSendParams => MailSendResult;
+    /// Read unread mail (`smurg check`).
+    MailCheck = "mail.check", Any, MailCheckParams => MailCheckResult;
+    /// Reply to a mail (`smurg reply`).
+    MailReply = "mail.reply", Any, MailReplyParams => MailSendResult;
+    /// The mail of an agent (the app's view).
+    MailList = "mail.list", Owner, MailListParams => MailListResult;
+    /// Give a task (`smurg task start`).
+    TaskStart = "task.start", Any, TaskStartParams => TaskOneResult;
+    /// The tasks (`smurg task list`).
+    TaskList = "task.list", Any, TaskListParams => TaskListResult;
+    /// One task (`smurg task show`).
+    TaskShow = "task.show", Any, TaskShowParams => TaskOneResult;
+    /// Finish a task (`smurg task done`).
+    TaskDone = "task.done", Any, TaskDoneParams => TaskOneResult;
+    /// The worktrees of a machine.
+    WorktreeList = "worktree.list", Owner, WorktreeListParams => WorktreeListResult;
+    /// Create a worktree.
+    WorktreeCreate = "worktree.create", Owner, WorktreeCreateParams => WorktreeResult;
+    /// Remove a worktree.
+    WorktreeRemove = "worktree.remove", Owner, WorktreeRemoveParams => Empty;
+    /// List a directory.
+    FilesList = "files.list", Owner, FilesListParams => FilesListResult;
+    /// Read a file.
+    FilesRead = "files.read", Owner, FilesReadParams => FilesReadResult;
+    /// Write a file.
+    FilesWrite = "files.write", Owner, FilesWriteParams => FilesWriteResult;
+    /// Create a file or directory.
+    FilesCreate = "files.create", Owner, FilesCreateParams => Empty;
+    /// Rename a file or directory.
+    FilesRename = "files.rename", Owner, FilesRenameParams => Empty;
+    /// Delete a file or empty directory.
+    FilesDelete = "files.delete", Owner, FilesDeleteParams => Empty;
+    /// Open a shared document; `doc` events follow.
+    DocOpen = "doc.open", Owner, DocOpenParams => DocOpenResult;
+    /// Send a y-protocols sync message.
+    DocSync = "doc.sync", Owner, DocSyncParams => DocSyncResult;
+    /// Send a Yjs update.
+    DocUpdate = "doc.update", Owner, DocUpdateParams => Empty;
+    /// Close a shared document.
+    DocClose = "doc.close", Owner, DocCloseParams => Empty;
+    /// Send an awareness update.
+    DocAwareness = "doc.awareness", Owner, DocAwarenessParams => Empty;
+    /// A Claude Code hook (`smurg hook <event>`).
+    Hook = "hook", Any, HookParams => HookResult;
+    /// Receive events on this connection.
+    Subscribe = "subscribe", Owner, SubscribeParams => Empty;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Shared views
+
+/// The logged-in account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Account {
+    /// The account id.
+    pub user_id: UserId,
+    /// The display name.
+    pub name: String,
+    /// The email.
+    pub email: String,
+    /// The relay origin.
+    pub relay: String,
+}
+
+/// A workspace on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorkspaceInfo {
+    /// The id.
+    pub id: WorkspaceId,
+    /// The name.
+    pub name: String,
+    /// The folder on this machine (absolute path).
+    pub folder: String,
+    /// This machine holds the workspace key.
+    pub owner: bool,
+    /// The roster version held.
+    pub roster_version: u64,
+    /// Connected to the relay room.
+    pub online: bool,
+}
+
+/// A machine as the members view shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MachineView {
+    /// The id.
+    pub machine_id: MachineId,
+    /// The name.
+    pub name: String,
+    /// Reachable now (or this machine).
+    pub online: bool,
+    /// This is the machine the daemon runs on.
+    pub this_machine: bool,
+    /// The grant you have on that machine, as its last hello said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grants_for_you: Option<GrantView>,
+}
+
+/// A member as the members view shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MemberView {
+    /// The account.
+    pub user_id: UserId,
+    /// The name.
+    pub name: String,
+    /// The email.
+    pub email: String,
+    /// Owner or member.
+    pub role: MemberRole,
+    /// This is the daemon's own account.
+    pub you: bool,
+    /// Their machines.
+    pub machines: Vec<MachineView>,
+    /// The grant this machine gives them; `None` for yourself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<Grant>,
+}
+
+/// The `Attach` answer in the local API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AttachView {
+    /// The screen as escape sequences; output continues at `next_offset`.
+    Snapshot {
+        /// The screen.
+        screen: Base64Bytes,
+        /// The offset of the next output byte.
+        next_offset: u64,
+        /// Columns.
+        cols: u16,
+        /// Rows.
+        rows: u16,
+    },
+    /// The raw bytes since `have_offset`.
+    Tail {
+        /// The offset of the first byte of `data`.
+        from_offset: u64,
+        /// The bytes.
+        data: Base64Bytes,
+    },
+}
+
+/// A Claude Code hook event name (section 7), as Claude Code writes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum HookEvent {
+    /// `SessionStart` → `idle`.
+    SessionStart,
+    /// `UserPromptSubmit` → `working`.
+    UserPromptSubmit,
+    /// `PreToolUse` → `working`.
+    PreToolUse,
+    /// `PostToolUse` → `working`.
+    PostToolUse,
+    /// `Notification` → `waiting`.
+    Notification,
+    /// `Stop` → `idle`; may answer with a block (unread mail).
+    Stop,
+    /// `SessionEnd`.
+    SessionEnd,
+}
+
+impl HookEvent {
+    /// Every event, in the order of section 7.
+    pub const ALL: [HookEvent; 7] = [
+        HookEvent::SessionStart,
+        HookEvent::UserPromptSubmit,
+        HookEvent::PreToolUse,
+        HookEvent::PostToolUse,
+        HookEvent::Notification,
+        HookEvent::Stop,
+        HookEvent::SessionEnd,
+    ];
+
+    /// The name as Claude Code writes it (and as `smurg hook <event>` takes it).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HookEvent::SessionStart => "SessionStart",
+            HookEvent::UserPromptSubmit => "UserPromptSubmit",
+            HookEvent::PreToolUse => "PreToolUse",
+            HookEvent::PostToolUse => "PostToolUse",
+            HookEvent::Notification => "Notification",
+            HookEvent::Stop => "Stop",
+            HookEvent::SessionEnd => "SessionEnd",
+        }
+    }
+
+    /// Parses [`HookEvent::as_str`].
+    pub fn parse(s: &str) -> Option<HookEvent> {
+        HookEvent::ALL.into_iter().find(|e| e.as_str() == s)
+    }
+}
+
+/// The reduced hook payload: never prompt text, tool input, a notification's message or model output.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct HookPayload {
+    /// Claude Code's own session id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_session_id: Option<String>,
+    /// The working directory Claude Code reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// The tool name (`PreToolUse`, `PostToolUse`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    /// The notification type (`Notification`), for example `permission_prompt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_type: Option<String>,
+    /// `stop_hook_active` (`Stop`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_hook_active: Option<bool>,
+    /// `source` (`SessionStart`: startup, resume, clear, compact).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// `reason` (`SessionEnd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// An event topic of `subscribe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Topic {
+    /// [`Event::Sessions`].
+    Sessions,
+    /// [`Event::Output`] (for attached sessions).
+    Output,
+    /// [`Event::Roster`].
+    Roster,
+    /// [`Event::Presence`].
+    Presence,
+    /// [`Event::Inbox`].
+    Inbox,
+    /// [`Event::Mail`].
+    Mail,
+    /// [`Event::Tasks`].
+    Tasks,
+    /// [`Event::Files`].
+    Files,
+    /// [`Event::Doc`] (for open documents).
+    Doc,
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Params and results
+
+/// `status`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct StatusParams {}
+
+/// `status` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct StatusResult {
+    /// The smurg version.
+    pub version: String,
+    /// [`crate::PROTOCOL`].
+    pub protocol: u32,
+    /// This machine.
+    pub machine_id: MachineId,
+    /// This machine's name.
+    pub machine_name: String,
+    /// The account, when logged in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<Account>,
+    /// The workspaces.
+    pub workspaces: Vec<WorkspaceInfo>,
+    /// The daemon's process id.
+    pub pid: u32,
+}
+
+/// `stop`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct StopParams {}
+
+/// `login.start`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LoginStartParams {
+    /// The relay origin; the configured or default relay when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
+}
+
+/// `login.start` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LoginStartResult {
+    /// The code to show.
+    pub user_code: String,
+    /// The page to open.
+    pub verification_uri: String,
+    /// Seconds until the code expires.
+    pub expires_in: u64,
+}
+
+/// `login.wait`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LoginWaitParams {
+    /// Give up after this many seconds (`timeout`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+}
+
+/// `login.wait` and `login.dev` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LoginResult {
+    /// The account.
+    pub account: Account,
+}
+
+/// `login.dev`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LoginDevParams {
+    /// The dev relay origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
+    /// The display name.
+    pub name: String,
+    /// The email.
+    pub email: String,
+}
+
+/// `login.logout`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LogoutParams {}
+
+/// `workspace.create`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorkspaceCreateParams {
+    /// The folder (absolute path).
+    pub folder: String,
+    /// The name; the folder's name when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// `workspace.create` and `join` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorkspaceResult {
+    /// The workspace.
+    pub workspace: WorkspaceInfo,
+}
+
+/// `workspace.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorkspaceListParams {}
+
+/// `workspace.list` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorkspaceListResult {
+    /// The workspaces.
+    pub workspaces: Vec<WorkspaceInfo>,
+}
+
+/// `invite.create`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct InviteCreateParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// How many new members it admits (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uses: Option<u32>,
+    /// Days until it expires (default 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
+}
+
+/// `invite.create` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct InviteCreateResult {
+    /// The link to send.
+    pub link: String,
+    /// Its id.
+    pub invite_id: InviteId,
+    /// ms since the epoch.
+    pub expires_at: u64,
+    /// How many new members it admits.
+    pub uses: u32,
+}
+
+/// `join`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct JoinParams {
+    /// The invite link.
+    pub link: String,
+    /// The folder on this machine for the workspace (absolute path).
+    pub folder: String,
+    /// The machine's name in the roster; the host name when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
+}
+
+/// `members`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MembersParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+}
+
+/// `members` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MembersResult {
+    /// The roster version.
+    pub roster_version: u64,
+    /// The members.
+    pub members: Vec<MemberView>,
+}
+
+/// `grant.set`: changes only the fields that are given.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GrantSetParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The member: a user id or a member name (a name two members share is refused with
+    /// `bad_request`).
+    pub member: String,
+    /// The new role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+    /// The new mail policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<MailPolicy>,
+}
+
+/// `grant.set` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GrantSetResult {
+    /// The member.
+    pub user_id: UserId,
+    /// The grant now.
+    pub grant: Grant,
+}
+
+/// `inbox.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct InboxListParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+}
+
+/// `inbox.list` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct InboxListResult {
+    /// The items, oldest first.
+    pub items: Vec<InboxItem>,
+}
+
+/// `inbox.answer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct InboxAnswerParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The item.
+    pub item: InboxItemId,
+    /// The answer.
+    pub answer: InboxAnswer,
+}
+
+/// `session.start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionStartParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// Claude or shell.
+    pub kind: SessionKind,
+    /// The session name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A worktree name; the workspace folder when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    /// The title (`claude --name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The first prompt (`claude -- <prompt>`), this machine only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// Initial columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cols: Option<u16>,
+    /// Initial rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u16>,
+}
+
+/// `session.start` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionResult {
+    /// The session.
+    pub session: SessionInfo,
+}
+
+/// `session.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionListParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+}
+
+/// `session.list` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionListResult {
+    /// The machine.
+    pub machine: MachineId,
+    /// Its sessions.
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// `session.attach`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionAttachParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The session.
+    pub session: SessionId,
+    /// The offset already received.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub have_offset: Option<u64>,
+}
+
+/// `session.attach` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionAttachResult {
+    /// The session.
+    pub session: SessionInfo,
+    /// The snapshot or the tail.
+    pub data: AttachView,
+}
+
+/// `session.detach`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionDetachParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The session.
+    pub session: SessionId,
+}
+
+/// `session.input`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionInputParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The session.
+    pub session: SessionId,
+    /// The bytes to type.
+    pub data: Base64Bytes,
+}
+
+/// `session.resize` (this machine only; peers never resize).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionResizeParams {
+    /// The session.
+    pub session: SessionId,
+    /// Columns.
+    pub cols: u16,
+    /// Rows.
+    pub rows: u16,
+}
+
+/// `session.close` (this machine only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionCloseParams {
+    /// The session.
+    pub session: SessionId,
+}
+
+/// `agents`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AgentsParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+}
+
+/// `agents` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AgentsResult {
+    /// The agents.
+    pub agents: Vec<AgentInfo>,
+}
+
+/// `mail.send`. The mail id is [`MailId::derive`] of the caller (session id, or machine id for the owner)
+/// and the request id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MailSendParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The recipient (text form of [`crate::types::Address`]).
+    pub to: crate::types::Address,
+    /// `status` or `question` from agents; the daemon sets the others.
+    pub kind: MailKind,
+    /// The subject.
+    #[serde(default)]
+    pub subject: String,
+    /// The body.
+    pub body: String,
+    /// The task it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskId>,
+}
+
+/// `mail.send` and `mail.reply` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MailSendResult {
+    /// The mail as stored in the outbox.
+    pub mail: crate::types::Mail,
+    /// True when the recipient's machine is not reachable now; it is resent when it is.
+    pub queued: bool,
+}
+
+/// `mail.check`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MailCheckParams {
+    /// The session whose mail to read; with a session auth it must be the caller (or left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// Block until mail arrives.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wait: bool,
+    /// The longest wait in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+    /// Do not mark as read.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub peek: bool,
+}
+
+/// `mail.check` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MailCheckResult {
+    /// The unread mail, oldest first.
+    pub messages: Vec<MailView>,
+    /// True when a wait ended by its timeout.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub timed_out: bool,
+}
+
+/// `mail.reply`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MailReplyParams {
+    /// The mail to answer.
+    pub id: MailId,
+    /// The body.
+    pub body: String,
+}
+
+/// `mail.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MailListParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// One session's mail (sent and received); all when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+}
+
+/// `mail.list` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MailListResult {
+    /// The mail, oldest first.
+    pub messages: Vec<MailView>,
+}
+
+/// `task.start`. The task id is [`TaskId::derive`] of the caller and the request id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TaskStartParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// A machine or an agent address (an agent address means its machine).
+    pub to: crate::types::Address,
+    /// The task text.
+    pub spec: String,
+    /// A short title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// `current` (default) or `new:<name>`.
+    #[serde(default)]
+    pub worktree: WorktreeSpec,
+}
+
+/// `task.start`, `task.show` and `task.done` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TaskOneResult {
+    /// The task.
+    pub task: Task,
+}
+
+/// `task.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TaskListParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+}
+
+/// `task.list` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TaskListResult {
+    /// The tasks given and received, newest first.
+    pub tasks: Vec<Task>,
+}
+
+/// `task.show`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TaskShowParams {
+    /// The task.
+    pub id: TaskId,
+}
+
+/// `task.done` (from the session working on the task).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TaskDoneParams {
+    /// The task.
+    pub id: TaskId,
+    /// Succeeded or failed.
+    pub outcome: TaskOutcome,
+    /// The result text.
+    pub body: String,
+}
+
+/// `worktree.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorktreeListParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+}
+
+/// `worktree.list` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorktreeListResult {
+    /// The worktrees, the workspace folder first.
+    pub worktrees: Vec<WorktreeInfo>,
+}
+
+/// `worktree.create`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorktreeCreateParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The name.
+    pub name: String,
+}
+
+/// `worktree.create` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorktreeResult {
+    /// The worktree.
+    pub worktree: WorktreeInfo,
+}
+
+/// `worktree.remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorktreeRemoveParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The name.
+    pub name: String,
+    /// Remove even with uncommitted changes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub force: bool,
+}
+
+/// `files.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FilesListParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The directory (`path: ""` for the folder).
+    pub dir: FileRef,
+    /// The whole tree under it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub recursive: bool,
+}
+
+/// `files.list` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FilesListResult {
+    /// The entries.
+    pub entries: Vec<FileEntry>,
+}
+
+/// `files.read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FilesReadParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The file.
+    pub file: FileRef,
+}
+
+/// `files.read` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FilesReadResult {
+    /// The content.
+    pub data: Base64Bytes,
+    /// Last change, ms since the epoch.
+    pub modified: u64,
+}
+
+/// `files.write`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FilesWriteParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The file.
+    pub file: FileRef,
+    /// The content.
+    pub data: Base64Bytes,
+    /// Refuse with `conflict` when the file's `modified` differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_modified: Option<u64>,
+}
+
+/// `files.write` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FilesWriteResult {
+    /// The new last-change time.
+    pub modified: u64,
+}
+
+/// `files.create`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FilesCreateParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The new path.
+    pub file: FileRef,
+    /// A directory rather than an empty file.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dir: bool,
+}
+
+/// `files.rename`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FilesRenameParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The current path.
+    pub from: FileRef,
+    /// The new path in the same folder.
+    pub to: String,
+}
+
+/// `files.delete`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FilesDeleteParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The path.
+    pub file: FileRef,
+}
+
+/// `doc.open`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DocOpenParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The file.
+    pub file: FileRef,
+}
+
+/// `doc.open` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DocOpenResult {
+    /// The document's whole state as one Yjs update.
+    pub state: Base64Bytes,
+    /// The caller may edit (the `editor` role, or this machine).
+    pub writable: bool,
+}
+
+/// `doc.sync`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DocSyncParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The file.
+    pub file: FileRef,
+    /// A y-protocols sync message.
+    pub message: Base64Bytes,
+}
+
+/// `doc.sync` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DocSyncResult {
+    /// The answer sync message, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<Base64Bytes>,
+}
+
+/// `doc.update`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DocUpdateParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The file.
+    pub file: FileRef,
+    /// A Yjs update.
+    pub update: Base64Bytes,
+}
+
+/// `doc.close`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DocCloseParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The file.
+    pub file: FileRef,
+}
+
+/// `doc.awareness`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DocAwarenessParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
+    /// The file.
+    pub file: FileRef,
+    /// A y-protocols awareness update.
+    pub update: Base64Bytes,
+}
+
+/// `hook` (session auth: the session and its token come from the environment).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct HookParams {
+    /// The hook event.
+    pub event: HookEvent,
+    /// The reduced payload.
+    #[serde(default)]
+    pub payload: HookPayload,
+}
+
+/// `hook` result. With `stop_context` the hook prints
+/// `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":<text>}}` (Claude Code then goes on
+/// with that text and shows no hook error), otherwise `{}`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct HookResult {
+    /// Set at a `Stop` with unread mail: `You have N smurg message(s). Run: smurg check`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_context: Option<String>,
+}
+
+impl HookResult {
+    /// What `smurg hook` prints on stdout.
+    pub fn hook_output(&self) -> serde_json::Value {
+        match &self.stop_context {
+            Some(r) => serde_json::json!({
+                "hookSpecificOutput": { "hookEventName": "Stop", "additionalContext": r }
+            }),
+            None => serde_json::json!({}),
+        }
+    }
+}
+
+/// The fixed wake text (section 8), used in the `Stop` hook answer and the idle note.
+pub fn wake_note(unread: usize) -> String {
+    format!("You have {unread} smurg message(s). Run: smurg check")
+}
+
+/// `subscribe`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SubscribeParams {
+    /// The workspace; all when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The topics.
+    pub topics: Vec<Topic>,
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Events
+
+/// An event: `{event, data}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "event", content = "data", rename_all = "snake_case")]
+pub enum Event {
+    /// A machine's sessions changed.
+    Sessions(SessionsEvent),
+    /// Terminal output.
+    Output(OutputEvent),
+    /// The roster changed.
+    Roster(RosterEvent),
+    /// Who looks at what.
+    Presence(PresenceEvent),
+    /// The inbox changed.
+    Inbox(InboxEvent),
+    /// New or changed mail.
+    Mail(MailEvent),
+    /// A task changed.
+    Tasks(TasksEvent),
+    /// Files changed.
+    Files(FilesEvent),
+    /// A shared document changed.
+    Doc(DocEvent),
+}
+
+impl Event {
+    /// The topic of this event.
+    pub fn topic(&self) -> Topic {
+        match self {
+            Event::Sessions(_) => Topic::Sessions,
+            Event::Output(_) => Topic::Output,
+            Event::Roster(_) => Topic::Roster,
+            Event::Presence(_) => Topic::Presence,
+            Event::Inbox(_) => Topic::Inbox,
+            Event::Mail(_) => Topic::Mail,
+            Event::Tasks(_) => Topic::Tasks,
+            Event::Files(_) => Topic::Files,
+            Event::Doc(_) => Topic::Doc,
+        }
+    }
+
+    /// The JSON line (with the trailing newline).
+    pub fn to_line(&self) -> crate::Result<String> {
+        to_line(self)
+    }
+}
+
+/// `sessions` event data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionsEvent {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The machine.
+    pub machine: MachineId,
+    /// Its sessions (the whole list).
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// `output` event data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct OutputEvent {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The machine.
+    pub machine: MachineId,
+    /// The session.
+    pub session: SessionId,
+    /// The offset of the first byte.
+    pub offset: u64,
+    /// The bytes.
+    pub data: Base64Bytes,
+}
+
+/// `roster` event data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RosterEvent {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The roster version.
+    pub roster_version: u64,
+    /// The members.
+    pub members: Vec<MemberView>,
+}
+
+/// `presence` event data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PresenceEvent {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The machine the presence is on.
+    pub machine: MachineId,
+    /// Who looks at what there.
+    pub presence: Vec<Presence>,
+}
+
+/// `inbox` event data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct InboxEvent {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The whole inbox.
+    pub items: Vec<InboxItem>,
+}
+
+/// `mail` event data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct MailEvent {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The session whose mailbox changed, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// The mail.
+    pub mail: MailView,
+}
+
+/// `tasks` event data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TasksEvent {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The task.
+    pub task: Task,
+}
+
+/// `files` event data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FilesEvent {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The machine.
+    pub machine: MachineId,
+    /// The worktree; the workspace folder when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    /// The changed paths.
+    pub paths: Vec<String>,
+}
+
+/// What a `doc` event carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum DocEventKind {
+    /// A Yjs update.
+    Update,
+    /// An awareness update.
+    Awareness,
+    /// The document was closed by its machine (for example the file was deleted).
+    Closed,
+}
+
+/// `doc` event data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct DocEvent {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The machine that has the file.
+    pub machine: MachineId,
+    /// The file.
+    pub file: FileRef,
+    /// Update, awareness or closed.
+    pub kind: DocEventKind,
+    /// The bytes (empty for `closed`).
+    pub data: Base64Bytes,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn owner() -> Auth {
+        Auth::Owner { owner: "tok".into() }
+    }
+
+    #[test]
+    fn request_json_shape() {
+        let s = SessionId::from_random_bytes([1; 8]);
+        let req = Request::new(
+            7,
+            SessionInputParams {
+                workspace: None,
+                machine: None,
+                session: s,
+                data: Base64Bytes::new(b"ls\r".to_vec()),
+            },
+            owner(),
+        );
+        let v = serde_json::to_value(&req).unwrap();
+        assert_eq!(
+            v,
+            json!({
+                "id": 7,
+                "op": "session.input",
+                "params": { "session": "s_0101010101010101", "data": "bHMN" },
+                "auth": { "owner": "tok" }
+            })
+        );
+        let line = req.to_line().unwrap();
+        assert!(line.ends_with('\n'));
+        assert_eq!(Request::from_line(&line).unwrap(), req);
+    }
+
+    #[test]
+    fn empty_params_and_string_ids() {
+        let line = r#"{"id":"a1","op":"status","params":{},"auth":{"owner":"x"}}"#;
+        let req = Request::from_line(line).unwrap();
+        assert_eq!(req.id, RequestId::Str("a1".into()));
+        assert_eq!(req.op, Op::Status(StatusParams {}));
+        assert_eq!(serde_json::to_string(&req).unwrap(), line);
+        assert!(Request::from_line(r#"{"id":1,"op":"nope","params":{},"auth":{"owner":"x"}}"#).is_err());
+    }
+
+    #[test]
+    fn session_auth_and_owner_only() {
+        let s = SessionId::from_random_bytes([2; 8]);
+        let line = format!(
+            r#"{{"id":1,"op":"mail.send","params":{{"to":"ian-laptop/api","kind":"question","body":"hi"}},"auth":{{"session":"{s}","token":"t"}}}}"#
+        );
+        let req = Request::from_line(&line).unwrap();
+        assert!(matches!(req.auth, Auth::Session { session, .. } if session == s));
+        let Op::MailSend(p) = &req.op else { panic!("op") };
+        assert_eq!(p.subject, "");
+        assert_eq!(p.kind, MailKind::Question);
+        assert!(req.auth_permitted());
+        let grant = Request::new(
+            1,
+            GrantSetParams {
+                member: "Ann".into(),
+                ..Default::default()
+            },
+            req.auth.clone(),
+        );
+        assert!(!grant.auth_permitted());
+        assert_eq!(grant.op.auth(), OpAuth::Owner);
+        assert!(!format!("{:?}", req.auth).contains("\"t\""));
+    }
+
+    #[test]
+    fn response_shapes() {
+        let ok = Response::success(RequestId::Num(3), &HookResult { stop_context: None }).unwrap();
+        assert_eq!(
+            serde_json::to_value(&ok).unwrap(),
+            json!({"id":3,"ok":true,"result":{}})
+        );
+        let typed: HookResult = ok.into_result().unwrap();
+        assert_eq!(typed, HookResult::default());
+        let err = Response::failure(RequestId::Num(4), ErrorCode::OwnerOnly, "owner only");
+        assert_eq!(
+            serde_json::to_value(&err).unwrap(),
+            json!({"id":4,"ok":false,"error":{"code":"owner_only","message":"owner only"}})
+        );
+        assert_eq!(
+            err.clone().into_result::<Empty>().unwrap_err().code,
+            ErrorCode::OwnerOnly
+        );
+        let m = ServerMessage::from_line(&err.to_line().unwrap()).unwrap();
+        assert_eq!(m, ServerMessage::Response(err));
+    }
+
+    #[test]
+    fn event_shape() {
+        let ev = Event::Output(OutputEvent {
+            workspace: WorkspaceId::from_random_bytes([1; 16]),
+            machine: MachineId::from_bytes([2; 16]),
+            session: SessionId::from_random_bytes([3; 8]),
+            offset: 10,
+            data: Base64Bytes::new(b"x".to_vec()),
+        });
+        let v = serde_json::to_value(&ev).unwrap();
+        assert_eq!(v["event"], "output");
+        assert_eq!(v["data"]["data"], "eA==");
+        assert_eq!(v["data"]["offset"], 10);
+        assert_eq!(ev.topic(), Topic::Output);
+        let m = ServerMessage::from_line(&ev.to_line().unwrap()).unwrap();
+        assert_eq!(m, ServerMessage::Event(ev));
+    }
+
+    #[test]
+    fn hook_round_trip() {
+        let line = r#"{"id":1,"op":"hook","params":{"event":"Stop","payload":{"stop_hook_active":false}},"auth":{"session":"s_0000000000000000","token":"t"}}"#;
+        let req = Request::from_line(line).unwrap();
+        assert!(matches!(
+            &req.op,
+            Op::Hook(HookParams {
+                event: HookEvent::Stop,
+                ..
+            })
+        ));
+        assert_eq!(serde_json::to_string(&req).unwrap(), line);
+        let r = HookResult {
+            stop_context: Some(wake_note(2)),
+        };
+        assert_eq!(
+            r.hook_output(),
+            json!({"hookSpecificOutput":{"hookEventName":"Stop",
+                "additionalContext":"You have 2 smurg message(s). Run: smurg check"}})
+        );
+        assert_eq!(HookResult::default().hook_output(), json!({}));
+        for e in HookEvent::ALL {
+            assert_eq!(HookEvent::parse(e.as_str()), Some(e));
+            assert_eq!(serde_json::to_value(e).unwrap(), json!(e.as_str()));
+        }
+    }
+
+    #[test]
+    fn ops_table_is_complete() {
+        let names: std::collections::HashSet<_> = OPS.iter().map(|o| o.name).collect();
+        assert_eq!(names.len(), OPS.len());
+        for n in [
+            "status",
+            "stop",
+            "join",
+            "members",
+            "grant.set",
+            "inbox.list",
+            "inbox.answer",
+            "session.start",
+            "session.list",
+            "session.attach",
+            "session.detach",
+            "session.input",
+            "session.resize",
+            "session.close",
+            "agents",
+            "mail.send",
+            "mail.check",
+            "mail.reply",
+            "mail.list",
+            "task.start",
+            "task.list",
+            "task.show",
+            "task.done",
+            "worktree.list",
+            "worktree.create",
+            "worktree.remove",
+            "files.list",
+            "files.read",
+            "files.write",
+            "files.create",
+            "files.rename",
+            "files.delete",
+            "doc.open",
+            "doc.sync",
+            "doc.update",
+            "doc.close",
+            "doc.awareness",
+            "hook",
+            "subscribe",
+            "invite.create",
+            "workspace.create",
+            "workspace.list",
+            "login.start",
+            "login.wait",
+            "login.dev",
+            "login.logout",
+        ] {
+            assert!(names.contains(n), "{n}");
+        }
+        let agent_ops: Vec<_> = OPS
+            .iter()
+            .filter(|o| o.auth == OpAuth::Any)
+            .map(|o| o.name)
+            .collect();
+        assert_eq!(
+            agent_ops,
+            [
+                "agents",
+                "mail.send",
+                "mail.check",
+                "mail.reply",
+                "task.start",
+                "task.list",
+                "task.show",
+                "task.done",
+                "hook"
+            ]
+        );
+        assert_eq!(<SessionStartParams as LocalOp>::OP, "session.start");
+    }
+
+    #[test]
+    fn every_op_round_trips_with_defaults() {
+        // Ops whose params have only optional fields accept `{}`.
+        for name in [
+            "status",
+            "stop",
+            "workspace.list",
+            "members",
+            "inbox.list",
+            "agents",
+            "task.list",
+            "mail.check",
+        ] {
+            let line = format!(r#"{{"id":1,"op":"{name}","params":{{}},"auth":{{"owner":"x"}}}}"#);
+            let req = Request::from_line(&line).unwrap();
+            assert_eq!(req.op.name(), name);
+        }
+    }
+}
