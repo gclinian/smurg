@@ -1,0 +1,27 @@
+[package]
+name = "smurg-relay-worker"
+description = "The smurg relay as a Cloudflare Worker (workers-rs, Durable Objects) around smurg-relay-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
+smurg-proto = { path = "../smurg-proto", default-features = false }
+smurg-relay-core = { path = "../smurg-relay-core" }
+
+# workers-rs only for the Worker itself: native builds of the workspace never compile it.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-util.workspace = true
+getrandom = { workspace = true, features = ["wasm_js"] }
+wasm-bindgen.workspace = true
+worker.workspace = true
+
+[lints]
+workspace = true

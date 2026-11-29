@@ -1,0 +1,27 @@
+[package]
+name = "smurg-relay-dev"
+description = "A native smurg relay (tokio) for development and tests, around smurg-relay-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "smurg-relay-dev"
+path = "src/main.rs"
+
+[dependencies]
+axum.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+serde_json.workspace = true
+smurg-proto = { path = "../smurg-proto", default-features = false }
+smurg-relay-core = { path = "../smurg-relay-core" }
+tokio.workspace = true
+
+[dev-dependencies]
+tokio-tungstenite = { workspace = true, features = ["connect"] }
+
+[lints]
+workspace = true

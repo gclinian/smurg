@@ -21,6 +21,21 @@ serde_json = "=1.0.154"
 snow = "=0.10.0"
 thiserror = "=2.0.21"
 ts-rs = "=12.0.1"
+# smurg-daemon and smurg-cli
+clap = { version = "=4.6.10", features = ["derive"] }
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
+portable-pty = "=0.9.0"
+rustix = { version = "=1.1.6", features = ["process", "termios", "system"] }
+tempfile = "=3.27.0"
+tokio = { version = "=1.54.1", features = ["full"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+vt100 = "=0.18.1"
+# the relay (smurg-relay-core, smurg-relay-dev, smurg-relay-worker)
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "ws", "query"] }
+sha2 = { version = "=0.11.2", default-features = false }
+subtle = { version = "=2.6.1", default-features = false }
+wasm-bindgen = "=0.2.130"
+worker = "=0.9.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

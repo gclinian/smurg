@@ -1,0 +1,423 @@
+//! `smurg-relay-dev`: a native smurg relay for development and tests (DESIGN.md section 5), a tokio
+//! shell around `smurg-relay-core`: in-memory storage, the dev login on by default, the bearer of the
+//! room socket in `Authorization` or `?token=`.
+//!
+//! Tests start one in-process with [`spawn`]:
+//!
+//! ```no_run
+//! # async fn f() -> std::io::Result<()> {
+//! let relay = smurg_relay_dev::spawn(smurg_relay_dev::DevRelayConfig::default()).await?;
+//! println!("relay at {}", relay.url);
+//! relay.shutdown().await;
+//! # Ok(()) }
+//! ```
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::routing::any;
+use futures_util::{SinkExt, StreamExt};
+use smurg_proto::SigningKey;
+use smurg_proto::ids::WorkspaceId;
+use smurg_proto::relay::{BYE_GOING_AWAY, Jwks, MAX_FRAME_BYTES};
+use smurg_relay_core::http::MAX_BODY_BYTES;
+use smurg_relay_core::memory::MemoryStorage;
+use smurg_relay_core::platform::{Random, SystemClock};
+use smurg_relay_core::{Admission, Clock, ConnId, Effect, Frame, NoOidc, Relay, RelayConfig, Room};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+/// Frames queued for one socket before the relay drops it as too slow.
+const SEND_QUEUE: usize = 256;
+
+/// How to run the dev relay.
+#[derive(Clone)]
+pub struct DevRelayConfig {
+    /// The address to bind (default `127.0.0.1`).
+    pub host: IpAddr,
+    /// The port (default `0`: any free port).
+    pub port: u16,
+    /// The dev login (default on).
+    pub dev_login: bool,
+    /// The bearer of the room socket as `?token=` (default on).
+    pub query_token: bool,
+    /// The signing key (default: a new random key).
+    pub signing_key: Option<SigningKey>,
+    /// The issuer (default `http://<bound address>`).
+    pub issuer: Option<String>,
+}
+
+impl Default for DevRelayConfig {
+    fn default() -> Self {
+        DevRelayConfig {
+            host: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port: 0,
+            dev_login: true,
+            query_token: true,
+            signing_key: None,
+            issuer: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for DevRelayConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DevRelayConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("dev_login", &self.dev_login)
+            .field("query_token", &self.query_token)
+            .field("issuer", &self.issuer)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A running dev relay.
+#[derive(Debug)]
+pub struct RelayHandle {
+    /// `http://127.0.0.1:<port>` (no trailing slash): the issuer and the base of every route; the
+    /// room socket is at `ws://…/ws/<id>`.
+    pub url: String,
+    /// The bound address.
+    pub addr: SocketAddr,
+    /// The relay's public keys (what `/.well-known/jwks.json` serves).
+    pub jwks: Jwks,
+    stop: Option<oneshot::Sender<()>>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl RelayHandle {
+    /// The room socket URL base: `ws://127.0.0.1:<port>`.
+    pub fn ws_url(&self) -> String {
+        self.url.replacen("http://", "ws://", 1)
+    }
+
+    /// Stops accepting, closes every room socket with `bye 4007` and waits for the server to end.
+    pub async fn shutdown(mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for RelayHandle {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
+}
+
+struct OsRandom;
+impl Random for OsRandom {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), String> {
+        getrandom::fill(buf).map_err(|e| e.to_string())
+    }
+}
+
+/// A new random signing key.
+pub fn generate_signing_key() -> std::io::Result<SigningKey> {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
+    Ok(SigningKey::from_bytes(&b))
+}
+
+enum Out {
+    Frame(Frame),
+    Close(u16, String),
+}
+
+struct RoomState {
+    room: Room,
+    senders: HashMap<ConnId, mpsc::Sender<Out>>,
+}
+
+impl RoomState {
+    /// Executes effects; a socket whose queue is full is closed and dropped from the room.
+    fn run(&mut self, effects: Vec<Effect>) {
+        let mut pending = effects;
+        while !pending.is_empty() {
+            let mut next = Vec::new();
+            for e in pending {
+                match e {
+                    Effect::Send { conn, frame } => {
+                        let full = match self.senders.get(&conn) {
+                            Some(tx) => tx.try_send(Out::Frame(frame)).is_err(),
+                            None => false,
+                        };
+                        if full {
+                            // too slow (or gone): drop it; the others see peer.offline
+                            self.senders.remove(&conn);
+                            next.extend(self.room.disconnect(conn));
+                        }
+                    }
+                    Effect::Close { conn, code, reason } => {
+                        if let Some(tx) = self.senders.remove(&conn) {
+                            let _ = tx.try_send(Out::Close(code, reason));
+                        }
+                    }
+                }
+            }
+            pending = next;
+        }
+    }
+}
+
+struct AppState {
+    relay: Relay<MemoryStorage, NoOidc>,
+    rooms: Mutex<HashMap<WorkspaceId, RoomState>>,
+    next_conn: AtomicU64,
+}
+
+type Shared = Arc<AppState>;
+
+/// Binds and starts a dev relay; returns once it accepts connections.
+pub async fn spawn(config: DevRelayConfig) -> std::io::Result<RelayHandle> {
+    let listener = TcpListener::bind(SocketAddr::new(config.host, config.port)).await?;
+    let addr = listener.local_addr()?;
+    let issuer = config.issuer.clone().unwrap_or_else(|| format!("http://{addr}"));
+    let key = match config.signing_key.clone() {
+        Some(k) => k,
+        None => generate_signing_key()?,
+    };
+    let mut rc = RelayConfig::new(issuer, key);
+    rc.dev_login = config.dev_login;
+    rc.query_token = config.query_token;
+    let jwks = rc.jwks();
+    let url = rc.issuer.clone();
+    let clock = SystemClock;
+    let storage = MemoryStorage::new(move || clock.now_ms());
+    let state: Shared = Arc::new(AppState {
+        relay: Relay::new(rc, storage, NoOidc, Box::new(SystemClock), Box::new(OsRandom)),
+        rooms: Mutex::new(HashMap::new()),
+        next_conn: AtomicU64::new(1),
+    });
+    let app = Router::new()
+        .route("/ws/{*rest}", any(ws_handler))
+        .fallback(http_handler)
+        .with_state(state.clone());
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let st = state.clone();
+    let task = tokio::spawn(async move {
+        let shutdown = async move {
+            let _ = stop_rx.await;
+            close_all_rooms(&st);
+        };
+        let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(shutdown)
+            .await;
+    });
+    Ok(RelayHandle {
+        url,
+        addr,
+        jwks,
+        stop: Some(stop_tx),
+        task: Some(task),
+    })
+}
+
+fn close_all_rooms(state: &AppState) {
+    if let Ok(mut rooms) = state.rooms.lock() {
+        for rs in rooms.values_mut() {
+            let effects = rs.room.close_all(BYE_GOING_AWAY, "the relay is shutting down");
+            rs.run(effects);
+        }
+        rooms.clear();
+    }
+}
+
+async fn to_core(
+    parts: &axum::http::request::Parts,
+    body: Body,
+    peer: SocketAddr,
+) -> Result<smurg_relay_core::Request, smurg_relay_core::Response> {
+    let body = match to_bytes(body, MAX_BODY_BYTES + 1).await {
+        Ok(b) => b,
+        Err(_) => {
+            return Err(smurg_relay_core::Response::error(
+                413,
+                smurg_proto::ErrorCode::TooLarge,
+                "request body too large",
+            ));
+        }
+    };
+    Ok(smurg_relay_core::Request {
+        method: parts.method.as_str().to_string(),
+        path: parts.uri.path().to_string(),
+        query: parts.uri.query().unwrap_or("").to_string(),
+        headers: parts
+            .headers
+            .iter()
+            .filter_map(|(n, v)| {
+                v.to_str()
+                    .ok()
+                    .map(|v| (n.as_str().to_ascii_lowercase(), v.to_string()))
+            })
+            .collect(),
+        body: body.to_vec(),
+        client_ip: Some(peer.ip().to_string()),
+    })
+}
+
+fn core_to_axum(r: smurg_relay_core::Response) -> axum::response::Response {
+    let mut res = axum::response::Response::new(Body::from(r.body));
+    *res.status_mut() = StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    for (n, v) in r.headers {
+        if let (Ok(n), Ok(v)) = (HeaderName::try_from(n), HeaderValue::try_from(v)) {
+            res.headers_mut().append(n, v);
+        }
+    }
+    res
+}
+
+async fn http_handler(
+    State(state): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    req: axum::extract::Request,
+) -> axum::response::Response {
+    let (parts, body) = req.into_parts();
+    match to_core(&parts, body, peer).await {
+        Ok(r) => core_to_axum(state.relay.handle(&r).await),
+        Err(r) => core_to_axum(r),
+    }
+}
+
+async fn ws_handler(
+    State(state): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+    req: axum::extract::Request,
+) -> axum::response::Response {
+    let (parts, body) = req.into_parts();
+    let core_req = match to_core(&parts, body, peer).await {
+        Ok(r) => r,
+        Err(r) => return core_to_axum(r),
+    };
+    let admission = match state.relay.admit(&core_req).await {
+        Ok(a) => a,
+        Err(r) => return core_to_axum(r),
+    };
+    let Ok(ws) = ws else {
+        // admitted but not an upgrade: the core's answer (426)
+        return core_to_axum(state.relay.handle(&core_req).await);
+    };
+    // A little over the frame limit, so the room (not the socket layer) refuses an oversized frame
+    // with bye 4005.
+    ws.max_message_size(MAX_FRAME_BYTES + 64 * 1024)
+        .max_frame_size(MAX_FRAME_BYTES + 64 * 1024)
+        .on_upgrade(move |socket| run_socket(state, admission, socket))
+}
+
+async fn run_socket(state: Shared, admission: Admission, socket: WebSocket) {
+    let conn = state.next_conn.fetch_add(1, Ordering::Relaxed);
+    let ws = admission.workspace;
+    let (mut sink, mut stream) = socket.split();
+    let (tx, mut rx) = mpsc::channel::<Out>(SEND_QUEUE);
+
+    let writer = tokio::spawn(async move {
+        while let Some(out) = rx.recv().await {
+            let msg = match out {
+                Out::Frame(Frame::Text(t)) => Message::Text(Utf8Bytes::from(t)),
+                Out::Frame(Frame::Binary(b)) => Message::Binary(Bytes::from(b)),
+                Out::Close(code, reason) => {
+                    let _ = sink
+                        .send(Message::Close(Some(CloseFrame {
+                            code,
+                            reason: Utf8Bytes::from(reason),
+                        })))
+                        .await;
+                    break;
+                }
+            };
+            if sink.send(msg).await.is_err() {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+
+    let accepted = {
+        let Ok(mut rooms) = state.rooms.lock() else {
+            return;
+        };
+        let rs = rooms.entry(ws).or_insert_with(|| RoomState {
+            room: Room::new(admission.owner_user.clone()),
+            senders: HashMap::new(),
+        });
+        rs.senders.insert(conn, tx);
+        let c = rs
+            .room
+            .connect(conn, admission.account.user.clone(), admission.machine);
+        rs.run(c.effects);
+        if c.accepted.is_none() {
+            rs.senders.remove(&conn);
+        }
+        c.accepted.is_some()
+    };
+
+    if accepted {
+        while let Some(msg) = stream.next().await {
+            let effects_for = |f: &mut dyn FnMut(&mut Room) -> Vec<Effect>| {
+                if let Ok(mut rooms) = state.rooms.lock()
+                    && let Some(rs) = rooms.get_mut(&ws)
+                {
+                    let e = f(&mut rs.room);
+                    rs.run(e);
+                    return rs.room.attachment(conn).is_some();
+                }
+                false
+            };
+            let still = match msg {
+                Ok(Message::Binary(b)) => effects_for(&mut |r| r.binary(conn, b.to_vec())),
+                Ok(Message::Text(t)) => effects_for(&mut |r| r.text(conn, t.as_str())),
+                Ok(Message::Ping(_) | Message::Pong(_)) => true,
+                Ok(Message::Close(_)) => false,
+                Err(_) => {
+                    effects_for(&mut |r| r.bad_frame(conn));
+                    false
+                }
+            };
+            if !still {
+                break;
+            }
+        }
+        if let Ok(mut rooms) = state.rooms.lock()
+            && let Some(rs) = rooms.get_mut(&ws)
+        {
+            let e = rs.room.disconnect(conn);
+            rs.senders.remove(&conn);
+            rs.run(e);
+            if rs.room.is_empty() {
+                rooms.remove(&ws);
+            }
+        }
+    }
+    let _ = writer.await;
+}
+
+/// The public JWKS of a signing key, as JSON (for `--print-keys`).
+pub fn jwks_json(key: &SigningKey) -> String {
+    let rc = RelayConfig::new("http://localhost", key.clone());
+    serde_json::to_string_pretty(&rc.jwks()).unwrap_or_default()
+}
+
+/// Parses a signing key given as 64 hex characters.
+pub fn parse_signing_key(hex_key: &str) -> Option<SigningKey> {
+    let mut b = [0u8; 32];
+    hex::decode_to_slice(hex_key.trim(), &mut b).ok()?;
+    Some(SigningKey::from_bytes(&b))
+}

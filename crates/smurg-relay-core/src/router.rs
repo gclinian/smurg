@@ -1,0 +1,980 @@
+//! Every HTTP route of the relay (DESIGN.md section 5), over plain [`Request`] / [`Response`] values,
+//! so both shells share them. The room socket's upgrade is the shell's; [`Relay::admit`] does its
+//! checks (path, machine id, bearer, claim) first.
+
+use crate::auth::{
+    Account, GOOGLE_ACCOUNT_PREFIX, OAUTH_TX_AUDIENCE, OAUTH_TX_TTL_SECS, OAuthTx, RelayConfig, TokenError,
+    clean_name, dev_account, issue_identity, issue_session, issue_tx, verify_session, verify_tx,
+};
+use crate::device::{
+    DeviceRecord, DeviceStatus, POLL_SLACK_MS, SLOW_DOWN_SECS, Window, format_user_code, limit_key, limits,
+    normalize_user_code, record_key, split_device_code, user_code_from,
+};
+use crate::http::{
+    MAX_BODY_BYTES, Request, Response, encode_urlencoded, parse_urlencoded, read_cookie, set_cookie,
+};
+use crate::pages;
+use crate::platform::{Clock, OidcClient, OutboundRequest, Random, Storage, StorageError};
+use base64::Engine;
+use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use smurg_proto::ErrorCode;
+use smurg_proto::ids::{MachineId, UserId, WorkspaceId};
+use smurg_proto::relay::{
+    CLOCK_LEEWAY_SECS, ClaimWorkspaceRequest, ClaimWorkspaceResponse, DEVICE_CODE_TTL_SECS,
+    DEVICE_POLL_INTERVAL_SECS, DevLoginRequest, DevicePollRequest, DevicePollResponse, DeviceStartResponse,
+    IdentityRequest, IdentityResponse, MAX_TOKEN_BYTES, SESSION_TOKEN_TTL_SECS, SessionTokenResponse, paths,
+};
+use subtle::ConstantTimeEq;
+
+/// The path of the dev login form on `/device` (dev login only).
+pub const DEV_FORM_PATH: &str = "/auth/dev";
+/// The path that starts a Google login.
+pub const LOGIN_PATH: &str = "/auth/login";
+/// Google's redirect target.
+pub const CALLBACK_PATH: &str = "/auth/callback";
+/// Clears the browser session cookie.
+pub const LOGOUT_PATH: &str = "/auth/logout";
+
+/// Who claimed a workspace, stored under `claim:<workspace id>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimRecord {
+    /// The claimant.
+    pub owner_user: UserId,
+    /// Milliseconds.
+    pub created_at: u64,
+}
+
+/// The storage key of a workspace claim.
+pub fn claim_key(workspace: &WorkspaceId) -> String {
+    format!("claim:{workspace}")
+}
+
+/// A room socket request that passed every check: the shell upgrades it and calls
+/// [`crate::Room::connect`] with `account.user` and `machine`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admission {
+    /// The workspace (the room).
+    pub workspace: WorkspaceId,
+    /// The machine id from `?machine=`.
+    pub machine: MachineId,
+    /// The account of the bearer.
+    pub account: Account,
+    /// The account that claimed the workspace.
+    pub owner_user: UserId,
+}
+
+/// The relay: configuration plus what the shell provides.
+pub struct Relay<S, O> {
+    config: RelayConfig,
+    storage: S,
+    oidc: O,
+    clock: Box<dyn Clock>,
+    random: Box<dyn Random>,
+}
+
+fn unavailable(e: &StorageError) -> Response {
+    // The storage error text never carries secrets (keys and values are not in it).
+    Response::error(
+        503,
+        ErrorCode::Unavailable,
+        &format!("relay storage is unavailable: {}", e.0),
+    )
+}
+
+fn method_not_allowed() -> Response {
+    Response::error(405, ErrorCode::BadRequest, "method not allowed")
+}
+
+fn not_found() -> Response {
+    Response::error(404, ErrorCode::NotFound, "no such route")
+}
+
+fn json_body<T: DeserializeOwned>(req: &Request) -> Result<T, Response> {
+    if req.body.len() > MAX_BODY_BYTES {
+        return Err(Response::error(
+            413,
+            ErrorCode::TooLarge,
+            "request body too large",
+        ));
+    }
+    serde_json::from_slice(&req.body)
+        .map_err(|e| Response::error(400, ErrorCode::BadRequest, &format!("bad JSON body: {e}")))
+}
+
+fn form_body(req: &Request) -> Result<Vec<(String, String)>, Response> {
+    if req.body.len() > MAX_BODY_BYTES {
+        return Err(Response::error(
+            413,
+            ErrorCode::TooLarge,
+            "request body too large",
+        ));
+    }
+    let ct = req.header_value("content-type").unwrap_or("");
+    if !ct
+        .to_ascii_lowercase()
+        .starts_with("application/x-www-form-urlencoded")
+    {
+        return Err(Response::html(
+            400,
+            pages::message("Cannot continue", "Expected a form."),
+        ));
+    }
+    let text = std::str::from_utf8(&req.body)
+        .map_err(|_| Response::html(400, pages::message("Cannot continue", "The form is not UTF-8.")))?;
+    Ok(parse_urlencoded(text))
+}
+
+fn field<'a>(form: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    form.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+}
+
+/// A path on this relay to go back to after a login: starts with one `/`, no backslash or control
+/// characters, at most 2048 bytes.
+fn safe_return_to(raw: Option<&str>) -> Option<String> {
+    let raw = raw.unwrap_or("/device");
+    if raw.is_empty() {
+        return Some("/device".into());
+    }
+    let ok = raw.len() <= 2048
+        && raw.starts_with('/')
+        && !raw.starts_with("//")
+        && !raw.contains('\\')
+        && !raw.chars().any(char::is_control);
+    ok.then(|| raw.to_string())
+}
+
+fn ct_eq_str(a: &str, b: &str) -> bool {
+    bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+fn b64url(bytes: &[u8]) -> String {
+    BASE64_URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn token_error(e: &TokenError) -> Response {
+    match e {
+        TokenError::Expired => Response::error(401, ErrorCode::TokenExpired, "the session token expired"),
+        TokenError::Invalid(_) => {
+            Response::error(401, ErrorCode::Unauthorized, "the session token is invalid")
+        }
+    }
+}
+
+fn plausible_token(t: &str) -> bool {
+    !t.is_empty()
+        && t.len() <= MAX_TOKEN_BYTES
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// The bearer token of an `Authorization` header.
+pub fn bearer(req: &Request) -> Option<&str> {
+    let h = req.header_value("authorization")?;
+    let (scheme, token) = h.split_once(' ')?;
+    (scheme.eq_ignore_ascii_case("bearer") && plausible_token(token.trim())).then(|| token.trim())
+}
+
+impl<S: Storage, O: OidcClient> Relay<S, O> {
+    /// A relay around the shell's pieces.
+    pub fn new(
+        config: RelayConfig,
+        storage: S,
+        oidc: O,
+        clock: Box<dyn Clock>,
+        random: Box<dyn Random>,
+    ) -> Self {
+        Relay {
+            config,
+            storage,
+            oidc,
+            clock,
+            random,
+        }
+    }
+
+    /// The configuration.
+    pub fn config(&self) -> &RelayConfig {
+        &self.config
+    }
+
+    /// The storage.
+    pub fn storage(&self) -> &S {
+        &self.storage
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
+
+    fn now_secs(&self) -> u64 {
+        self.clock.now_ms() / 1000
+    }
+
+    fn random_bytes<const N: usize>(&self) -> Result<[u8; N], Response> {
+        let mut a = [0u8; N];
+        self.random
+            .fill(&mut a)
+            .map_err(|_| Response::error(503, ErrorCode::Unavailable, "no randomness available"))?;
+        Ok(a)
+    }
+
+    async fn get_json<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, Response> {
+        match self.storage.get(key).await {
+            Ok(Some(v)) => Ok(serde_json::from_str(&v).ok()),
+            Ok(None) => Ok(None),
+            Err(e) => Err(unavailable(&e)),
+        }
+    }
+
+    async fn put_json<T: Serialize>(
+        &self,
+        key: &str,
+        value: &T,
+        expires: Option<u64>,
+    ) -> Result<(), Response> {
+        let v = serde_json::to_string(value)
+            .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot encode a record"))?;
+        self.storage
+            .put(key, v, expires)
+            .await
+            .map_err(|e| unavailable(&e))
+    }
+
+    /// The account that claimed `workspace`, if any.
+    pub async fn claim_owner(&self, workspace: &WorkspaceId) -> Result<Option<UserId>, StorageError> {
+        let Some(v) = self.storage.get(&claim_key(workspace)).await? else {
+            return Ok(None);
+        };
+        let rec: ClaimRecord =
+            serde_json::from_str(&v).map_err(|_| StorageError("unreadable claim record".into()))?;
+        Ok(Some(rec.owner_user))
+    }
+
+    /// The account of the request's bearer token (`Authorization: Bearer …`).
+    pub fn authenticate(&self, req: &Request) -> Result<Account, Response> {
+        let token = bearer(req)
+            .ok_or_else(|| Response::error(401, ErrorCode::Unauthorized, "a bearer token is required"))?;
+        verify_session(&self.config, token, self.now_secs()).map_err(|e| token_error(&e))
+    }
+
+    /// The account of the browser's session cookie (only the `/device` pages use it).
+    fn browser_account(&self, req: &Request) -> Option<Account> {
+        let token = read_cookie(req.header_value("cookie"), self.config.session_cookie())?;
+        verify_session(&self.config, &token, self.now_secs()).ok()
+    }
+
+    /// Only the relay's own pages may change a login: a same-origin form post (the browser's `Origin`
+    /// is this relay; `Sec-Fetch-Site`, when sent, is `same-origin`). No `Origin` is refused.
+    fn same_origin(&self, req: &Request) -> bool {
+        if req
+            .header_value("sec-fetch-site")
+            .is_some_and(|s| s != "same-origin")
+        {
+            return false;
+        }
+        req.header_value("origin") == Some(self.config.issuer.as_str())
+    }
+
+    /// The checks of `GET /ws/<workspace>?machine=<id>` before the upgrade: the workspace id, the
+    /// machine id, the bearer (`Authorization`, or `?token=` when [`RelayConfig::query_token`] is on)
+    /// and that the workspace is claimed. The error response is sent instead of upgrading.
+    pub async fn admit(&self, req: &Request) -> Result<Admission, Response> {
+        if req.method != "GET" {
+            return Err(method_not_allowed());
+        }
+        let ws = req
+            .path
+            .strip_prefix(paths::WS_PREFIX)
+            .and_then(|s| s.parse::<WorkspaceId>().ok())
+            .ok_or_else(|| Response::error(404, ErrorCode::InvalidId, "not a workspace id"))?;
+        let machine = req
+            .query_param("machine")
+            .and_then(|m| m.parse::<MachineId>().ok())
+            .ok_or_else(|| Response::error(400, ErrorCode::InvalidId, "?machine= must be a machine id"))?;
+        let query_token = if self.config.query_token {
+            req.query_param("token").filter(|t| plausible_token(t))
+        } else {
+            None
+        };
+        let token = match (bearer(req), query_token.as_deref()) {
+            (Some(t), _) | (None, Some(t)) => t.to_string(),
+            (None, None) => {
+                return Err(Response::error(
+                    401,
+                    ErrorCode::Unauthorized,
+                    "a bearer token is required",
+                ));
+            }
+        };
+        let account = verify_session(&self.config, &token, self.now_secs()).map_err(|e| token_error(&e))?;
+        let owner_user = match self.claim_owner(&ws).await {
+            Ok(Some(o)) => o,
+            Ok(None) => {
+                return Err(Response::error(
+                    404,
+                    ErrorCode::NoWorkspace,
+                    "the workspace is not claimed",
+                ));
+            }
+            Err(e) => return Err(unavailable(&e)),
+        };
+        Ok(Admission {
+            workspace: ws,
+            machine,
+            account,
+            owner_user,
+        })
+    }
+
+    /// Answers one HTTP request.
+    pub async fn handle(&self, req: &Request) -> Response {
+        match self.route(req).await {
+            Ok(r) | Err(r) => r,
+        }
+    }
+
+    async fn route(&self, req: &Request) -> Result<Response, Response> {
+        let m = req.method.as_str();
+        let p = req.path.as_str();
+        match p {
+            "/" => match m {
+                "GET" | "HEAD" => Ok(Response::html(
+                    200,
+                    pages::message(
+                        "smurg relay",
+                        "This is a smurg relay. Use the smurg app to connect.",
+                    ),
+                )),
+                _ => Err(method_not_allowed()),
+            },
+            paths::DEVICE_START => self.post(m).map(|()| self.device_start(req))?.await,
+            paths::DEVICE_POLL => self.post(m).map(|()| self.device_poll(req))?.await,
+            paths::DEVICE_PAGE => match m {
+                "GET" => self.device_page(req).await,
+                "POST" => self.device_form(req).await,
+                _ => Err(method_not_allowed()),
+            },
+            paths::DEV_LOGIN => {
+                if !self.config.dev_login {
+                    return Err(not_found());
+                }
+                self.post(m)?;
+                self.dev_login(req)
+            }
+            DEV_FORM_PATH => {
+                if !self.config.dev_login {
+                    return Err(not_found());
+                }
+                self.post(m)?;
+                self.dev_form(req)
+            }
+            paths::WORKSPACES => self.post(m).map(|()| self.claim(req))?.await,
+            paths::IDENTITY => self.post(m).map(|()| self.identity(req))?.await,
+            paths::JWKS => match m {
+                "GET" | "HEAD" => {
+                    let mut r = Response::json(200, &self.config.jwks());
+                    r.headers.retain(|(n, _)| n != "cache-control");
+                    Ok(r.with_header("cache-control", "public, max-age=300")
+                        .with_header("access-control-allow-origin", "*"))
+                }
+                _ => Err(method_not_allowed()),
+            },
+            LOGIN_PATH => match m {
+                "GET" => self.oauth_start(req),
+                _ => Err(method_not_allowed()),
+            },
+            CALLBACK_PATH => match m {
+                "GET" => self.oauth_callback(req).await,
+                _ => Err(method_not_allowed()),
+            },
+            LOGOUT_PATH => {
+                self.post(m)?;
+                if !self.same_origin(req) {
+                    return Err(Response::error(403, ErrorCode::Forbidden, "cross-origin logout"));
+                }
+                Ok(Response::redirect(303, paths::DEVICE_PAGE).with_header(
+                    "set-cookie",
+                    set_cookie(self.config.session_cookie(), "", 0, self.config.secure_cookies()),
+                ))
+            }
+            _ if p.starts_with(paths::JOIN_PREFIX) => match m {
+                "GET" | "HEAD" => self.join_page(p),
+                _ => Err(method_not_allowed()),
+            },
+            _ if p.starts_with(paths::WS_PREFIX) => {
+                self.admit(req).await?;
+                Err(
+                    Response::error(426, ErrorCode::BadRequest, "this route upgrades to a WebSocket")
+                        .with_header("upgrade", "websocket"),
+                )
+            }
+            _ => Err(not_found()),
+        }
+    }
+
+    fn post(&self, m: &str) -> Result<(), Response> {
+        if m == "POST" {
+            Ok(())
+        } else {
+            Err(method_not_allowed())
+        }
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // Device login, the client side (JSON)
+
+    async fn device_start(&self, req: &Request) -> Result<Response, Response> {
+        let now = self.now_ms();
+        let ip = req.client_ip.clone().unwrap_or_else(|| "unknown".into());
+        let lkey = limit_key("start-ip", &ip);
+        let w: Option<Window> = self.get_json(&lkey).await?;
+        if let Some(w) = w.filter(|w| w.blocks(limits::STARTS_PER_IP, now)) {
+            return Err(Response::error(
+                429,
+                ErrorCode::Unavailable,
+                "too many logins from this address; try later",
+            )
+            .with_header("retry-after", (w.end.saturating_sub(now) / 1000 + 1).to_string()));
+        }
+        let w = Window::take(w, now);
+        self.put_json(&lkey, &w, Some(w.end)).await?;
+
+        let secret = b64url(&self.random_bytes::<32>()?);
+        for _ in 0..4 {
+            let Some(user_code) = user_code_from(&self.random_bytes::<32>()?) else {
+                continue;
+            };
+            let rec = DeviceRecord {
+                user_code: user_code.clone(),
+                secret_hash: crate::device::secret_hash(&secret),
+                created_at: now,
+                expires_at: now + DEVICE_CODE_TTL_SECS * 1000,
+                interval_ms: DEVICE_POLL_INTERVAL_SECS * 1000,
+                last_poll: None,
+                ip: req.client_ip.clone(),
+                status: DeviceStatus::Pending,
+                account: None,
+            };
+            let v = serde_json::to_string(&rec)
+                .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot encode a record"))?;
+            match self
+                .storage
+                .put_if_absent(&record_key(&user_code), v, Some(rec.expires_at))
+                .await
+            {
+                Ok(true) => {
+                    let shown = format_user_code(&user_code);
+                    return Ok(Response::json(
+                        200,
+                        &DeviceStartResponse {
+                            device_code: format!("{user_code}.{secret}"),
+                            verification_uri: format!(
+                                "{}{}?code={shown}",
+                                self.config.issuer,
+                                paths::DEVICE_PAGE
+                            ),
+                            user_code: shown,
+                            interval: DEVICE_POLL_INTERVAL_SECS,
+                        },
+                    ));
+                }
+                Ok(false) => continue,
+                Err(e) => return Err(unavailable(&e)),
+            }
+        }
+        Err(Response::error(
+            503,
+            ErrorCode::Unavailable,
+            "no free user code; try again",
+        ))
+    }
+
+    async fn device_poll(&self, req: &Request) -> Result<Response, Response> {
+        let body: DevicePollRequest = json_body(req)?;
+        let gone = || Response::error(400, ErrorCode::TokenExpired, "unknown or expired device code");
+        let (user_code, secret) = split_device_code(&body.device_code)
+            .ok_or_else(|| Response::error(400, ErrorCode::BadRequest, "malformed device code"))?;
+        let now = self.now_ms();
+        let key = record_key(&user_code);
+        let mut rec: DeviceRecord = self.get_json(&key).await?.ok_or_else(gone)?;
+        // A wrong secret changes nothing, not even the real client's poll timing.
+        if !rec.secret_matches(secret) || rec.expires_at <= now {
+            return Err(gone());
+        }
+        match rec.status {
+            DeviceStatus::Pending => {
+                let too_fast = rec
+                    .last_poll
+                    .is_some_and(|last| now.saturating_sub(last) + POLL_SLACK_MS < rec.interval_ms);
+                rec.last_poll = Some(now);
+                if too_fast {
+                    rec.interval_ms += SLOW_DOWN_SECS * 1000;
+                }
+                self.put_json(&key, &rec, Some(rec.expires_at)).await?;
+                if too_fast {
+                    return Err(Response::error(
+                        429,
+                        ErrorCode::Unavailable,
+                        &format!("slow_down: poll at most every {} s", rec.interval_ms / 1000),
+                    )
+                    .with_header("retry-after", (rec.interval_ms / 1000).to_string()));
+                }
+                Ok(Response::json(
+                    200,
+                    &DevicePollResponse::Pending { pending: true },
+                ))
+            }
+            DeviceStatus::Denied => {
+                self.storage.delete(&key).await.map_err(|e| unavailable(&e))?;
+                Err(Response::error(
+                    403,
+                    ErrorCode::Forbidden,
+                    "the login was denied in the browser",
+                ))
+            }
+            DeviceStatus::Approved => {
+                // Delete first: the outcome is handed out once.
+                self.storage.delete(&key).await.map_err(|e| unavailable(&e))?;
+                let account = rec.account.ok_or_else(gone)?;
+                if account.user.as_str().starts_with(crate::auth::DEV_ACCOUNT_PREFIX)
+                    && !self.config.dev_login
+                {
+                    return Err(Response::error(403, ErrorCode::Forbidden, "dev accounts are off"));
+                }
+                let token = issue_session(&self.config, &account, self.now_secs())
+                    .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot sign the session"))?;
+                Ok(Response::json(
+                    200,
+                    &DevicePollResponse::Done { session_token: token },
+                ))
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // Device login, the browser side
+
+    fn login_page(&self, return_to: &str, status: u16, error: Option<&str>) -> Response {
+        Response::html(
+            status,
+            pages::login(
+                return_to,
+                self.config.google.is_some(),
+                self.config.dev_login,
+                error,
+            ),
+        )
+    }
+
+    async fn wrong_code_limits(&self, account: &Account, ip: &str) -> Result<Option<u64>, Response> {
+        let now = self.now_ms();
+        let mut blocked = None;
+        for (kind, key, max) in [
+            (
+                "code-account",
+                account.user.as_str(),
+                limits::WRONG_CODES_PER_ACCOUNT,
+            ),
+            ("code-ip", ip, limits::WRONG_CODES_PER_IP),
+        ] {
+            let w: Option<Window> = self.get_json(&limit_key(kind, key)).await?;
+            if let Some(w) = w.filter(|w| w.blocks(max, now)) {
+                blocked = Some(blocked.map_or(w.end, |b: u64| b.max(w.end)));
+            }
+        }
+        Ok(blocked)
+    }
+
+    async fn count_wrong_code(&self, account: &Account, ip: &str) -> Result<(), Response> {
+        let now = self.now_ms();
+        for (kind, key) in [("code-account", account.user.as_str()), ("code-ip", ip)] {
+            let k = limit_key(kind, key);
+            let w = Window::take(self.get_json(&k).await?, now);
+            self.put_json(&k, &w, Some(w.end)).await?;
+        }
+        Ok(())
+    }
+
+    /// The pending, unexpired login of a typed code, counting a miss against the limits.
+    async fn lookup_pending(
+        &self,
+        account: &Account,
+        ip: &str,
+        typed: &str,
+    ) -> Result<Result<DeviceRecord, Response>, Response> {
+        let now = self.now_ms();
+        // Checked before the lookup, so a blocked account or address learns nothing about any code.
+        if let Some(end) = self.wrong_code_limits(account, ip).await? {
+            let minutes = end.saturating_sub(now).div_ceil(60_000).max(1);
+            let msg = format!("Too many wrong codes. Try again in {minutes} minute(s).");
+            return Ok(Err(Response::html(
+                429,
+                pages::code_form(account, Some(&msg), ""),
+            )));
+        }
+        let found = match normalize_user_code(typed) {
+            Some(code) => self
+                .get_json::<DeviceRecord>(&record_key(&code))
+                .await?
+                .filter(|r| r.status == DeviceStatus::Pending && r.expires_at > now),
+            None => None,
+        };
+        match found {
+            Some(r) => Ok(Ok(r)),
+            None => {
+                self.count_wrong_code(account, ip).await?;
+                Ok(Err(Response::html(
+                    400,
+                    pages::code_form(account, Some("That code is wrong or has expired."), typed),
+                )))
+            }
+        }
+    }
+
+    async fn device_page(&self, req: &Request) -> Result<Response, Response> {
+        let typed = req.query_param("code").filter(|c| !c.is_empty());
+        let Some(account) = self.browser_account(req) else {
+            let back = match typed.as_deref().and_then(normalize_user_code) {
+                Some(c) => format!("{}?code={}", paths::DEVICE_PAGE, format_user_code(&c)),
+                None => paths::DEVICE_PAGE.to_string(),
+            };
+            return Ok(self.login_page(&back, 200, None));
+        };
+        let Some(typed) = typed else {
+            return Ok(Response::html(200, pages::code_form(&account, None, "")));
+        };
+        let ip = req.client_ip.clone().unwrap_or_else(|| "unknown".into());
+        let rec = match self.lookup_pending(&account, &ip, &typed).await? {
+            Ok(r) => r,
+            Err(page) => return Ok(page),
+        };
+        let minutes = self.now_ms().saturating_sub(rec.created_at) / 60_000;
+        Ok(Response::html(
+            200,
+            pages::confirm(
+                &account,
+                &format_user_code(&rec.user_code),
+                &rec.user_code,
+                rec.ip.as_deref(),
+                minutes,
+            ),
+        ))
+    }
+
+    async fn device_form(&self, req: &Request) -> Result<Response, Response> {
+        if !self.same_origin(req) {
+            return Err(Response::html(
+                403,
+                pages::message(
+                    "Cannot continue",
+                    "This form must be sent from the relay's own page.",
+                ),
+            ));
+        }
+        let form = form_body(req)?;
+        let Some(account) = self.browser_account(req) else {
+            return Ok(self.login_page(paths::DEVICE_PAGE, 401, Some("Log in again first.")));
+        };
+        let ip = req.client_ip.clone().unwrap_or_else(|| "unknown".into());
+        let typed = field(&form, "code").unwrap_or("");
+        let mut rec = match self.lookup_pending(&account, &ip, typed).await? {
+            Ok(r) => r,
+            Err(page) => return Ok(page),
+        };
+        let status = match field(&form, "decision") {
+            Some("allow") => DeviceStatus::Approved,
+            Some("deny") => DeviceStatus::Denied,
+            _ => {
+                return Err(Response::html(
+                    400,
+                    pages::message("Cannot continue", "Unknown decision."),
+                ));
+            }
+        };
+        // The screen named an account; the decision must come from that same account.
+        if field(&form, "account") != Some(account.user.as_str()) {
+            return Err(Response::html(
+                409,
+                pages::code_form(&account, Some("You switched accounts; enter the code again."), ""),
+            ));
+        }
+        rec.status = status;
+        if status == DeviceStatus::Approved {
+            rec.account = Some(account);
+        }
+        self.put_json(&record_key(&rec.user_code), &rec, Some(rec.expires_at))
+            .await?;
+        Ok(Response::html(
+            200,
+            if status == DeviceStatus::Approved {
+                pages::message(
+                    "Device connected",
+                    "You can close this page and go back to your terminal.",
+                )
+            } else {
+                pages::message(
+                    "Login denied",
+                    "The device was not connected. You can close this page.",
+                )
+            },
+        ))
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // Dev login
+
+    fn dev_login(&self, req: &Request) -> Result<Response, Response> {
+        let body: DevLoginRequest = json_body(req)?;
+        let account = dev_account(&body.name, &body.email).ok_or_else(|| {
+            Response::error(400, ErrorCode::BadRequest, "email must be a plain ASCII address")
+        })?;
+        let token = issue_session(&self.config, &account, self.now_secs())
+            .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot sign the session"))?;
+        Ok(Response::json(
+            200,
+            &SessionTokenResponse { session_token: token },
+        ))
+    }
+
+    fn session_cookie_for(&self, account: &Account) -> Result<String, Response> {
+        let token = issue_session(&self.config, account, self.now_secs())
+            .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot sign the session"))?;
+        Ok(set_cookie(
+            self.config.session_cookie(),
+            &token,
+            SESSION_TOKEN_TTL_SECS,
+            self.config.secure_cookies(),
+        ))
+    }
+
+    fn dev_form(&self, req: &Request) -> Result<Response, Response> {
+        if !self.same_origin(req) {
+            return Err(Response::html(
+                403,
+                pages::message(
+                    "Cannot continue",
+                    "This form must be sent from the relay's own page.",
+                ),
+            ));
+        }
+        let form = form_body(req)?;
+        let return_to = safe_return_to(field(&form, "return_to"))
+            .ok_or_else(|| Response::html(400, pages::message("Cannot log in", "Bad return address.")))?;
+        let Some(account) = dev_account(
+            field(&form, "name").unwrap_or(""),
+            field(&form, "email").unwrap_or(""),
+        ) else {
+            return Ok(self.login_page(&return_to, 400, Some("Enter a plain ASCII email address.")));
+        };
+        let cookie = self.session_cookie_for(&account)?;
+        Ok(Response::redirect(303, &return_to).with_header("set-cookie", cookie))
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // Workspaces and identity
+
+    async fn claim(&self, req: &Request) -> Result<Response, Response> {
+        let account = self.authenticate(req)?;
+        let body: ClaimWorkspaceRequest = json_body(req)?;
+        let rec = ClaimRecord {
+            owner_user: account.user.clone(),
+            created_at: self.now_ms(),
+        };
+        let v = serde_json::to_string(&rec)
+            .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot encode a record"))?;
+        let stored = self
+            .storage
+            .put_if_absent(&claim_key(&body.workspace_id), v, None)
+            .await
+            .map_err(|e| unavailable(&e))?;
+        if !stored {
+            let owner = self
+                .claim_owner(&body.workspace_id)
+                .await
+                .map_err(|e| unavailable(&e))?;
+            if owner.as_ref() != Some(&account.user) {
+                return Err(Response::error(
+                    409,
+                    ErrorCode::Conflict,
+                    "the workspace id is claimed by another account",
+                ));
+            }
+        }
+        Ok(Response::json(
+            200,
+            &ClaimWorkspaceResponse {
+                workspace_id: body.workspace_id,
+                owner_user: account.user,
+            },
+        ))
+    }
+
+    async fn identity(&self, req: &Request) -> Result<Response, Response> {
+        let account = self.authenticate(req)?;
+        let body: IdentityRequest = json_body(req)?;
+        match self.claim_owner(&body.workspace_id).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Err(Response::error(
+                    404,
+                    ErrorCode::NoWorkspace,
+                    "the workspace is not claimed",
+                ));
+            }
+            Err(e) => return Err(unavailable(&e)),
+        }
+        let token = issue_identity(
+            &self.config,
+            &account,
+            &body.workspace_id,
+            &body.machine_id,
+            self.now_secs(),
+        )
+        .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot sign the identity token"))?;
+        Ok(Response::json(
+            200,
+            &IdentityResponse {
+                identity_token: token,
+            },
+        ))
+    }
+
+    fn join_page(&self, path: &str) -> Result<Response, Response> {
+        let id = path
+            .strip_prefix(paths::JOIN_PREFIX)
+            .and_then(|s| s.parse::<WorkspaceId>().ok())
+            .ok_or_else(|| {
+                Response::html(
+                    404,
+                    pages::message("Not found", "This is not a smurg invite link."),
+                )
+            })?;
+        Ok(Response::html(200, pages::join(&id.to_string())))
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // Google OpenID Connect
+
+    fn oauth_start(&self, req: &Request) -> Result<Response, Response> {
+        let Some(google) = &self.config.google else {
+            return Err(Response::html(
+                503,
+                pages::message("Cannot log in", "Google login is not configured."),
+            ));
+        };
+        let return_to = safe_return_to(req.query_param("return_to").as_deref())
+            .ok_or_else(|| Response::html(400, pages::message("Cannot log in", "Bad return address.")))?;
+        let tx = OAuthTx {
+            iss: self.config.issuer.clone(),
+            aud: OAUTH_TX_AUDIENCE.into(),
+            exp: self.now_secs() + OAUTH_TX_TTL_SECS,
+            state: b64url(&self.random_bytes::<32>()?),
+            verifier: b64url(&self.random_bytes::<48>()?),
+            nonce: b64url(&self.random_bytes::<32>()?),
+            return_to,
+        };
+        let challenge = b64url(&Sha256::digest(tx.verifier.as_bytes()));
+        let redirect_uri = format!("{}{CALLBACK_PATH}", self.config.issuer);
+        let query = encode_urlencoded(&[
+            ("client_id", &google.client_id),
+            ("redirect_uri", &redirect_uri),
+            ("response_type", "code"),
+            ("scope", "openid email profile"),
+            ("state", &tx.state),
+            ("nonce", &tx.nonce),
+            ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"),
+            ("prompt", "select_account"),
+        ]);
+        let token = issue_tx(&self.config, &tx)
+            .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot sign the login"))?;
+        Ok(
+            Response::redirect(302, &format!("{}?{query}", google.authorize_url)).with_header(
+                "set-cookie",
+                set_cookie(
+                    self.config.tx_cookie(),
+                    &token,
+                    OAUTH_TX_TTL_SECS,
+                    self.config.secure_cookies(),
+                ),
+            ),
+        )
+    }
+
+    async fn oauth_callback(&self, req: &Request) -> Result<Response, Response> {
+        let clear = set_cookie(self.config.tx_cookie(), "", 0, self.config.secure_cookies());
+        let failed = |status: u16, text: &str| {
+            Response::html(status, pages::message("Cannot log in", text))
+                .with_header("set-cookie", clear.clone())
+        };
+        let Some(google) = &self.config.google else {
+            return Err(failed(503, "Google login is not configured."));
+        };
+        let tx = read_cookie(req.header_value("cookie"), self.config.tx_cookie())
+            .and_then(|t| verify_tx(&self.config, &t, self.now_secs()).ok())
+            .ok_or_else(|| failed(400, "The login timed out or is already done. Start again."))?;
+        // The state check first: until it passes nothing proves this request belongs to our login.
+        if !ct_eq_str(&req.query_param("state").unwrap_or_default(), &tx.state) {
+            return Err(failed(400, "The login does not match this browser. Start again."));
+        }
+        if req.query_param("error").is_some() {
+            return Err(failed(400, "The login was cancelled."));
+        }
+        let code = req
+            .query_param("code")
+            .filter(|c| !c.is_empty() && c.len() <= 2048)
+            .ok_or_else(|| failed(400, "Google sent no authorization code."))?;
+        let redirect_uri = format!("{}{CALLBACK_PATH}", self.config.issuer);
+        let body = encode_urlencoded(&[
+            ("client_id", &google.client_id),
+            ("client_secret", &google.client_secret),
+            ("code", &code),
+            ("code_verifier", &tx.verifier),
+            ("grant_type", "authorization_code"),
+            ("redirect_uri", &redirect_uri),
+        ]);
+        let out = OutboundRequest {
+            url: google.token_url.clone(),
+            headers: vec![
+                ("accept".into(), "application/json".into()),
+                ("content-type".into(), "application/x-www-form-urlencoded".into()),
+            ],
+            body,
+        };
+        let res = self
+            .oidc
+            .post_form(out)
+            .await
+            .map_err(|_| failed(502, "Google could not be reached. Try again."))?;
+        let account = crate::oidc::account_from_token_response(google, &res, &tx.nonce, self.now_secs())
+            .map_err(|_| failed(502, "Google's answer could not be verified."))?;
+        let cookie = self.session_cookie_for(&account)?;
+        Ok(
+            Response::redirect(303, &format!("{}{}", self.config.issuer, tx.return_to))
+                .with_header("set-cookie", clear)
+                .with_header("set-cookie", cookie),
+        )
+    }
+}
+
+/// Builds the account of a verified Google id token's claims (see [`crate::oidc`]).
+pub(crate) fn google_account(sub: &str, name: Option<&str>, email: Option<&str>) -> Option<Account> {
+    let user = UserId::new(format!("{GOOGLE_ACCOUNT_PREFIX}{sub}")).ok()?;
+    let email = email.unwrap_or("").to_string();
+    let fallback = if email.is_empty() {
+        "Google user".to_string()
+    } else {
+        email.clone()
+    };
+    Some(Account {
+        user,
+        name: clean_name(name.unwrap_or(""), &fallback),
+        email,
+    })
+}
+
+/// The allowed clock difference for the id token (re-exported for [`crate::oidc`]).
+pub(crate) const LEEWAY: u64 = CLOCK_LEEWAY_SECS;
