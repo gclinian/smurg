@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest';
+import { MAX_PANES, closePane, dropMissing, focusPane, initialUi, openSession, toggleDrawer } from './ui.ts';
+
+const ref = (n: number) => ({ machine: 'm', session: `s_${n}` });
+
+describe('panes', () => {
+  it('opens the first session, replaces the focused pane, or adds one beside', () => {
+    let s = openSession(initialUi, ref(1));
+    expect(s.panes).toEqual([ref(1)]);
+    s = openSession(s, ref(2));
+    expect(s.panes).toEqual([ref(2)]);
+    s = openSession(s, ref(3), { beside: true });
+    expect(s.panes).toEqual([ref(2), ref(3)]);
+    expect(s.focused).toBe(1);
+    expect(s.selected).toEqual(ref(3));
+  });
+
+  it('focuses a session that is already open instead of opening it twice', () => {
+    let s = openSession(openSession(initialUi, ref(1)), ref(2), { beside: true });
+    s = openSession(s, ref(1), { beside: true });
+    expect(s.panes).toHaveLength(2);
+    expect(s.focused).toBe(0);
+  });
+
+  it('holds at most four; the fifth replaces the focused one', () => {
+    let s = initialUi;
+    for (let i = 1; i <= MAX_PANES; i++) s = openSession(s, ref(i), { beside: true });
+    s = focusPane(s, 1);
+    s = openSession(s, ref(9), { beside: true });
+    expect(s.panes).toEqual([ref(1), ref(9), ref(3), ref(4)]);
+  });
+
+  it('closing keeps the focus on a neighbour', () => {
+    let s = initialUi;
+    for (let i = 1; i <= 3; i++) s = openSession(s, ref(i), { beside: true });
+    s = closePane(s, 2);
+    expect(s.panes).toEqual([ref(1), ref(2)]);
+    expect(s.focused).toBe(1);
+    s = closePane(focusPane(s, 1), 0);
+    expect(s.panes).toEqual([ref(2)]);
+    expect(s.focused).toBe(0);
+    expect(closePane(s, 5)).toBe(s);
+  });
+
+  it('drops panes whose session is gone', () => {
+    let s = openSession(openSession(initialUi, ref(1)), ref(2), { beside: true });
+    s = dropMissing(s, (r) => r.session !== 's_1');
+    expect(s.panes).toEqual([ref(2)]);
+    expect(dropMissing(s, () => true)).toBe(s);
+  });
+
+  it('toggles a drawer', () => {
+    const s = toggleDrawer(initialUi, 'inbox');
+    expect(s.drawer).toBe('inbox');
+    expect(toggleDrawer(s, 'mail').drawer).toBe('mail');
+    expect(toggleDrawer(s, 'inbox').drawer).toBeNull();
+  });
+});

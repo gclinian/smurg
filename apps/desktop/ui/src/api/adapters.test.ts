@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest';
+import { canType, inviteFromDeepLink, isInviteLink, roleOn } from './adapters.ts';
+import { M, members, sessions } from './mock/fixtures.ts';
+
+const LINK = 'https://relay.smurg.ai/join/ws_Q2hlY2tvdXRBcHBEZW1vMQ#k=abc&s=def';
+
+describe('invite links', () => {
+  it('accepts the https form and a local http relay', () => {
+    expect(isInviteLink(LINK)).toBe(true);
+    expect(isInviteLink(` ${LINK} `)).toBe(true);
+    expect(isInviteLink('http://127.0.0.1:8787/join/ws_Q2hlY2tvdXRBcHBEZW1vMQ#k=a&s=b')).toBe(true);
+    expect(isInviteLink('http://relay.smurg.ai/join/ws_Q2hlY2tvdXRBcHBEZW1vMQ#k=a&s=b')).toBe(false);
+    expect(isInviteLink('https://relay.smurg.ai/join/ws_short#k=a&s=b')).toBe(false);
+    expect(isInviteLink('https://relay.smurg.ai/join/ws_Q2hlY2tvdXRBcHBEZW1vMQ#k=a')).toBe(false);
+    expect(isInviteLink('javascript:alert(1)')).toBe(false);
+  });
+
+  it('reads both smurg:// forms', () => {
+    expect(inviteFromDeepLink(`smurg://join?link=${encodeURIComponent(LINK)}`)).toBe(LINK);
+    expect(inviteFromDeepLink(LINK.replace('https://', 'smurg://'))).toBe(LINK);
+    expect(inviteFromDeepLink('smurg://join?link=https%3A%2F%2Fevil.example%2F')).toBeNull();
+    expect(inviteFromDeepLink(LINK)).toBeNull();
+    expect(inviteFromDeepLink('not a url')).toBeNull();
+  });
+});
+
+describe('what this person may do on a machine', () => {
+  const roster = members();
+  const all = sessions();
+  it('everything here, the hello’s role elsewhere, agent on own machines', () => {
+    expect(roleOn(roster, M.ianLaptop, M.ianLaptop)).toBe('agent');
+    expect(roleOn(roster, M.ianLaptop, M.ianDesktop)).toBe('agent');
+    expect(roleOn(roster, M.ianLaptop, M.mei)).toBe('agent');
+    expect(roleOn(roster, M.ianLaptop, M.ravi)).toBe('viewer');
+    expect(roleOn(roster, M.ianLaptop, M.sofia)).toBe('viewer');
+    expect(roleOn(roster, M.ianLaptop, 'ffffffffffffffffffffffffffffffff')).toBe('viewer');
+  });
+
+  it('types only with the agent role, never into an ended session', () => {
+    const ravi = all[M.ravi] ?? [];
+    expect(canType(roster, M.ianLaptop, (all[M.mei] ?? [])[0]!)).toBe(true);
+    expect(canType(roster, M.ianLaptop, ravi[0]!)).toBe(false);
+    expect(canType(roster, M.ianLaptop, { ...(all[M.ianLaptop] ?? [])[0]!, status: 'exited' })).toBe(false);
+  });
+});

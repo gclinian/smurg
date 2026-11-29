@@ -1,5 +1,6 @@
 packages:
   - apps/*
+  - apps/desktop/ui
   - packages/*
   - tests/*
 

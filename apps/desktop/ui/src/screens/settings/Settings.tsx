@@ -1,0 +1,392 @@
+// Settings: grants per member on this machine, invites, joining by link, the account, language and look.
+import { useState } from 'react';
+import { isInviteLink } from '../../api/adapters.ts';
+import type { InviteCreateResult, LoginStartResult } from '../../api/generated/index.ts';
+import { toTransportError } from '../../api/transport.ts';
+import { useApp } from '../../app/context.tsx';
+import { SHORTCUTS, shortcutText } from '../../app/shortcuts.ts';
+import { setLocaleChoice, useT, localeChoice, type LocaleChoice } from '../../i18n/i18n.ts';
+import { notify } from '../../state/notices.ts';
+import { setThemeChoice, themeChoice, type ThemeChoice } from '../../state/prefs.ts';
+import { createStore, useStore } from '../../state/store.ts';
+import { formatTime } from '../../ui/format.ts';
+import { Icon } from '../../ui/icons.tsx';
+import { Badge, Button, Field, IconButton, OnlineGlyph, Select, TextArea, TextInput, cx } from '../../ui/kit.tsx';
+import { GrantsForm } from './GrantsForm.tsx';
+
+export type SettingsTab = 'grants' | 'invites' | 'join' | 'account' | 'preferences';
+export const settingsTab = createStore<SettingsTab>('grants');
+/** An invite link handed to the app (smurg:// link), waiting in the join form. */
+export const pendingInvite = createStore<string | null>(null);
+
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function Settings() {
+  const t = useT();
+  const tab = useStore(settingsTab);
+  const tabs: { id: SettingsTab; label: string }[] = [
+    { id: 'grants', label: t('settings.tabGrants') },
+    { id: 'invites', label: t('settings.tabInvites') },
+    { id: 'join', label: t('settings.tabJoin') },
+    { id: 'account', label: t('settings.tabAccount') },
+    { id: 'preferences', label: t('settings.tabPreferences') },
+  ];
+  return (
+    <div className="settings">
+      <nav className="settings-nav" aria-label={t('settings.title')}>
+        <h2>{t('settings.title')}</h2>
+        <ul>
+          {tabs.map((item) => (
+            <li key={item.id}>
+              <button type="button" className={cx('settings-tab', tab === item.id && 'settings-tab-on')} aria-current={tab === item.id ? 'page' : undefined} onClick={() => settingsTab.set(item.id)}>
+                {item.label}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </nav>
+      <div className="settings-body">
+        {tab === 'grants' && <GrantsSection />}
+        {tab === 'invites' && <InvitesSection />}
+        {tab === 'join' && <JoinSection />}
+        {tab === 'account' && <AccountSection />}
+        {tab === 'preferences' && <PreferencesSection />}
+      </div>
+    </div>
+  );
+}
+
+function GrantsSection() {
+  const { model } = useApp();
+  const t = useT();
+  const members = useStore(model.roster, (r) => r.members);
+  const machineName = useStore(model.status, (s) => s?.machine_name ?? '');
+  const others = members.filter((m) => !m.you);
+  const [open, setOpen] = useState<string | null>(others[0]?.user_id ?? null);
+  return (
+    <section aria-labelledby="grants-title">
+      <h3 id="grants-title" className="section-title">
+        {t('settings.grantsTitle', { machine: machineName })}
+      </h3>
+      <p className="section-lead">{t('settings.grantsLead', { machine: machineName })}</p>
+      {others.length === 0 && <p className="panel-note">{t('settings.grantsNobody')}</p>}
+      <ul className="member-list">
+        {others.map((member) => {
+          const grant = member.grant ?? { role: 'viewer', mail: 'ask' };
+          const expanded = open === member.user_id;
+          return (
+            <li key={member.user_id} className={cx('member', expanded && 'member-open')}>
+              <button type="button" className="member-row" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : member.user_id)}>
+                <Icon name={expanded ? 'chevronDown' : 'chevronRight'} />
+                <span className="member-name">{member.name}</span>
+                <span className="muted">{member.email}</span>
+                <span className="member-machines">
+                  {member.machines.map((m) => (
+                    <span key={m.machine_id} className="member-machine">
+                      <OnlineGlyph online={m.online} /> {m.name}
+                    </span>
+                  ))}
+                </span>
+                <Badge tone={grant.role === 'agent' ? 'warn' : 'neutral'}>{grant.role === 'viewer' ? t('grant.roleViewer') : grant.role === 'editor' ? t('grant.roleEditor') : t('grant.roleAgent')}</Badge>
+                <Badge>{grant.mail === 'ask' ? t('grant.mailAsk') : t('grant.mailAllow')}</Badge>
+              </button>
+              {expanded && <GrantsForm member={member} machineName={machineName} />}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function InvitesSection() {
+  const { model } = useApp();
+  const t = useT();
+  const workspace = useStore(model.status, (s) => s?.workspaces.find((w) => w.id === model.workspaceId.get()) ?? null);
+  const [uses, setUses] = useState('1');
+  const [days, setDays] = useState('7');
+  const [invite, setInvite] = useState<InviteCreateResult | null>(null);
+  const [busy, setBusy] = useState(false);
+  const usesN = Number(uses);
+  const daysN = Number(days);
+  const valid = Number.isInteger(usesN) && usesN >= 1 && usesN <= 100 && Number.isInteger(daysN) && daysN >= 1 && daysN <= 30;
+  const create = async (): Promise<void> => {
+    setBusy(true);
+    try {
+      const ws = model.workspaceId.get();
+      setInvite(await model.transport.request('invite.create', { ...(ws ? { workspace: ws } : {}), uses: usesN, days: daysN }));
+    } catch (error) {
+      notify(t('invite.failed', { message: toTransportError(error).message }), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section aria-labelledby="invites-title">
+      <h3 id="invites-title" className="section-title">
+        {t('invite.title')}
+      </h3>
+      <p className="section-lead">{t('invite.lead')}</p>
+      {workspace && !workspace.owner && <p className="callout">{t('invite.notOwner')}</p>}
+      <form
+        className="form form-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (valid) void create();
+        }}
+      >
+        <Field label={t('invite.uses')} hint={t('invite.usesHint')}>
+          {(id, d) => <TextInput id={id} aria-describedby={d} inputMode="numeric" value={uses} onChange={(e) => setUses(e.target.value)} />}
+        </Field>
+        <Field label={t('invite.days')} hint={t('invite.daysHint')}>
+          {(id, d) => <TextInput id={id} aria-describedby={d} inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />}
+        </Field>
+        <Button variant="primary" type="submit" icon="link" disabled={!valid || busy || (workspace ? !workspace.owner : false)}>
+          {t('invite.create')}
+        </Button>
+      </form>
+      {invite && (
+        <div className="invite-result" role="status">
+          <p className="field-label">{t('invite.linkLabel')}</p>
+          <div className="copy-row">
+            <code className="copy-text">{invite.link}</code>
+            <IconButton
+              icon="copy"
+              label={t('common.copy')}
+              onClick={() => void copyText(invite.link).then((ok) => notify(ok ? t('common.copied') : t('common.copyFailed'), ok ? 'info' : 'error'))}
+            />
+          </div>
+          <p className="field-hint">{t('invite.linkHint', { uses: invite.uses, expires: formatTime(invite.expires_at) })}</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function JoinSection({ onJoined }: { onJoined?: () => void }) {
+  const { model } = useApp();
+  const t = useT();
+  const pending = useStore(pendingInvite);
+  const [link, setLink] = useState(pending ?? '');
+  const [folder, setFolder] = useState('');
+  const [machineName, setMachineName] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (pending && pending !== link && link === '') setLink(pending);
+  const linkOk = isInviteLink(link);
+  const folderOk = folder.startsWith('/') || /^[A-Za-z]:[\\/]/.test(folder);
+  const join = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      await model.transport.request('join', { link: link.trim(), folder: folder.trim(), ...(machineName.trim() ? { machine_name: machineName.trim() } : {}) });
+      pendingInvite.set(null);
+      notify(t('join.done'));
+      await model.reload();
+      onJoined?.();
+    } catch (err) {
+      setError(toTransportError(err).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section aria-labelledby="join-title">
+      <h3 id="join-title" className="section-title">
+        {t('join.title')}
+      </h3>
+      <p className="section-lead">{t('join.lead')}</p>
+      <form
+        className="form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (linkOk && folderOk) void join();
+        }}
+      >
+        <Field label={t('join.link')} hint={t('join.linkHint')} error={link && !linkOk ? t('join.linkInvalid') : null}>
+          {(id, d) => <TextArea id={id} aria-describedby={d} rows={2} value={link} onChange={(e) => setLink(e.target.value)} spellCheck={false} />}
+        </Field>
+        <Field label={t('join.folder')} hint={t('join.folderHint')} error={folder && !folderOk ? t('join.folderInvalid') : null}>
+          {(id, d) => <TextInput id={id} aria-describedby={d} value={folder} placeholder="/home/you/src/project" onChange={(e) => setFolder(e.target.value)} />}
+        </Field>
+        <Field label={t('join.machineName')} hint={t('join.machineNameHint')}>
+          {(id, d) => <TextInput id={id} aria-describedby={d} value={machineName} onChange={(e) => setMachineName(e.target.value)} />}
+        </Field>
+        {error && (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div>
+          <Button variant="primary" type="submit" disabled={!linkOk || !folderOk || busy}>
+            {busy ? t('join.joining') : t('join.submit')}
+          </Button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+export function AccountSection() {
+  const { model } = useApp();
+  const t = useT();
+  const status = useStore(model.status);
+  const [login, setLogin] = useState<LoginStartResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [dev, setDev] = useState({ relay: 'http://127.0.0.1:8787', name: '', email: '' });
+  const account = status?.account ?? null;
+
+  const start = async (): Promise<void> => {
+    setError(null);
+    try {
+      const started = await model.transport.request('login.start', {});
+      setLogin(started);
+      await model.transport.request('login.wait', { timeout_secs: started.expires_in });
+      setLogin(null);
+      await model.reload();
+    } catch (err) {
+      setLogin(null);
+      setError(toTransportError(err).message);
+    }
+  };
+
+  return (
+    <section aria-labelledby="account-title">
+      <h3 id="account-title" className="section-title">
+        {t('account.title')}
+      </h3>
+      {status && (
+        <dl className="facts">
+          <dt>{t('account.machine')}</dt>
+          <dd>
+            {status.machine_name} <span className="mono muted">{status.machine_id.slice(0, 12)}…</span>
+          </dd>
+          <dt>{t('account.version')}</dt>
+          <dd>{status.version}</dd>
+        </dl>
+      )}
+      {account ? (
+        <>
+          <dl className="facts">
+            <dt>{t('account.name')}</dt>
+            <dd>{account.name}</dd>
+            <dt>{t('account.email')}</dt>
+            <dd>{account.email}</dd>
+            <dt>{t('account.relay')}</dt>
+            <dd className="mono">{account.relay}</dd>
+          </dl>
+          <Button
+            onClick={() =>
+              void model.transport
+                .request('login.logout', {})
+                .then(() => model.reload())
+                .catch((e: unknown) => notify(toTransportError(e).message, 'error'))
+            }
+          >
+            {t('account.logout')}
+          </Button>
+        </>
+      ) : (
+        <>
+          <p className="section-lead">{t('account.loggedOutLead')}</p>
+          {login ? (
+            <div className="login-code" role="status">
+              <p>{t('account.codeLead')}</p>
+              <p className="login-code-value">{login.user_code}</p>
+              <div className="copy-row">
+                <code className="copy-text">{login.verification_uri}</code>
+                <IconButton icon="copy" label={t('common.copy')} onClick={() => void copyText(login.verification_uri).then((ok) => notify(ok ? t('common.copied') : t('common.copyFailed')))} />
+              </div>
+              <p className="field-hint">{t('account.waiting')}</p>
+            </div>
+          ) : (
+            <Button variant="primary" onClick={() => void start()}>
+              {t('account.login')}
+            </Button>
+          )}
+          <details className="dev-login">
+            <summary>{t('account.devTitle')}</summary>
+            <p className="field-hint">{t('account.devLead')}</p>
+            <form
+              className="form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void model.transport
+                  .request('login.dev', { relay: dev.relay, name: dev.name, email: dev.email })
+                  .then(() => model.reload())
+                  .catch((err: unknown) => setError(toTransportError(err).message));
+              }}
+            >
+              <Field label={t('account.relay')}>{(id) => <TextInput id={id} value={dev.relay} onChange={(e) => setDev({ ...dev, relay: e.target.value })} />}</Field>
+              <Field label={t('account.name')}>{(id) => <TextInput id={id} value={dev.name} onChange={(e) => setDev({ ...dev, name: e.target.value })} />}</Field>
+              <Field label={t('account.email')}>{(id) => <TextInput id={id} type="email" value={dev.email} onChange={(e) => setDev({ ...dev, email: e.target.value })} />}</Field>
+              <div>
+                <Button type="submit" disabled={!dev.name || !dev.email}>
+                  {t('account.devSubmit')}
+                </Button>
+              </div>
+            </form>
+          </details>
+        </>
+      )}
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function PreferencesSection() {
+  const t = useT();
+  const lang = useStore(localeChoice);
+  const look = useStore(themeChoice);
+  return (
+    <section aria-labelledby="prefs-title">
+      <h3 id="prefs-title" className="section-title">
+        {t('prefs.title')}
+      </h3>
+      <div className="form">
+        <Field label={t('prefs.language')} hint={t('prefs.languageHint')}>
+          {(id, d) => (
+            <Select id={id} aria-describedby={d} value={lang} onChange={(e) => setLocaleChoice(e.target.value as LocaleChoice)}>
+              <option value="system">{t('prefs.followSystem')}</option>
+              <option value="en">English</option>
+              <option value="zh-TW">繁體中文</option>
+            </Select>
+          )}
+        </Field>
+        <Field label={t('prefs.theme')}>
+          {(id) => (
+            <Select id={id} value={look} onChange={(e) => setThemeChoice(e.target.value as ThemeChoice)}>
+              <option value="system">{t('prefs.followSystem')}</option>
+              <option value="light">{t('prefs.light')}</option>
+              <option value="dark">{t('prefs.dark')}</option>
+            </Select>
+          )}
+        </Field>
+      </div>
+      <h3 className="section-title">{t('prefs.shortcuts')}</h3>
+      <table className="shortcuts">
+        <tbody>
+          {SHORTCUTS.map((s) => (
+            <tr key={s.id}>
+              <td>{t(s.label)}</td>
+              <td>
+                <kbd className="kbd">{shortcutText(s.code)}</kbd>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}

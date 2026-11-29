@@ -1,0 +1,211 @@
+// The mail of the selected agent: its threads (sent and received), one thread at a time. Read-only: agents write
+// their own mail with `smurg send`; a person answers only mail addressed to them (@name).
+import { useEffect, useMemo, useState } from 'react';
+import { addressOf } from '../api/adapters.ts';
+import type { MailId, MailKind, MailView, SessionInfo } from '../api/generated/index.ts';
+import { toTransportError } from '../api/transport.ts';
+import { useApp } from '../app/context.tsx';
+import { useT, type Key } from '../i18n/i18n.ts';
+import { notify } from '../state/notices.ts';
+import { useStore } from '../state/store.ts';
+import { formatTime } from '../ui/format.ts';
+import { Badge, Button, Empty, IconButton, TextArea, cx } from '../ui/kit.tsx';
+
+const KIND: Record<MailKind, Key> = {
+  status: 'mailKind.status',
+  question: 'mailKind.question',
+  reply: 'mailKind.reply',
+  task: 'mailKind.task',
+  result: 'mailKind.result',
+  escalation: 'mailKind.escalation',
+};
+
+export interface Thread {
+  readonly id: MailId;
+  readonly subject: string;
+  readonly messages: readonly MailView[];
+  readonly last: number;
+  readonly unread: boolean;
+  readonly held: boolean;
+}
+
+/** Threads by `thread` (or the mail's own id when it starts one), newest activity first. */
+export function threadsOf(messages: readonly MailView[]): Thread[] {
+  const byThread = new Map<MailId, MailView[]>();
+  for (const view of messages) {
+    const key = view.mail.thread ?? view.mail.id;
+    const list = byThread.get(key) ?? [];
+    list.push(view);
+    byThread.set(key, list);
+  }
+  return [...byThread]
+    .map(([id, list]) => {
+      const sorted = [...list].sort((a, b) => a.mail.created_at - b.mail.created_at);
+      const first = sorted[0] as MailView;
+      return {
+        id,
+        subject: first.mail.subject,
+        messages: sorted,
+        last: (sorted.at(-1) as MailView).mail.created_at,
+        unread: sorted.some((m) => !m.read),
+        held: sorted.some((m) => m.held),
+      };
+    })
+    .sort((a, b) => b.last - a.last);
+}
+
+export function MailPanel() {
+  const { model, ui } = useApp();
+  const t = useT();
+  const selected = useStore(ui, (s) => s.selected);
+  const session = useStore(model.sessions, (all) => (selected ? (all[selected.machine]?.find((s) => s.id === selected.session) ?? null) : null));
+  return (
+    <div className="panel" aria-labelledby="mail-title">
+      <header className="panel-head">
+        <h2 id="mail-title">{t('mail.title')}</h2>
+      </header>
+      {session && session.kind === 'claude' ? (
+        <AgentMail key={session.id} session={session} />
+      ) : (
+        <Empty icon="mail" title={session ? t('mail.shellTitle') : t('mail.noAgentTitle')}>
+          <p>{session ? t('mail.shellBody') : t('mail.noAgentBody')}</p>
+        </Empty>
+      )}
+    </div>
+  );
+}
+
+function AgentMail({ session }: { session: SessionInfo }) {
+  const { model } = useApp();
+  const t = useT();
+  const members = useStore(model.roster, (r) => r.members);
+  const live = useStore(model.mail);
+  const me = useStore(model.status, (s) => s?.account?.name ?? null);
+  const address = addressOf(members, session);
+  const [loaded, setLoaded] = useState<readonly MailView[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState<MailId | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    model.transport
+      .request('mail.list', { ...(model.workspaceId.get() ? { workspace: model.workspaceId.get() as string } : {}), session: session.id })
+      .then((r) => current && setLoaded(r.messages))
+      .catch((e: unknown) => current && setError(toTransportError(e).message));
+    return () => {
+      current = false;
+    };
+  }, [model, session.id]);
+
+  // What mail.list gave, plus what arrived since (the `mail` events kept in the store).
+  const messages = useMemo(() => {
+    const byId = new Map<MailId, MailView>();
+    for (const m of loaded ?? []) byId.set(m.mail.id, m);
+    for (const m of live) if (m.mail.from === address || m.mail.to === address || m.mail.from === session.id || m.mail.to === session.id) byId.set(m.mail.id, m);
+    return [...byId.values()];
+  }, [loaded, live, address, session.id]);
+  const threads = useMemo(() => threadsOf(messages), [messages]);
+  const thread = threads.find((th) => th.id === open) ?? null;
+
+  if (error) return <p className="panel-error">{t('mail.loadFailed', { message: error })}</p>;
+  if (!loaded) return <p className="panel-note">{t('common.loading')}</p>;
+  return (
+    <div className="mail">
+      <p className="panel-sub">
+        <span className="mono">{address}</span>
+      </p>
+      {thread ? (
+        <ThreadView thread={thread} me={me} onBack={() => setOpen(null)} />
+      ) : threads.length === 0 ? (
+        <Empty icon="mail" title={t('mail.emptyTitle')}>
+          <p>{t('mail.emptyBody')}</p>
+        </Empty>
+      ) : (
+        <ul className="thread-list">
+          {threads.map((th) => {
+            const lastMail = th.messages.at(-1) as MailView;
+            return (
+              <li key={th.id}>
+                <button type="button" className={cx('thread-row', th.unread && 'thread-unread')} onClick={() => setOpen(th.id)}>
+                  <span className="thread-top">
+                    <span className="thread-subject">{th.subject || t('mail.noSubject')}</span>
+                    <time className="thread-time">{formatTime(th.last)}</time>
+                  </span>
+                  <span className="thread-bottom">
+                    <span className="thread-who">{lastMail.mail.from === address ? t('mail.toWho', { who: lastMail.mail.to }) : t('mail.fromWho', { who: lastMail.mail.from })}</span>
+                    {th.messages.length > 1 && <span className="muted">{t('mail.count', { n: th.messages.length })}</span>}
+                    {th.held && <Badge tone="warn">{t('mail.held')}</Badge>}
+                    {th.unread && <span className="sr-only">{t('mail.unread')}</span>}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className="panel-note">{t('mail.readOnlyNote')}</p>
+    </div>
+  );
+}
+
+function ThreadView({ thread, me, onBack }: { thread: Thread; me: string | null; onBack: () => void }) {
+  const t = useT();
+  const mine = me ? `@${me}` : null;
+  const answerable = [...thread.messages].reverse().find((m) => mine !== null && m.mail.to === mine) ?? null;
+  return (
+    <div className="thread">
+      <div className="thread-head">
+        <IconButton icon="chevronRight" className="flip" label={t('mail.back')} onClick={onBack} />
+        <h3>{thread.subject || t('mail.noSubject')}</h3>
+      </div>
+      <ol className="thread-messages">
+        {thread.messages.map((view) => (
+          <li key={view.mail.id} className="message">
+            <header className="message-head">
+              <span className="message-from">
+                <span className="mono">{view.mail.from}</span>
+                <span className="muted"> · {view.from_member}</span>
+              </span>
+              <Badge>{t(KIND[view.mail.kind])}</Badge>
+              {view.held && <Badge tone="warn">{t('mail.held')}</Badge>}
+              <time className="message-time">{formatTime(view.mail.created_at)}</time>
+            </header>
+            <p className="message-to">{t('mail.toWho', { who: view.mail.to })}</p>
+            <pre className="message-body">{view.mail.body}</pre>
+          </li>
+        ))}
+      </ol>
+      {answerable && <ReplyBox mailId={answerable.mail.id} to={answerable.mail.from} />}
+    </div>
+  );
+}
+
+function ReplyBox({ mailId, to }: { mailId: MailId; to: string }) {
+  const { model } = useApp();
+  const t = useT();
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      className="reply"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!text.trim()) return;
+        setBusy(true);
+        model
+          .replyMail(mailId, text)
+          .then(() => {
+            setText('');
+            notify(t('mail.replySent'));
+          })
+          .catch((error: unknown) => notify(t('mail.replyFailed', { message: toTransportError(error).message }), 'error'))
+          .finally(() => setBusy(false));
+      }}
+    >
+      <TextArea aria-label={t('mail.replyLabel', { to })} value={text} onChange={(e) => setText(e.target.value)} rows={3} />
+      <Button variant="primary" size="sm" icon="reply" type="submit" disabled={busy || !text.trim()}>
+        {t('mail.send')}
+      </Button>
+    </form>
+  );
+}

@@ -1,0 +1,312 @@
+// The app's data, kept current from the daemon: one store per kind of thing, filled by the list ops after every
+// (re)connect and kept up to date by the subscribed events. Terminal output does not go through a store (it is
+// high-volume and byte-addressed): terminal feeds register for their session with onOutput().
+import { fromBase64 } from '../api/base64.ts';
+import type {
+  Event,
+  FilesEvent,
+  InboxAnswer,
+  InboxItem,
+  InboxItemId,
+  MachineId,
+  MailId,
+  MailView,
+  MemberView,
+  Presence,
+  Role,
+  MailPolicy,
+  SessionId,
+  SessionInfo,
+  StatusResult,
+  Task,
+  Topic,
+  WorkspaceId,
+} from '../api/generated/index.ts';
+import { toTransportError, type ConnectionState, type Params, type Transport } from '../api/transport.ts';
+import { createStore, type Store } from './store.ts';
+
+export interface RosterState {
+  readonly version: number;
+  readonly members: readonly MemberView[];
+}
+
+export interface LoadState {
+  readonly state: 'idle' | 'loading' | 'ready' | 'error';
+  readonly error?: string;
+}
+
+export interface DecodedOutput {
+  readonly offset: number;
+  readonly data: Uint8Array;
+}
+
+/** Every topic the app follows (`doc` comes with the shared editor). */
+export const APP_TOPICS: readonly Topic[] = ['sessions', 'output', 'roster', 'presence', 'inbox', 'mail', 'tasks', 'files'];
+
+const WORKSPACE_KEY = 'smurg.workspace';
+
+export const outputKey = (machine: MachineId, session: SessionId): string => `${machine}/${session}`;
+
+export class AppModel {
+  readonly transport: Transport;
+  readonly connection: Store<ConnectionState>;
+  readonly status = createStore<StatusResult | null>(null);
+  readonly workspaceId = createStore<WorkspaceId | null>(null);
+  readonly roster = createStore<RosterState>({ version: 0, members: [] });
+  readonly sessions = createStore<Readonly<Record<MachineId, readonly SessionInfo[]>>>({});
+  /** Machines whose session list could not be read, with the error code (`forbidden`, `unavailable`, …). */
+  readonly sessionErrors = createStore<Readonly<Record<MachineId, string>>>({});
+  readonly presence = createStore<Readonly<Record<MachineId, readonly Presence[]>>>({});
+  readonly inbox = createStore<readonly InboxItem[]>([]);
+  readonly mail = createStore<readonly MailView[]>([]);
+  readonly tasks = createStore<readonly Task[]>([]);
+  readonly load = createStore<LoadState>({ state: 'idle' });
+  private readonly outputListeners = new Map<string, Set<(output: DecodedOutput) => void>>();
+  private readonly filesListeners = new Set<(event: FilesEvent) => void>();
+  private readonly reconnectListeners = new Set<() => void>();
+  private readonly unlisten: (() => void)[] = [];
+  private loads = 0;
+
+  constructor(transport: Transport) {
+    this.transport = transport;
+    this.connection = createStore(transport.connection());
+  }
+
+  /** Starts following the transport; loads now if it is connected. */
+  start(): void {
+    this.unlisten.push(this.transport.onEvent((event) => this.handle(event)));
+    this.unlisten.push(
+      this.transport.onConnection((state) => {
+        const was = this.connection.get().state;
+        this.connection.set(state);
+        if (state.state === 'connected' && was !== 'connected') {
+          void this.reload();
+          for (const listener of [...this.reconnectListeners]) listener();
+        }
+      }),
+    );
+    if (this.transport.connection().state === 'connected') void this.reload();
+  }
+
+  dispose(): void {
+    for (const unlisten of this.unlisten.splice(0)) unlisten();
+  }
+
+  thisMachine(): MachineId | null {
+    return this.status.get()?.machine_id ?? null;
+  }
+
+  /** `machine` for a request: left out for this machine (the daemon acts locally). */
+  machineParam(machine: MachineId): { machine?: MachineId } {
+    return machine === this.thisMachine() ? {} : { machine };
+  }
+
+  private ws(): { workspace?: WorkspaceId } {
+    const id = this.workspaceId.get();
+    return id ? { workspace: id } : {};
+  }
+
+  // ---- loading ---------------------------------------------------------------------------------------------
+
+  async reload(): Promise<void> {
+    const run = ++this.loads;
+    this.load.set({ state: 'loading' });
+    try {
+      const status = await this.transport.request('status', {});
+      if (run !== this.loads) return;
+      this.status.set(status);
+      const stored = readStored(WORKSPACE_KEY);
+      const chosen = status.workspaces.find((w) => w.id === this.workspaceId.get()) ?? status.workspaces.find((w) => w.id === stored) ?? status.workspaces[0] ?? null;
+      this.workspaceId.set(chosen?.id ?? null);
+      if (chosen) await this.loadWorkspace(chosen.id, run);
+      if (run === this.loads) this.load.set({ state: 'ready' });
+    } catch (error) {
+      if (run === this.loads) this.load.set({ state: 'error', error: toTransportError(error).message });
+    }
+  }
+
+  private async loadWorkspace(workspace: WorkspaceId, run: number): Promise<void> {
+    // Subscribe before listing, so nothing that changes in between is missed.
+    await this.transport.subscribe(APP_TOPICS, workspace);
+    const [members, inbox, mail, tasks] = await Promise.all([
+      this.transport.request('members', { workspace }),
+      this.transport.request('inbox.list', { workspace }),
+      this.transport.request('mail.list', { workspace }),
+      this.transport.request('task.list', { workspace }),
+    ]);
+    if (run !== this.loads) return;
+    this.roster.set({ version: members.roster_version, members: members.members });
+    this.inbox.set(inbox.items);
+    this.mail.set(mail.messages);
+    this.tasks.set(tasks.tasks);
+    await this.refreshAllSessions();
+  }
+
+  async selectWorkspace(id: WorkspaceId): Promise<void> {
+    if (id === this.workspaceId.get()) return;
+    writeStored(WORKSPACE_KEY, id);
+    this.workspaceId.set(id);
+    this.sessions.set({});
+    this.presence.set({});
+    await this.reload();
+  }
+
+  async refreshAllSessions(): Promise<void> {
+    const me = this.thisMachine();
+    const machines = new Set<MachineId>(me ? [me] : []);
+    for (const member of this.roster.get().members) for (const m of member.machines) if (m.online) machines.add(m.machine_id);
+    await Promise.all([...machines].map((m) => this.refreshSessions(m)));
+  }
+
+  async refreshSessions(machine: MachineId): Promise<void> {
+    try {
+      const result = await this.transport.request('session.list', { ...this.ws(), ...this.machineParam(machine) });
+      this.sessions.set((all) => ({ ...all, [result.machine || machine]: result.sessions }));
+      this.sessionErrors.set((all) => {
+        if (!(machine in all)) return all;
+        const { [machine]: _gone, ...rest } = all;
+        return rest;
+      });
+    } catch (error) {
+      const code = toTransportError(error).code;
+      this.sessionErrors.set((all) => ({ ...all, [machine]: code }));
+    }
+  }
+
+  // ---- events ----------------------------------------------------------------------------------------------
+
+  private forThisWorkspace(workspace: WorkspaceId | undefined): boolean {
+    const current = this.workspaceId.get();
+    return !workspace || !current || workspace === current;
+  }
+
+  handle(event: Event): void {
+    const data = event.data as { workspace?: WorkspaceId };
+    if (!this.forThisWorkspace(data.workspace)) return;
+    switch (event.event) {
+      case 'sessions':
+        this.sessions.set((all) => ({ ...all, [event.data.machine]: event.data.sessions }));
+        return;
+      case 'output': {
+        const listeners = this.outputListeners.get(outputKey(event.data.machine, event.data.session));
+        if (!listeners || listeners.size === 0) return;
+        const decoded: DecodedOutput = { offset: event.data.offset, data: fromBase64(event.data.data) };
+        for (const listener of [...listeners]) listener(decoded);
+        return;
+      }
+      case 'roster': {
+        const before = new Set(this.roster.get().members.flatMap((m) => m.machines.filter((x) => x.online).map((x) => x.machine_id)));
+        this.roster.set({ version: event.data.roster_version, members: event.data.members });
+        for (const member of event.data.members) {
+          for (const m of member.machines) if (m.online && !before.has(m.machine_id) && m.machine_id !== this.thisMachine()) void this.refreshSessions(m.machine_id);
+        }
+        return;
+      }
+      case 'presence':
+        this.presence.set((all) => ({ ...all, [event.data.machine]: event.data.presence }));
+        return;
+      case 'inbox':
+        this.inbox.set(event.data.items);
+        return;
+      case 'mail': {
+        const view = event.data.mail;
+        this.mail.set((all) => upsert(all, view, (m) => m.mail.id === view.mail.id));
+        return;
+      }
+      case 'tasks': {
+        const task = event.data.task;
+        this.tasks.set((all) => upsert(all, task, (t) => t.id === task.id));
+        return;
+      }
+      case 'files':
+        for (const listener of [...this.filesListeners]) listener(event.data);
+        return;
+      default:
+        // `doc` and anything newer than this build.
+        return;
+    }
+  }
+
+  onOutput(machine: MachineId, session: SessionId, listener: (output: DecodedOutput) => void): () => void {
+    const key = outputKey(machine, session);
+    let set = this.outputListeners.get(key);
+    if (!set) this.outputListeners.set(key, (set = new Set()));
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) this.outputListeners.delete(key);
+    };
+  }
+
+  onFiles(listener: (event: FilesEvent) => void): () => void {
+    this.filesListeners.add(listener);
+    return () => this.filesListeners.delete(listener);
+  }
+
+  /** After every reconnect (terminal feeds attach again). */
+  onReconnect(listener: () => void): () => void {
+    this.reconnectListeners.add(listener);
+    return () => this.reconnectListeners.delete(listener);
+  }
+
+  // ---- actions ---------------------------------------------------------------------------------------------
+
+  async answerInbox(item: InboxItemId, answer: InboxAnswer): Promise<void> {
+    const before = this.inbox.get();
+    // Optimistic: the item goes at once; the `inbox` event that follows is the truth.
+    this.inbox.set(before.filter((i) => i.id !== item));
+    try {
+      await this.transport.request('inbox.answer', { ...this.ws(), item, answer });
+    } catch (error) {
+      this.inbox.set((now) => (now.some((i) => i.id === item) ? now : before.filter((i) => i.id === item).concat(now).sort((a, b) => a.created_at - b.created_at)));
+      throw toTransportError(error);
+    }
+  }
+
+  async setGrant(member: string, change: { role?: Role; mail?: MailPolicy }): Promise<void> {
+    const params: Params<'grant.set'> = { ...this.ws(), member };
+    if (change.role) params.role = change.role;
+    if (change.mail) params.mail = change.mail;
+    const result = await this.transport.request('grant.set', params);
+    this.roster.set((r) => ({ ...r, members: r.members.map((m) => (m.user_id === result.user_id ? { ...m, grant: result.grant } : m)) }));
+  }
+
+  async startSession(params: Params<'session.start'>): Promise<SessionInfo> {
+    const { session } = await this.transport.request('session.start', { ...this.ws(), ...params });
+    this.sessions.set((all) => ({ ...all, [session.machine]: upsert(all[session.machine] ?? [], session, (s) => s.id === session.id) }));
+    return session;
+  }
+
+  async closeSession(session: SessionId): Promise<void> {
+    await this.transport.request('session.close', { session });
+  }
+
+  async replyMail(id: MailId, body: string): Promise<void> {
+    const { mail } = await this.transport.request('mail.reply', { id, body });
+    this.mail.set((all) => upsert(all, { mail, from_member: this.status.get()?.account?.name ?? '', read: false, held: false, reply_command: '' }, (m) => m.mail.id === mail.id));
+  }
+}
+
+function upsert<T>(list: readonly T[], item: T, same: (x: T) => boolean): T[] {
+  const index = list.findIndex(same);
+  if (index < 0) return [...list, item];
+  const next = [...list];
+  next[index] = item;
+  return next;
+}
+
+function readStored(key: string): string | null {
+  try {
+    return globalThis.localStorage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(key: string, value: string): void {
+  try {
+    globalThis.localStorage?.setItem(key, value);
+  } catch {
+    // storage unavailable: the choice lasts for this run
+  }
+}

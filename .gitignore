@@ -35,3 +35,6 @@ blob-report/
 
 # Rust build output
 /target
+# the desktop shell is its own Cargo workspace (apps/desktop/src-tauri/Cargo.toml); gen/ is written by tauri-build
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
