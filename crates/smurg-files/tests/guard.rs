@@ -245,7 +245,16 @@ async fn long_names_and_paths_are_refused() {
 async fn names_that_are_not_utf8_are_hidden() {
     let e = env();
     let bad = OsStr::from_bytes(b"caf\xe9.txt");
-    std::fs::write(e.root.join(bad), b"latin-1 name").unwrap();
+    // macOS file systems refuse a name that is not UTF-8 ("Illegal byte sequence"), so such a file
+    // cannot exist there and there is nothing to hide. Everywhere else the files must be made.
+    match std::fs::write(e.root.join(bad), b"latin-1 name") {
+        Ok(()) => {}
+        Err(err) if cfg!(target_os = "macos") => {
+            eprintln!("skipped: this file system refuses the name ({err})");
+            return;
+        }
+        Err(err) => panic!("{err}"),
+    }
     std::fs::create_dir(e.root.join(OsStr::from_bytes(b"\xff\xfe"))).unwrap();
     let list = e.tree.list(OWNER, f(""), true).await.unwrap();
     assert_eq!(names(&list), ["src", "src/main.rs"]);
