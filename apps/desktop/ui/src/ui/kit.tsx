@@ -212,6 +212,9 @@ export function Dialog({ open, title, onClose, children, footer, wide }: { open:
     if (open && !dialog.open) {
       if (typeof dialog.showModal === 'function') dialog.showModal();
       else dialog.setAttribute('open', '');
+      // showModal() focuses the first focusable element, which is the header's close button: start where the person
+      // acts instead (an element marked data-autofocus, else the first field of the body).
+      initialFocus(dialog)?.focus();
     } else if (!open && dialog.open) {
       if (typeof dialog.close === 'function') dialog.close();
       else dialog.removeAttribute('open');
@@ -235,6 +238,14 @@ export function Dialog({ open, title, onClose, children, footer, wide }: { open:
       <div className="dialog-body">{children}</div>
       {footer && <footer className="dialog-foot">{footer}</footer>}
     </dialog>
+  );
+}
+
+/** Where the focus starts in a dialog: the element marked data-autofocus, else the first field of its body. */
+export function initialFocus(dialog: HTMLElement): HTMLElement | null {
+  return (
+    dialog.querySelector<HTMLElement>('[data-autofocus]') ??
+    dialog.querySelector<HTMLElement>('.dialog-body input:not([type="hidden"]):not(:disabled), .dialog-body select:not(:disabled), .dialog-body textarea:not(:disabled)')
   );
 }
 

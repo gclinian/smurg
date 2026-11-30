@@ -69,8 +69,11 @@ function TaskRow({ task }: { task: Task }) {
           <TaskStateBadge state={task.state} />
         </span>
         <span className="task-bottom">
-          <span className="mono">{task.from}</span> → <span className="mono">{task.session ?? machine}</span>
-          <time className="muted"> · {formatAgo(task.updated_at)}</time>
+          {/* The addresses give way (an ellipsis, whole in the tooltip); the time is always shown. */}
+          <span className="task-route" title={`${task.from} → ${task.session ?? machine}`}>
+            <span className="mono">{task.from}</span> → <span className="mono">{task.session ?? machine}</span>
+          </span>
+          <time className="task-time muted">{formatAgo(task.updated_at)}</time>
         </span>
       </button>
       {open && (

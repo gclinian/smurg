@@ -15,6 +15,19 @@ describe('panes', () => {
     expect(s.selected).toEqual(ref(3));
   });
 
+  it('asks for the keyboard when a session is opened or picked, not when a pane is clicked', () => {
+    let s = openSession(initialUi, ref(1));
+    expect(s.keyboardRequest).toBe(1);
+    s = openSession(s, ref(2), { beside: true });
+    s = openSession(s, ref(1));
+    expect(s.keyboardRequest).toBe(3);
+    expect(s.focused).toBe(0);
+    s = focusPane(s, 1);
+    expect(s.keyboardRequest).toBe(4);
+    s = focusPane(s, 0, { keyboard: false });
+    expect([s.focused, s.keyboardRequest]).toEqual([0, 4]);
+  });
+
   it('focuses a session that is already open instead of opening it twice', () => {
     let s = openSession(openSession(initialUi, ref(1)), ref(2), { beside: true });
     s = openSession(s, ref(1), { beside: true });

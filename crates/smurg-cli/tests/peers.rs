@@ -865,6 +865,14 @@ async fn mail_across_machines_with_grants() {
     );
     // Bob's copy was acknowledged: nothing left in his outbox
     wait_for("the outbox acknowledged", 20, || b.d.outbox(&b.ws()).is_empty()).await;
+    // and Bob's side knows that it waits for Alice's allow (the app's mail view says so)
+    let sent_held = |subject: &str| {
+        futures_block(b.mail())
+            .into_iter()
+            .find(|m| m.mail.subject == subject)
+            .map(|m| m.held)
+    };
+    assert_eq!(sent_held("q1"), Some(true));
     // Alice allows: her agent is woken, reads it and replies; the reply reaches Bob's agent at once
     // (an answer to mail Bob's machine sent is not held there)
     a.api(InboxAnswerParams {
@@ -886,6 +894,11 @@ async fn mail_across_machines_with_grants() {
     assert_eq!(reply.mail.from.to_string(), address(&a, "a1"));
     assert_eq!(reply.from_member, "Alice");
     assert!(!reply.held);
+    assert_eq!(
+        sent_held("q1"),
+        Some(false),
+        "allowed and answered: it no longer waits"
+    );
     b.wait_status(&b1.id, SessionStatus::Idle).await;
     a.wait_status(&a1.id, SessionStatus::Idle).await;
 
@@ -928,6 +941,7 @@ async fn mail_across_machines_with_grants() {
     let held = a
         .wait_inbox(|i| matches!(&i.item, InboxItemKind::HeldMail { mail, .. } if mail.subject == "s4"))
         .await;
+    wait_for("Bob's side says s4 waits", 20, || sent_held("s4") == Some(true)).await;
     a.api(InboxAnswerParams {
         workspace: None,
         item: held.id,
@@ -936,6 +950,54 @@ async fn mail_across_machines_with_grants() {
     .await
     .unwrap();
     a.wait_output(&a1.id, "fourth-mail").await;
+    // nobody replies to a status mail: Alice's machine says that she allowed it
+    wait_for("Bob's side says s4 was allowed", 20, || {
+        sent_held("s4") == Some(false)
+    })
+    .await;
+    assert!(
+        !b.output(&b1.id).contains("allowed"),
+        "the notice is for the machine, not for the agent"
+    );
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
+
+    // a question Alice's agent reads and does not answer (no "reply:" line): Alice gets an inbox
+    // item, and Bob's agent is woken with "Not answered yet"
+    b.input(
+        &b1.id,
+        &format!(
+            "run: smurg send --to {} --kind question --subject q5 --body 'what is 17 times 3'\r",
+            address(&a, "a1")
+        ),
+    )
+    .await;
+    let item = a
+        .wait_inbox(
+            |i| matches!(&i.item, InboxItemKind::UnansweredQuestion { mail, .. } if mail.subject == "q5"),
+        )
+        .await;
+    let InboxItemKind::UnansweredQuestion {
+        session,
+        mail,
+        from_member,
+    } = &item.item
+    else {
+        unreachable!()
+    };
+    assert_eq!((session.id, from_member.as_str()), (a1.id, "Bob"));
+    b.wait_output(&b1.id, "Subject: Not answered yet: q5").await;
+    b.wait_output(&b1.id, "ended its turn without a reply").await;
+    // Alice answers in the terminal, her agent replies: the item is gone and Bob's agent has it
+    a.input(
+        &a1.id,
+        &format!("run: smurg reply --id {} --body fifty-one\r", mail.id),
+    )
+    .await;
+    b.wait_output(&b1.id, "fifty-one").await;
+    assert!(!a.inbox().await.iter().any(|i| i.id == item.id));
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
     let g = a
         .api(MembersParams::default())
         .await
@@ -1225,6 +1287,23 @@ async fn removed_member_is_dropped_everywhere() {
             .any(|x| x.name == "Carol" && x.machines.is_empty())
     );
     wait_for("Carol's machine dropped", 20, || !a.channel_to(&c)).await;
+    // The removed machines were told before their channels closed: each took the roster without
+    // itself, says so in its inbox, and no longer shows itself as a machine of the workspace.
+    for (who, x) in [("Bob", &b), ("Carol", &c)] {
+        wait_for(&format!("{who}'s machine knows it was removed"), 20, || {
+            futures_block(x.inbox()).iter().any(
+                |i| matches!(&i.item, InboxItemKind::Problem { message } if message.contains("removed this computer")),
+            )
+        })
+        .await;
+        let m = x.api(MembersParams::default()).await.unwrap();
+        assert!(
+            m.members
+                .iter()
+                .all(|mem| mem.machines.iter().all(|mm| !mm.this_machine)),
+            "{who}: {m:?}"
+        );
+    }
     drop((a, b, c));
     r.shutdown().await;
 }

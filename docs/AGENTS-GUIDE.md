@@ -48,7 +48,8 @@ these notices about mail it sent:
 |---|---|
 | `Not delivered: <subject>` | The other machine refused the mail for good, for example because the agent it was for has exited, or because too much from your user already waits there (at most 16 held messages and tasks, 1 MiB). It is not sent again. |
 | `Not allowed: <subject>` | The owner of the other machine denied the held mail. It was dropped. |
-| `Not answered: <subject>` | The agent the question was for exited before it read it. Nobody will answer it there. |
+| `Not answered yet: <subject>` | The agent read the question and ended its turn without a reply. It may be asking its person first; that person sees it in their inbox. A reply may still come: the agent does not send the question again, and smurg wakes it when the reply arrives. |
+| `Not answered: <subject>` | The agent the question was for exited before it read it, or read it and exited without a reply. Nobody will answer it there. |
 | `Task lost: …`, `Task refused: …` | See example 2. |
 
 What the guide tells the agent:

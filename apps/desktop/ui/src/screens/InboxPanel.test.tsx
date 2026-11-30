@@ -22,6 +22,21 @@ describe('the inbox', () => {
     expect(screen.getAllByRole('article', { name: 'Mail for an ended session' })).toHaveLength(2);
     expect(screen.getByRole('article', { name: 'Mei asks to add the computer mei-desktop' })).toBeTruthy();
     expect(screen.getByRole('article', { name: 'A problem smurg could not solve by itself' })).toBeTruthy();
+    expect(screen.getByRole('article', { name: 'ian-laptop/review read a question from Mei and did not answer' })).toBeTruthy();
+  });
+
+  it('says that an agent here read a question and did not answer, opens its terminal, and is dismissed', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp();
+    renderApp(<InboxPanel />);
+    const card = screen.getByRole('article', { name: 'ian-laptop/review read a question from Mei and did not answer' });
+    expect(card.textContent).toContain('Question not answered');
+    expect(card.textContent).toContain('mei-mbp/checkout (Mei) asked ian-laptop/review, which ended its turn without a reply. It may be asking you in its terminal.');
+    expect(within(card).getByRole('heading', { name: 'Is the refund flow ready for my tests?' })).toBeTruthy();
+    await user.click(within(card).getByRole('button', { name: 'Open the terminal' }));
+    expect(services.ui.get().panes).toEqual([{ machine: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', session: 's_1a00000000000002' }]);
+    await user.click(within(card).getByRole('button', { name: 'Dismiss' }));
+    await waitFor(() => expect(answers(mock.log).at(-1)).toMatchObject({ item: 'i_000000000000000a', answer: 'dismiss' }));
   });
 
   it('Allow once, Always allow and Deny send the matching answer and the item goes', async () => {
@@ -61,7 +76,7 @@ describe('the inbox', () => {
     const user = userEvent.setup();
     const { renderApp, services } = await withApp();
     renderApp(<InboxPanel />);
-    await user.click(screen.getByRole('button', { name: 'Open the terminal' }));
+    await user.click(within(screen.getByRole('article', { name: 'A session needs you' })).getByRole('button', { name: 'Open the terminal' }));
     expect(services.ui.get().panes).toEqual([{ machine: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', session: 's_1a00000000000002' }]);
   });
 

@@ -10,6 +10,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal, type ITerminalOptions, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import { SCROLLBAR_GUTTER } from './terminal-fit.ts';
 
 export type TerminalTheme = 'dark' | 'light';
 
@@ -138,6 +139,10 @@ export function createViewerTerminal(container: HTMLElement, options: ViewerOpti
   );
   const releaseQueries = swallowTerminalQueries(term);
   term.open(container);
+  // The element hugs its cells (the pane sizes the PTY, not the element): room on the right for the scrollbar, which
+  // xterm.js draws over the element's right edge, so it does not cover the last columns.
+  const screen = term.element?.querySelector<HTMLElement>('.xterm-screen');
+  if (screen) screen.style.marginRight = `${SCROLLBAR_GUTTER}px`;
   applyTerminalTheme(term, options.theme);
   return {
     term,

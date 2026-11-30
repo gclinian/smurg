@@ -169,7 +169,10 @@ dropped (and logged), never the whole list.
   sender's email next to the name.
 - **Removal.** The owner signs a roster without the member or machine (`member.remove` drops the member and all
   their machines, `machine.remove` one machine; both on the owner's machine only). Peers drop channels to
-  machines that are no longer listed. The removed keys stay in the signed roster (`removed_keys`, at most 256,
+  machines that are no longer listed. A machine that the roster now remembers as removed is first sent that
+  signed roster over the channel that is still up: it takes it (a higher version, signed by the workspace key),
+  stops its room and tells its person in the inbox (`problem`). It learns nothing new: the members of a moment
+  ago, less itself. A machine that was offline when it was removed is not told: its handshakes are refused. The removed keys stay in the signed roster (`removed_keys`, at most 256,
   the oldest dropped first: `{machine_id, user_id, name, removed_at, member_name, email}`, the machine's name
   and its member's name and email as they were at the removal, each cut to 200 and 254 characters, so a person
   can recognise the machine after the member is gone); a join with one is refused until the owner runs
@@ -327,14 +330,26 @@ Mail
   this machine sent to that machine. `result`, `escalation` and `task` from a peer are refused: the requester's
   machine writes a task's result and escalations itself from the `TaskUpdate`. The one exception is a notice
   about mail this machine sent there (`escalation` from the machine itself, `reply_to` that mail, body
-  `not_allowed` or `agent_exited`); the receiver writes the text itself and gives it to the agent that sent the
-  mail.
+  `not_allowed`, `agent_exited`, `not_answered_yet`, `agent_exited_unanswered` or `allowed`); the receiver
+  writes the text itself and gives it to the agent that sent the mail. `allowed` (the owner allowed a held
+  mail) is not shown to the agent: the sender's machine only stops saying that the mail waits. A machine that
+  does not know a notice refuses it, and nobody is told.
 - **Solicited mail** (delivered without the grant's hold): a reply to mail this machine sent to that machine, or
   mail about a task this machine gave to the sender's machine when the task is not final, `to` is its requester,
   `from` is its worker session and the kind is `question`, `status` or `reply`.
 - **Mail without a reader.** Mail to an agent that has exited is refused for good (`conflict`); the sender's
   machine tells its agent ("Not delivered"). When an agent exits with unread mail, that mail becomes an inbox
-  item, and the sender of each unread question gets an escalation that the agent exited before it read it. A
+  item, and the sender of each unread question gets an escalation that the agent exited before it read it.
+- **A question nobody answers.** A question is `unanswered` from the moment its agent reads it until that agent
+  replies to it. When the agent's turn ends (a `Stop` with no unread mail) with a question unanswered, the
+  agent may be asking its person in its terminal, where its status is `idle` and nothing else shows it. So,
+  once for each such question, the owner gets an inbox item (`unanswered_question`: the session, the question;
+  gone when the agent replies or exits, otherwise dismissed) and the sender's agent an escalation ("Not answered
+  yet": do not send it again, smurg wakes you when a reply comes). When the agent exits with a question it had
+  read and not answered, the sender gets "Not answered" (it read the question and exited without a reply).
+- **What the sender sees of a held mail.** The receiver's acknowledgement says whether the mail waits in its
+  owner's inbox (`MailAccepted { held }`); the sender's machine keeps that per machine and shows it (`held` in
+  the mail's view) until that machine's `allowed` or `not_allowed` notice, or a reply to the mail, arrives. A
   held mail the owner allows after its agent exited is handled the same way. A held mail the owner denies is
   dropped and its sender's agent told ("the owner of <machine> did not allow this message"). Outbox mail for a
   machine the roster no longer lists is failed and its agent told.
@@ -457,7 +472,8 @@ The skill
   `DocReloaded`. A peer has at most 16 documents open on a machine, and its document messages are
   rate-limited.
 - **Inbox** (per person, per machine): held mail and tasks from members without the grant; mail addressed to the
-  person (`@name`); a session that is `waiting`; mail for a session that has exited (`orphan_result`); a machine
+  person (`@name`); a session that is `waiting`; a question an agent read and left unanswered when its turn ended
+  (`unanswered_question`, section 8); mail for a session that has exited (`orphan_result`); a machine
   of an existing member that asks to join (`machine_join`, owner's machine); a problem smurg could not solve by
   itself (`problem`, for example the relay refused to register the workspace). Items are answered in the app or
   with `smurg inbox answer`. Items refer to mail and tasks by id: a mail is stored once.

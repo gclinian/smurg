@@ -407,7 +407,8 @@ pub struct MailView {
     pub from_email: String,
     /// Read by the recipient agent.
     pub read: bool,
-    /// Waiting in the owner's inbox for a grant decision.
+    /// Waiting in the owner's inbox for a grant decision: on this machine for mail it received, on
+    /// the recipient's machine for mail it sent (as that machine last said).
     pub held: bool,
     /// The exact command that replies to it (`smurg reply --id <id> --body-file <file>`).
     pub reply_command: String,
@@ -856,6 +857,16 @@ pub enum InboxItemKind {
         /// The session.
         session: SessionInfo,
     },
+    /// An agent of this machine read a question and ended its turn without a reply: it may be
+    /// asking its person in its terminal. Gone when the agent replies; otherwise dismissed.
+    UnansweredQuestion {
+        /// The session that read the question.
+        session: SessionInfo,
+        /// The question.
+        mail: Mail,
+        /// The sender's member name.
+        from_member: String,
+    },
     /// Mail for an agent of this machine that has exited: a task result or escalation that came after
     /// the exit, or mail the agent never read before it exited.
     OrphanResult {
@@ -931,6 +942,7 @@ impl InboxItem {
         let cut = match &mut self.item {
             InboxItemKind::HeldMail { mail, .. }
             | InboxItemKind::PersonMail { mail, .. }
+            | InboxItemKind::UnansweredQuestion { mail, .. }
             | InboxItemKind::OrphanResult { mail } => cut_text(&mut mail.body, INBOX_PREVIEW_BYTES),
             InboxItemKind::HeldTask { task, .. } => cut_text(&mut task.spec, INBOX_PREVIEW_BYTES),
             InboxItemKind::WaitingSession { .. }

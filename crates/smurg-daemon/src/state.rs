@@ -68,6 +68,13 @@ pub struct MailRec {
     /// Waiting in the owner's inbox for a grant decision.
     #[serde(default)]
     pub held: bool,
+    /// A question the agent whose mailbox holds it has read and not replied to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unanswered: bool,
+    /// The agent ended a turn with this question unanswered: the owner (an inbox item) and the
+    /// sender were told, once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unanswered_told: bool,
     /// Set when the mail is for another machine: the sender's outbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outbox: Option<Outbox>,
@@ -84,6 +91,14 @@ pub struct MailKey {
 }
 
 impl MailRec {
+    /// The agent whose mailbox holds it has read it: a question now waits for that agent's reply.
+    pub fn read_by_agent(&mut self) {
+        self.read = true;
+        if self.mail.kind == smurg_proto::types::MailKind::Question {
+            self.unanswered = true;
+        }
+    }
+
     /// The key.
     pub fn key(&self) -> MailKey {
         MailKey {
@@ -123,6 +138,10 @@ pub struct Outbox {
     /// The machines that refused it for good (no such agent, not allowed, too large): not resent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<MachineId>,
+    /// The machines where it waits in the owner's inbox, as each last said (its acknowledgement,
+    /// then its notice of the owner's answer, or a reply).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<MachineId>,
 }
 
 /// A task as this machine keeps it (`tasks/<id>.json`).
@@ -201,6 +220,13 @@ pub enum StoredKind {
     WaitingSession {
         /// The session.
         session: SessionInfo,
+    },
+    /// An agent read a question and ended its turn without a reply.
+    UnansweredQuestion {
+        /// The session.
+        session: SessionId,
+        /// The question.
+        mail: MailKey,
     },
     /// Mail for an agent that exited.
     OrphanResult {
@@ -314,7 +340,7 @@ impl Ws {
             from_member: self.member_name(&r.mail.from_user),
             from_email: self.member_email(&r.mail.from_user),
             read: r.read,
-            held: r.held,
+            held: r.held || r.outbox.as_ref().is_some_and(|o| !o.held.is_empty()),
             reply_command: format!("smurg reply --id {} --body-file <file>", r.mail.id),
             mail: r.mail.clone(),
         }
@@ -412,6 +438,14 @@ impl Ws {
             StoredKind::WaitingSession { session } => InboxItemKind::WaitingSession {
                 session: session.clone(),
             },
+            StoredKind::UnansweredQuestion { session, mail: k } => {
+                let m = mail(k)?;
+                InboxItemKind::UnansweredQuestion {
+                    session: self.sessions.iter().find(|r| r.info.id == *session)?.info.clone(),
+                    from_member: self.member_name(&m.from_user),
+                    mail: m,
+                }
+            }
             StoredKind::MachineJoin {
                 user_id,
                 name,
@@ -1063,6 +1097,8 @@ mod tests {
             sender: None,
             read,
             held,
+            unanswered: false,
+            unanswered_told: false,
             outbox: None,
         };
         let now = PRUNE_AGE_MS * 3;

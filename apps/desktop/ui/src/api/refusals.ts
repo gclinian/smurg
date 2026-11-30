@@ -33,3 +33,17 @@ export function explainText(text: string): string | null {
   const key = refusalKey('', text);
   return key ? t(key) : null;
 }
+
+/**
+ * What a notice smurg wrote to an agent says, by its kind and subject (never by its body alone): mail that was not
+ * delivered or not allowed, a question that was read and not answered yet, or not answered at all. Null for any other
+ * mail. `badge` is the word for it, `text` the plain sentence (null when there is none to add).
+ */
+export function mailNotice(mail: { kind: string; subject: string; body: string }): { badge: Key; text: string | null } | null {
+  if (mail.kind !== 'escalation') return null;
+  if (mail.subject.startsWith('Not answered yet: ')) return { badge: 'mail.notAnsweredYet', text: t('notice.notAnsweredYet') };
+  // The agent exited before it read the question (the body says so), or read it and exited without a reply.
+  if (mail.subject.startsWith('Not answered: ')) return { badge: 'mail.notAnswered', text: explainText(mail.body) ?? t('notice.exitedUnanswered') };
+  const text = explainText(mail.body);
+  return text ? { badge: 'mail.notDelivered', text } : null;
+}

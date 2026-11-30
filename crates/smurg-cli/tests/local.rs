@@ -846,6 +846,146 @@ async fn text_typed_while_the_agent_works_stays_a_draft() {
     );
 }
 
+/// The first window test (2026-11-30): an idle agent read a teammate's question, asked its person in
+/// its terminal and stopped. Its status was `idle`, the inbox was empty and the sender heard nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_read_and_not_answered_is_shown_to_the_owner_and_the_sender() {
+    let e = env().await;
+    let b = e.start("b", None).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    let unanswered = |e: &Env| -> Vec<(SessionId, String)> {
+        futures_block(e.api(InboxListParams::default()))
+            .unwrap()
+            .items
+            .into_iter()
+            .filter_map(|i| match i.item {
+                InboxItemKind::UnansweredQuestion { session, mail, .. } => Some((session.id, mail.subject)),
+                _ => None,
+            })
+            .collect()
+    };
+    let notices = |e: &Env, subject: &str| -> Vec<MailView> {
+        futures_block(e.mail())
+            .into_iter()
+            .filter(|m| m.mail.kind == MailKind::Escalation && m.mail.subject == subject)
+            .collect()
+    };
+    // the body has no "reply:" line: the stand-in reads the question and ends its turn
+    let a = e
+        .start(
+            "a",
+            Some(&format!(
+                "run: smurg send --to {} --kind question --subject q1 --body 'what is 17 times 3'",
+                Env::addr("b")
+            )),
+        )
+        .await;
+    e.wait_output(&b.id, "Subject: q1").await;
+    wait_for("the inbox item and the sender's notice", 20, || {
+        unanswered(&e) == vec![(b.id, "q1".to_string())] && notices(&e, "Not answered yet: q1").len() == 1
+    })
+    .await;
+    let note = notices(&e, "Not answered yet: q1").remove(0);
+    assert_eq!(note.mail.to, Address::Session(a.id));
+    assert!(
+        note.mail.body.contains("ended its turn without a reply"),
+        "{}",
+        note.mail.body
+    );
+    // the sender's agent is woken with it
+    e.wait_output(&a.id, "Subject: Not answered yet: q1").await;
+    let text = e.cli(&["inbox"]).await;
+    let text = String::from_utf8_lossy(&text.stdout).into_owned();
+    assert!(text.contains("the agent b read a question from"), "{text}");
+    assert!(text.contains("smurg attach b"), "{text}");
+
+    // more turns without an answer say nothing again
+    let q1 = e
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.subject == "q1")
+        .unwrap()
+        .mail
+        .id;
+    let input = |bytes: Vec<u8>| SessionInputParams {
+        workspace: None,
+        machine: None,
+        session: b.id,
+        data: Base64Bytes::new(bytes),
+    };
+    e.api(input(b"run: echo thinking-$((1+1))\r".to_vec()))
+        .await
+        .unwrap();
+    e.wait_output(&b.id, "thinking-2").await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    assert_eq!(notices(&e, "Not answered yet: q1").len(), 1);
+    assert_eq!(unanswered(&e).len(), 1);
+
+    // the person answers in the terminal, the agent replies: the item is gone
+    e.api(input(
+        format!("run: smurg reply --id {q1} --body 51\r").into_bytes(),
+    ))
+    .await
+    .unwrap();
+    wait_for("the reply and no inbox item", 20, || {
+        unanswered(&e).is_empty()
+            && futures_block(e.mail())
+                .iter()
+                .any(|m| m.mail.kind == MailKind::Reply && m.mail.body == "51")
+    })
+    .await;
+
+    // a question the agent read and never answered before it exited: the sender is told that too
+    e.api(MailSendParams {
+        workspace: None,
+        to: Env::addr("b").parse().unwrap(),
+        kind: MailKind::Question,
+        subject: "q2".into(),
+        body: "and 18 times 3".into(),
+        task: None,
+    })
+    .await
+    .unwrap();
+    wait_for("the second item", 20, || {
+        unanswered(&e) == vec![(b.id, "q2".to_string())]
+    })
+    .await;
+    // the owner asked this one: no agent is told, and the item can be dismissed
+    assert!(notices(&e, "Not answered yet: q2").is_empty());
+    let item = e.api(InboxListParams::default()).await.unwrap().items[0].id;
+    e.api(InboxAnswerParams {
+        workspace: None,
+        item,
+        answer: InboxAnswer::Dismiss,
+    })
+    .await
+    .unwrap();
+    assert!(unanswered(&e).is_empty());
+    let c = e
+        .start(
+            "c",
+            Some(&format!(
+                "run: smurg send --to {} --kind question --subject q3 --body 'and 19 times 3'",
+                Env::addr("b")
+            )),
+        )
+        .await;
+    wait_for("the third item", 20, || {
+        unanswered(&e) == vec![(b.id, "q3".to_string())]
+    })
+    .await;
+    e.api(SessionCloseParams { session: b.id }).await.unwrap();
+    e.wait_status(&b.id, SessionStatus::Exited).await;
+    wait_for("the item gone and the sender told", 20, || {
+        unanswered(&e).is_empty()
+            && notices(&e, "Not answered: q3").iter().any(|m| {
+                m.mail.to == Address::Session(c.id) && m.mail.body.contains("exited without a reply")
+            })
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn terminal_queries_are_always_answered_by_the_daemon() {
     let e = env().await;
@@ -1282,7 +1422,7 @@ async fn held_mail_from_another_member() {
         (out[0].0.id, out[0].1.clone()),
         (reply.mail.id, vec![ann_machine])
     );
-    e.d.outbox_acked(&e.ws, &reply.mail.id, ann_machine);
+    e.d.outbox_acked(&e.ws, &reply.mail.id, ann_machine, false);
     assert!(e.d.outbox(&e.ws).is_empty());
     assert!(e.api(InboxListParams::default()).await.unwrap().items.is_empty());
 

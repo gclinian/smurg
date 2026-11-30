@@ -45,7 +45,9 @@ roster. After `deny`, the key is remembered as removed.
 Removing a member (`smurg member remove`) drops them and all their machines and revokes every open invite;
 `smurg machine remove` drops one machine. A removed machine's key stays in the signed roster and its joins are
 refused until the owner runs `smurg machine forgive <machine>`. `smurg members` and the app's Settings list the
-removed machines on every machine, with whose they were and when they were removed.
+removed machines on every machine, with whose they were and when they were removed. A machine that is online when
+it is removed is told so: its inbox says that the owner removed it, and it stops connecting. One that was offline
+is not told; the others refuse it.
 
 ## Grants
 
@@ -110,6 +112,11 @@ What happens to mail that cannot be read:
   (or, on the same machine, `smurg send` fails with `conflict`).
 - When an agent exits with mail it never read, that mail goes to the owner's inbox, and the sender of each unread
   question gets `Not answered: <subject>`.
+- When an agent reads a question and ends its turn without a reply (it may be asking its person in its terminal),
+  that person gets an inbox item that says so, and the sender's agent gets `Not answered yet: <subject>`. The item
+  goes away when the agent replies. If the agent exits without a reply, the sender gets `Not answered: <subject>`.
+- Mail that waits for the other person's allow is shown as waiting on the sender's side too, until that person
+  allows or denies it.
 - A held mail the owner denies is dropped, and the sender's agent gets `Not allowed: <subject>` ("the owner of
   <machine> did not allow this message").
 - Held mail and held tasks from one member wait on one machine up to 16 items and 1 MiB; beyond that a new one is

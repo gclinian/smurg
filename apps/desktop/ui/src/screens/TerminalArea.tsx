@@ -12,6 +12,7 @@ export function TerminalArea() {
   const t = useT();
   const panes = useStore(ui, (s) => s.panes);
   const focused = useStore(ui, (s) => s.focused);
+  const keyboardRequest = useStore(ui, (s) => s.keyboardRequest);
   const hasWorkspace = useStore(model.workspaceId, (id) => id !== null);
   if (panes.length === 0) {
     return (
@@ -39,8 +40,9 @@ export function TerminalArea() {
           index={index}
           count={panes.length}
           focused={index === focused}
+          keyboardRequest={index === focused ? keyboardRequest : 0}
           onFocus={() => {
-            if (ui.get().focused !== index) ui.set((s) => focusPane(s, index));
+            if (ui.get().focused !== index) ui.set((s) => focusPane(s, index, { keyboard: false }));
           }}
           onClose={() => ui.set((s) => closePane(s, index))}
         />

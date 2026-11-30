@@ -17,14 +17,46 @@ export const SIZE_FLOOR: Record<SessionKind, TerminalSize> = { claude: { cols: 8
 export const MAX_UPSCALE = 1.25;
 
 export interface PaneGeometry {
-  /** The pane's content box in CSS px. */
+  /** The room the terminal has in its pane, in CSS px: the pane's box less its padding (contentBox). */
   readonly width: number;
   readonly height: number;
   /** One character cell. */
   readonly cellWidth: number;
   readonly cellHeight: number;
-  /** Room kept for the terminal's scrollbar on the right. */
+  /** Room kept for the terminal's scrollbar on the right (SCROLLBAR_GUTTER). */
   readonly reserveX: number;
+}
+
+export interface Box {
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface Padding {
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly left: number;
+}
+
+/**
+ * The scrollbar xterm.js draws over the right edge of its element (14 px, its DEFAULT_SCROLL_BAR_WIDTH, as long as
+ * no overview ruler is set). The view keeps this much room right of the cells (xterm.ts), so the bar never covers
+ * the last columns, and the fit counts it.
+ */
+export const SCROLLBAR_GUTTER = 14;
+
+/**
+ * The room inside a pane: its border box (getBoundingClientRect) less its padding. Counting the padding as room
+ * cut off the lower part of the last row whenever the pane's height was a few px short of a whole row more.
+ */
+export function contentBox(box: Box, padding: Padding): Box {
+  return { width: Math.max(0, box.width - padding.left - padding.right), height: Math.max(0, box.height - padding.top - padding.bottom) };
+}
+
+/** What a terminal takes at scale 1: its cells (the screen element) and the scrollbar's gutter right of them. */
+export function naturalSize(screen: Box): Box {
+  return { width: screen.width + SCROLLBAR_GUTTER, height: screen.height };
 }
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));

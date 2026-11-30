@@ -1,0 +1,135 @@
+// The window as the first test in a real one found it (0.8.2): what works without a workspace, what the connection
+// pill says, and that state on screen follows the daemon.
+import { act, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { M, WORKSPACE } from '../api/mock/fixtures.ts';
+import { MockTransport } from '../api/mock/mock-transport.ts';
+import { withApp } from '../testing/render.tsx';
+import { examplePath } from '../ui/format.ts';
+import { App } from './App.tsx';
+import { allowsNativeMenu } from './context-menu.ts';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('without a workspace', () => {
+  it('Settings has the account, joining and the language; the other buttons say why they do nothing', async () => {
+    const user = userEvent.setup();
+    const { renderApp, services } = await withApp(new MockTransport({ empty: true }));
+    renderApp(<App />);
+    expect(screen.getByRole('heading', { name: 'Welcome to smurg' })).toBeTruthy();
+    for (const name of ['Code', 'Inbox', 'Mail', 'Tasks']) {
+      const button = screen.getByRole('button', { name });
+      expect([name, button.getAttribute('aria-disabled')]).toEqual([name, 'true']);
+      expect(button.title).toBe(`${name}: create or join a workspace first`);
+      await user.click(button);
+    }
+    expect(services.ui.get().view).toBe('terminals');
+    expect(services.ui.get().drawer).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    const nav = screen.getByRole('navigation', { name: 'Settings' });
+    expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['Join a workspace', 'Account', 'Language and look']);
+    expect(screen.getByRole('heading', { name: 'Account' })).toBeTruthy();
+    await user.click(within(nav).getByRole('button', { name: 'Language and look' }));
+    expect(screen.getByLabelText('Language')).toBeTruthy();
+    // Back to the welcome page.
+    await user.click(screen.getByRole('button', { name: 'Welcome' }));
+    expect(screen.getByRole('heading', { name: 'Welcome to smurg' })).toBeTruthy();
+  });
+
+  it('the example folder is in this computer’s form, a hint and not a value', async () => {
+    const { renderApp } = await withApp(new MockTransport({ empty: true }));
+    renderApp(<App />);
+    const folder = screen.getByLabelText('Project folder') as HTMLInputElement;
+    expect(folder.value).toBe('');
+    expect(folder.placeholder).toBe('');
+    expect(screen.getAllByText(`The full path, for example ${examplePath()}.`).length).toBeGreaterThan(0);
+    expect(examplePath({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', platform: 'MacIntel' })).toBe('/Users/you/src/project');
+    expect(examplePath({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', platform: 'Linux x86_64' })).toBe('/home/you/src/project');
+    expect(examplePath({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', platform: 'Win32' })).toBe('C:\\Users\\you\\src\\project');
+  });
+});
+
+describe('the connection pill', () => {
+  it('says that it is smurg on this computer, before any login, and explains the difference to the workspace', async () => {
+    const { renderApp } = await withApp(new MockTransport({ empty: true }));
+    renderApp(<App />);
+    const pill = screen.getAllByRole('status').find((s) => s.classList.contains('conn')) as HTMLElement;
+    expect(pill.textContent).toContain('smurg on this computer');
+    expect(pill.textContent).not.toMatch(/^Connected/);
+    expect(pill.title).toMatch(/whether this computer reaches the workspace is shown next to the workspace’s name/);
+  });
+});
+
+describe('state on screen follows the daemon', () => {
+  it('asks for status again while the workspace shows Offline, until it is online', async () => {
+    const mock = new MockTransport();
+    mock.workspaces = [{ ...WORKSPACE, online: false }];
+    const { renderApp } = await withApp(mock);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    renderApp(<App />);
+    const relay = (): string => document.querySelector('.ws-relay > span:last-child')?.textContent ?? '';
+    expect(relay()).toBe('Offline');
+    // The daemon's relay connection opens; no event says so.
+    mock.workspaces = [{ ...WORKSPACE, online: true }];
+    await act(async () => {
+      vi.advanceTimersByTime(3_000);
+    });
+    await waitFor(() => expect(relay()).toBe('Online'));
+  });
+
+  it('asks a newly reachable machine for its sessions again, and says in words why it cannot', async () => {
+    const mock = new MockTransport();
+    const { renderApp, services } = await withApp(mock);
+    renderApp(<App />);
+    // Mei's computer is listed online, but its channel is not open yet.
+    const mei = mock.roster.find((m) => m.name === 'Mei')!.machines[0]!;
+    mei.online = false;
+    await act(() => services.model.refreshSessions(M.mei));
+    mei.online = true;
+    expect(services.model.sessionErrors.get()[M.mei]).toBe('unavailable');
+    services.model.sessions.set((all) => ({ ...all, [M.mei]: [] }));
+    await waitFor(() => expect(screen.getByText('Cannot reach this computer right now.')).toBeTruthy());
+    expect(screen.queryByText(/unavailable/)).toBeNull();
+    // About a second later it is asked again, and lists.
+    await waitFor(() => expect(services.model.sessionErrors.get()[M.mei]).toBeUndefined(), { timeout: 3_000 });
+    expect(services.model.sessions.get()[M.mei]?.length).toBeGreaterThan(0);
+    services.model.dispose();
+  });
+
+  it('a sessions event clears an old error for that machine', async () => {
+    const { services } = await withApp();
+    services.model.sessionErrors.set({ [M.mei]: 'unavailable' });
+    services.model.handle({ event: 'sessions', data: { workspace: WORKSPACE.id, machine: M.mei, sessions: [] } });
+    expect(services.model.sessionErrors.get()[M.mei]).toBeUndefined();
+  });
+});
+
+describe('the right-click menu', () => {
+  const at = (html: string, selector: string): Element => {
+    document.body.innerHTML = html;
+    return document.querySelector(selector) as Element;
+  };
+
+  it('is the app’s (none) on names and buttons, the webview’s in fields, the editor and a terminal with a selection', () => {
+    expect(allowsNativeMenu(at('<span class="tree-machine-name">bo-box</span>', 'span'), null)).toBe(false);
+    expect(allowsNativeMenu(at('<button>x</button>', 'button'), null)).toBe(false);
+    expect(allowsNativeMenu(at('<input type="text">', 'input'), null)).toBe(true);
+    expect(allowsNativeMenu(at('<textarea></textarea>', 'textarea'), null)).toBe(true);
+    expect(allowsNativeMenu(at('<input type="radio">', 'input'), null)).toBe(false);
+    expect(allowsNativeMenu(at('<div class="monaco-editor"><div class="view-line">x</div></div>', '.view-line'), null)).toBe(true);
+    expect(allowsNativeMenu(at('<div class="xterm" data-has-selection="false"><div class="xterm-screen"></div></div>', '.xterm-screen'), null)).toBe(false);
+    expect(allowsNativeMenu(at('<div class="xterm" data-has-selection="true"><div class="xterm-screen"></div></div>', '.xterm-screen'), null)).toBe(true);
+    const body = at('<pre class="message-body">some mail text</pre>', 'pre');
+    const range = document.createRange();
+    range.selectNodeContents(body);
+    const selection = document.getSelection() as Selection;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    expect(allowsNativeMenu(body, selection)).toBe(true);
+    document.body.innerHTML = '';
+  });
+});

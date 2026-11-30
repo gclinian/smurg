@@ -194,10 +194,12 @@
 
 .ws-relay {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 5px;
   font-size: var(--text-xs);
   color: var(--text-3);
+  white-space: nowrap;
 }
 
 .sidebar-new {
@@ -1526,8 +1528,13 @@
 
 .form-row {
   flex-direction: row;
-  align-items: flex-end;
+  align-items: flex-start;
   flex-wrap: wrap;
+}
+
+/* The button sits on the inputs' line: below a label's height (the hints under the fields may wrap). */
+.form-row > .btn {
+  margin-top: calc(var(--text-sm) * 1.5 + 4px);
 }
 
 .form-row .field {
@@ -1569,6 +1576,15 @@
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
   background: var(--surface);
+  /* What a person typed is text, whatever colour the form around it has (the dev login form is muted). */
+  color: var(--text);
+}
+
+/* A suggestion, never mistaken for a value. */
+.input::placeholder {
+  color: var(--text-3);
+  opacity: 0.75;
+  font-style: italic;
 }
 
 .input:focus-visible {
@@ -1803,4 +1819,58 @@
   display: grid;
   gap: 8px;
   justify-items: start;
+}
+
+/* ---- 0.8.2: first test in a real window ------------------------------------------------------------------------ */
+.pane-actions {
+  align-items: center;
+  gap: 2px;
+}
+
+.pane-end {
+  color: var(--text-2);
+  border-color: transparent;
+}
+
+.view-off,
+.view-off:hover {
+  background: none;
+  color: var(--text-3);
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.main-full {
+  grid-column: 1 / -1;
+  grid-row: 3;
+}
+
+.settings-nav-note {
+  margin: var(--space-4) var(--space-2) 0;
+}
+
+.confirm-text {
+  margin: 0 0 var(--space-2);
+  white-space: pre-line;
+}
+
+.confirm-text:last-child {
+  margin-bottom: 0;
+}
+
+/* A task card: the addresses give way, the time stays. */
+.task-route {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.task-time {
+  flex: none;
+  margin-left: auto;
+}
+
+/* Removing a member or a machine, inside the member's card: off the card's edge like the grant form above it. */
+.member > .remove-box {
+  margin: 0 var(--space-3) var(--space-3);
 }

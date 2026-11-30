@@ -395,6 +395,19 @@ pub fn inbox_item(i: &InboxItem) {
             status(session.status),
             l(&session.name)
         ),
+        InboxItemKind::UnansweredQuestion {
+            session,
+            mail,
+            from_member,
+        } => say!(
+            "{id}  the agent {} read a question from {} ({}) and ended its turn without a reply; it may be asking you in its terminal: smurg attach {}\n    {}\n{}\n    dismiss: smurg inbox answer {id} dismiss",
+            l(&session.name),
+            l(from_member),
+            d(&mail.from),
+            l(&session.name),
+            subject_or_kind(&mail.subject, mail.kind),
+            body(&mail.body, P),
+        ),
         InboxItemKind::OrphanResult { mail } => say!(
             "{id}  {} for {}, whose session has exited: {}\n{}\n    dismiss: smurg inbox answer {id} dismiss",
             kind(mail.kind),

@@ -323,8 +323,12 @@ export class Stack {
       this.pageErrors.push(`[page ${d.label}] ${error.message}`);
       console.error(`[page ${d.label}] ${error.message}`);
     });
-    // window.confirm() answers: the scenarios read the text and accept.
-    page.on('dialog', (dialog) => void dialog.accept());
+    // A native dialog (window.confirm, alert, prompt) is an error: the desktop app's webview never shows one, so a
+    // button that asks with it does nothing there. The app asks with its own dialog (ui/confirm.tsx).
+    page.on('dialog', (dialog) => {
+      this.pageErrors.push(`[page ${d.label}] a native ${dialog.type()} dialog: ${dialog.message()}`);
+      void dialog.dismiss();
+    });
     await page.goto(this.pageUrl(d));
     return page;
   }

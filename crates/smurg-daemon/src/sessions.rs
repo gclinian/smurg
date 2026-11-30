@@ -560,6 +560,10 @@ impl Daemon {
         };
         let unread: Vec<MailId> = ws.unread(&s.id).iter().map(|m| m.mail.id).collect();
         if unread.is_empty() {
+            // The turn really ends here: a question the agent read and did not answer now waits for
+            // somebody else (section 8).
+            drop(st);
+            self.turn_ended(s);
             return HookResult::default();
         }
         let mut m = lock(&s.meta);

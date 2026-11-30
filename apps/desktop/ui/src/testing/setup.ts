@@ -3,6 +3,7 @@ import { cleanup } from '@testing-library/react';
 import { afterEach, beforeEach } from 'vitest';
 import { setLocale } from '../i18n/i18n.ts';
 import { notices } from '../state/notices.ts';
+import { pendingConfirm } from '../ui/confirm.tsx';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -12,6 +13,8 @@ beforeEach(() => {
 
 afterEach(() => {
   notices.set([]);
+  pendingConfirm.get()?.resolve(false);
+  pendingConfirm.set(null);
   if (typeof document === 'undefined') return;
   cleanup();
   try {

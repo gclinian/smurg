@@ -37,7 +37,8 @@ git repository。
 
 移除成員（`smurg member remove`）會移除他和他所有的機器，並撤銷所有還開著的邀請；`smurg machine remove` 只移除一台機器。被移除的
 機器金鑰會留在簽章過的名冊裡，它再要加入都會被拒絕，直到擁有者執行 `smurg machine forgive <機器>`。`smurg members` 和 app 的
-設定會在每台機器上列出被移除的機器，以及它原本屬於誰、何時被移除。
+設定會在每台機器上列出被移除的機器，以及它原本屬於誰、何時被移除。被移除時在線上的機器會被告知：它的收件匣會說明擁有者
+已把它移除，它也不再連線。當時離線的機器不會被告知，其他機器會拒絕它。
 
 ## 授權
 
@@ -96,6 +97,9 @@ mail；別台機器寄來的 `result`、`escalation` 或 `task` 一律拒絕，�
 - 寄給已經結束的 agent 的 mail 會被永久拒絕；寄件的 agent 會收到 `Not delivered: <主旨>` 的通知（如果在同一台機器上，
   `smurg send` 會直接以 `conflict` 失敗）。
 - agent 結束時還有從沒讀過的 mail，那些 mail 會進主人的收件匣，每個未讀問題的寄件人會收到 `Not answered: <主旨>`。
+- agent 讀了一個問題、沒回覆就結束這一輪（它可能正在自己的終端機裡問它的主人）時，主人的收件匣會出現一則說明，寄件的 agent 會
+  收到 `Not answered yet: <主旨>`。agent 回覆後那則說明就消失；如果 agent 沒回覆就結束，寄件人會收到 `Not answered: <主旨>`。
+- 還在等對方允許的 mail，寄件這一邊也會顯示「等待允許」，直到對方允許或拒絕。
 - 主人拒絕的被擋下 mail 會被丟掉，寄件的 agent 會收到 `Not allowed: <主旨>`（「the owner of <機器> did not allow this message」）。
 - 同一位成員在同一台機器上被擋下等待的 mail 和任務最多 16 件、1 MiB；超過時新的會被永久拒絕（如果是 mail，寄件的 agent 會收到
   `Not delivered: <主旨>`）。

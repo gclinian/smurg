@@ -23,7 +23,8 @@ from_email: string,
  */
 read: boolean, 
 /**
- * Waiting in the owner's inbox for a grant decision.
+ * Waiting in the owner's inbox for a grant decision: on this machine for mail it received, on
+ * the recipient's machine for mail it sent (as that machine last said).
  */
 held: boolean, 
 /**

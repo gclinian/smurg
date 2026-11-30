@@ -2,8 +2,8 @@
 // their own mail with `smurg send`; a person answers only mail addressed to them (@name).
 import { useEffect, useMemo, useState } from 'react';
 import { addressOf } from '../api/adapters.ts';
-import type { MailId, MailKind, MailView, SessionInfo } from '../api/generated/index.ts';
-import { explainError, explainText } from '../api/refusals.ts';
+import type { MailId, MailKind, MailView, MemberView, SessionInfo } from '../api/generated/index.ts';
+import { explainError, mailNotice } from '../api/refusals.ts';
 import { toTransportError } from '../api/transport.ts';
 import { useApp } from '../app/context.tsx';
 import { useT, type Key } from '../i18n/i18n.ts';
@@ -26,12 +26,22 @@ export interface Thread {
   readonly subject: string;
   readonly messages: readonly MailView[];
   readonly last: number;
+  /** A mail to this agent that it has not read (`read` is the recipient's: a sent mail says nothing about it). */
   readonly unread: boolean;
-  readonly held: boolean;
+  /** A mail this agent sent waits for the recipient's person to allow it. */
+  readonly heldSent: boolean;
+  /** A mail to this agent waits for this person's allow (in the inbox). */
+  readonly heldReceived: boolean;
 }
 
-/** Threads by `thread` (or the mail's own id when it starts one), newest activity first. */
-export function threadsOf(messages: readonly MailView[]): Thread[] {
+/** Did this agent (its address, or its session id for mail made on this machine) send this mail? */
+export const sentBy = (view: MailView, mine: readonly string[]): boolean => mine.includes(view.mail.from);
+
+/**
+ * Threads by `thread` (or the mail's own id when it starts one), newest activity first. `mine`: the agent's address
+ * and session id, to tell its own mail from mail to it.
+ */
+export function threadsOf(messages: readonly MailView[], mine: readonly string[] = []): Thread[] {
   const byThread = new Map<MailId, MailView[]>();
   for (const view of messages) {
     const key = view.mail.thread ?? view.mail.id;
@@ -48,8 +58,9 @@ export function threadsOf(messages: readonly MailView[]): Thread[] {
         subject: first.mail.subject,
         messages: sorted,
         last: (sorted.at(-1) as MailView).mail.created_at,
-        unread: sorted.some((m) => !m.read),
-        held: sorted.some((m) => m.held),
+        unread: sorted.some((m) => !m.read && !sentBy(m, mine)),
+        heldSent: sorted.some((m) => m.held && sentBy(m, mine)),
+        heldReceived: sorted.some((m) => m.held && !sentBy(m, mine)),
       };
     })
     .sort((a, b) => b.last - a.last);
@@ -105,7 +116,7 @@ function AgentMail({ session }: { session: SessionInfo }) {
     for (const m of live) if (m.mail.from === address || m.mail.to === address || m.mail.from === session.id || m.mail.to === session.id) byId.set(m.mail.id, m);
     return [...byId.values()];
   }, [loaded, live, address, session.id]);
-  const threads = useMemo(() => threadsOf(messages), [messages]);
+  const threads = useMemo(() => threadsOf(messages, [address, session.id]), [messages, address, session.id]);
   const thread = threads.find((th) => th.id === open) ?? null;
 
   if (error) return <p className="panel-error">{t('mail.loadFailed', { message: error })}</p>;
@@ -116,7 +127,7 @@ function AgentMail({ session }: { session: SessionInfo }) {
         <span className="mono">{address}</span>
       </p>
       {thread ? (
-        <ThreadView thread={thread} me={me} onBack={() => setOpen(null)} />
+        <ThreadView thread={thread} me={me} mine={[address, session.id]} onBack={() => setOpen(null)} />
       ) : threads.length === 0 ? (
         <Empty icon="mail" title={t('mail.emptyTitle')}>
           <p>{t('mail.emptyBody')}</p>
@@ -135,7 +146,8 @@ function AgentMail({ session }: { session: SessionInfo }) {
                   <span className="thread-bottom">
                     <span className="thread-who">{lastMail.mail.from === address ? t('mail.toWho', { who: lastMail.mail.to }) : t('mail.fromWho', { who: lastMail.mail.from })}</span>
                     {th.messages.length > 1 && <span className="muted">{t('mail.count', { n: th.messages.length })}</span>}
-                    {th.held && <Badge tone="warn">{t('mail.held')}</Badge>}
+                    {th.heldSent && <Badge tone="warn">{t('mail.heldSent', { who: ownerOf(members, (th.messages.find((m) => m.held && sentBy(m, [address, session.id])) as MailView).mail.to) })}</Badge>}
+                    {th.heldReceived && <Badge tone="warn">{t('mail.heldReceived')}</Badge>}
                     {th.unread && <span className="sr-only">{t('mail.unread')}</span>}
                   </span>
                 </button>
@@ -149,10 +161,12 @@ function AgentMail({ session }: { session: SessionInfo }) {
   );
 }
 
-function ThreadView({ thread, me, onBack }: { thread: Thread; me: string | null; onBack: () => void }) {
+function ThreadView({ thread, me, mine, onBack }: { thread: Thread; me: string | null; mine: readonly string[]; onBack: () => void }) {
+  const { model } = useApp();
   const t = useT();
-  const mine = me ? `@${me}` : null;
-  const answerable = [...thread.messages].reverse().find((m) => mine !== null && m.mail.to === mine) ?? null;
+  const members = useStore(model.roster, (r) => r.members);
+  const person = me ? `@${me}` : null;
+  const answerable = [...thread.messages].reverse().find((m) => person !== null && m.mail.to === person) ?? null;
   return (
     <div className="thread">
       <div className="thread-head">
@@ -161,8 +175,9 @@ function ThreadView({ thread, me, onBack }: { thread: Thread; me: string | null;
       </div>
       <ol className="thread-messages">
         {thread.messages.map((view) => {
-          // smurg's own notice about mail that did not arrive (refused, denied, its reader gone): said plainly too.
-          const notice = view.mail.kind === 'escalation' ? explainText(view.mail.body) : null;
+          // smurg's own notice (not delivered, not allowed, not answered yet or at all): said plainly too.
+          const notice = mailNotice(view.mail);
+          const sent = sentBy(view, mine);
           return (
             <li key={view.mail.id} className="message">
               <header className="message-head">
@@ -175,14 +190,19 @@ function ThreadView({ thread, me, onBack }: { thread: Thread; me: string | null;
                   </span>
                 </span>
                 <Badge>{t(KIND[view.mail.kind])}</Badge>
-                {notice && <Badge tone="warn">{t('mail.notDelivered')}</Badge>}
-                {view.held && <Badge tone="warn">{t('mail.held')}</Badge>}
+                {notice && <Badge tone="warn">{t(notice.badge)}</Badge>}
+                {view.held && <Badge tone="warn">{sent ? t('mail.heldSent', { who: ownerOf(members, view.mail.to) }) : t('mail.heldReceived')}</Badge>}
                 <time className="message-time">{formatTime(view.mail.created_at)}</time>
               </header>
               <p className="message-to">{t('mail.toWho', { who: view.mail.to })}</p>
-              {notice && (
+              {notice?.text && (
                 <p className="message-notice" role="note">
-                  {notice}
+                  {notice.text}
+                </p>
+              )}
+              {view.held && (
+                <p className="message-notice" role="note">
+                  {sent ? t('mail.heldSentNote', { to: view.mail.to }) : t('mail.heldReceivedNote', { to: view.mail.to })}
                 </p>
               )}
               <pre className="message-body">{view.mail.body}</pre>
@@ -193,6 +213,12 @@ function ThreadView({ thread, me, onBack }: { thread: Thread; me: string | null;
       {answerable && <ReplyBox mailId={answerable.mail.id} to={answerable.mail.from} />}
     </div>
   );
+}
+
+/** The member whose computer an agent address (`machine/name`) is on, else the address itself. */
+function ownerOf(members: readonly MemberView[], address: string): string {
+  const machine = address.split('/')[0] ?? '';
+  return members.find((m) => m.machines.some((x) => x.name === machine))?.name ?? address;
 }
 
 function ReplyBox({ mailId, to }: { mailId: MailId; to: string }) {

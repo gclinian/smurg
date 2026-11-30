@@ -13,6 +13,7 @@ import { useT } from '../i18n/i18n.ts';
 import { notify } from '../state/notices.ts';
 import { createStore, useStore, type Store } from '../state/store.ts';
 import { Icon } from '../ui/icons.tsx';
+import { confirmAction } from '../ui/confirm.tsx';
 import { Badge, Button, Dialog, Empty, Field, IconButton, Select, TextInput, cx } from '../ui/kit.tsx';
 import {
   basename,
@@ -198,9 +199,15 @@ function Worktrees({ machine, canCreate, canRemove, selected, onSelect }: { mach
       })
       .catch((e: unknown) => notify(explainError(e), 'error'));
   };
-  const remove = (w: WorktreeInfo): void => {
+  const remove = async (w: WorktreeInfo): Promise<void> => {
     const force = w.dirty;
-    if (!window.confirm(force ? t('code.removeDirtyConfirm', { name: w.name }) : t('code.removeConfirm', { name: w.name }))) return;
+    const yes = await confirmAction({
+      title: force ? t('code.removeDirtyConfirm', { name: w.name }) : t('code.removeConfirm', { name: w.name }),
+      body: force ? t('code.removeDirtyConfirmBody') : t('code.removeConfirmBody'),
+      confirm: t('code.removeButton'),
+      danger: true,
+    });
+    if (!yes) return;
     model.transport
       .request('worktree.remove', { ...model.machineParam(machine), name: w.name, force })
       .then(() => {
@@ -227,7 +234,7 @@ function Worktrees({ machine, canCreate, canRemove, selected, onSelect }: { mach
                 {w.branch && <span className="muted mono">{w.branch}</span>}
                 {w.dirty && <Badge tone="warn">{t('code.dirty')}</Badge>}
               </button>
-              {canRemove && !w.main && <IconButton icon="close" className="danger-hover" label={t('code.remove', { name: w.name })} onClick={() => remove(w)} />}
+              {canRemove && !w.main && <IconButton icon="close" className="danger-hover" label={t('code.remove', { name: w.name })} onClick={() => void remove(w)} />}
             </li>
           );
         })}
@@ -314,9 +321,15 @@ function FileTree({ machine, worktree, canWrite, selected, onOpen, onRenamed, on
     }
   };
 
-  const remove = (entry: FileEntry): void => {
+  const remove = async (entry: FileEntry): Promise<void> => {
     const name = basename(entry.path);
-    if (!window.confirm(entry.kind === 'dir' ? t('files.deleteDirConfirm', { name }) : t('files.deleteConfirm', { name }))) return;
+    const yes = await confirmAction({
+      title: entry.kind === 'dir' ? t('files.deleteDirConfirm', { name }) : t('files.deleteConfirm', { name }),
+      body: t('files.deleteConfirmBody'),
+      confirm: t('files.deleteButton'),
+      danger: true,
+    });
+    if (!yes) return;
     run(model.transport.request('files.delete', { ...model.machineParam(machine), file: { worktree, path: entry.path } }), () => onDeleted(entry.path));
   };
 
@@ -350,7 +363,7 @@ function FileTree({ machine, worktree, canWrite, selected, onOpen, onRenamed, on
             onOpen(file);
           }}
           onRename={(entry) => setAsk({ kind: 'rename', entry })}
-          onDelete={remove}
+          onDelete={(entry) => void remove(entry)}
         />
       </ul>
       {ask && <NameDialog ask={ask} onClose={() => setAsk(null)} onSubmit={submit} />}

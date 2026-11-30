@@ -9,6 +9,7 @@ import { addressOf, canType, findMachine } from '../api/adapters.ts';
 import type { SessionInfo } from '../api/generated/index.ts';
 import { toTransportError } from '../api/transport.ts';
 import { useApp } from '../app/context.tsx';
+import { TERMINAL_SELECTION_ATTR } from '../app/context-menu.ts';
 import { isAppShortcut } from '../app/shortcuts.ts';
 import { useT } from '../i18n/i18n.ts';
 import { notify } from '../state/notices.ts';
@@ -16,9 +17,11 @@ import { useTheme } from '../state/prefs.ts';
 import { useStore } from '../state/store.ts';
 import type { PaneRef } from '../state/ui.ts';
 import { Icon } from '../ui/icons.tsx';
-import { Badge, IconButton, StatusGlyph, cx } from '../ui/kit.tsx';
+import { confirmAction } from '../ui/confirm.tsx';
+import { Badge, Button, IconButton, StatusGlyph, cx } from '../ui/kit.tsx';
+import { mayTakeKeyboard } from './keyboard.ts';
 import { TerminalFeed } from './terminal-feed.ts';
-import { fitScale, planLocalSize, sameSize, type TerminalSize } from './terminal-fit.ts';
+import { SCROLLBAR_GUTTER, contentBox, fitScale, naturalSize, planLocalSize, sameSize, type TerminalSize } from './terminal-fit.ts';
 import { applyTerminalTheme, createViewerTerminal, type ViewerTerminal } from './xterm.ts';
 
 const RESIZE_DEBOUNCE_MS = 120;
@@ -27,6 +30,7 @@ export function TerminalPane({
   pane,
   index,
   focused,
+  keyboardRequest = 0,
   count,
   onFocus,
   onClose,
@@ -34,6 +38,8 @@ export function TerminalPane({
   pane: PaneRef;
   index: number;
   focused: boolean;
+  /** UiState.keyboardRequest while this pane is the focused one: a change gives it the keyboard. */
+  keyboardRequest?: number;
   count: number;
   onFocus: () => void;
   onClose: () => void;
@@ -150,6 +156,8 @@ export function TerminalPane({
     });
     // App shortcuts pass through the terminal to the window.
     term.attachCustomKeyEventHandler((event) => !isAppShortcut(event));
+    // Selected text keeps the webview's right-click menu (Copy) here; the page suppresses it otherwise (context-menu.ts).
+    const onSelection = term.onSelectionChange(() => term.element?.setAttribute(TERMINAL_SELECTION_ATTR, term.hasSelection() ? 'true' : 'false'));
 
     // Size: this machine's PTY follows the pane; everyone else's terminal is scaled to it.
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -157,12 +165,22 @@ export function TerminalPane({
     function layout(): void {
       if (disposed) return;
       const screen = host?.querySelector<HTMLElement>('.xterm-screen');
-      const box = outer?.getBoundingClientRect();
-      if (!screen || !box || box.width === 0 || box.height === 0) return;
-      const natural = { width: screen.offsetWidth, height: screen.offsetHeight };
-      if (local && term.cols > 0 && term.rows > 0 && natural.width > 0) {
+      if (!screen || !outer) return;
+      const style = getComputedStyle(outer);
+      const room = contentBox(outer.getBoundingClientRect(), {
+        top: parseFloat(style.paddingTop) || 0,
+        right: parseFloat(style.paddingRight) || 0,
+        bottom: parseFloat(style.paddingBottom) || 0,
+        left: parseFloat(style.paddingLeft) || 0,
+      });
+      if (room.width === 0 || room.height === 0) return;
+      // The cells at scale 1, exact: xterm.js sets the screen's size in fractional px (whole device pixels), which
+      // offsetWidth would round; getBoundingClientRect would include the scale this function sets.
+      const cells = { width: parseFloat(screen.style.width) || screen.offsetWidth, height: parseFloat(screen.style.height) || screen.offsetHeight };
+      const natural = naturalSize(cells);
+      if (local && term.cols > 0 && term.rows > 0 && cells.width > 0) {
         const plan = planLocalSize(
-          { width: box.width, height: box.height, cellWidth: natural.width / term.cols, cellHeight: natural.height / term.rows, reserveX: 12 },
+          { width: room.width, height: room.height, cellWidth: cells.width / term.cols, cellHeight: cells.height / term.rows, reserveX: SCROLLBAR_GUTTER },
           kindRef.current,
         );
         if (plan && !sameSize(plan, ptySize) && !sameSize(plan, lastSent)) {
@@ -176,7 +194,7 @@ export function TerminalPane({
           }, RESIZE_DEBOUNCE_MS);
         }
       }
-      setScale(fitScale(box, natural, !local));
+      setScale(fitScale(room, natural, !local));
     }
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => layout()) : null;
     observer?.observe(outer);
@@ -205,6 +223,7 @@ export function TerminalPane({
       observer?.disconnect();
       onRender.dispose();
       onData.dispose();
+      onSelection.dispose();
       offOutput();
       offReconnect();
       offConnection();
@@ -237,6 +256,16 @@ export function TerminalPane({
     }
     if (status !== 'exited') feedRef.current?.reattach();
   }, [local, machineOnline, status]);
+
+  // The person opened or picked this session (sidebar, new-session dialog, inbox): its terminal takes the keyboard
+  // and shows its cursor, after the dialog that started it has closed; never from a dialog or a field in use.
+  useEffect(() => {
+    if (!focused || keyboardRequest === 0) return;
+    const frame = requestAnimationFrame(() => {
+      if (mayTakeKeyboard(document)) viewerRef.current?.term.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focused, keyboardRequest]);
 
   const focusTerminal = (): void => {
     onFocus();
@@ -274,17 +303,22 @@ export function TerminalPane({
         {!local && <span className="pane-scale">{t('terminal.scaled', { percent: Math.round(scale * 100) })}</span>}
         <span className="pane-actions">
           {local && session && !exited && (
-            <IconButton
-              icon="close"
-              className="danger-hover"
-              label={t('terminal.endSession')}
+            <Button
+              variant="ghost"
+              size="sm"
+              icon="power"
+              className="pane-end danger-hover"
+              title={t('terminal.endSessionHint', { name })}
               onClick={() => {
-                if (!window.confirm(t('terminal.endConfirm', { name }))) return;
-                model.closeSession(session.id).catch((error: unknown) => notify(toTransportError(error).message, 'error'));
+                void confirmAction({ title: t('terminal.endConfirm', { name }), body: t('terminal.endConfirmBody'), confirm: t('terminal.endSession'), danger: true }).then((yes) => {
+                  if (yes) model.closeSession(session.id).catch((error: unknown) => notify(toTransportError(error).message, 'error'));
+                });
               }}
-            />
+            >
+              {t('terminal.endSession')}
+            </Button>
           )}
-          <IconButton icon="split" label={t('terminal.closePane')} onClick={onClose} />
+          <IconButton icon="close" label={t('terminal.closePane')} onClick={onClose} />
         </span>
       </header>
       <div className="pane-body" ref={outerRef} onClick={focusTerminal}>

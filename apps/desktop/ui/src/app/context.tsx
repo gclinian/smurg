@@ -2,6 +2,7 @@ import { createContext, useContext, type ReactNode } from 'react';
 import type { AppModel } from '../state/model.ts';
 import type { Store } from '../state/store.ts';
 import type { UiState } from '../state/ui.ts';
+import { ConfirmHost } from '../ui/confirm.tsx';
 
 export interface AppServices {
   readonly model: AppModel;
@@ -13,7 +14,12 @@ export interface AppServices {
 const Context = createContext<AppServices | null>(null);
 
 export function AppProvider({ services, children }: { services: AppServices; children: ReactNode }) {
-  return <Context.Provider value={services}>{children}</Context.Provider>;
+  return (
+    <Context.Provider value={services}>
+      {children}
+      <ConfirmHost />
+    </Context.Provider>
+  );
 }
 
 export function useApp(): AppServices {

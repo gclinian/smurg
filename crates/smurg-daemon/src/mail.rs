@@ -60,6 +60,25 @@ pub(crate) const MAX_HELD_BYTES: usize = 1024 * 1024;
 /// receiver writes the text itself; nothing of the notice's sender is shown).
 pub(crate) const NOTICE_NOT_ALLOWED: &str = "not_allowed";
 pub(crate) const NOTICE_AGENT_EXITED: &str = "agent_exited";
+/// The agent read the question and ended its turn without a reply (it may be asking its person).
+pub(crate) const NOTICE_NOT_ANSWERED_YET: &str = "not_answered_yet";
+/// The agent read the question and exited without a reply.
+pub(crate) const NOTICE_EXITED_UNANSWERED: &str = "agent_exited_unanswered";
+/// The owner allowed a held mail: it is delivered. Not shown to the agent; the sender's machine only
+/// stops saying that the mail waits.
+pub(crate) const NOTICE_ALLOWED: &str = "allowed";
+
+/// True for the bodies a machine may send as a notice about mail it received (section 8).
+pub(crate) fn is_notice(body: &str) -> bool {
+    [
+        NOTICE_NOT_ALLOWED,
+        NOTICE_AGENT_EXITED,
+        NOTICE_NOT_ANSWERED_YET,
+        NOTICE_EXITED_UNANSWERED,
+        NOTICE_ALLOWED,
+    ]
+    .contains(&body)
+}
 
 pub(crate) fn re_subject(s: &str) -> String {
     if s.is_empty() || s.to_ascii_lowercase().starts_with("re:") {
@@ -90,6 +109,22 @@ pub(crate) fn notice_text(what: &str, orig: &Mail, machine: &str) -> (String, St
             clip_line(&format!("Not answered: {subject}"), MAX_LINE_CHARS),
             format!(
                 "The agent {} on {machine} exited before it read your question {} (\"{subject}\"). Nobody will answer it there. Ask another agent, start a task, or tell your user.",
+                orig.to, orig.id
+            ),
+        )
+    } else if what == NOTICE_NOT_ANSWERED_YET {
+        (
+            clip_line(&format!("Not answered yet: {subject}"), MAX_LINE_CHARS),
+            format!(
+                "The agent {} on {machine} read your question {} (\"{subject}\") and ended its turn without a reply. It may be asking its person first, and that person was told in their inbox. smurg wakes you when a reply comes: do not wait in a loop and do not send the question again. Tell your user that the answer waits on {machine}.",
+                orig.to, orig.id
+            ),
+        )
+    } else if what == NOTICE_EXITED_UNANSWERED {
+        (
+            clip_line(&format!("Not answered: {subject}"), MAX_LINE_CHARS),
+            format!(
+                "The agent {} on {machine} read your question {} (\"{subject}\") and exited without a reply. Nobody will answer it there. Ask another agent, start a task, or tell your user.",
                 orig.to, orig.id
             ),
         )
@@ -291,6 +326,9 @@ impl Daemon {
             if let Some(r) = w.mail_get(&key) {
                 return Ok(r.held);
             }
+            if let (Some(m), Some(r)) = (from, mail.reply_to) {
+                self.outbox_not_held(w, &r, &m);
+            }
             let dest = self.route(w, &mail.to)?;
             if matches!(dest, Dest::Remote(_)) {
                 return Err(ApiError::not_found("the recipient is not on this machine"));
@@ -360,6 +398,8 @@ impl Daemon {
             sender,
             read: orphan,
             held,
+            unanswered: false,
+            unanswered_told: false,
             outbox: None,
             mail,
         };
@@ -433,10 +473,13 @@ impl Daemon {
                     sender,
                     read: false,
                     held: false,
+                    unanswered: false,
+                    unanswered_told: false,
                     outbox: Some(Outbox {
                         machines: machines.clone(),
                         acked: Vec::new(),
                         refused: Vec::new(),
+                        held: Vec::new(),
                     }),
                     mail: mail.clone(),
                 };
@@ -557,8 +600,20 @@ impl Daemon {
                     continue;
                 };
                 w.mail[idx].read = true;
+                w.mail[idx].unanswered = false;
                 let key = w.mail[idx].key();
                 let o = w.mail[idx].mail.clone();
+                if caller.session().is_some() {
+                    // The agent answered: nobody waits for its person any more.
+                    let before = w.inbox.len();
+                    w.inbox.retain(
+                        |i| !matches!(&i.item, StoredKind::UnansweredQuestion { mail, .. } if *mail == key),
+                    );
+                    if w.inbox.len() != before {
+                        self.save(w, Save::Inbox);
+                        self.publish_inbox(w);
+                    }
+                }
                 if caller.session().is_none() {
                     // The owner answers mail addressed to them: its inbox item is done.
                     let before = w.inbox.len();
@@ -608,7 +663,7 @@ impl Daemon {
         for k in &keys {
             if let Some(r) = w.mail_key_mut(k) {
                 if !peek {
-                    r.read = true;
+                    r.read_by_agent();
                 }
                 let r = r.clone();
                 views.push(w.mail_view(&r));
@@ -723,7 +778,7 @@ impl Daemon {
             .collect();
         for k in &keys {
             if let Some(r) = w.mail_key_mut(k) {
-                r.read = true;
+                r.read_by_agent();
             }
             self.save_mail(w, k);
         }
@@ -756,8 +811,9 @@ impl Daemon {
             .collect()
     }
 
-    /// Records that `machine` acknowledged an outbox mail (`PeerRes::MailAccepted`).
-    pub fn outbox_acked(&self, ws: &WorkspaceId, id: &MailId, machine: MachineId) {
+    /// Records that `machine` acknowledged an outbox mail (`PeerRes::MailAccepted`); `held` when the
+    /// mail waits there for its owner's allow.
+    pub fn outbox_acked(&self, ws: &WorkspaceId, id: &MailId, machine: MachineId, held: bool) {
         let mut st = self.state();
         let Some(w) = st.workspaces.get_mut(ws) else {
             return;
@@ -765,12 +821,83 @@ impl Daemon {
         let changed = match w.mail_mut(id).and_then(|r| r.outbox.as_mut()) {
             Some(o) if o.machines.contains(&machine) && !o.acked.contains(&machine) => {
                 o.acked.push(machine);
+                if held {
+                    o.held.push(machine);
+                }
                 true
             }
             _ => false,
         };
         if changed {
             self.save_mail(w, &MailKey { id: *id, from: None });
+            if held {
+                self.publish_sent(w, id);
+            }
+        }
+    }
+
+    /// `machine` no longer holds outbox mail `id` in its owner's inbox (the owner answered, or a
+    /// reply to it came).
+    pub(crate) fn outbox_not_held(&self, w: &mut Ws, id: &MailId, machine: &MachineId) {
+        let changed = match w.mail_mut(id).and_then(|r| r.outbox.as_mut()) {
+            Some(o) if o.held.contains(machine) => {
+                o.held.retain(|m| m != machine);
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            self.save_mail(w, &MailKey { id: *id, from: None });
+            self.publish_sent(w, id);
+        }
+    }
+
+    /// Tells the app that a mail this machine sent changed (its `held`).
+    fn publish_sent(&self, w: &Ws, id: &MailId) {
+        if let Some(r) = w.mail_get(&MailKey { id: *id, from: None }) {
+            self.publish(Event::Mail(MailEvent {
+                workspace: w.meta.id,
+                session: r.sender,
+                mail: w.mail_view(r),
+            }));
+        }
+    }
+
+    /// A `Stop` without unread mail: the questions this agent has read and not answered. The first
+    /// time for each, the owner gets an inbox item (the agent may be asking them in its terminal)
+    /// and the sender is told that no reply came yet.
+    pub(crate) fn turn_ended(&self, s: &Session) {
+        let told: Vec<MailRec> = {
+            let mut st = self.state();
+            let Some(w) = st.workspaces.get_mut(&s.workspace) else {
+                return;
+            };
+            let keys: Vec<MailKey> = w
+                .mail
+                .iter()
+                .filter(|r| r.mailbox == Some(s.id) && r.unanswered && !r.unanswered_told && !r.held)
+                .map(|r| r.key())
+                .collect();
+            let mut told = Vec::new();
+            for k in &keys {
+                if let Some(r) = w.mail_key_mut(k) {
+                    r.unanswered_told = true;
+                    told.push(r.clone());
+                }
+                self.save_mail(w, k);
+                w.push_item(StoredKind::UnansweredQuestion {
+                    session: s.id,
+                    mail: *k,
+                });
+            }
+            if !keys.is_empty() {
+                self.save(w, Save::Inbox);
+                self.publish_inbox(w);
+            }
+            told
+        };
+        for r in told {
+            self.notify_sender(&s.workspace, &r, NOTICE_NOT_ANSWERED_YET);
         }
     }
 
@@ -802,11 +929,32 @@ impl Daemon {
     /// mail becomes inbox items for the owner, the sender of each unread question is told, and a task
     /// it worked on becomes `lost`.
     pub(crate) async fn session_gone(&self, ws: WorkspaceId, sid: SessionId) {
+        let mut unanswered = Vec::new();
         let (questions, task) = {
             let mut st = self.state();
             let Some(w) = st.workspaces.get_mut(&ws) else {
                 return;
             };
+            // Questions the agent had read and not answered: their senders are told too, and the
+            // items that said the agent may be asking its person are gone with it.
+            let left: Vec<MailKey> = w
+                .mail
+                .iter()
+                .filter(|r| r.mailbox == Some(sid) && r.unanswered && !r.held)
+                .map(|r| r.key())
+                .collect();
+            for k in &left {
+                if let Some(r) = w.mail_key_mut(k) {
+                    r.unanswered = false;
+                    unanswered.push(r.clone());
+                }
+                self.save_mail(w, k);
+            }
+            let before = w.inbox.len();
+            w.inbox.retain(
+                |i| !matches!(&i.item, StoredKind::UnansweredQuestion { session, .. } if *session == sid),
+            );
+            let dropped = w.inbox.len() != before;
             let keys: Vec<MailKey> = w.unread(&sid).iter().map(|m| m.key()).collect();
             let mut questions = Vec::new();
             for k in &keys {
@@ -819,7 +967,7 @@ impl Daemon {
                 self.save_mail(w, k);
                 w.push_item(StoredKind::OrphanResult { mail: *k });
             }
-            if !keys.is_empty() {
+            if !keys.is_empty() || dropped {
                 self.save(w, Save::Inbox);
                 self.publish_inbox(w);
             }
@@ -828,6 +976,9 @@ impl Daemon {
         };
         for q in questions {
             self.notify_sender(&ws, &q, NOTICE_AGENT_EXITED);
+        }
+        for q in unanswered {
+            self.notify_sender(&ws, &q, NOTICE_EXITED_UNANSWERED);
         }
         if let Some(t) = task {
             self.task_session_exited(ws, t, sid).await;
@@ -847,6 +998,7 @@ impl Daemon {
             )
         };
         let mail = match (orig.from_machine, orig.sender) {
+            (None, _) if what == NOTICE_ALLOWED => return,
             (None, Some(sender)) => {
                 let (subject, body) = notice_text(what, &orig.mail, &me_name);
                 Mail {
@@ -890,16 +1042,21 @@ impl Daemon {
     /// written here and goes to the agent that sent the mail (or to the owner's inbox).
     pub(crate) fn notice_from_peer(&self, ws: &WorkspaceId, m: MachineId, notice: &Mail) -> ApiResult<()> {
         let (orig, machine_name, me_user) = {
-            let st = self.state();
+            let mut st = self.state();
             let w = st
                 .workspaces
-                .get(ws)
+                .get_mut(ws)
                 .ok_or_else(|| ApiError::not_found("no such workspace"))?;
             let orig = notice
                 .reply_to
                 .and_then(|r| w.mail_get(&MailKey { id: r, from: None }))
                 .cloned()
                 .ok_or_else(|| ApiError::not_found("no such mail"))?;
+            // Whatever the notice says, the owner there has answered: the mail no longer waits.
+            self.outbox_not_held(w, &orig.mail.id, &m);
+            if notice.body == NOTICE_ALLOWED {
+                return Ok(());
+            }
             let name = w
                 .roster
                 .machine(&m)

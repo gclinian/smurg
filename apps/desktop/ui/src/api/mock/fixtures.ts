@@ -288,6 +288,25 @@ export function mail(): MailView[] {
       'Ian',
       { read: false },
     ),
+    view(
+      {
+        // Sent from here to a teammate whose person has not allowed it yet: held in Mei's inbox.
+        id: 'm_000000000000000b',
+        workspace: ws,
+        from: 'ian-laptop/api',
+        from_user: 'u_ian',
+        to: 'mei-mbp/docs',
+        kind: 'question',
+        subject: 'Where do the refund docs go?',
+        body: 'Should the refund flow get its own page in docs/, or a section in the README?',
+        reply_to: null,
+        thread: null,
+        task: null,
+        created_at: min(3),
+      },
+      'Ian',
+      { held: true, read: false },
+    ),
   ];
 }
 
@@ -466,13 +485,38 @@ export function inbox(all: MailView[], allTasks: Task[], allSessions: Record<Mac
         },
       },
     },
+    {
+      // review read Mei's question and ended its turn without a reply (it may be asking Ian in its terminal).
+      id: 'i_000000000000000a',
+      workspace: ws,
+      created_at: min(6),
+      item: {
+        kind: 'unanswered_question',
+        session: waiting,
+        from_member: 'Mei',
+        mail: {
+          id: 'm_000000000000000a',
+          workspace: ws,
+          from: 'mei-mbp/checkout',
+          from_user: 'u_mei',
+          to: 'ian-laptop/review',
+          kind: 'question',
+          subject: 'Is the refund flow ready for my tests?',
+          body: 'I would like to run the currency tests against your refund changes. Can I start now?',
+          reply_to: null,
+          thread: null,
+          task: null,
+          created_at: min(7),
+        },
+      },
+    },
   ];
 }
 
 /** An item as `inbox.list` shows it: bodies and specs cut to the preview, `truncated` when anything was cut. */
 export function previewItem(item: InboxItem): InboxItem {
   const k = item.item;
-  if (k.kind === 'held_mail' || k.kind === 'person_mail' || k.kind === 'orphan_result') {
+  if (k.kind === 'held_mail' || k.kind === 'person_mail' || k.kind === 'orphan_result' || k.kind === 'unanswered_question') {
     const p = preview(k.mail.body);
     return p.cut ? { ...item, truncated: true, item: { ...k, mail: { ...k.mail, body: p.text } } } : item;
   }

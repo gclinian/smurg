@@ -846,6 +846,12 @@ impl Actor {
             }
         ) && !self.d.roster_lists(&self.ws, &self.peer)
         {
+            // A machine that was removed is told so before its channel closes: the signed roster
+            // without it, over the channel that is still up. It sees nothing it did not know (the
+            // members of a moment ago, less itself), and it stops dialing a workspace it left.
+            if let Some(signed) = self.d.roster_if_removed(&self.ws, &self.peer) {
+                self.seal_and_send(&PeerMsg::Ev(PeerEvent::Roster(signed))).await;
+            }
             self.teardown(true).await;
         }
     }
@@ -889,6 +895,13 @@ impl Daemon {
             .get(ws)
             .and_then(|w| w.roster.machine_by_key(key).map(|x| x.machine_id == *m))
             .unwrap_or(false)
+    }
+
+    /// The signed roster, when it remembers machine `m` as removed.
+    pub(crate) fn roster_if_removed(&self, ws: &WorkspaceId, m: &MachineId) -> Option<SignedRoster> {
+        let st = self.state();
+        let w = st.workspaces.get(ws)?;
+        w.roster.is_removed(m).then(|| w.signed.clone())
     }
 
     /// The hello for a peer: our roster and the grant its member has here.
@@ -963,7 +976,14 @@ impl Daemon {
         self.notify_actors(ws, || ActorIn::RosterChanged);
         self.outbox_sweep(ws);
         if !me_listed {
-            eprintln!("smurg daemon: this machine is no longer in the roster of {ws}; its room is stopped");
+            // Never silent: the person at this machine learns it from the inbox and `smurg status`.
+            self.note_problem(
+                ws,
+                "the owner of this workspace removed this computer from it. Sessions here keep running, \
+                 but teammates no longer see or reach this computer, and mail from here is not delivered. \
+                 To come back, ask the owner to let this computer join again and to send a new invite"
+                    .to_string(),
+            );
             self.stop_room(ws);
         }
     }
@@ -1052,7 +1072,7 @@ impl Daemon {
             notified.as_mut().enable();
             'mail: for mail in self.outbox_for(&h.ws, &h.machine) {
                 match h.call(PeerReq::Mail(mail.clone()), call_timeout).await {
-                    Ok(PeerRes::MailAccepted { .. }) => self.outbox_acked(&h.ws, &mail.id, h.machine),
+                    Ok(PeerRes::MailAccepted { held }) => self.outbox_acked(&h.ws, &mail.id, h.machine, held),
                     Ok(_) => self.outbox_refused(&h.ws, &mail, h.machine, "an unexpected answer"),
                     Err(e) if permanent(e.code) => {
                         self.outbox_refused(&h.ws, &mail, h.machine, &e.to_string())

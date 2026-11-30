@@ -134,6 +134,8 @@ describe('the desktop interface against two real daemons', () => {
       const fresh = A.locator('.invite-row', { hasText: '1 join(s) left' });
       await visible(fresh, 'the second invite');
       await fresh.getByRole('button', { name: 'Revoke' }).click();
+      // The app's own confirmation (0.8.1 asked with window.confirm, which the desktop webview never shows).
+      await A.locator('dialog').getByRole('button', { name: 'Revoke' }).click();
       await gone(fresh, 'the revoked invite');
       expect(await A.locator('.invite-row').count()).toBe(1);
     }));
