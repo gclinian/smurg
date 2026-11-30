@@ -25,6 +25,10 @@ pub(crate) fn belongs_to_session(pid: i32, session_pids: &[u32]) -> bool {
     let Some(p) = Pid::from_raw(pid) else {
         return true;
     };
+    // The session's program itself (on every system; the walk up the parents below is Linux only).
+    if session_pids.contains(&pid.unsigned_abs()) {
+        return true;
+    }
     match (getsid(Some(p)), getpgid(Some(p))) {
         (Ok(sid), Ok(pgid)) => {
             if session_pids.contains(&raw(sid)) || session_pids.contains(&raw(pgid)) {
