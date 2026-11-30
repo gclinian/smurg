@@ -163,6 +163,35 @@ impl Env {
         wait_for(&what, 30, || self.output(id).contains(text)).await;
     }
 
+    /// Like [`wait_for`]; when the time runs out the panic also shows every task and every session
+    /// with the end of its terminal output, so that a failure on a CI runner can be read.
+    async fn wait_or_show(&self, what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < deadline {
+            if f() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let mut shown = String::new();
+        for t in self.tasks().await {
+            shown.push_str(&format!("task {} {:?} session {:?}\n", t.id, t.state, t.session));
+        }
+        for s in self.d.local_sessions(&self.ws) {
+            let out = self.output(&s.id);
+            let tail: String = out
+                .chars()
+                .rev()
+                .take(1500)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            shown.push_str(&format!("--- session {} {:?}\n{tail}\n", s.name, s.status));
+        }
+        panic!("timed out waiting for {what}\n{shown}");
+    }
+
     async fn mail(&self) -> Vec<MailView> {
         self.api(MailListParams::default()).await.unwrap().messages
     }
@@ -2303,7 +2332,8 @@ async fn agents_see_only_their_tasks_and_chains_are_bounded() {
         .await
         .unwrap()
         .task;
-    wait_for("T2 running", 30, || futures_block(e.tasks()).len() >= 2).await;
+    e.wait_or_show("T2 running", 30, || futures_block(e.tasks()).len() >= 2)
+        .await;
     let t2_worker = loop {
         let t = e.tasks().await;
         if let Some(t2) = t.iter().find(|t| t.id != t1.id && t.state == TaskState::Running)
