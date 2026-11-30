@@ -20,8 +20,10 @@ const MARKERS: [&str; 4] = [
 ];
 
 /// How far up the process tree to look at most.
+#[cfg(target_os = "linux")]
 const MAX_ANCESTORS: usize = 64;
 /// The most bytes of one `/proc/<pid>/environ` read.
+#[cfg(target_os = "linux")]
 const MAX_ENVIRON: u64 = 1024 * 1024;
 
 /// True when this process runs inside a session: one of [`MARKERS`] is set (even empty: an agent
