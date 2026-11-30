@@ -501,12 +501,14 @@
   white-space: nowrap;
 }
 
-/* The machine part of the address gives way (an ellipsis) before the session's name, which tells panes apart. */
+/* The machine part of the address gives way (an ellipsis) before the session's name, which tells panes apart. The
+   factor is this high because the name shrinks by its share too: more than 1/64 px (WebKit's smallest step; 1000
+   gave up to 0.08 px) already puts the ellipsis over its end ("shell…" for "shell-1"). */
 .pane-machine {
   min-width: 1.5ch;
   overflow: hidden;
   text-overflow: ellipsis;
-  flex: 0 1000 auto;
+  flex: 0 100000 auto;
   color: var(--text-2);
 }
 
