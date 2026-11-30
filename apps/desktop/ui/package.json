@@ -1,0 +1,45 @@
+{
+  "name": "@smurg/desktop-ui",
+  "version": "0.8.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "The screens of the smurg desktop app: React + Vite + xterm.js, talking to the daemon's local API through a Transport (Tauri, WebSocket bridge, or an in-memory mock).",
+  "scripts": {
+    "dev": "vite",
+    "dev:mock": "vite --mode mock",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "tauri": "TAURI_FRONTEND_PATH=. TAURI_APP_PATH=../src-tauri tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "@xterm/addon-unicode11": "0.9.0",
+    "@xterm/addon-web-links": "0.12.0",
+    "@xterm/xterm": "6.0.0",
+    "lib0": "0.2.118",
+    "monaco-editor": "0.57.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "y-monaco": "0.1.6",
+    "y-protocols": "1.0.7",
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.7",
+    "@types/node": "22.20.4",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@types/ws": "8.18.1",
+    "@vitejs/plugin-react": "6.1.1",
+    "jsdom": "29.1.1",
+    "typescript": "7.0.2",
+    "vite": "8.3.1",
+    "vitest": "5.0.2",
+    "ws": "8.22.0"
+  }
+}

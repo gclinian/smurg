@@ -1,0 +1,164 @@
+// The one door to the daemon's local API (DESIGN.md sections 11 and 12). Three implementations:
+//  - TauriTransport: the desktop shell (`invoke('request')` + events); the shell adds the request id and the
+//    owner auth, so the token never enters the webview;
+//  - WsTransport: the daemon's `--ui-bridge` WebSocket (development, tests), exactly the socket's envelope;
+//  - MockTransport: an in-memory fake daemon (unit tests, `pnpm dev:mock`).
+//
+// Every request is typed from the generated `OpTypes`. Events are the generated `Event` union, but a daemon newer
+// than this build may send event names or fields it does not know: consumers ignore what they do not handle.
+import type { ErrorCode, Event, OpName, OpTypes, RequestId, Topic, WorkspaceId } from './generated/index.ts';
+
+export type Params<O extends OpName> = OpTypes[O]['params'];
+export type Result<O extends OpName> = OpTypes[O]['result'];
+
+/** The connection to the daemon, as every transport reports it (the Tauri shell's own states included). */
+export type ConnectionState =
+  | { readonly state: 'connecting' }
+  | { readonly state: 'starting_daemon' }
+  | { readonly state: 'connected' }
+  | { readonly state: 'disconnected'; readonly retry_in_ms?: number; readonly message?: string }
+  /** The Tauri shell found no `smurg` 0.8 to start (none, or only other versions such as a 0.7 on PATH). */
+  | { readonly state: 'no_smurg'; readonly message?: string; readonly rejected?: readonly { readonly path: string; readonly version: string }[] };
+
+export type TransportKind = 'tauri' | 'ws' | 'mock';
+
+/** A failed request: the daemon's `{code, message}`, or the transport's own (`unavailable`, `daemon_not_running`). */
+export class TransportError extends Error {
+  readonly code: ErrorCode | (string & {});
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'TransportError';
+    this.code = code;
+  }
+}
+
+export function isTransportError(error: unknown, code?: string): error is TransportError {
+  return error instanceof TransportError && (code === undefined || error.code === code);
+}
+
+/** Turns whatever a transport rejected with into a TransportError. */
+export function toTransportError(error: unknown): TransportError {
+  if (error instanceof TransportError) return error;
+  if (error && typeof error === 'object' && 'code' in error && typeof (error as { code: unknown }).code === 'string') {
+    const { code, message } = error as { code: string; message?: unknown };
+    return new TransportError(code, typeof message === 'string' ? message : code);
+  }
+  return new TransportError('internal', error instanceof Error ? error.message : String(error));
+}
+
+export interface RequestOptions {
+  /**
+   * The request id to use. Only for a deliberate retry: the daemon derives mail and task ids from the caller and
+   * the request id, so a retry with the same id stores the mail once. Left out, the transport makes a unique one.
+   */
+  readonly id?: RequestId;
+}
+
+export type Unlisten = () => void;
+
+export interface Transport {
+  readonly kind: TransportKind;
+  request<O extends OpName>(op: O, params: Params<O>, options?: RequestOptions): Promise<Result<O>>;
+  /**
+   * `subscribe` on this connection. Remembered: after a reconnect the transport sends every subscription again
+   * and only then tells its listeners `connected`, so a listener that reloads state cannot miss an event.
+   */
+  subscribe(topics: readonly Topic[], workspace?: WorkspaceId | null): Promise<void>;
+  onEvent(listener: (event: Event) => void): Unlisten;
+  connection(): ConnectionState;
+  onConnection(listener: (state: ConnectionState) => void): Unlisten;
+  /** `smurg://` links handed to the app (Tauri only; the others never call it). */
+  onDeepLink(listener: (url: string) => void): Unlisten;
+  close(): void;
+}
+
+/** Listener bookkeeping, connection state and remembered subscriptions shared by the transports. */
+export abstract class BaseTransport implements Transport {
+  abstract readonly kind: TransportKind;
+  private readonly eventListeners = new Set<(event: Event) => void>();
+  private readonly connectionListeners = new Set<(state: ConnectionState) => void>();
+  private readonly linkListeners = new Set<(url: string) => void>();
+  private state: ConnectionState = { state: 'connecting' };
+  /** workspace (or '' for all) -> topics */
+  private readonly subscriptions = new Map<string, readonly Topic[]>();
+
+  abstract request<O extends OpName>(op: O, params: Params<O>, options?: RequestOptions): Promise<Result<O>>;
+  abstract close(): void;
+
+  async subscribe(topics: readonly Topic[], workspace?: WorkspaceId | null): Promise<void> {
+    this.subscriptions.set(workspace ?? '', [...topics]);
+    await this.sendSubscribe(topics, workspace ?? null);
+  }
+
+  private async sendSubscribe(topics: readonly Topic[], workspace: WorkspaceId | null): Promise<void> {
+    const params: Params<'subscribe'> = workspace ? { workspace, topics: [...topics] } : { topics: [...topics] };
+    await this.request('subscribe', params);
+  }
+
+  onEvent(listener: (event: Event) => void): Unlisten {
+    this.eventListeners.add(listener);
+    return () => this.eventListeners.delete(listener);
+  }
+
+  connection(): ConnectionState {
+    return this.state;
+  }
+
+  onConnection(listener: (state: ConnectionState) => void): Unlisten {
+    this.connectionListeners.add(listener);
+    return () => this.connectionListeners.delete(listener);
+  }
+
+  onDeepLink(listener: (url: string) => void): Unlisten {
+    this.linkListeners.add(listener);
+    return () => this.linkListeners.delete(listener);
+  }
+
+  protected emitEvent(event: Event): void {
+    for (const listener of [...this.eventListeners]) {
+      try {
+        listener(event);
+      } catch (error) {
+        console.error('smurg: an event listener failed', error);
+      }
+    }
+  }
+
+  protected emitLink(url: string): void {
+    for (const listener of [...this.linkListeners]) listener(url);
+  }
+
+  /** Sets the state; on (re)connect the remembered subscriptions are sent again first. */
+  protected setConnection(next: ConnectionState): void {
+    const wasConnected = this.state.state === 'connected';
+    this.state = next;
+    if (next.state === 'connected' && !wasConnected && this.subscriptions.size > 0) {
+      const all = [...this.subscriptions].map(([ws, topics]) => this.sendSubscribe(topics, ws || null).catch(() => {}));
+      void Promise.all(all).then(() => this.notifyConnection(next));
+      return;
+    }
+    this.notifyConnection(next);
+  }
+
+  private notifyConnection(state: ConnectionState): void {
+    if (this.state !== state) return; // superseded meanwhile
+    for (const listener of [...this.connectionListeners]) listener(state);
+  }
+}
+
+/** Request ids that never repeat, not even across reloads (mail and task ids derive from them). */
+export function makeIdSource(prefix: string): () => string {
+  const bytes = new Uint8Array(8);
+  globalThis.crypto.getRandomValues(bytes);
+  const random = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  let next = 1;
+  return () => `${prefix}-${random}-${next++}`;
+}
+
+/** Is this an event the app knows how to read (a shape check of the envelope, not of the data)? */
+export function asEvent(value: unknown): Event | null {
+  if (!value || typeof value !== 'object') return null;
+  const { event, data } = value as { event?: unknown; data?: unknown };
+  if (typeof event !== 'string' || data === undefined || data === null || typeof data !== 'object') return null;
+  return value as Event;
+}

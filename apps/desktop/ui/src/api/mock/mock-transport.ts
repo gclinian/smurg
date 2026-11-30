@@ -1,0 +1,884 @@
+// An in-memory fake daemon behind the Transport interface: unit tests (`live: false`, driven with tick()) and
+// `pnpm dev:mock` (`live: true`: working sessions print, statuses move, typed text is echoed). It applies the
+// rules the real daemon does where the screens depend on them: input only on this machine or with the `agent`
+// role, resize only on this machine, offline machines are unreachable, held mail and tasks wait in the inbox, files
+// change only with the `editor` role (or here), and every open text file is a real Yjs document (doc-host.ts) that
+// simulated teammates edit with the roles this machine's owner gave them (mock-teammate.ts).
+import { fromBase64, toBase64, utf8 } from '../base64.ts';
+import type {
+  Event,
+  FileEntry,
+  FileRef,
+  InboxItem,
+  InviteView,
+  MachineId,
+  MailView,
+  MemberView,
+  MembersResult,
+  OpName,
+  RemovedMachineView,
+  SessionInfo,
+  Task,
+  Topic,
+  WorkspaceInfo,
+  WorktreeInfo,
+} from '../generated/index.ts';
+import { BaseTransport, TransportError, type Params, type RequestOptions, type Result } from '../transport.ts';
+import { DocHost } from './doc-host.ts';
+import * as fx from './fixtures.ts';
+import { MockTeammate, type TeammateOptions } from './mock-teammate.ts';
+
+interface OpenDoc {
+  readonly host: DocHost;
+  readonly machine: MachineId;
+  readonly path: string;
+  readonly teammates: MockTeammate[];
+}
+
+/** What the simulated teammates do in a file of this machine (dev:mock): Mei (editor) types, Ravi (viewer) reads. */
+const TEAMMATES: Record<string, Omit<TeammateOptions, 'host'>[]> = {
+  'src/currency.ts': [
+    { id: 'u_mei', name: 'Mei', writable: true, line: '// Mei: JPY has no minor unit, so it is formatted with 0 decimals.' },
+    { id: 'u_ravi', name: 'Ravi', writable: false },
+  ],
+  'README.md': [{ id: 'u_ravi', name: 'Ravi', writable: false }],
+};
+
+interface Terminal {
+  /** Everything written, from offset `base`. */
+  chunks: Uint8Array[];
+  base: number;
+  end: number;
+  cols: number;
+  rows: number;
+  /** What was typed since the last Enter. */
+  line: string;
+  ticks: number;
+}
+
+export interface MockOptions {
+  /** Timers: working sessions print, statuses change (dev:mock). Off in tests. */
+  readonly live?: boolean;
+  /** Delay of every answer in ms (dev:mock feels like a real daemon); 0 answers on the next microtask. */
+  readonly latencyMs?: number;
+  /** Start logged out with no workspace (the onboarding screens). */
+  readonly empty?: boolean;
+}
+
+const TAIL_KEEP = 256 * 1024;
+const enc = (text: string): Uint8Array => utf8(text.replace(/\n/g, '\r\n'));
+
+const WORKING_LINES = [
+  '⏺ Read(src/currency.ts)\n  ⎿  Read 3 lines\n',
+  '⏺ Edit(src/currency.test.ts)\n  ⎿  Added 18 lines\n',
+  '⏺ Bash(pnpm test currency)\n',
+  '  ⎿  ✓ formats USD (2 ms)\n     ✓ formats EUR (1 ms)\n     ✗ formats JPY without decimals\n',
+  '⏺ The JPY case fails: the formatter is given minor units. Fixing the call site.\n',
+  '\x1b[2m  ✻ Thinking…\x1b[0m\n',
+];
+
+export class MockTransport extends BaseTransport {
+  readonly kind = 'mock' as const;
+  readonly options: MockOptions;
+  account = fx.ME as typeof fx.ME | null;
+  workspaces: WorkspaceInfo[];
+  roster: MemberView[];
+  sessions: Record<MachineId, SessionInfo[]>;
+  mail: MailView[];
+  tasks: Task[];
+  inbox: InboxItem[];
+  worktrees: Record<MachineId, WorktreeInfo[]>;
+  files: Record<string, string>;
+  /** Files that are not text, or too large for the editor. */
+  bytes: Record<string, Uint8Array>;
+  /** Empty directories made with files.create. */
+  readonly dirs = new Set<string>();
+  readonly docs = new Map<string, OpenDoc>();
+  readonly terminals = new Map<string, Terminal>();
+  readonly attached = new Set<string>();
+  /** Every request as received (tests). */
+  readonly log: { op: string; params: unknown }[] = [];
+  private topics = new Set<Topic>();
+  private timers: ReturnType<typeof setInterval>[] = [];
+  private seq = 100;
+  private loginPending = false;
+  private rosterVersion = fx.WORKSPACE.roster_version;
+  private invites: InviteView[] = [];
+  /** Removed machine keys the roster remembers, newest first (`machine.forgive` lets one join again). */
+  readonly removedKeys: RemovedMachineView[];
+
+  constructor(options: MockOptions = {}) {
+    super();
+    this.options = options;
+    // dev:mock also shows a workspace whose roster file is damaged and a problem of the demo workspace.
+    this.workspaces = options.empty ? [] : options.live ? [{ ...fx.WORKSPACE, problems: [...fx.DEMO_PROBLEMS] }, { ...fx.DAMAGED_WORKSPACE }] : [{ ...fx.WORKSPACE }];
+    if (options.empty) this.account = null;
+    this.roster = fx.members();
+    this.removedKeys = options.empty ? [] : fx.removedMachines();
+    this.sessions = fx.sessions();
+    this.mail = fx.mail();
+    this.tasks = fx.tasks();
+    this.inbox = options.empty ? [] : fx.inbox(this.mail, this.tasks, this.sessions);
+    this.worktrees = { [fx.M.ianLaptop]: fx.worktrees(), [fx.M.mei]: [{ name: 'checkout-app', branch: 'main', dirty: false, main: true }] };
+    this.files = fx.fileText();
+    this.bytes = fx.fileBytes();
+    for (const list of Object.values(this.sessions)) for (const s of list) this.terminals.set(s.id, this.newTerminal(s));
+    queueMicrotask(() => this.setConnection({ state: 'connected' }));
+    if (options.live) {
+      this.timers.push(setInterval(() => this.tick(), 900));
+      this.timers.push(setInterval(() => this.stepTeammates(), 150));
+    }
+  }
+
+  /** One step of every simulated teammate (dev:mock's timer; tests call it). */
+  stepTeammates(): void {
+    for (const open of this.docs.values()) for (const mate of open.teammates) mate.step();
+  }
+
+  /** A teammate joins a document (tests; dev:mock adds the ones of TEAMMATES when a file is first opened). */
+  addTeammate(machine: MachineId, path: string, options: Omit<TeammateOptions, 'host'>): MockTeammate {
+    const open = this.docFor(machine, path);
+    const mate = new MockTeammate({ ...options, host: open.host });
+    open.teammates.push(mate);
+    return mate;
+  }
+
+  /** A machine goes offline or comes back (the roster says so; requests to it fail meanwhile). */
+  setMachineOnline(id: MachineId, online: boolean): void {
+    for (const member of this.roster) for (const m of member.machines) if (m.machine_id === id) m.online = online;
+    if (!online) for (const open of this.docs.values()) if (open.machine === id) open.host.close('app');
+    this.emitRoster();
+  }
+
+  /** Someone changes a file on disk: the machine reloads its open document (no one has unsaved changes here). */
+  simulateDiskChange(machine: MachineId, path: string, text: string): void {
+    this.files[path] = text;
+    this.docs.get(this.docKey(machine, path))?.host.reload(text);
+    this.emitFiles(machine, [path]);
+  }
+
+  // ---- the world moving -------------------------------------------------------------------------------------
+
+  /** One step: working sessions print a line; now and then a status changes. */
+  tick(): void {
+    for (const list of Object.values(this.sessions)) {
+      for (const s of list) {
+        const term = this.terminals.get(s.id);
+        if (!term) continue;
+        term.ticks++;
+        if (s.status === 'working') {
+          this.write(s, enc(WORKING_LINES[term.ticks % WORKING_LINES.length] as string));
+          if (s.machine !== fx.M.ianLaptop && term.ticks % 14 === 0) this.setStatus(s, 'idle');
+        } else if (s.status === 'idle' && s.machine !== fx.M.ianLaptop && s.kind === 'claude' && term.ticks % 23 === 0) {
+          this.setStatus(s, 'working');
+        } else if (s.status === 'starting' && term.ticks % 9 === 0) {
+          this.write(s, enc('\n Do you trust the files in this folder?\n ❯ 1. Yes, proceed\n   2. No, exit\n'));
+        }
+      }
+    }
+  }
+
+  /** The daemon restarts: the connection drops and comes back after `ms`. */
+  simulateRestart(ms = 1500): void {
+    this.setConnection({ state: 'disconnected', retry_in_ms: ms, message: 'the daemon closed the connection' });
+    this.attached.clear();
+    // A daemon that restarts has saved its documents and loads them again on the next open, with new ids.
+    for (const open of this.docs.values()) {
+      this.files[open.path] = open.host.text();
+      for (const mate of open.teammates) mate.leave();
+      open.host.destroy();
+    }
+    this.docs.clear();
+    setTimeout(() => this.setConnection({ state: 'connected' }), ms);
+  }
+
+  close(): void {
+    for (const timer of this.timers) clearInterval(timer);
+    this.timers = [];
+    for (const open of this.docs.values()) {
+      for (const mate of open.teammates) mate.leave();
+      open.host.destroy();
+    }
+    this.docs.clear();
+  }
+
+  private newTerminal(s: SessionInfo): Terminal {
+    const term: Terminal = { chunks: [], base: 0, end: 0, cols: 100, rows: 30, line: '', ticks: 0 };
+    const intro =
+      s.kind === 'shell'
+        ? `${this.prompt(s)}`
+        : `\x1b[38;5;180m╭────────────────────────────────────────────╮\x1b[0m\n` +
+          `\x1b[38;5;180m│\x1b[0m Claude Code (mock) · ${s.folder.padEnd(22)}\x1b[38;5;180m│\x1b[0m\n` +
+          `\x1b[38;5;180m╰────────────────────────────────────────────╯\x1b[0m\n\n` +
+          (s.status === 'waiting'
+            ? '⏺ Bash(git push origin smurg/feature-pay)\n\n \x1b[1mDo you want to proceed?\x1b[0m\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently\n'
+            : s.status === 'exited'
+              ? '⏺ Done.\n\n\x1b[2m[session ended]\x1b[0m\n'
+              : s.status === 'starting'
+                ? ''
+                : `\x1b[2m${s.title ?? 'Ready.'}\x1b[0m\n\n> `);
+    this.append(term, enc(intro));
+    return term;
+  }
+
+  private prompt(s: SessionInfo): string {
+    const host = this.machineName(s.machine);
+    return `\x1b[38;5;108mian@${host}\x1b[0m:\x1b[38;5;110m~/src/${s.folder}\x1b[0m$ `;
+  }
+
+  private machineName(id: MachineId): string {
+    for (const m of this.roster) for (const machine of m.machines) if (machine.machine_id === id) return machine.name;
+    return 'machine';
+  }
+
+  private append(term: Terminal, bytes: Uint8Array): number {
+    const offset = term.end;
+    term.chunks.push(bytes);
+    term.end += bytes.length;
+    while (term.end - term.base > TAIL_KEEP && term.chunks.length > 1) term.base += (term.chunks.shift() as Uint8Array).length;
+    return offset;
+  }
+
+  private bytesFrom(term: Terminal, from: number): Uint8Array {
+    const out = new Uint8Array(term.end - from);
+    let pos = term.base;
+    let written = 0;
+    for (const chunk of term.chunks) {
+      const start = Math.max(0, from - pos);
+      if (start < chunk.length) {
+        out.set(chunk.subarray(start), written);
+        written += chunk.length - start;
+      }
+      pos += chunk.length;
+    }
+    return out;
+  }
+
+  write(s: SessionInfo, bytes: Uint8Array): void {
+    const term = this.terminals.get(s.id);
+    if (!term) return;
+    const offset = this.append(term, bytes);
+    if (this.attached.has(s.id)) {
+      this.emit({ event: 'output', data: { workspace: fx.WORKSPACE.id, machine: s.machine, session: s.id, offset, data: toBase64(bytes) } });
+    }
+  }
+
+  setStatus(s: SessionInfo, status: SessionInfo['status']): void {
+    s.status = status;
+    this.emitSessions(s.machine);
+  }
+
+  // ---- events --------------------------------------------------------------------------------------------
+
+  private emit(event: Event): void {
+    // As the daemon: `doc` events go to the connection that opened the document, subscribed or not.
+    if (event.event !== 'doc' && !this.topics.has(event.event as Topic)) return;
+    if (this.connection().state !== 'connected') return;
+    this.later(() => this.emitEvent(event));
+  }
+
+  private emitFiles(machine: MachineId, paths: string[]): void {
+    this.emit({ event: 'files', data: { workspace: fx.WORKSPACE.id, machine, worktree: null, paths } });
+  }
+
+  private docKey(machine: MachineId, path: string): string {
+    return `${machine}|${path}`;
+  }
+
+  /** The machine's document of a text file, made on first use with the file's content. */
+  private docFor(machine: MachineId, path: string): OpenDoc {
+    const key = this.docKey(machine, path);
+    const existing = this.docs.get(key);
+    if (existing) return existing;
+    const text = this.files[path];
+    if (text === undefined) throw new TransportError(path in this.bytes ? 'bad_request' : 'not_found', path in this.bytes ? 'not a text file' : 'no such file');
+    const host = new DocHost({
+      text,
+      onSave: (saved) => {
+        this.files[path] = saved;
+        this.emitFiles(machine, [path]);
+      },
+    });
+    const open: OpenDoc = { host, machine, path, teammates: [] };
+    this.docs.set(key, open);
+    if (this.options.live && machine === fx.M.ianLaptop) {
+      for (const mate of TEAMMATES[path] ?? []) open.teammates.push(new MockTeammate({ ...mate, host }));
+    }
+    return open;
+  }
+
+  private dropDocs(machine: MachineId, under: string): void {
+    for (const [key, open] of this.docs) {
+      if (open.machine !== machine || !(open.path === under || open.path.startsWith(`${under}/`))) continue;
+      open.host.closeAll();
+      for (const mate of open.teammates) mate.leave();
+      open.host.destroy();
+      this.docs.delete(key);
+    }
+  }
+
+  private docOp(op: OpName, params: Record<string, unknown>): unknown {
+    const m = this.reachable(params['machine'] as string | null);
+    const file = params['file'] as FileRef;
+    const writable = this.canWrite(m);
+    const open = op === 'doc.open' ? this.docFor(m.id, file.path) : this.docs.get(this.docKey(m.id, file.path));
+    if (!open) throw new TransportError('bad_request', 'the document is not open');
+    const host = open.host;
+    switch (op) {
+      case 'doc.open':
+        return host.open('app', { deliver: (kind, data) => this.emit({ event: 'doc', data: { workspace: fx.WORKSPACE.id, machine: m.id, file: { worktree: file.worktree ?? null, path: file.path }, kind: kind as 'update', data: toBase64(data) } }) }, writable);
+      case 'doc.sync':
+        return host.sync('app', String(params['message']), writable);
+      case 'doc.update':
+        host.update('app', String(params['update']), writable);
+        return {};
+      case 'doc.awareness':
+        host.awarenessUpdate('app', String(params['update']));
+        return {};
+      case 'doc.close':
+        host.close('app');
+        return {};
+      default:
+        throw new TransportError('unknown_op', op);
+    }
+  }
+
+  private canWrite(m: { mine: boolean; role: string | null }): boolean {
+    return m.mine || m.role === 'editor' || m.role === 'agent';
+  }
+
+  private fileOp(op: OpName, params: Record<string, unknown>): unknown {
+    const m = this.reachable(params['machine'] as string | null);
+    if (!this.canWrite(m)) throw new TransportError('forbidden', 'changing files there needs the editor role');
+    const exists = (path: string): boolean => path in this.files || path in this.bytes || this.dirs.has(path) || fx.fileEntries(this.files, this.bytes, this.dirs).some((e) => e.path === path);
+    const check = (path: string): string => {
+      if (!path || path.startsWith('/') || path.split('/').some((part) => part === '' || part === '.' || part === '..' || part === '.git')) throw new TransportError('bad_request', 'not a path inside the folder');
+      return path;
+    };
+    const under = (path: string, prefix: string): boolean => path === prefix || path.startsWith(`${prefix}/`);
+    switch (op) {
+      case 'files.create': {
+        const path = check((params['file'] as FileRef).path);
+        if (exists(path)) throw new TransportError('conflict', `${path} exists`);
+        if (params['dir']) this.dirs.add(path);
+        else this.files[path] = '';
+        this.emitFiles(m.id, [path]);
+        return {};
+      }
+      case 'files.write': {
+        const path = check((params['file'] as FileRef).path);
+        const text = new TextDecoder().decode(fromBase64(String(params['data'])));
+        this.simulateDiskChange(m.id, path, text);
+        return { modified: Date.now() };
+      }
+      case 'files.rename': {
+        const from = check((params['from'] as FileRef).path);
+        const to = check(String(params['to']));
+        if (!exists(from)) throw new TransportError('not_found', `no ${from}`);
+        if (exists(to)) throw new TransportError('conflict', `${to} exists`);
+        this.dropDocs(m.id, from);
+        const move = <T>(record: Record<string, T>): void => {
+          for (const path of Object.keys(record)) {
+            if (!under(path, from)) continue;
+            record[to + path.slice(from.length)] = record[path] as T;
+            delete record[path];
+          }
+        };
+        move(this.files);
+        move(this.bytes);
+        for (const dir of [...this.dirs]) {
+          if (!under(dir, from)) continue;
+          this.dirs.delete(dir);
+          this.dirs.add(to + dir.slice(from.length));
+        }
+        if (!(to in this.files) && !(to in this.bytes) && ![...this.dirs].some((d) => under(d, to)) && !Object.keys(this.files).some((p) => under(p, to))) this.dirs.add(to);
+        this.emitFiles(m.id, [from, to]);
+        return {};
+      }
+      case 'files.delete': {
+        const path = check((params['file'] as FileRef).path);
+        if (!exists(path)) throw new TransportError('not_found', `no ${path}`);
+        this.dropDocs(m.id, path);
+        for (const record of [this.files, this.bytes] as Record<string, unknown>[]) for (const p of Object.keys(record)) if (under(p, path)) delete record[p];
+        for (const dir of [...this.dirs]) if (under(dir, path)) this.dirs.delete(dir);
+        this.emitFiles(m.id, [path]);
+        return {};
+      }
+      default:
+        throw new TransportError('unknown_op', op);
+    }
+  }
+
+  private emitSessions(machine: MachineId): void {
+    this.emit({ event: 'sessions', data: { workspace: fx.WORKSPACE.id, machine, sessions: [...(this.sessions[machine] ?? [])].map((s) => ({ ...s })) } });
+  }
+
+  private emitInbox(): void {
+    this.emit({ event: 'inbox', data: { workspace: fx.WORKSPACE.id, items: this.inbox.map(fx.previewItem) } });
+  }
+
+  private emitRoster(): void {
+    this.rosterVersion += 1;
+    this.emit({ event: 'roster', data: { workspace: fx.WORKSPACE.id, ...this.membersResult() } });
+  }
+
+  /** The `members` answer, as the daemon gives it (also after `member.remove`, `machine.remove` and `machine.forgive`). */
+  private membersResult(): MembersResult {
+    return { roster_version: this.rosterVersion, members: structuredClone(this.roster), removed_machines: structuredClone(this.removedKeys), invites_revoked: null };
+  }
+
+  /** As the daemon: a removed machine key is remembered with its name, its member and when. */
+  private rememberRemoved(id: MachineId, name: string, member: MemberView): void {
+    const at = this.removedKeys.findIndex((k) => k.machine_id === id);
+    if (at >= 0) this.removedKeys.splice(at, 1);
+    this.removedKeys.unshift({ machine_id: id, name, user_id: member.user_id, member_name: member.name, email: member.email, removed_at: Date.now() });
+  }
+
+  private later(run: () => void): void {
+    const ms = this.options.latencyMs ?? 0;
+    if (ms > 0) setTimeout(run, ms);
+    else queueMicrotask(run);
+  }
+
+  // ---- requests ------------------------------------------------------------------------------------------
+
+  request<O extends OpName>(op: O, params: Params<O>, _options?: RequestOptions): Promise<Result<O>> {
+    this.log.push({ op, params: structuredClone(params) });
+    return new Promise((resolve, reject) => {
+      if (this.connection().state !== 'connected') {
+        reject(new TransportError('unavailable', 'not connected to the smurg daemon'));
+        return;
+      }
+      this.later(() => {
+        try {
+          resolve(this.handle(op, params) as Result<O>);
+        } catch (error) {
+          reject(error instanceof TransportError ? error : new TransportError('internal', String(error)));
+        }
+      });
+    });
+  }
+
+  private me(): MemberView {
+    return this.roster.find((m) => m.you) as MemberView;
+  }
+
+  private machine(id: MachineId | null | undefined): { id: MachineId; online: boolean; mine: boolean; role: string | null } {
+    const machineId = id ?? fx.M.ianLaptop;
+    for (const member of this.roster) {
+      for (const m of member.machines) {
+        if (m.machine_id !== machineId) continue;
+        const mine = m.this_machine;
+        const role = mine ? 'agent' : (m.grants_for_you?.grant.role ?? null);
+        return { id: machineId, online: m.online, mine, role };
+      }
+    }
+    throw new TransportError('not_found', `no machine ${machineId}`);
+  }
+
+  private reachable(id: MachineId | null | undefined): ReturnType<MockTransport['machine']> {
+    const m = this.machine(id);
+    if (!m.online) throw new TransportError('unavailable', 'that machine is offline');
+    return m;
+  }
+
+  private findSession(id: string): SessionInfo {
+    for (const list of Object.values(this.sessions)) for (const s of list) if (s.id === id) return s;
+    throw new TransportError('not_found', `no session ${id}`);
+  }
+
+  private newId(prefix: string): string {
+    return `${prefix}_${(this.seq++).toString(16).padStart(16, '0')}`;
+  }
+
+  private handle(op: OpName, p: unknown): unknown {
+    const params = p as Record<string, unknown>;
+    switch (op) {
+      case 'status':
+        return { version: '0.8.0-mock', protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242 };
+      case 'workspace.list':
+        return { workspaces: this.workspaces };
+      case 'workspace.create': {
+        const folder = String(params['folder'] ?? '');
+        if (!folder.startsWith('/')) throw new TransportError('bad_request', 'the folder must be an absolute path');
+        const ws: WorkspaceInfo = { ...fx.WORKSPACE, name: (params['name'] as string | null) || folder.split('/').pop() || 'workspace', folder };
+        this.workspaces = [ws];
+        return { workspace: ws };
+      }
+      case 'join': {
+        const link = String(params['link'] ?? '');
+        if (!/^https:\/\/[^/]+\/join\/ws_[A-Za-z0-9_-]{22}#k=[^&]+&s=.+$/.test(link)) throw new TransportError('invalid_invite', 'this is not a smurg invite link');
+        const folder = String(params['folder'] ?? '');
+        if (!folder.startsWith('/')) throw new TransportError('bad_request', 'the folder must be an absolute path');
+        const ws: WorkspaceInfo = { ...fx.WORKSPACE, folder, owner: false };
+        this.workspaces = [ws];
+        return { workspace: ws };
+      }
+      case 'members':
+        return this.membersResult();
+      case 'grant.set': {
+        const member = this.roster.find((m) => m.user_id === params['member'] || m.name === params['member']);
+        if (!member || member.you) throw new TransportError('not_found', 'no such member');
+        const grant = { ...(member.grant ?? { role: 'viewer', mail: 'ask' }) };
+        if (params['role']) grant.role = params['role'] as typeof grant.role;
+        if (params['mail']) grant.mail = params['mail'] as typeof grant.mail;
+        member.grant = grant;
+        this.emitRoster();
+        return { user_id: member.user_id, grant };
+      }
+      case 'invite.create': {
+        if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine can invite');
+        const secret = this.newId('s').slice(2);
+        const invite: InviteView = {
+          invite_id: secret.padEnd(32, '0'),
+          created_at: Date.now(),
+          expires_at: Date.now() + ((params['days'] as number | null) ?? 7) * 86_400_000,
+          uses_left: (params['uses'] as number | null) ?? 1,
+          spent: false,
+        };
+        this.invites.unshift(invite);
+        return {
+          link: `https://relay.smurg.ai/join/${fx.WORKSPACE.id}#k=Zm9vYmFyZmluZ2VycHJpbnQ&s=${secret}`,
+          app_link: `smurg://relay.smurg.ai/join/${fx.WORKSPACE.id}#k=Zm9vYmFyZmluZ2VycHJpbnQ&s=${secret}`,
+          invite_id: invite.invite_id,
+          expires_at: invite.expires_at,
+          uses: invite.uses_left,
+        };
+      }
+      case 'invite.list':
+        if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine keeps invites');
+        return { invites: [...this.invites] };
+      case 'invite.revoke': {
+        if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine keeps invites');
+        const before = this.invites.length;
+        this.invites = this.invites.filter((i) => i.invite_id !== params['invite_id']);
+        if (this.invites.length === before) throw new TransportError('not_found', 'no such invite');
+        return {};
+      }
+      case 'member.remove': {
+        if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine removes members');
+        const member = this.roster.find((m) => m.user_id === params['member'] || m.name === params['member']);
+        if (!member) throw new TransportError('not_found', 'no such member');
+        if (member.you) throw new TransportError('bad_request', 'the owner cannot remove themselves');
+        this.roster = this.roster.filter((m) => m !== member);
+        for (const m of member.machines) this.rememberRemoved(m.machine_id, m.name, member);
+        // As the daemon: every open invite is revoked with it, and the count is said.
+        const revoked = this.invites.filter((i) => !i.spent).length;
+        this.invites = [];
+        this.emitRoster();
+        return { ...this.membersResult(), invites_revoked: revoked };
+      }
+      case 'machine.remove': {
+        if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine removes machines');
+        const wanted = String(params['machine'] ?? '');
+        const member = this.roster.find((m) => m.machines.some((x) => x.machine_id === wanted || x.name === wanted));
+        if (!member) throw new TransportError('not_found', 'no such machine');
+        if (member.machines.some((x) => (x.machine_id === wanted || x.name === wanted) && x.this_machine)) throw new TransportError('bad_request', 'this machine cannot be removed');
+        for (const x of member.machines) if (x.machine_id === wanted || x.name === wanted) this.rememberRemoved(x.machine_id, x.name, member);
+        member.machines = member.machines.filter((x) => x.machine_id !== wanted && x.name !== wanted);
+        this.emitRoster();
+        return this.membersResult();
+      }
+      case 'machine.forgive': {
+        if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine forgives machines');
+        const wanted = String(params['machine'] ?? '');
+        const index = this.removedKeys.findIndex((k) => k.machine_id === wanted || k.name === wanted);
+        if (index < 0) throw new TransportError('not_found', `no removed machine "${wanted}"`);
+        this.removedKeys.splice(index, 1);
+        this.emitRoster();
+        return this.membersResult();
+      }
+      case 'inbox.list':
+        return { items: this.inbox.map(fx.previewItem) };
+      case 'inbox.show': {
+        const item = this.inbox.find((i) => i.id === params['item']);
+        if (!item) throw new TransportError('not_found', `no inbox item ${String(params['item'])}`);
+        return { item: structuredClone(item) };
+      }
+      case 'inbox.answer':
+        return this.answer(String(params['item']), String(params['answer']));
+      case 'session.list': {
+        const m = this.reachable(params['machine'] as string | null);
+        return { machine: m.id, sessions: [...(this.sessions[m.id] ?? [])] };
+      }
+      case 'session.start': {
+        const m = this.reachable(params['machine'] as string | null);
+        if (m.role !== 'agent') throw new TransportError('forbidden', 'starting a session there needs the agent role');
+        const kind = params['kind'] === 'shell' ? 'shell' : 'claude';
+        const list = (this.sessions[m.id] ??= []);
+        const base = kind === 'shell' ? 'shell' : 'claude';
+        const name = (params['name'] as string | null) || `${base}-${list.filter((s) => s.name.startsWith(base)).length + 1}`;
+        if (list.some((s) => s.name === name)) throw new TransportError('conflict', `a session named ${name} exists`);
+        const worktree = (params['worktree'] as string | null) ?? null;
+        const s: SessionInfo = {
+          id: this.newId('s'),
+          name,
+          machine: m.id,
+          kind,
+          status: kind === 'claude' ? 'starting' : 'idle',
+          title: (params['title'] as string | null) ?? null,
+          folder: worktree ?? 'checkout-app',
+          branch: worktree ? `smurg/${worktree}` : 'main',
+          created_at: Date.now(),
+          cols: 80,
+          rows: 24,
+        };
+        list.push(s);
+        this.terminals.set(s.id, this.newTerminal(s));
+        this.emitSessions(m.id);
+        if (kind === 'claude') {
+          setTimeout(() => {
+            this.write(s, enc(`\x1b[2m${s.title ?? 'Ready.'}\x1b[0m\n\n> `));
+            this.setStatus(s, 'idle');
+          }, this.options.live ? 1200 : 0);
+        }
+        return { session: s };
+      }
+      case 'session.attach': {
+        this.reachable(params['machine'] as string | null);
+        const s = this.findSession(String(params['session']));
+        const term = this.terminals.get(s.id) as Terminal;
+        this.attached.add(s.id);
+        const have = params['have_offset'] as number | null | undefined;
+        if (typeof have === 'number' && have >= term.base && have <= term.end) {
+          return { session: s, data: { kind: 'tail', from_offset: have, data: toBase64(this.bytesFrom(term, have)) } };
+        }
+        const screen = new Uint8Array([...utf8('\x1b[H\x1b[2J'), ...this.bytesFrom(term, term.base)]);
+        return { session: s, data: { kind: 'snapshot', screen: toBase64(screen), next_offset: term.end, cols: term.cols, rows: term.rows } };
+      }
+      case 'session.detach':
+        this.attached.delete(String(params['session']));
+        return {};
+      case 'session.input': {
+        const m = this.reachable(params['machine'] as string | null);
+        if (m.role !== 'agent') throw new TransportError('forbidden', 'typing there needs the agent role');
+        const s = this.findSession(String(params['session']));
+        if (s.status === 'exited') throw new TransportError('conflict', 'the session has ended');
+        this.typed(s, new TextDecoder().decode(fromBase64(String(params['data']))));
+        return {};
+      }
+      case 'session.resize': {
+        const s = this.findSession(String(params['session']));
+        if (s.machine !== fx.M.ianLaptop) throw new TransportError('forbidden', 'only this machine resizes its sessions');
+        const term = this.terminals.get(s.id) as Terminal;
+        term.cols = Number(params['cols']);
+        term.rows = Number(params['rows']);
+        // The size leaves the machine in the `sessions` event (remote viewers scale to it).
+        s.cols = term.cols;
+        s.rows = term.rows;
+        this.emitSessions(s.machine);
+        return {};
+      }
+      case 'session.close': {
+        const s = this.findSession(String(params['session']));
+        if (s.machine !== fx.M.ianLaptop) throw new TransportError('forbidden', 'only sessions on this machine can be closed here');
+        this.write(s, enc('\n\x1b[2m[session ended]\x1b[0m\n'));
+        this.setStatus(s, 'exited');
+        return {};
+      }
+      case 'agents':
+        return { agents: [] };
+      case 'mail.list': {
+        const session = params['session'] as string | null | undefined;
+        if (!session) return { messages: [...this.mail] };
+        const s = this.findSession(session);
+        const address = `${this.machineName(s.machine)}/${s.name}`;
+        return { messages: this.mail.filter((m) => m.mail.from === address || m.mail.to === address) };
+      }
+      case 'mail.reply': {
+        const original = this.mail.find((m) => m.mail.id === params['id']);
+        if (!original) throw new TransportError('not_found', 'no such mail');
+        const reply: MailView = {
+          mail: {
+            ...original.mail,
+            id: this.newId('m'),
+            from: `@${this.me().name}`,
+            from_user: this.me().user_id,
+            to: original.mail.from,
+            kind: 'reply',
+            subject: original.mail.subject.startsWith('Re: ') ? original.mail.subject : `Re: ${original.mail.subject}`,
+            body: String(params['body'] ?? ''),
+            reply_to: original.mail.id,
+            thread: original.mail.thread ?? original.mail.id,
+            created_at: Date.now(),
+          },
+          from_member: this.me().name,
+          from_email: this.me().email,
+          read: false,
+          held: false,
+          reply_command: '',
+        };
+        this.mail.push(reply);
+        this.emit({ event: 'mail', data: { workspace: fx.WORKSPACE.id, session: null, mail: reply } });
+        // A reply to mail addressed to the person clears its inbox item (as the daemon does).
+        const before = this.inbox.length;
+        this.inbox = this.inbox.filter((i) => !(i.item.kind === 'person_mail' && i.item.mail.id === original.mail.id));
+        if (this.inbox.length !== before) this.emitInbox();
+        return { mail: reply.mail, queued: false };
+      }
+      case 'mail.send':
+      case 'mail.check':
+        throw new TransportError('forbidden', 'the app does not write mail for agents');
+      case 'task.list':
+        return { tasks: [...this.tasks].sort((a, b) => b.created_at - a.created_at) };
+      case 'task.show': {
+        const task = this.tasks.find((t) => t.id === params['id']);
+        if (!task) throw new TransportError('not_found', 'no such task');
+        return { task };
+      }
+      case 'worktree.list': {
+        const m = this.reachable(params['machine'] as string | null);
+        return { worktrees: this.worktrees[m.id] ?? [] };
+      }
+      case 'worktree.create': {
+        const m = this.reachable(params['machine'] as string | null);
+        if (m.role !== 'agent') throw new TransportError('forbidden', 'creating a worktree there needs the agent role');
+        const name = String(params['name'] ?? '');
+        if (!/^[a-z0-9][a-z0-9._-]{0,62}$/i.test(name)) throw new TransportError('bad_request', 'a worktree name is letters, digits, dot, dash and underscore');
+        const list = (this.worktrees[m.id] ??= []);
+        if (list.some((w) => w.name === name)) throw new TransportError('conflict', 'that worktree exists');
+        const worktree = { name, branch: `smurg/${name}`, dirty: false, main: false };
+        list.push(worktree);
+        return { worktree };
+      }
+      case 'worktree.remove': {
+        const m = this.reachable(params['machine'] as string | null);
+        if (!m.mine) throw new TransportError('forbidden', 'only the owner removes worktrees');
+        const list = this.worktrees[m.id] ?? [];
+        const w = list.find((x) => x.name === params['name']);
+        if (!w || w.main) throw new TransportError('not_found', 'no such worktree');
+        if (w.dirty && !params['force']) throw new TransportError('conflict', 'the worktree has uncommitted changes');
+        this.worktrees[m.id] = list.filter((x) => x !== w);
+        return {};
+      }
+      case 'files.list': {
+        const m = this.reachable(params['machine'] as string | null);
+        if (m.id !== fx.M.ianLaptop && m.id !== fx.M.mei && m.id !== fx.M.ravi) return { entries: [] };
+        const dir = ((params['dir'] as { path?: string } | undefined)?.path ?? '').replace(/\/$/, '');
+        const all = fx.fileEntries(this.files, this.bytes, this.dirs);
+        const entries: FileEntry[] = all.filter((e) => {
+          if (dir && !e.path.startsWith(`${dir}/`)) return false;
+          const rest = dir ? e.path.slice(dir.length + 1) : e.path;
+          return params['recursive'] ? rest.length > 0 : rest.length > 0 && !rest.includes('/');
+        });
+        return { entries };
+      }
+      case 'files.read': {
+        this.reachable(params['machine'] as string | null);
+        const path = (params['file'] as { path: string }).path;
+        const bytes = this.bytes[path];
+        if (bytes) return { data: toBase64(bytes), modified: fx.NOW, binary: bytes.includes(0) };
+        const text = this.files[path];
+        if (text === undefined) throw new TransportError('not_found', 'no such file');
+        return { data: toBase64(utf8(text)), modified: fx.NOW - 3_600_000, binary: false };
+      }
+      case 'files.create':
+      case 'files.write':
+      case 'files.rename':
+      case 'files.delete':
+        return this.fileOp(op, params);
+      case 'doc.open':
+      case 'doc.sync':
+      case 'doc.update':
+      case 'doc.awareness':
+      case 'doc.close':
+        return this.docOp(op, params);
+      case 'subscribe':
+        for (const topic of (params['topics'] as Topic[] | undefined) ?? []) this.topics.add(topic);
+        return {};
+      case 'login.start':
+        this.loginPending = true;
+        return { user_code: 'KQXW-8371', verification_uri: 'https://relay.smurg.ai/device', expires_in: 600 };
+      case 'login.wait':
+        if (!this.loginPending) throw new TransportError('bad_request', 'no login was started');
+        this.loginPending = false;
+        this.account = { ...fx.ME };
+        return { account: this.account };
+      case 'login.dev':
+        this.account = { user_id: `u_${String(params['name']).toLowerCase()}`, name: String(params['name']), email: String(params['email']), relay: String(params['relay'] ?? 'http://127.0.0.1:8787') };
+        return { account: this.account };
+      case 'login.logout':
+        this.account = null;
+        return {};
+      default:
+        throw new TransportError('unknown_op', `the mock daemon does not implement ${op}`);
+    }
+  }
+
+  private answer(itemId: string, answer: string): unknown {
+    const item = this.inbox.find((i) => i.id === itemId);
+    if (!item) throw new TransportError('not_found', 'no such inbox item');
+    const k = item.item;
+    if ((answer === 'allow' || answer === 'always' || answer === 'deny') && k.kind !== 'held_mail' && k.kind !== 'held_task' && k.kind !== 'machine_join') {
+      throw new TransportError('bad_request', 'only held mail, held tasks and machine joins are allowed or denied');
+    }
+    if (k.kind === 'machine_join') {
+      if (answer !== 'allow' && answer !== 'deny') throw new TransportError('bad_request', 'a machine join is allowed or denied');
+      const member = this.roster.find((m) => m.user_id === k.user_id);
+      if (!member) throw new TransportError('conflict', 'that account is no longer a member');
+      // As the daemon: allowed, the machine is added (its next join attempt gets the roster); denied, its key is
+      // remembered as removed.
+      if (answer === 'allow') member.machines.push({ machine_id: k.machine_id, name: k.machine_name, online: false, this_machine: false, grants_for_you: null });
+      else this.rememberRemoved(k.machine_id, k.machine_name, member);
+      this.emitRoster();
+    }
+    // As the daemon: a task from a member without the agent role always asks, so "always" means nothing for it.
+    if (answer === 'always' && k.kind === 'held_task') throw new TransportError('bad_request', 'a held task is allowed once or denied');
+    if (k.kind === 'held_mail') {
+      const m = this.mail.find((x) => x.mail.id === k.mail.id);
+      if (m) {
+        if (answer === 'deny') this.mail = this.mail.filter((x) => x !== m);
+        else m.held = false;
+      }
+    }
+    if (k.kind === 'held_task') {
+      const task = this.tasks.find((t) => t.id === k.task.id);
+      if (task) {
+        task.state = answer === 'deny' ? 'refused' : 'running';
+        task.updated_at = Date.now();
+        this.later(() => this.emit({ event: 'tasks', data: { workspace: fx.WORKSPACE.id, task: { ...task } } }));
+      }
+    }
+    if (answer === 'always' && k.kind === 'held_mail') {
+      const from = k.mail.from_user;
+      const member = this.roster.find((m) => m.user_id === from);
+      if (member?.grant) {
+        member.grant = { ...member.grant, mail: 'allow' };
+        this.emitRoster();
+      }
+    }
+    this.inbox = this.inbox.filter((i) => i !== item);
+    this.emitInbox();
+    return {};
+  }
+
+  private typed(s: SessionInfo, text: string): void {
+    const term = this.terminals.get(s.id) as Terminal;
+    for (const ch of text) {
+      if (ch === '\r') {
+        const line = term.line;
+        term.line = '';
+        if (s.kind === 'shell') {
+          const out = line.trim() === 'ls' ? 'README.md  docs  package.json  src\n' : line.trim() ? `mock: ${line.trim()}: the mock daemon only knows ls\n` : '';
+          this.write(s, enc(`\n${out}`));
+          this.write(s, utf8(this.prompt(s)));
+        } else {
+          this.write(s, enc(`\n\n⏺ (mock) Working on: ${line.trim() || '…'}\n`));
+          this.setStatus(s, 'working');
+          setTimeout(() => {
+            this.write(s, enc('⏺ Done.\n\n> '));
+            this.setStatus(s, 'idle');
+          }, this.options.live ? 2500 : 0);
+        }
+      } else if (ch === '\x7f') {
+        if (term.line.length > 0) {
+          term.line = term.line.slice(0, -1);
+          this.write(s, utf8('\b \b'));
+        }
+      } else if (ch >= ' ') {
+        term.line += ch;
+        this.write(s, utf8(ch));
+      }
+    }
+  }
+}

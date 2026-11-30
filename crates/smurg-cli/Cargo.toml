@@ -1,0 +1,41 @@
+[package]
+name = "smurg-cli"
+description = "The smurg executable: daemon, people and agent commands, the hook entry and the skill"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "smurg"
+path = "src/main.rs"
+
+# A stand-in for the Claude Code CLI, used only by this crate's integration tests (it is never started by
+# the daemon unless SMURG_CLAUDE_BIN points at it).
+[[bin]]
+name = "smurg-test-claude"
+path = "src/bin/test_claude.rs"
+test = false
+doc = false
+
+[dependencies]
+clap.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smurg-daemon = { path = "../smurg-daemon" }
+smurg-proto = { path = "../smurg-proto" }
+tokio.workspace = true
+
+[dev-dependencies]
+portable-pty.workspace = true
+smurg-relay-dev = { path = "../smurg-relay-dev" }
+tempfile.workspace = true
+tokio-tungstenite = { workspace = true, features = ["connect"] }
+futures-util.workspace = true
+yrs.workspace = true
+
+[lints]
+workspace = true

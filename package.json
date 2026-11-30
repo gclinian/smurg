@@ -1,29 +1,35 @@
 {
   "name": "smurg",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "license": "MIT",
   "repository": "github:gclinian/smurg",
-  "homepage": "https://smurg.ai",
+  "homepage": "https://github.com/gclinian/smurg",
   "bugs": "https://github.com/gclinian/smurg/issues",
   "type": "module",
-  "description": "Multi-user x multi-agent realtime collaboration workspace (monorepo root).",
+  "description": "smurg: Claude Code agents on each person's own computer that send each other mail and tasks (repository root: the Rust workspace in crates/, the desktop interface in apps/desktop/ui).",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": "^22.18.0 || ^24.0.0"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json && pnpm -r --workspace-concurrency=1 run typecheck",
+    "typecheck": "tsc -p tsconfig.json && pnpm --filter @smurg/desktop-ui run typecheck && pnpm --filter @smurg/desktop-e2e run typecheck",
     "test": "vitest run",
-    "build": "pnpm --filter @smurg/web run build && pnpm --filter @smurg/relay run build",
-    "dev:relay": "pnpm --filter @smurg/relay run dev",
-    "dev:web": "pnpm --filter @smurg/web run dev",
-    "check": "pnpm run typecheck && pnpm run test"
+    "build": "pnpm --filter @smurg/desktop-ui run build",
+    "dev:ui": "pnpm --filter @smurg/desktop-ui run dev",
+    "check:ui": "pnpm run typecheck && pnpm --filter @smurg/desktop-ui run test && pnpm --filter @smurg/desktop-ui run build",
+    "check:e2e": "pnpm --filter @smurg/desktop-e2e test",
+    "check:rust": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo check -p smurg-relay-worker --target wasm32-unknown-unknown",
+    "check:shell": "cd apps/desktop/src-tauri && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo test",
+    "notices": "node scripts/third-party-notices.mjs",
+    "check:notices": "node scripts/third-party-notices.mjs --check",
+    "check": "pnpm run check:notices && pnpm run check:ui && pnpm run check:rust && pnpm run check:shell"
   },
   "devDependencies": {
     "@types/node": "22.20.4",
     "typescript": "7.0.2",
     "vite": "8.3.1",
-    "vitest": "5.0.2"
+    "vitest": "5.0.2",
+    "wrangler": "4.142.0"
   }
 }

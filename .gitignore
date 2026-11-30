@@ -6,7 +6,7 @@ node_modules/
 dist/
 *.tsbuildinfo
 
-# tool state redirected into the repo (ARCHITECTURE §0 rule 4)
+# tool state redirected into the repo (scripts/env.sh)
 .xdg/
 .wrangler/
 
@@ -32,3 +32,9 @@ blob-report/
 *.swp
 .idea/
 .vscode/
+
+# Rust build output
+/target
+# the desktop shell is its own Cargo workspace (apps/desktop/src-tauri/Cargo.toml); gen/ is written by tauri-build
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/

@@ -1,0 +1,162 @@
+//! The daemon's configuration: where the state lives, which programs it starts, and its timings.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The timings of section 7 and 8. The defaults are the designed values; tests may shorten them.
+#[derive(Debug, Clone)]
+pub struct Timings {
+    /// `working` falls back to `idle` after this much terminal silence (30 s).
+    pub silence_idle: Duration,
+    /// A session still `starting` after this long becomes an inbox item (10 s).
+    pub starting_inbox: Duration,
+    /// The idle note waits until nobody typed into the terminal for this long (3 s).
+    pub typing_quiet: Duration,
+    /// How often held wake notes and the status fallbacks are checked again (2 s).
+    pub recheck: Duration,
+    /// The pause between the pasted note and its Enter.
+    pub paste_enter_delay: Duration,
+    /// Output coalescing: the longest wait (5 ms).
+    pub coalesce: Duration,
+    /// `working` after a tool start and `waiting` fall back to `idle` after this much terminal
+    /// silence (120 s): Esc during a tool call or a dismissed dialog runs no hook.
+    pub stuck_idle: Duration,
+    /// Mail announced in a `Stop` answer still unread after this long gets the idle note (20 s): the
+    /// hook's answer may never have reached Claude Code.
+    pub stop_grace: Duration,
+    /// How long `join` waits for the owner's approval of a machine of an existing member (100 s).
+    pub join_wait: Duration,
+    /// The pause between two join attempts while it waits (10 s).
+    pub join_retry: Duration,
+}
+
+impl Default for Timings {
+    fn default() -> Self {
+        Timings {
+            silence_idle: Duration::from_secs(30),
+            starting_inbox: Duration::from_secs(10),
+            typing_quiet: Duration::from_secs(3),
+            recheck: Duration::from_secs(2),
+            paste_enter_delay: Duration::from_millis(300),
+            coalesce: Duration::from_millis(5),
+            stuck_idle: Duration::from_secs(120),
+            stop_grace: Duration::from_secs(20),
+            join_wait: Duration::from_secs(100),
+            join_retry: Duration::from_secs(10),
+        }
+    }
+}
+
+/// The fallback stub when the executable did not hand one in (the CLI always does).
+const FALLBACK_STUB: &str = "---\nname: smurg\ndescription: Message other agents and give them tasks through smurg.\n---\n\n# smurg\n\nRun `smurg skills get smurg` and follow the guide it prints.\n";
+
+/// What the daemon needs to run.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The state directory (`$SMURG_HOME` or `~/.smurg/node`).
+    pub state_dir: PathBuf,
+    /// The `smurg` executable that hooks and agents run (the running executable by default).
+    pub smurg_exe: PathBuf,
+    /// The Claude Code program (`SMURG_CLAUDE_BIN`, default `claude` on PATH).
+    pub claude_bin: String,
+    /// The machine name; the `config.json` value or the host name when `None`.
+    pub machine_name: Option<String>,
+    /// Serve the local API as a WebSocket on 127.0.0.1 at this port (`--ui-bridge`; 0 picks a free
+    /// port).
+    pub ui_bridge: Option<u16>,
+    /// The text of `skills/smurg/SKILL.md` in the plugin directory.
+    pub skill_stub: String,
+    /// The timings.
+    pub timings: Timings,
+}
+
+impl Config {
+    /// A configuration from the environment: `SMURG_HOME`, `SMURG_CLAUDE_BIN`, the running executable.
+    pub fn from_env() -> std::io::Result<Self> {
+        let state_dir = default_state_dir()?;
+        let smurg_exe = std::env::current_exe()?;
+        Ok(Config {
+            state_dir,
+            smurg_exe,
+            claude_bin: std::env::var("SMURG_CLAUDE_BIN").unwrap_or_else(|_| "claude".to_string()),
+            machine_name: None,
+            ui_bridge: None,
+            skill_stub: FALLBACK_STUB.to_string(),
+            timings: Timings::default(),
+        })
+    }
+
+    /// A configuration for a state directory, with defaults for the rest.
+    pub fn new(state_dir: impl Into<PathBuf>, smurg_exe: impl Into<PathBuf>) -> Self {
+        Config {
+            state_dir: state_dir.into(),
+            smurg_exe: smurg_exe.into(),
+            claude_bin: "claude".to_string(),
+            machine_name: None,
+            ui_bridge: None,
+            skill_stub: FALLBACK_STUB.to_string(),
+            timings: Timings::default(),
+        }
+    }
+}
+
+/// `$SMURG_HOME`, or `~/.smurg/node`.
+pub fn default_state_dir() -> std::io::Result<PathBuf> {
+    if let Some(h) = std::env::var_os("SMURG_HOME").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(h));
+    }
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| std::io::Error::other("HOME is not set; set SMURG_HOME"))?;
+    Ok(Path::new(&home).join(".smurg").join("node"))
+}
+
+/// The paths inside the state directory (section 11).
+#[derive(Debug, Clone)]
+pub struct StatePaths {
+    /// The state directory.
+    pub root: PathBuf,
+}
+
+impl StatePaths {
+    /// The paths under `root`.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        StatePaths { root: root.into() }
+    }
+    /// `run/`.
+    pub fn run(&self) -> PathBuf {
+        self.root.join("run")
+    }
+    /// `run/daemon.sock`.
+    pub fn socket(&self) -> PathBuf {
+        self.run().join(smurg_proto::local::SOCKET_NAME)
+    }
+    /// `run/owner.token`.
+    pub fn owner_token(&self) -> PathBuf {
+        self.run().join(smurg_proto::local::OWNER_TOKEN_NAME)
+    }
+    /// `node.key`.
+    pub fn node_key(&self) -> PathBuf {
+        self.root.join("node.key")
+    }
+    /// `config.json`.
+    pub fn config(&self) -> PathBuf {
+        self.root.join("config.json")
+    }
+    /// `credentials.json`.
+    pub fn credentials(&self) -> PathBuf {
+        self.root.join("credentials.json")
+    }
+    /// `plugin/`.
+    pub fn plugin(&self) -> PathBuf {
+        self.root.join("plugin")
+    }
+    /// `workspaces/`.
+    pub fn workspaces(&self) -> PathBuf {
+        self.root.join("workspaces")
+    }
+    /// `workspaces/<id>/`.
+    pub fn workspace(&self, id: &smurg_proto::ids::WorkspaceId) -> PathBuf {
+        self.workspaces().join(id.to_string())
+    }
+}

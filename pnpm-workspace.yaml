@@ -1,9 +1,10 @@
 packages:
-  - apps/*
-  - packages/*
-  - tests/*
+  # the desktop interface (@smurg/desktop-ui)
+  - apps/desktop/ui
+  # the end-to-end tests of the interface against the real daemon (@smurg/desktop-e2e)
+  - apps/desktop/e2e
 
-# Keep pnpm's content-addressable store and metadata cache inside the repo (ARCHITECTURE §0 rule 4: nothing global).
+# Keep pnpm's content-addressable store and metadata cache inside the repo (docs/DEVELOPMENT.md, working rules: nothing global).
 # Relative to this file. Changing these makes pnpm ask for a full reinstall (ERR_PNPM_UNEXPECTED_STORE).
 storeDir: .tools/pnpm-store
 cacheDir: .tools/pnpm-cache

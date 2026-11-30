@@ -1,0 +1,968 @@
+//! The local API dispatcher (section 11): authentication, the owner-only rule, and one arm for every op
+//! of [`smurg_proto::local::Op`].
+
+use crate::error::{ApiError, ApiResult};
+use crate::mail::Caller;
+use crate::pty::AttachData;
+use crate::sessions::StartReq;
+use crate::state::{WorkspaceMeta, Ws, WsFiles, json_bytes};
+use crate::{Daemon, util, worktree};
+use serde::Serialize;
+use smurg_proto::Base64Bytes;
+use smurg_proto::ErrorCode;
+use smurg_proto::ids::{MachineId, SessionId, WorkspaceId};
+use smurg_proto::local::*;
+use smurg_proto::peer::{AttachData as PeerAttach, PeerReq, PeerRes};
+use smurg_proto::roster::{Machine, Member, MemberRole, Roster, SignedRoster, generate_signing_key};
+use smurg_proto::types::{AgentInfo, SessionKind, SessionStatus};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::task::JoinHandle;
+
+/// One client connection's state.
+pub(crate) struct Conn {
+    /// The connection's id (documents it opened are keyed by it).
+    pub id: crate::files::ConnId,
+    pub out: mpsc::Sender<String>,
+    pub closed: watch::Receiver<bool>,
+    pub subs: Vec<JoinHandle<()>>,
+    pub attached: HashMap<SessionId, JoinHandle<()>>,
+    /// Where the connection comes from.
+    pub peer: crate::server::Peer,
+    /// The last owner-process check: the session pids it was made against and its answer.
+    owner_check: Option<(Vec<u32>, bool)>,
+}
+
+impl Conn {
+    pub fn new(out: mpsc::Sender<String>, closed: watch::Receiver<bool>, peer: crate::server::Peer) -> Self {
+        Conn {
+            id: crate::files::new_conn_id(),
+            out,
+            closed,
+            subs: Vec::new(),
+            attached: HashMap::new(),
+            peer,
+            owner_check: None,
+        }
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        for h in &self.subs {
+            h.abort();
+        }
+        for h in self.attached.values() {
+            h.abort();
+        }
+    }
+}
+
+fn ok<T: Serialize>(v: &T) -> ApiResult<serde_json::Value> {
+    serde_json::to_value(v).map_err(|e| ApiError::internal(e.to_string()))
+}
+
+fn empty() -> ApiResult<serde_json::Value> {
+    ok(&Empty {})
+}
+
+/// The response line for a result.
+pub(crate) fn respond(id: RequestId, r: ApiResult<serde_json::Value>) -> String {
+    let resp = match r {
+        Ok(v) => Response {
+            id,
+            ok: true,
+            result: Some(v),
+            error: None,
+        },
+        Err(e) => Response::failure(id, e.code, e.message),
+    };
+    resp.to_line().unwrap_or_else(|_| {
+        "{\"id\":\"\",\"ok\":false,\"error\":{\"code\":\"internal\",\"message\":\"encode\"}}\n".to_string()
+    })
+}
+
+/// The timeout of a request forwarded to another machine.
+const FORWARD_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn unexpected() -> ApiError {
+    ApiError::internal("the other machine answered with something unexpected")
+}
+
+impl Daemon {
+    /// The other machine an op names: `None` for this machine (or when left out). A machine the
+    /// roster does not list is `not_found`.
+    pub(crate) fn remote_target(
+        &self,
+        ws: &WorkspaceId,
+        m: Option<MachineId>,
+    ) -> ApiResult<Option<MachineId>> {
+        match m {
+            Some(m) if m != self.machine_id() => {
+                if self.roster_lists(ws, &m) {
+                    Ok(Some(m))
+                } else {
+                    Err(ApiError::not_found(format!("no machine {m} in this workspace")))
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+fn event_ws(ev: &Event) -> WorkspaceId {
+    match ev {
+        Event::Sessions(e) => e.workspace,
+        Event::Output(e) => e.workspace,
+        Event::Roster(e) => e.workspace,
+        Event::Presence(e) => e.workspace,
+        Event::Inbox(e) => e.workspace,
+        Event::Mail(e) => e.workspace,
+        Event::Tasks(e) => e.workspace,
+        Event::Files(e) => e.workspace,
+        Event::Doc(e) => e.workspace,
+    }
+}
+
+impl Daemon {
+    fn authenticate(&self, auth: &Auth, op: &Op) -> ApiResult<Caller> {
+        if !op.auth().permits(auth) {
+            return Err(ApiError::new(
+                ErrorCode::OwnerOnly,
+                format!("{} is for the machine's owner only, not for an agent", op.name()),
+            ));
+        }
+        match auth {
+            Auth::Owner { owner } => {
+                if util::secret_eq(owner, self.owner_token()) {
+                    Ok(Caller::Owner)
+                } else {
+                    Err(ApiError::new(ErrorCode::Unauthorized, "wrong owner token"))
+                }
+            }
+            Auth::Session { session, token } => match self.session(session) {
+                Some(s) if s.token_matches(token) && !s.pty.has_exited() => Ok(Caller::Session(s)),
+                _ => Err(ApiError::new(
+                    ErrorCode::Unauthorized,
+                    "unknown session or wrong session token",
+                )),
+            },
+        }
+    }
+
+    /// Handles one request. Returns the response line, or `None` when the op answers by itself later
+    /// (a waiting `mail.check`) or has already queued its answer (attach, subscribe, stop).
+    pub(crate) async fn dispatch(self: &Arc<Self>, conn: &mut Conn, req: Request) -> Option<String> {
+        let Request { id, op, auth } = req;
+        if let Auth::Session { session, .. } = &auth {
+            self.wait_pending(session).await;
+        }
+        let caller = match self.authenticate(&auth, &op) {
+            Ok(c) => c,
+            Err(e) => return Some(respond(id, Err(e))),
+        };
+        if matches!(caller, Caller::Owner)
+            && let Err(e) = self.check_owner_process(conn, &op).await
+        {
+            return Some(respond(id, Err(e)));
+        }
+        match op {
+            Op::MailCheck(p) if p.wait => {
+                let d = self.clone();
+                let out = conn.out.clone();
+                let closed = conn.closed.clone();
+                tokio::spawn(async move {
+                    let r = d.mail_check(&caller, p, closed).await.and_then(|v| ok(&v));
+                    let _ = out.send(respond(id, r)).await;
+                });
+                None
+            }
+            Op::SessionAttach(p) => match self.attach(conn, &id, p).await {
+                Ok(()) => None,
+                Err(e) => Some(respond(id, Err(e))),
+            },
+            Op::Subscribe(p) => {
+                if let Some(w) = &p.workspace
+                    && !self.state().workspaces.contains_key(w)
+                {
+                    return Some(respond(
+                        id,
+                        Err(ApiError::new(ErrorCode::NoWorkspace, "no such workspace")),
+                    ));
+                }
+                let _ = conn.out.send(respond(id, empty())).await;
+                self.subscribe(conn, p.workspace, p.topics.into_iter().collect());
+                None
+            }
+            Op::Stop(_) => {
+                let _ = conn.out.send(respond(id, empty())).await;
+                self.request_stop();
+                None
+            }
+            op @ (Op::DocOpen(_)
+            | Op::DocSync(_)
+            | Op::DocUpdate(_)
+            | Op::DocClose(_)
+            | Op::DocAwareness(_)) => {
+                self.doc_op(conn, &caller, id, op).await;
+                None
+            }
+            op => {
+                let r = self.run_op(conn, &caller, &id, op).await;
+                Some(respond(id, r))
+            }
+        }
+    }
+
+    /// Defence in depth (see [`crate::peercred`]): an owner-auth request on the Unix socket from a
+    /// process of one of this daemon's `claude` sessions is refused like a session auth.
+    async fn check_owner_process(&self, conn: &mut Conn, op: &Op) -> ApiResult<()> {
+        let crate::server::Peer::Unix(pid) = conn.peer else {
+            return Ok(());
+        };
+        let mut pids: Vec<u32> = self
+            .all_sessions()
+            .iter()
+            .filter(|s| s.kind == SessionKind::Claude && !s.pty.has_exited())
+            .filter_map(|s| s.pty.pid())
+            .collect();
+        pids.sort_unstable();
+        let refused = match (&conn.owner_check, pid) {
+            (_, None) => true,
+            (Some((p, r)), _) if *p == pids => *r,
+            (_, Some(pid)) => {
+                let list = pids.clone();
+                let r = tokio::task::spawn_blocking(move || crate::peercred::belongs_to_session(pid, &list))
+                    .await
+                    .unwrap_or(true);
+                conn.owner_check = Some((pids, r));
+                r
+            }
+        };
+        if refused {
+            return Err(ApiError::new(
+                ErrorCode::OwnerOnly,
+                format!("{} is for the machine's owner only, not for an agent", op.name()),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn attach(
+        self: &Arc<Self>,
+        conn: &mut Conn,
+        id: &RequestId,
+        p: SessionAttachParams,
+    ) -> ApiResult<()> {
+        let ws = self.resolve_ws(&Caller::Owner, p.workspace)?;
+        if let Some(m) = self.remote_target(&ws, p.machine)? {
+            return self
+                .attach_remote(conn, id, ws, m, p.session, p.have_offset)
+                .await;
+        }
+        let s = self
+            .session(&p.session)
+            .filter(|s| s.workspace == ws)
+            .ok_or_else(|| ApiError::not_found("no such session on this machine"))?;
+        let (info, data, mut rx) = self.attach_local(&s.id, p.have_offset)?;
+        let view = match data {
+            AttachData::Snapshot {
+                screen,
+                next_offset,
+                cols,
+                rows,
+            } => AttachView::Snapshot {
+                screen: Base64Bytes::new(screen),
+                next_offset,
+                cols,
+                rows,
+            },
+            AttachData::Tail { from_offset, data } => AttachView::Tail {
+                from_offset,
+                data: Base64Bytes::new(data),
+            },
+        };
+        let _ = conn
+            .out
+            .send(respond(
+                id.clone(),
+                ok(&SessionAttachResult {
+                    session: info,
+                    data: view,
+                }),
+            ))
+            .await;
+        let out = conn.out.clone();
+        let machine = self.machine_id();
+        let session = s.id;
+        let h = tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(chunk) => {
+                        let ev = Event::Output(OutputEvent {
+                            workspace: ws,
+                            machine,
+                            session,
+                            offset: chunk.offset,
+                            data: Base64Bytes::new(chunk.data.clone()),
+                        });
+                        let Ok(line) = ev.to_line() else { continue };
+                        if out.send(line).await.is_err() {
+                            break;
+                        }
+                    }
+                    // A slow viewer misses output; it sees the gap in the offsets and attaches again
+                    // with `have_offset`.
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        if let Some(old) = conn.attached.insert(session, h) {
+            old.abort();
+        }
+        Ok(())
+    }
+
+    /// Watches a terminal of another machine: `Attach` over the channel, then that machine's `Output`
+    /// events. Chunks that repeat what this viewer already has are cut; a gap is passed on (the viewer
+    /// attaches again with `have_offset`).
+    async fn attach_remote(
+        self: &Arc<Self>,
+        conn: &mut Conn,
+        id: &RequestId,
+        ws: WorkspaceId,
+        m: MachineId,
+        session: SessionId,
+        have_offset: Option<u64>,
+    ) -> ApiResult<()> {
+        let rx = self.remote_view(ws, m, session);
+        let res = self
+            .peer_call(&ws, &m, PeerReq::Attach { session, have_offset }, FORWARD_TIMEOUT)
+            .await;
+        let data = match res {
+            Ok(PeerRes::Attached(d)) => d,
+            Ok(_) => {
+                drop(rx);
+                self.remote_view_left(ws, m, session);
+                return Err(unexpected());
+            }
+            Err(e) => {
+                drop(rx);
+                self.remote_view_left(ws, m, session);
+                return Err(e);
+            }
+        };
+        let info = self.remote_session_info(&ws, &m, &session).await?;
+        let (view, mut expected) = match data {
+            PeerAttach::Snapshot {
+                screen,
+                next_offset,
+                cols,
+                rows,
+            } => (
+                AttachView::Snapshot {
+                    screen: Base64Bytes::new(screen),
+                    next_offset,
+                    cols,
+                    rows,
+                },
+                next_offset,
+            ),
+            PeerAttach::Tail { from_offset, data } => {
+                let next = from_offset + data.len() as u64;
+                (
+                    AttachView::Tail {
+                        from_offset,
+                        data: Base64Bytes::new(data),
+                    },
+                    next,
+                )
+            }
+        };
+        let _ = conn
+            .out
+            .send(respond(
+                id.clone(),
+                ok(&SessionAttachResult {
+                    session: info,
+                    data: view,
+                }),
+            ))
+            .await;
+        let out = conn.out.clone();
+        // The viewer's receiver lives in a guard: when the task ends or is aborted (detach, the
+        // connection closes) the receiver is dropped first, then the peer is told when it was the
+        // last viewer.
+        struct Viewer {
+            rx: Option<broadcast::Receiver<Arc<crate::pty::Chunk>>>,
+            d: Arc<Daemon>,
+            key: (WorkspaceId, MachineId, SessionId),
+        }
+        impl Drop for Viewer {
+            fn drop(&mut self) {
+                self.rx.take();
+                let (w, m, s) = self.key;
+                self.d.remote_view_left(w, m, s);
+            }
+        }
+        let mut viewer = Viewer {
+            rx: Some(rx),
+            d: self.clone(),
+            key: (ws, m, session),
+        };
+        let h = tokio::spawn(async move {
+            while let Some(rx) = viewer.rx.as_mut() {
+                match rx.recv().await {
+                    Ok(chunk) => {
+                        let end = chunk.offset + chunk.data.len() as u64;
+                        if end <= expected {
+                            continue;
+                        }
+                        let skip = expected.saturating_sub(chunk.offset) as usize;
+                        let data = chunk.data[skip.min(chunk.data.len())..].to_vec();
+                        let offset = chunk.offset.max(expected);
+                        expected = end;
+                        let ev = Event::Output(OutputEvent {
+                            workspace: ws,
+                            machine: m,
+                            session,
+                            offset,
+                            data: Base64Bytes::new(data),
+                        });
+                        let Ok(line) = ev.to_line() else { continue };
+                        if out.send(line).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            drop(viewer);
+        });
+        if let Some(old) = conn.attached.insert(session, h) {
+            old.abort();
+        }
+        Ok(())
+    }
+
+    /// A remote session's info: from the peer's last `Sessions` event, or asked for.
+    async fn remote_session_info(
+        &self,
+        ws: &WorkspaceId,
+        m: &MachineId,
+        s: &SessionId,
+    ) -> ApiResult<smurg_proto::types::SessionInfo> {
+        if let Some(h) = self.peer_handle(ws, m)
+            && let Some(i) = crate::lock(&h.sessions).iter().find(|i| &i.id == s)
+        {
+            return Ok(i.clone());
+        }
+        match self
+            .peer_call(ws, m, PeerReq::ListSessions, FORWARD_TIMEOUT)
+            .await?
+        {
+            PeerRes::Sessions(list) => crate::peers::clean_sessions(*m, list)
+                .into_iter()
+                .find(|i| &i.id == s && &i.machine == m)
+                .ok_or_else(|| ApiError::not_found("no such session on that machine")),
+            _ => Err(unexpected()),
+        }
+    }
+
+    fn subscribe(&self, conn: &mut Conn, ws: Option<WorkspaceId>, topics: HashSet<Topic>) {
+        let mut rx = self.subscribe_events();
+        let out = conn.out.clone();
+        let h = tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        // Output goes to the connections that attached the session.
+                        if ev.topic() == Topic::Output || !topics.contains(&ev.topic()) {
+                            continue;
+                        }
+                        if ws.is_some_and(|w| w != event_ws(&ev)) {
+                            continue;
+                        }
+                        let Ok(line) = ev.to_line() else { continue };
+                        if out.send(line).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        conn.subs.push(h);
+    }
+
+    async fn run_op(
+        self: &Arc<Self>,
+        conn: &mut Conn,
+        caller: &Caller,
+        rid: &RequestId,
+        op: Op,
+    ) -> ApiResult<serde_json::Value> {
+        match op {
+            Op::Status(_) => ok(&self.status()),
+            Op::Stop(_) | Op::Subscribe(_) | Op::SessionAttach(_) => empty(),
+            Op::LoginStart(p) => ok(&self.login_start(p).await?),
+            Op::LoginWait(p) => ok(&self.login_wait(p).await?),
+            Op::LoginDev(p) => ok(&self.login_dev(p).await?),
+            Op::LoginLogout(_) => {
+                self.logout().await?;
+                empty()
+            }
+            Op::WorkspaceCreate(p) => {
+                let r = self.workspace_create(p).await?;
+                if self.state().credentials.is_some() {
+                    if let Err(e) = self.claim_workspace(&r.workspace.id).await {
+                        self.claim_failed(&r.workspace.id, &e);
+                    }
+                    self.ensure_room(r.workspace.id);
+                }
+                ok(&r)
+            }
+            Op::WorkspaceList(_) => ok(&WorkspaceListResult {
+                workspaces: self.workspace_infos(),
+            }),
+            Op::InviteCreate(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.invite_create(ws, p)?)
+            }
+            Op::InviteList(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.invite_list(ws)?)
+            }
+            Op::InviteRevoke(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                self.invite_revoke(ws, p.invite_id)?;
+                empty()
+            }
+            Op::MemberRemove(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.member_remove(ws, &p.member)?)
+            }
+            Op::MachineRemove(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.machine_remove(ws, &p.machine)?)
+            }
+            Op::Join(p) => ok(&self.join(p).await?),
+            Op::Members(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.members(ws)?)
+            }
+            Op::GrantSet(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.grant_set(ws, p)?)
+            }
+            Op::InboxList(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.inbox_list(ws)?)
+            }
+            Op::InboxAnswer(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                self.inbox_answer(ws, p).await?;
+                empty()
+            }
+            Op::InboxShow(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.inbox_show(ws, p)?)
+            }
+            Op::MachineForgive(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.machine_forgive(ws, &p.machine)?)
+            }
+            Op::SessionStart(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                if let Some(m) = self.remote_target(&ws, p.machine)? {
+                    if p.prompt.is_some() {
+                        return Err(ApiError::bad(
+                            "a first prompt is for sessions on this machine only",
+                        ));
+                    }
+                    let req = PeerReq::StartSession {
+                        kind: p.kind,
+                        cwd_worktree: p.worktree,
+                        title: p.title,
+                        name: p.name,
+                    };
+                    return match self.peer_call(&ws, &m, req, FORWARD_TIMEOUT).await? {
+                        PeerRes::Session(info) if info.machine == m && info.check().is_ok() => {
+                            ok(&SessionResult { session: info })
+                        }
+                        _ => Err(unexpected()),
+                    };
+                }
+                let s = self
+                    .start_session(StartReq {
+                        ws,
+                        kind: p.kind,
+                        name: p.name,
+                        worktree: p.worktree,
+                        title: p.title,
+                        prompt: p.prompt,
+                        cols: p.cols,
+                        rows: p.rows,
+                        task: None,
+                    })
+                    .await?;
+                ok(&SessionResult { session: s.info() })
+            }
+            Op::SessionList(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                if let Some(m) = self.remote_target(&ws, p.machine)? {
+                    return match self
+                        .peer_call(&ws, &m, PeerReq::ListSessions, FORWARD_TIMEOUT)
+                        .await?
+                    {
+                        PeerRes::Sessions(sessions) => {
+                            let sessions = crate::peers::clean_sessions(m, sessions);
+                            if let Some(h) = self.peer_handle(&ws, &m) {
+                                *crate::lock(&h.sessions) = sessions.clone();
+                            }
+                            ok(&SessionListResult { machine: m, sessions })
+                        }
+                        _ => Err(unexpected()),
+                    };
+                }
+                ok(&SessionListResult {
+                    machine: self.machine_id(),
+                    sessions: self.local_sessions(&ws),
+                })
+            }
+            Op::SessionDetach(p) => {
+                if let Some(h) = conn.attached.remove(&p.session) {
+                    h.abort();
+                }
+                empty()
+            }
+            Op::SessionInput(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                if let Some(m) = self.remote_target(&ws, p.machine)? {
+                    let req = PeerReq::Input {
+                        session: p.session,
+                        data: p.data.into_inner(),
+                    };
+                    self.peer_call(&ws, &m, req, FORWARD_TIMEOUT).await?;
+                    return empty();
+                }
+                let s = self
+                    .session(&p.session)
+                    .filter(|s| s.workspace == ws)
+                    .ok_or_else(|| ApiError::not_found("no such session on this machine"))?;
+                self.type_input(&s, p.data.into_inner())?;
+                empty()
+            }
+            Op::SessionResize(p) => {
+                let s = self
+                    .session(&p.session)
+                    .ok_or_else(|| ApiError::not_found("no such session on this machine"))?;
+                if s.pty.has_exited() {
+                    return Err(ApiError::conflict("the session has exited"));
+                }
+                self.resize_session(&s, p.cols, p.rows)?;
+                empty()
+            }
+            Op::SessionClose(p) => {
+                let s = self
+                    .session(&p.session)
+                    .ok_or_else(|| ApiError::not_found("no such session on this machine"))?;
+                s.pty.close();
+                empty()
+            }
+            Op::Agents(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.agents(ws)?)
+            }
+            Op::MailSend(p) => ok(&self.mail_send(caller, rid, p)?),
+            Op::MailCheck(p) => ok(&self.mail_check(caller, p, conn.closed.clone()).await?),
+            Op::MailReply(p) => ok(&self.mail_reply(caller, rid, p)?),
+            Op::MailAck(p) => {
+                self.mail_ack(caller, p)?;
+                empty()
+            }
+            Op::MailList(p) => ok(&self.mail_list(caller, p)?),
+            Op::TaskStart(p) => ok(&self.task_start(caller, rid, p).await?),
+            Op::TaskList(p) => ok(&self.task_list(caller, p)?),
+            Op::TaskShow(p) => ok(&self.task_show(caller, p)?),
+            Op::TaskDone(p) => ok(&self.task_done(caller, p)?),
+            Op::WorktreeList(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                if let Some(m) = self.remote_target(&ws, p.machine)? {
+                    return match self
+                        .peer_call(&ws, &m, PeerReq::WorktreeList, FORWARD_TIMEOUT)
+                        .await?
+                    {
+                        PeerRes::Worktrees(worktrees) => ok(&WorktreeListResult { worktrees }),
+                        _ => Err(unexpected()),
+                    };
+                }
+                let folder = self.ws_folder(caller, p.workspace)?;
+                ok(&WorktreeListResult {
+                    worktrees: worktree::list(&folder).await?,
+                })
+            }
+            Op::WorktreeCreate(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                if let Some(m) = self.remote_target(&ws, p.machine)? {
+                    let req = PeerReq::WorktreeCreate { name: p.name };
+                    return match self.peer_call(&ws, &m, req, FORWARD_TIMEOUT).await? {
+                        PeerRes::Worktree(worktree) => ok(&WorktreeResult { worktree }),
+                        _ => Err(unexpected()),
+                    };
+                }
+                let folder = self.ws_folder(caller, p.workspace)?;
+                let worktree = worktree::create(&folder, &p.name).await?;
+                self.files_roots_changed(&ws).await;
+                ok(&WorktreeResult { worktree })
+            }
+            Op::WorktreeRemove(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                if let Some(m) = self.remote_target(&ws, p.machine)? {
+                    let req = PeerReq::WorktreeRemove {
+                        name: p.name,
+                        force: p.force,
+                    };
+                    self.peer_call(&ws, &m, req, FORWARD_TIMEOUT).await?;
+                    return empty();
+                }
+                let folder = self.ws_folder(caller, p.workspace)?;
+                self.worktree_in_use(&ws, &p.name, p.force).await?;
+                worktree::remove(&folder, &p.name, p.force).await?;
+                self.files_roots_changed(&ws).await;
+                empty()
+            }
+            op @ (Op::FilesList(_)
+            | Op::FilesRead(_)
+            | Op::FilesWrite(_)
+            | Op::FilesCreate(_)
+            | Op::FilesRename(_)
+            | Op::FilesDelete(_)) => self.files_op(caller, op).await,
+            Op::DocOpen(_) | Op::DocSync(_) | Op::DocUpdate(_) | Op::DocClose(_) | Op::DocAwareness(_) => {
+                Err(ApiError::internal("doc ops answer by themselves"))
+            }
+            Op::Hook(p) => match caller.session() {
+                Some(s) => ok(&self.hook(s, p)),
+                None => Err(ApiError::bad("the hook op needs a session auth")),
+            },
+        }
+    }
+
+    fn ws_folder(&self, caller: &Caller, ws: Option<WorkspaceId>) -> ApiResult<std::path::PathBuf> {
+        let ws = self.resolve_ws(caller, ws)?;
+        self.state()
+            .workspaces
+            .get(&ws)
+            .map(|w| w.meta.folder.clone())
+            .ok_or_else(|| ApiError::not_found("no such workspace"))
+    }
+
+    fn workspace_infos(&self) -> Vec<WorkspaceInfo> {
+        let ids: Vec<WorkspaceId> = self.workspace_ids();
+        let online: HashMap<WorkspaceId, bool> = ids.iter().map(|w| (*w, self.is_online(w))).collect();
+        let last_errors: HashMap<WorkspaceId, String> = ids
+            .iter()
+            .filter_map(|w| {
+                self.room(w)
+                    .and_then(|r| r.inner().last_error.clone())
+                    .map(|e| (*w, e))
+            })
+            .collect();
+        let st = self.state();
+        let mut v: Vec<WorkspaceInfo> = st
+            .workspaces
+            .values()
+            .map(|w| {
+                let mut i = w.info(online.get(&w.meta.id).copied().unwrap_or(false));
+                if let Some(e) = last_errors.get(&w.meta.id)
+                    && !i.online
+                {
+                    i.problems.push(format!("relay: {e}"));
+                }
+                i
+            })
+            .collect();
+        v.extend(st.damaged.values().map(|d| d.info()));
+        v
+    }
+
+    fn status(&self) -> StatusResult {
+        // One lock at a time: a guard held in a struct literal would deadlock `workspace_infos`.
+        let account = self.state().credentials.as_ref().map(|c| c.account.clone());
+        let workspaces = self.workspace_infos();
+        StatusResult {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            protocol: smurg_proto::PROTOCOL,
+            machine_id: self.machine_id(),
+            machine_name: self.machine_name().to_string(),
+            account,
+            workspaces,
+            pid: std::process::id(),
+        }
+    }
+
+    /// Every agent of every reachable machine. `held` says whether mail from this machine's member to
+    /// it waits for that machine owner's allow (from the grant view that machine sent).
+    fn agents(&self, ws: WorkspaceId) -> ApiResult<AgentsResult> {
+        let peers = self.peer_handles(&ws);
+        let st = self.state();
+        let w = st
+            .workspaces
+            .get(&ws)
+            .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+        let me = w.my_user(&self.machine_id()).unwrap_or_else(crate::local_user);
+        let member = w.member_name(&me);
+        let live = |r: &smurg_proto::types::SessionInfo| {
+            r.kind == SessionKind::Claude && r.status != SessionStatus::Exited
+        };
+        let mut agents: Vec<AgentInfo> = w
+            .sessions
+            .iter()
+            .filter(|r| live(&r.info))
+            .map(|r| AgentInfo {
+                address: self.agent_address(w, &r.info.name),
+                member: member.clone(),
+                user_id: me.clone(),
+                machine_name: self.name_in(w),
+                online: true,
+                session: r.info.clone(),
+                held: false,
+            })
+            .collect();
+        for h in peers {
+            let Some(m) = w.roster.machine(&h.machine) else {
+                continue;
+            };
+            let gv = *crate::lock(&h.grants_for_me);
+            let held = !gv.own && gv.grant.mail_delivery() == smurg_proto::types::Delivery::Hold;
+            let sessions = crate::lock(&h.sessions).clone();
+            for s in sessions.into_iter().filter(|s| live(s)) {
+                agents.push(AgentInfo {
+                    address: smurg_proto::types::Address::Agent {
+                        machine: m.name.clone(),
+                        session: s.name.clone(),
+                    },
+                    member: w.member_name(&m.user_id),
+                    user_id: m.user_id.clone(),
+                    machine_name: m.name.clone(),
+                    online: true,
+                    session: s,
+                    held,
+                });
+            }
+        }
+        Ok(AgentsResult { agents })
+    }
+
+    async fn workspace_create(&self, p: WorkspaceCreateParams) -> ApiResult<WorkspaceResult> {
+        let folder = std::path::PathBuf::from(&p.folder);
+        if !folder.is_absolute() {
+            return Err(ApiError::bad("the folder must be an absolute path"));
+        }
+        let meta = tokio::fs::metadata(&folder)
+            .await
+            .map_err(|_| ApiError::not_found(format!("the folder {} does not exist", folder.display())))?;
+        if !meta.is_dir() {
+            return Err(ApiError::bad(format!("{} is not a folder", folder.display())));
+        }
+        let folder = tokio::fs::canonicalize(&folder).await?;
+        let name = p
+            .name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| {
+                folder
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "workspace".into())
+            });
+        if name.len() > 128 || !smurg_proto::types::is_clean_line(&name, 128) {
+            return Err(ApiError::bad(
+                "the workspace name is too long or has control characters",
+            ));
+        }
+        if self.state().workspaces.values().any(|w| w.meta.folder == folder) {
+            return Err(ApiError::conflict(format!(
+                "{} is already a workspace's folder",
+                folder.display()
+            )));
+        }
+        let id = WorkspaceId::generate()?;
+        let key = generate_signing_key()?;
+        let account = self.account();
+        let account_relay = (!account.relay.is_empty()).then(|| account.relay.clone());
+        let now = util::now_ms();
+        let roster = Roster::new_workspace(
+            id,
+            name.clone(),
+            Member {
+                user_id: account.user_id.clone(),
+                name: account.name.clone(),
+                email: account.email.clone(),
+                role: MemberRole::Owner,
+            },
+            Machine {
+                machine_id: self.machine_id(),
+                user_id: account.user_id.clone(),
+                name: self.machine_name().to_string(),
+                noise_key: self.keypair().public,
+                added_at: now,
+            },
+            now,
+        );
+        let signed = SignedRoster::sign(&roster, &key)?;
+        let meta = WorkspaceMeta {
+            id,
+            name,
+            folder,
+            created_at: now,
+            verify_key: hex::encode(key.verifying_key().to_bytes()),
+            relay: account_relay,
+        };
+        let files = WsFiles::new(self.paths(), &id);
+        let empty_list: Vec<u8> = b"[]\n".to_vec();
+        let writes: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "workspace.key",
+                format!("{}\n", hex::encode(key.to_bytes())).into_bytes(),
+            ),
+            ("roster.bin", signed.to_bytes()?),
+            ("grants.json", b"{}\n".to_vec()),
+            ("invites.json", empty_list.clone()),
+            ("inbox.json", empty_list.clone()),
+            ("sessions.json", empty_list),
+            // workspace.json last: a directory without it is skipped at load.
+            ("workspace.json", json_bytes(&meta)),
+        ];
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tokio::fs::create_dir_all(files.dir()).await?;
+            tokio::fs::set_permissions(files.dir(), std::fs::Permissions::from_mode(0o700)).await?;
+        }
+        for (n, b) in writes {
+            self.persist.write_now(files.file(n), b).await?;
+        }
+        let ws = Ws {
+            verify_key: key.verifying_key(),
+            key: Some(key),
+            meta,
+            roster,
+            signed,
+            grants: BTreeMap::new(),
+            mail: Vec::new(),
+            tasks: Vec::new(),
+            inbox: Vec::new(),
+            sessions: Vec::new(),
+            invites: Vec::new(),
+            problems: Vec::new(),
+        };
+        let info = ws.info(false);
+        self.state().workspaces.insert(id, ws);
+        Ok(WorkspaceResult { workspace: info })
+    }
+}

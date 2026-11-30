@@ -1,0 +1,68 @@
+# The smurg 0.8.0 relay as a Cloudflare Worker (crates/smurg-relay-worker, workers-rs).
+#
+# Build: `worker-build --release` (run by wrangler through [build] below) compiles the crate to WASM and
+# writes build/worker/shim.mjs. Local run: `wrangler dev --env dev` (needs RELAY_SIGNING_KEY, see below).
+#
+# Secrets are never in this file: `wrangler secret put RELAY_SIGNING_KEY` (64 hex characters, made with
+# `smurg-relay-dev --print-keys`) and `wrangler secret put GOOGLE_CLIENT_SECRET` in production;
+# `.dev.vars` (not committed) or `--var` locally.
+
+# NOT "smurg-relay": that is the name of the 0.7.0 relay Worker (https://app.smurg.ai) on the maintainer's
+# Cloudflare account. A deploy under that name would replace it and its Durable Objects.
+name = "smurg-relay-rs"
+main = "build/worker/shim.mjs"
+# Keep this <= the date of the workerd that the repo's wrangler bundles.
+compatibility_date = "2026-09-26"
+# Served only on the custom domain below (the zone must be on the same Cloudflare account; the deploy creates
+# the DNS record and the certificate). A relay of your own: replace the route with your host, or delete it and
+# set `workers_dev = true`; then set RELAY_ISSUER below to that origin.
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "relay.smurg.ai", custom_domain = true }]
+
+[build]
+command = "worker-build --release"
+
+# Two SQLite-backed Durable Object classes (the Free plan allows only SQLite-backed classes):
+# WorkspaceRoom, one per workspace (the room socket, WebSocket Hibernation API), and KvCell, one per
+# storage key (workspace claims, device logins, rate-limit windows).
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "WorkspaceRoom"
+
+[[durable_objects.bindings]]
+name = "CELLS"
+class_name = "KvCell"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WorkspaceRoom", "KvCell"]
+
+# PRODUCTION values. RELAY_ISSUER is the relay's public origin (the `iss` of every token, the base of
+# every link and of Google's redirect URI, `<RELAY_ISSUER>/auth/callback`). GOOGLE_CLIENT_ID (public) and
+# the GOOGLE_CLIENT_SECRET secret turn Google login on; without both nobody can log in, because DEV_LOGIN
+# must stay off here. This client id is the shared relay's: a relay of your own sets its own.
+[vars]
+RELAY_ISSUER = "https://relay.smurg.ai"
+GOOGLE_CLIENT_ID = "819065690719-laemboljh72gb0qelt2hk7lqbadlb6du.apps.googleusercontent.com"
+DEV_LOGIN = "0"
+RELAY_PREVIOUS_JWKS = ""
+
+# LOCAL development only (`wrangler dev --env dev`): the dev login and `?token=` on the room socket.
+[env.dev]
+workers_dev = false
+routes = []
+
+[env.dev.vars]
+RELAY_ISSUER = "http://127.0.0.1:8787"
+GOOGLE_CLIENT_ID = ""
+DEV_LOGIN = "1"
+RELAY_PREVIOUS_JWKS = ""
+
+[[env.dev.durable_objects.bindings]]
+name = "ROOMS"
+class_name = "WorkspaceRoom"
+
+[[env.dev.durable_objects.bindings]]
+name = "CELLS"
+class_name = "KvCell"

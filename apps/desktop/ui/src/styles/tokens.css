@@ -1,0 +1,122 @@
+/* smurg's look: warm paper and ink, one amber accent, the terminal in the same ink as its frame.
+   Light is the default; dark follows the system unless data-theme is set (state/prefs.ts). */
+:root {
+  --font-ui: 'Inter', system-ui, -apple-system, 'Segoe UI', 'Noto Sans', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', 'SF Mono', ui-monospace, Menlo, Consolas, 'Noto Sans Mono CJK TC', monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 20px;
+  --radius-sm: 4px;
+  --radius: 6px;
+  --radius-lg: 10px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --sidebar-w: 252px;
+  --drawer-w: 384px;
+  --topbar-h: 40px;
+
+  /* light */
+  --bg: #f4f2ed;
+  --bg-sunk: #ebe8e1;
+  --surface: #fbfaf7;
+  --surface-2: #f0ede6;
+  --surface-hover: #e9e5dc;
+  --line: #dcd7cc;
+  --line-strong: #c6bfb1;
+  --text: #23262d;
+  --text-2: #565b66;
+  --text-3: #80858f;
+  --accent: #a86a12;
+  --accent-strong: #8a5408;
+  --accent-soft: #f3e3c6;
+  --on-accent: #fffaf0;
+  --focus: #2f5e9e;
+  --danger: #b3392f;
+  --danger-soft: #f6dcd8;
+  --ok: #3f7a32;
+  --ok-soft: #dcecd5;
+  --warn: #9a5b00;
+  --warn-soft: #f7e3bf;
+  --status-starting: #80858f;
+  --status-idle: #3f7a32;
+  --status-working: #2f5e9e;
+  --status-waiting: #b86e00;
+  --status-exited: #9a9ea6;
+  --status-on-waiting: #fffaf0;
+  --term-bg: #fbfaf7;
+  --shadow: 0 8px 28px rgb(35 38 45 / 0.16), 0 1px 3px rgb(35 38 45 / 0.12);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: #0f1114;
+    --bg-sunk: #0b0c0f;
+    --surface: #171a1f;
+    --surface-2: #1d2128;
+    --surface-hover: #242932;
+    --line: #2a2f38;
+    --line-strong: #3a414d;
+    --text: #e4e1d8;
+    --text-2: #aaa69c;
+    --text-3: #7d7a72;
+    --accent: #e8a84a;
+    --accent-strong: #f3be6c;
+    --accent-soft: #3a2c16;
+    --on-accent: #1a1308;
+    --focus: #8fb6ec;
+    --danger: #ef8a7f;
+    --danger-soft: #3b1f1c;
+    --ok: #9ac48a;
+    --ok-soft: #1f2e1b;
+    --warn: #e8b45f;
+    --warn-soft: #3a2b12;
+    --status-starting: #8a8f99;
+    --status-idle: #9ac48a;
+    --status-working: #7fa7d9;
+    --status-waiting: #e8a84a;
+    --status-exited: #5d6370;
+    --status-on-waiting: #1a1308;
+    --term-bg: #13161b;
+    --shadow: 0 10px 32px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.4);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme='dark'] {
+  --bg: #0f1114;
+  --bg-sunk: #0b0c0f;
+  --surface: #171a1f;
+  --surface-2: #1d2128;
+  --surface-hover: #242932;
+  --line: #2a2f38;
+  --line-strong: #3a414d;
+  --text: #e4e1d8;
+  --text-2: #aaa69c;
+  --text-3: #7d7a72;
+  --accent: #e8a84a;
+  --accent-strong: #f3be6c;
+  --accent-soft: #3a2c16;
+  --on-accent: #1a1308;
+  --focus: #8fb6ec;
+  --danger: #ef8a7f;
+  --danger-soft: #3b1f1c;
+  --ok: #9ac48a;
+  --ok-soft: #1f2e1b;
+  --warn: #e8b45f;
+  --warn-soft: #3a2b12;
+  --status-starting: #8a8f99;
+  --status-idle: #9ac48a;
+  --status-working: #7fa7d9;
+  --status-waiting: #e8a84a;
+  --status-exited: #5d6370;
+  --status-on-waiting: #1a1308;
+  --term-bg: #13161b;
+  --shadow: 0 10px 32px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.4);
+  color-scheme: dark;
+}

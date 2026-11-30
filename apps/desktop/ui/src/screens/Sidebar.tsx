@@ -1,0 +1,163 @@
+// The tree: workspace -> members -> their machines (online or not) -> each machine's sessions with their status.
+// Enter or click shows a session in the focused pane, Shift+Enter / Shift+click (or the split button) beside it.
+// Up and Down move between the sessions.
+import type { KeyboardEvent } from 'react';
+import { roleOn } from '../api/adapters.ts';
+import type { MachineView, MemberView, SessionInfo } from '../api/generated/index.ts';
+import { useApp } from '../app/context.tsx';
+import { useT } from '../i18n/i18n.ts';
+import { useStore } from '../state/store.ts';
+import { openSession } from '../state/ui.ts';
+import { Icon } from '../ui/icons.tsx';
+import { Badge, IconButton, OnlineGlyph, Select, StatusGlyph, cx } from '../ui/kit.tsx';
+
+export function Sidebar() {
+  const { model, ui } = useApp();
+  const t = useT();
+  const status = useStore(model.status);
+  const workspaceId = useStore(model.workspaceId);
+  const members = useStore(model.roster, (r) => r.members);
+  const workspaces = status?.workspaces ?? [];
+  const workspace = workspaces.find((w) => w.id === workspaceId) ?? null;
+
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button.tree-session')];
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (index < 0) return;
+    event.preventDefault();
+    items[Math.max(0, Math.min(items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus();
+  };
+
+  return (
+    <nav className="sidebar" aria-label={t('sidebar.label')}>
+      <div className="sidebar-head">
+        {workspaces.length > 1 ? (
+          <Select aria-label={t('sidebar.workspace')} value={workspaceId ?? ''} onChange={(e) => void model.selectWorkspace(e.target.value)}>
+            {workspaces.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.damaged ? t('workspace.damagedOption', { name: w.name }) : w.name}
+              </option>
+            ))}
+          </Select>
+        ) : (
+          <span className="ws-name" title={workspace?.folder}>
+            {workspace?.name ?? t('sidebar.noWorkspace')}
+          </span>
+        )}
+        {workspace && (
+          <span className="ws-relay" title={workspace.online ? t('sidebar.relayOnlineHint') : t('sidebar.relayOfflineHint')}>
+            <OnlineGlyph online={workspace.online} />
+            <span>{workspace.online ? t('sidebar.relayOnline') : t('sidebar.relayOffline')}</span>
+          </span>
+        )}
+      </div>
+      <button
+        type="button"
+        className="btn btn-primary sidebar-new"
+        onClick={() => ui.set((s) => ({ ...s, newSession: { open: true, machine: null } }))}
+        disabled={!workspace}
+      >
+        <Icon name="plus" />
+        <span>{t('session.new')}</span>
+      </button>
+      <div className="tree" onKeyDown={onKeyDown}>
+        {members.map((member) => (
+          <MemberNode key={member.user_id} member={member} thisMachine={status?.machine_id ?? null} members={members} />
+        ))}
+      </div>
+      {status && (
+        <footer className="sidebar-foot">
+          <Icon name="laptop" size={14} />
+          <span className="sidebar-foot-name">{status.machine_name}</span>
+          <span className="sidebar-foot-account">{status.account ? status.account.name : t('sidebar.notLoggedIn')}</span>
+        </footer>
+      )}
+    </nav>
+  );
+}
+
+function MemberNode({ member, thisMachine, members }: { member: MemberView; thisMachine: string | null; members: readonly MemberView[] }) {
+  const t = useT();
+  return (
+    <section className="tree-member" aria-label={member.name}>
+      <h3 className="tree-member-name">
+        <Icon name="person" size={13} />
+        <span>{member.name}</span>
+        {member.you && <span className="muted">{t('sidebar.you')}</span>}
+        {member.role === 'owner' && <Badge>{t('sidebar.owner')}</Badge>}
+      </h3>
+      <ul className="tree-machines">
+        {member.machines.map((machine) => (
+          <MachineNode key={machine.machine_id} machine={machine} thisMachine={thisMachine} members={members} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function MachineNode({ machine, thisMachine, members }: { machine: MachineView; thisMachine: string | null; members: readonly MemberView[] }) {
+  const { model, ui } = useApp();
+  const t = useT();
+  const sessions = useStore(model.sessions, (all) => all[machine.machine_id]);
+  const error = useStore(model.sessionErrors, (all) => all[machine.machine_id]);
+  const selected = useStore(ui, (s) => s.selected);
+  const mayStart = machine.online && roleOn(members, thisMachine, machine.machine_id) === 'agent';
+  const list = sessions ?? [];
+  return (
+    <li className={cx('tree-machine', !machine.online && 'tree-machine-offline')}>
+      <div className="tree-machine-row">
+        <OnlineGlyph online={machine.online} />
+        <span className="tree-machine-name">{machine.name}</span>
+        {machine.this_machine && <span className="muted">{t('sidebar.thisMachine')}</span>}
+        {mayStart && (
+          <IconButton
+            icon="plus"
+            className="tree-add"
+            label={t('sidebar.newOn', { machine: machine.name })}
+            onClick={() => ui.set((s) => ({ ...s, newSession: { open: true, machine: machine.machine_id } }))}
+          />
+        )}
+      </div>
+      <ul className="tree-sessions">
+        {list.map((session) => (
+          <SessionNode key={session.id} session={session} selected={selected?.session === session.id} />
+        ))}
+        {list.length === 0 && (
+          <li className="tree-note">
+            {!machine.online ? t('sidebar.machineOffline') : error ? t('sidebar.cannotList', { code: error }) : sessions ? t('sidebar.noSessions') : t('common.loading')}
+          </li>
+        )}
+      </ul>
+    </li>
+  );
+}
+
+function SessionNode({ session, selected }: { session: SessionInfo; selected: boolean }) {
+  const { ui } = useApp();
+  const t = useT();
+  const open = (beside: boolean): void => ui.set((s) => openSession(s, { machine: session.machine, session: session.id }, { beside }));
+  return (
+    <li className={cx('tree-session-row', selected && 'tree-selected', `tree-${session.status}`)}>
+      <button
+        type="button"
+        className="tree-session"
+        aria-current={selected ? 'true' : undefined}
+        onClick={(event) => open(event.shiftKey)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && event.shiftKey) {
+            event.preventDefault();
+            open(true);
+          }
+        }}
+        title={session.title ?? undefined}
+      >
+        <StatusGlyph status={session.status} />
+        <span className="tree-session-name">{session.name}</span>
+        {session.kind === 'shell' ? <span className="tree-kind">{t('session.kindShellShort')}</span> : null}
+        <span className="tree-session-folder">{session.folder}</span>
+      </button>
+      <IconButton icon="split" className="tree-beside" label={t('sidebar.openBeside', { name: session.name })} onClick={() => open(true)} tabIndex={-1} />
+    </li>
+  );
+}

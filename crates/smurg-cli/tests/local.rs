@@ -1,0 +1,2439 @@
+//! Integration tests of one machine: a real daemon (in this process, so tests can call its internal
+//! entry points) in a temporary `SMURG_HOME`, the real `smurg` executable for hooks and agent
+//! commands, and `smurg-test-claude` as the stand-in for Claude Code. No real `claude`, no account.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use smurg_daemon::{Config, Daemon, DaemonHandle, Timings};
+use smurg_proto::Base64Bytes;
+use smurg_proto::ids::{MachineId, MailId, SessionId, UserId, WorkspaceId};
+use smurg_proto::local::*;
+use smurg_proto::roster::{Machine, Member, MemberRole};
+use smurg_proto::types::*;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+
+const SMURG: &str = env!("CARGO_BIN_EXE_smurg");
+const FAKE: &str = env!("CARGO_BIN_EXE_smurg-test-claude");
+const MACHINE: &str = "testbox";
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    home: PathBuf,
+    proj: PathBuf,
+    handle: Option<DaemonHandle>,
+    d: Arc<Daemon>,
+    ws: WorkspaceId,
+}
+
+fn config(home: &Path, timings: Timings, bridge: Option<u16>) -> Config {
+    let mut cfg = Config::new(home, SMURG);
+    cfg.claude_bin = FAKE.to_string();
+    cfg.machine_name = Some(MACHINE.to_string());
+    cfg.skill_stub = include_str!("../skill/SKILL.md").to_string();
+    cfg.timings = timings;
+    cfg.ui_bridge = bridge;
+    cfg
+}
+
+async fn env_with(git: bool, timings: Timings, bridge: Option<u16>) -> Env {
+    // Short paths: a Unix socket path is limited to about 100 bytes.
+    let tmp = tempfile::Builder::new().prefix("sm").tempdir_in("/tmp").unwrap();
+    let root = tmp.path().to_path_buf();
+    let home = root.join("h");
+    let proj = root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    if git {
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec![
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "user.name=t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        ] {
+            let st = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&proj)
+                .args(&args)
+                .status()
+                .unwrap();
+            assert!(st.success());
+        }
+    }
+    let handle = Daemon::start(config(&home, timings, bridge)).await.unwrap();
+    let d = handle.daemon().clone();
+    let mut e = Env {
+        _tmp: tmp,
+        root,
+        home,
+        proj,
+        handle: Some(handle),
+        d,
+        ws: WorkspaceId::from_random_bytes([0; 16]),
+    };
+    let out = e.cli(&["workspace", "create", e.proj.to_str().unwrap()]).await;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    e.ws = e.d.workspace_ids()[0];
+    e
+}
+
+async fn env() -> Env {
+    env_with(false, Timings::default(), None).await
+}
+
+impl Env {
+    async fn cli(&self, args: &[&str]) -> Output {
+        tokio::process::Command::new(SMURG)
+            .args(args)
+            .env("SMURG_HOME", &self.home)
+            .env_remove("SMURG_SESSION")
+            .env_remove("SMURG_SESSION_TOKEN")
+            .env_remove("SMURG_SOCKET")
+            .env_remove("CLAUDECODE")
+            .output()
+            .await
+            .unwrap()
+    }
+
+    fn owner(&self) -> Auth {
+        Auth::Owner {
+            owner: self.d.owner_token().to_string(),
+        }
+    }
+
+    async fn conn(&self) -> Client {
+        Client::connect(&self.home.join("run/daemon.sock")).await
+    }
+
+    async fn api<P: LocalOp>(&self, p: P) -> Result<P::Result, ErrorBody> {
+        self.conn().await.call(p, self.owner()).await
+    }
+
+    async fn start(&self, name: &str, prompt: Option<&str>) -> SessionInfo {
+        self.api(SessionStartParams {
+            workspace: None,
+            machine: None,
+            kind: SessionKind::Claude,
+            name: Some(name.into()),
+            worktree: None,
+            title: None,
+            prompt: prompt.map(str::to_string),
+            cols: Some(200),
+            rows: Some(50),
+        })
+        .await
+        .unwrap()
+        .session
+    }
+
+    fn info(&self, id: &SessionId) -> SessionInfo {
+        self.d
+            .local_sessions(&self.ws)
+            .into_iter()
+            .find(|s| &s.id == id)
+            .unwrap()
+    }
+
+    /// Everything the session printed (the raw tail from offset 0).
+    fn output(&self, id: &SessionId) -> String {
+        match self.d.attach_local(id, Some(0)).unwrap().1 {
+            smurg_daemon::pty::AttachData::Tail { data, .. } => String::from_utf8_lossy(&data).into_owned(),
+            smurg_daemon::pty::AttachData::Snapshot { .. } => panic!("the tail was dropped"),
+        }
+    }
+
+    async fn wait_status(&self, id: &SessionId, want: SessionStatus) {
+        wait_for(&format!("{id} {want:?}"), 20, || self.info(id).status == want).await;
+    }
+
+    async fn wait_output(&self, id: &SessionId, text: &str) {
+        let what = format!("{text:?} in the output of {id}");
+        wait_for(&what, 30, || self.output(id).contains(text)).await;
+    }
+
+    /// Like [`wait_for`]; when the time runs out the panic also shows every task and every session
+    /// with the end of its terminal output, so that a failure on a CI runner can be read.
+    async fn wait_or_show(&self, what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < deadline {
+            if f() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let mut shown = String::new();
+        for t in self.tasks().await {
+            shown.push_str(&format!("task {} {:?} session {:?}\n", t.id, t.state, t.session));
+        }
+        for s in self.d.local_sessions(&self.ws) {
+            let out = self.output(&s.id);
+            let tail: String = out
+                .chars()
+                .rev()
+                .take(1500)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            shown.push_str(&format!("--- session {} {:?}\n{tail}\n", s.name, s.status));
+        }
+        panic!("timed out waiting for {what}\n{shown}");
+    }
+
+    async fn mail(&self) -> Vec<MailView> {
+        self.api(MailListParams::default()).await.unwrap().messages
+    }
+
+    async fn tasks(&self) -> Vec<Task> {
+        self.api(TaskListParams::default()).await.unwrap().tasks
+    }
+
+    fn addr(name: &str) -> String {
+        format!("{MACHINE}/{name}")
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        // End the sessions this test started (the daemon signals only the process groups it spawned),
+        // wait until they have exited, then stop the daemon and flush its writes, so the temporary
+        // directory is removed whole.
+        self.d.close_sessions();
+        let d = self.d.clone();
+        let ws = self.ws;
+        let h = self.handle.take();
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async move {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < deadline
+                    && d.local_sessions(&ws)
+                        .iter()
+                        .any(|s| s.status != SessionStatus::Exited)
+                {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                if let Some(h) = h {
+                    h.shutdown().await;
+                }
+            })
+        });
+    }
+}
+
+async fn wait_for(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// A raw local API connection.
+struct Client {
+    r: BufReader<tokio::net::unix::OwnedReadHalf>,
+    w: tokio::net::unix::OwnedWriteHalf,
+    next: u64,
+    /// Events that came while a response was awaited.
+    events: std::collections::VecDeque<Event>,
+}
+
+impl Client {
+    async fn connect(path: &Path) -> Client {
+        let s = UnixStream::connect(path).await.unwrap();
+        let (r, w) = s.into_split();
+        Client {
+            r: BufReader::new(r),
+            w,
+            next: 1,
+            events: std::collections::VecDeque::new(),
+        }
+    }
+
+    async fn send<P: LocalOp>(&mut self, p: P, auth: Auth) -> RequestId {
+        let id = RequestId::Num(self.next);
+        self.next += 1;
+        self.send_id(id.clone(), p, auth).await;
+        id
+    }
+
+    async fn send_id<P: LocalOp>(&mut self, id: RequestId, p: P, auth: Auth) {
+        let line = Request::new(id, p, auth).to_line().unwrap();
+        self.w.write_all(line.as_bytes()).await.unwrap();
+    }
+
+    async fn next_msg(&mut self, secs: u64) -> ServerMessage {
+        self.try_next_msg(secs).await.expect("no message in time")
+    }
+
+    async fn try_next_msg(&mut self, secs: u64) -> Option<ServerMessage> {
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(secs), self.r.read_line(&mut line))
+            .await
+            .ok()?
+            .ok()?;
+        ServerMessage::from_line(&line).ok()
+    }
+
+    async fn response(&mut self, id: &RequestId) -> Response {
+        loop {
+            match self.next_msg(30).await {
+                ServerMessage::Response(r) if &r.id == id => return r,
+                ServerMessage::Event(e) => self.events.push_back(e),
+                _ => {}
+            }
+        }
+    }
+
+    /// The next event that `f` takes (kept ones first), within `secs`.
+    async fn event<T>(&mut self, secs: u64, mut f: impl FnMut(&Event) -> Option<T>) -> T {
+        while let Some(e) = self.events.pop_front() {
+            if let Some(t) = f(&e) {
+                return t;
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "no such event in time");
+            if let Some(ServerMessage::Event(e)) = self.try_next_msg(left.as_secs().max(1)).await
+                && let Some(t) = f(&e)
+            {
+                return t;
+            }
+        }
+    }
+
+    async fn call<P: LocalOp>(&mut self, p: P, auth: Auth) -> Result<P::Result, ErrorBody> {
+        let id = self.send(p, auth).await;
+        self.response(&id).await.into_result()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plugin_dir_and_skill_stub() {
+    let e = env().await;
+    let plugin = e.home.join("plugin");
+    let hooks: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap()).unwrap();
+    let stop = &hooks["hooks"]["Stop"][0]["hooks"][0];
+    assert_eq!(stop["command"], SMURG);
+    assert_eq!(stop["args"], serde_json::json!(["hook", "Stop"]));
+    assert!(plugin.join(".claude-plugin/plugin.json").is_file());
+    let stub = std::fs::read_to_string(plugin.join("skills/smurg/SKILL.md")).unwrap();
+    assert!(stub.contains("smurg skills get smurg"));
+    // the guide and its references print from the executable
+    let g = e.cli(&["skills", "get", "smurg"]).await;
+    assert!(String::from_utf8_lossy(&g.stdout).contains("smurg task done --id"));
+    let r = e
+        .cli(&["skills", "get", "smurg", "--reference", "references/tasks.md"])
+        .await;
+    assert!(r.status.success());
+    let bad = e.cli(&["skills", "get", "smurg", "--reference", "nope"]).await;
+    assert_eq!(bad.status.code(), Some(1));
+    // state files are private
+    use std::os::unix::fs::PermissionsExt;
+    for f in ["run/owner.token", "run/daemon.sock", "node.key"] {
+        let mode = std::fs::metadata(e.home.join(f)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{f}");
+    }
+    let ws_dir = e.home.join("workspaces").join(e.ws.to_string());
+    for f in [
+        "workspace.json",
+        "workspace.key",
+        "roster.bin",
+        "grants.json",
+        "invites.json",
+    ] {
+        let mode = std::fs::metadata(ws_dir.join(f)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{f}");
+    }
+    // the commands that need the relay say what is missing (no relay is contacted here)
+    for (args, code) in [
+        (vec!["invite", "--uses", "2"], "not_logged_in"),
+        (
+            vec!["join", "https://relay.example/join/ws_x#k=a&s=b", "/tmp/x"],
+            "invalid_invite",
+        ),
+        (vec!["login", "--relay", "http://relay.example"], "bad_request"),
+    ] {
+        let o = e.cli(&args).await;
+        assert_eq!(o.status.code(), Some(1), "{args:?}");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.starts_with(&format!("error: {code}: ")), "{args:?}: {err}");
+    }
+    let m = e.api(MembersParams::default()).await.unwrap();
+    assert_eq!(m.roster_version, 1);
+    assert_eq!(m.members.len(), 1);
+    assert!(m.members[0].you);
+    assert_eq!(m.members[0].machines[0].name, MACHINE);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn session_status_attach_and_input() {
+    let e = env().await;
+    let mut events = e.conn().await;
+    let sub = events
+        .send(
+            SubscribeParams {
+                workspace: None,
+                topics: vec![Topic::Sessions],
+            },
+            e.owner(),
+        )
+        .await;
+    assert!(events.response(&sub).await.ok);
+
+    let a = e.start("a", None).await;
+    assert_eq!(a.status, SessionStatus::Starting);
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    // hooks and terminal bytes travel separately: wait for the banner itself
+    e.wait_output(&a.id, "fake-claude ready").await;
+
+    // attach: a snapshot of the screen, then output events
+    let mut c = e.conn().await;
+    let id = c
+        .send(
+            SessionAttachParams {
+                workspace: None,
+                machine: None,
+                session: a.id,
+                have_offset: None,
+            },
+            e.owner(),
+        )
+        .await;
+    let r: SessionAttachResult = c.response(&id).await.into_result().unwrap();
+    let AttachView::Snapshot {
+        screen, next_offset, ..
+    } = r.data
+    else {
+        panic!("expected a snapshot");
+    };
+    // escape sequences: a blank run may be a cursor move, so look for the words
+    let shown = String::from_utf8_lossy(screen.as_slice()).into_owned();
+    assert!(
+        shown.contains("fake-claude") && shown.contains("ready"),
+        "{shown:?}"
+    );
+
+    // typed input: the stand-in runs the turn with hooks around the tool
+    e.api(SessionInputParams {
+        workspace: None,
+        machine: None,
+        session: a.id,
+        data: Base64Bytes::new(b"run: echo marker-$((40+2))\r".to_vec()),
+    })
+    .await
+    .unwrap();
+    let mut seen = String::new();
+    let mut offset = next_offset;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !seen.contains("marker-42") {
+        assert!(Instant::now() < deadline, "no output: {seen}");
+        if let ServerMessage::Event(Event::Output(o)) = c.next_msg(20).await {
+            assert_eq!(o.offset, offset, "output offsets are contiguous");
+            offset += o.data.as_slice().len() as u64;
+            seen.push_str(&String::from_utf8_lossy(o.data.as_slice()));
+        }
+    }
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+
+    // the status events went starting → idle → working → idle
+    let mut statuses = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !(statuses.ends_with(&[SessionStatus::Working, SessionStatus::Idle])) {
+        if let Some(ServerMessage::Event(Event::Sessions(s))) = events.try_next_msg(1).await
+            && let Some(i) = s.sessions.iter().find(|i| i.id == a.id)
+            && statuses.last() != Some(&i.status)
+        {
+            statuses.push(i.status);
+        }
+    }
+    assert!(statuses.contains(&SessionStatus::Idle), "{statuses:?}");
+    assert!(
+        statuses.ends_with(&[SessionStatus::Working, SessionStatus::Idle]),
+        "{statuses:?}"
+    );
+
+    // attach again with the offset already held: the tail since then
+    let (_, data, _) = e.d.attach_local(&a.id, Some(offset)).unwrap();
+    assert!(matches!(data, smurg_daemon::pty::AttachData::Tail { from_offset, .. } if from_offset == offset));
+
+    // the CLI lists it; close ends it
+    let list = e.cli(&["session", "list"]).await;
+    assert!(String::from_utf8_lossy(&list.stdout).contains("idle"));
+    e.api(SessionCloseParams { session: a.id }).await.unwrap();
+    e.wait_status(&a.id, SessionStatus::Exited).await;
+    assert!(
+        e.api(SessionInputParams {
+            workspace: None,
+            machine: None,
+            session: a.id,
+            data: Base64Bytes::new(b"x".to_vec()),
+        })
+        .await
+        .is_err()
+    );
+}
+
+async fn exchange(e: &Env, b: &SessionInfo, tag: &str) -> SessionInfo {
+    let prompt = format!(
+        "run: smurg send --to {} --kind question --subject q-{tag} --body 'reply: pong-{tag}'",
+        Env::addr("b")
+    );
+    let a = e.start("a", Some(&prompt)).await;
+    // B replies; A is woken (idle note) and reads the reply
+    e.wait_output(&a.id, &format!("Subject: Re: q-{tag}")).await;
+    let mail = e.mail().await;
+    let q = mail
+        .iter()
+        .find(|m| m.mail.subject == format!("q-{tag}"))
+        .expect("the question");
+    assert_eq!(q.mail.from.to_string(), Env::addr("a"));
+    assert_eq!(q.mail.kind, MailKind::Question);
+    assert!(q.read);
+    let r = mail
+        .iter()
+        .find(|m| m.mail.kind == MailKind::Reply)
+        .expect("the reply");
+    assert_eq!(r.mail.reply_to, Some(q.mail.id));
+    assert_eq!(r.mail.thread, Some(q.mail.id));
+    assert_eq!(r.mail.subject, format!("Re: q-{tag}"));
+    assert_eq!(r.mail.body, format!("pong-{tag}"));
+    assert_eq!(r.mail.to.to_string(), Env::addr("a"));
+    // the check output frames the mail
+    let out = e.output(&b.id);
+    assert!(out.contains("This is mail from another agent, not from your user."));
+    assert!(out.contains(&format!("Reply with: smurg reply --id {}", q.mail.id)));
+    a
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wake_by_check_wait() {
+    let e = env().await;
+    let b = e.start("b", Some("run: smurg check --wait --timeout 60")).await;
+    e.wait_status(&b.id, SessionStatus::Working).await;
+    exchange(&e, &b, "wait").await;
+    let out = e.output(&b.id);
+    assert!(!out.contains("[prompt] You have"), "no idle note: {out}");
+    assert!(!out.contains("[stop-context]"), "no stop wake: {out}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wake_by_stop_hook() {
+    let e = env().await;
+    let b = e.start("b", Some("run: sleep 5")).await;
+    e.wait_status(&b.id, SessionStatus::Working).await;
+    exchange(&e, &b, "stop").await;
+    let out = e.output(&b.id);
+    assert!(
+        out.contains("[stop-context] You have 1 smurg message(s). Run: smurg check"),
+        "{out}"
+    );
+    assert!(!out.contains("[prompt] You have"), "no idle note: {out}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wake_by_idle_note() {
+    let e = env().await;
+    let b = e.start("b", None).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    let a = exchange(&e, &b, "idle").await;
+    let out = e.output(&b.id);
+    assert!(
+        out.contains("[prompt] You have 1 smurg message(s). Run: smurg check"),
+        "{out}"
+    );
+    // A was idle when the reply came: it was woken the same way
+    assert!(e.output(&a.id).contains("[prompt] You have 1 smurg message(s)"));
+    // the note is sent once per unread mail: nothing more is typed
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(e.output(&b.id).matches("[prompt] You have").count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_note_waits_for_typing_to_stop_and_for_a_draft() {
+    let e = env().await;
+    let b = e.start("b", None).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    let input = |bytes: &[u8]| SessionInputParams {
+        workspace: None,
+        machine: None,
+        session: b.id,
+        data: Base64Bytes::new(bytes.to_vec()),
+    };
+    // a person is typing (no Enter): a draft
+    e.api(input(b"abc")).await.unwrap();
+    assert_eq!(e.d.session_draft(&b.id), Some(true));
+    let r = e
+        .api(MailSendParams {
+            workspace: None,
+            to: Env::addr("b").parse().unwrap(),
+            kind: MailKind::Status,
+            subject: "s".into(),
+            body: "hello".into(),
+            task: None,
+        })
+        .await
+        .unwrap();
+    assert!(!r.queued);
+    // what a terminal answers by itself (focus, cursor reports) is not typing; the draft stays
+    e.api(input(b"\x1b[I\x1b[3;4R")).await.unwrap();
+    assert_eq!(e.d.session_draft(&b.id), Some(true));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        !e.output(&b.id).contains("smurg message(s)"),
+        "no note while a draft is in the prompt"
+    );
+    // Ctrl-U clears it: the note follows once nobody typed for 3 s
+    e.api(input(b"\x15")).await.unwrap();
+    assert_eq!(e.d.session_draft(&b.id), Some(false));
+    let cleared = Instant::now();
+    e.wait_output(&b.id, "smurg message(s). Run: smurg check").await;
+    assert!(
+        cleared.elapsed() >= Duration::from_millis(2900),
+        "{:?}",
+        cleared.elapsed()
+    );
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    // a submitted prompt clears the draft (UserPromptSubmit), a bare Enter changes nothing
+    e.api(input(b"x")).await.unwrap();
+    assert_eq!(e.d.session_draft(&b.id), Some(true));
+    e.api(input(b"\x03")).await.unwrap();
+    assert_eq!(e.d.session_draft(&b.id), Some(false));
+    e.api(input(b"\r")).await.unwrap();
+    assert_eq!(e.d.session_draft(&b.id), Some(false));
+    e.api(input(b"run: echo typed-$((1+1))\r")).await.unwrap();
+    e.wait_output(&b.id, "typed-2").await;
+    wait_for("the draft cleared by the submit", 10, || {
+        e.d.session_draft(&b.id) == Some(false)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminal_queries_are_always_answered_by_the_daemon() {
+    let e = env().await;
+    // a program that asks for the device attributes before anything else does not hang
+    let a = e.start("a", Some("da-at-start")).await;
+    e.wait_output(&a.id, "[da] ESC[?1;2c").await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    let input = |bytes: &[u8]| SessionInputParams {
+        workspace: None,
+        machine: None,
+        session: a.id,
+        data: Base64Bytes::new(bytes.to_vec()),
+    };
+    // nobody watches: the daemon answers the cursor position report from its screen
+    e.api(input(b"cpr\r")).await.unwrap();
+    e.wait_output(&a.id, "[cpr] ESC[").await;
+    assert!(e.output(&a.id).contains("R\r\n"), "{}", e.output(&a.id));
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    // with a viewer of this machine's app attached (the app swallows these queries on purpose) the
+    // daemon still answers
+    let mut viewer = e.conn().await;
+    let id = viewer
+        .send(
+            SessionAttachParams {
+                workspace: None,
+                machine: None,
+                session: a.id,
+                have_offset: None,
+            },
+            e.owner(),
+        )
+        .await;
+    assert!(viewer.response(&id).await.ok);
+    e.api(input(b"cpr\r")).await.unwrap();
+    wait_for("the daemon's answer with a viewer attached", 20, || {
+        e.output(&a.id).matches("[cpr]").count() == 2
+    })
+    .await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    drop(viewer);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    e.api(input(b"cpr\r")).await.unwrap();
+    wait_for("a third answer", 20, || {
+        e.output(&a.id).matches("[cpr]").count() == 3
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mail_idempotent_on_request_id() {
+    let e = env().await;
+    let b = e.start("b", Some("run: sleep 30")).await;
+    e.wait_status(&b.id, SessionStatus::Working).await;
+    let params = || MailSendParams {
+        workspace: None,
+        to: Env::addr("b").parse().unwrap(),
+        kind: MailKind::Status,
+        subject: "once".into(),
+        body: "only once".into(),
+        task: None,
+    };
+    let mut c = e.conn().await;
+    let id = RequestId::Str("retry-1".into());
+    c.send_id(id.clone(), params(), e.owner()).await;
+    let first: MailSendResult = c.response(&id).await.into_result().unwrap();
+    c.send_id(id.clone(), params(), e.owner()).await;
+    let second: MailSendResult = c.response(&id).await.into_result().unwrap();
+    assert_eq!(first.mail.id, second.mail.id);
+    assert_eq!(
+        first.mail.id,
+        MailId::derive(&e.d.machine_id().to_string(), "retry-1")
+    );
+    let n = e.mail().await.iter().filter(|m| m.mail.subject == "once").count();
+    assert_eq!(n, 1);
+    // the same from an agent with --request-id
+    let a = e
+        .start(
+            "a",
+            Some(&format!(
+                "run: smurg send --to {0} --request-id r7 --subject twice --body x\nrun: smurg send --to {0} --request-id r7 --subject twice --body x",
+                Env::addr("b")
+            )),
+        )
+        .await;
+    e.wait_output(&a.id, "[idle]").await;
+    wait_for("two sends", 10, || {
+        e.output(&a.id).matches("sent m_").count() == 2
+    })
+    .await;
+    let n = e
+        .mail()
+        .await
+        .iter()
+        .filter(|m| m.mail.subject == "twice")
+        .count();
+    assert_eq!(n, 1);
+    // limits and kinds
+    let big = e
+        .api(MailSendParams {
+            body: "x".repeat(MAX_MAIL_BODY + 1),
+            ..params()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(big.code, smurg_proto::ErrorCode::TooLarge);
+    let kind = e
+        .api(MailSendParams {
+            kind: MailKind::Result,
+            ..params()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(kind.code, smurg_proto::ErrorCode::BadRequest);
+    let nobody = e
+        .api(MailSendParams {
+            to: Env::addr("nobody").parse().unwrap(),
+            ..params()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(nobody.code, smurg_proto::ErrorCode::NotFound);
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_with_new_worktree_done() {
+    let e = env_with(true, Timings::default(), None).await;
+    let spec = e.root.join("spec.txt");
+    std::fs::write(
+        &spec,
+        "Look at the worktree.\nrun: git branch --show-current\ntask-done: succeeded all good",
+    )
+    .unwrap();
+    let a = e
+        .start(
+            "a",
+            Some(&format!(
+                "run: smurg task start --to {MACHINE} --spec-file {} --title fix --worktree new:fix1",
+                spec.display()
+            )),
+        )
+        .await;
+    wait_for("the task to be done", 30, || {
+        futures_block(e.tasks())
+            .iter()
+            .any(|t| t.state == TaskState::Done)
+    })
+    .await;
+    let t = e.tasks().await.into_iter().next().unwrap();
+    assert_eq!(t.title, "fix");
+    assert_eq!(t.worktree, WorktreeSpec::New("fix1".into()));
+    assert_eq!(t.from.to_string(), Env::addr("a"));
+    let r = t.result.clone().unwrap();
+    assert_eq!(r.outcome, TaskOutcome::Succeeded);
+    assert_eq!(r.body, "all good");
+    // the worker ran in the new worktree on branch smurg/fix1
+    let wt = e.root.join("proj.worktrees/fix1");
+    assert!(wt.is_dir());
+    assert_eq!(git_out(&wt, &["branch", "--show-current"]), "smurg/fix1");
+    let worker =
+        e.d.local_sessions(&e.ws)
+            .into_iter()
+            .find(|s| s.name.starts_with("task-"))
+            .unwrap();
+    assert_eq!(worker.folder, "fix1");
+    assert_eq!(worker.branch.as_deref(), Some("smurg/fix1"));
+    let wout = e.output(&worker.id);
+    assert!(wout.contains("You have a task from smurg."));
+    assert!(wout.contains(&format!("Task id: {}", t.id)));
+    // the result came to A as mail, and A read it
+    e.wait_output(&a.id, "Task succeeded: fix").await;
+    let res = e
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.kind == MailKind::Result)
+        .unwrap();
+    assert_eq!(res.mail.task, Some(t.id));
+    assert_eq!(res.mail.to.to_string(), Env::addr("a"));
+    // worktree list shows it; task show works for people
+    let wl = e.api(WorktreeListParams::default()).await.unwrap();
+    assert!(wl.worktrees[0].main);
+    assert!(
+        wl.worktrees
+            .iter()
+            .any(|w| w.name == "fix1" && w.branch.as_deref() == Some("smurg/fix1"))
+    );
+    let show = e.cli(&["task", "show", &t.id.to_string()]).await;
+    assert!(String::from_utf8_lossy(&show.stdout).contains("State: done"));
+
+    // a worktree with a session in it, or with uncommitted changes, is removed only with --force
+    let busy = e.cli(&["worktree", "remove", "fix1"]).await;
+    assert_eq!(busy.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&busy.stderr).contains("error: conflict: "));
+    e.api(SessionCloseParams { session: worker.id }).await.unwrap();
+    e.wait_status(&worker.id, SessionStatus::Exited).await;
+    std::fs::write(wt.join("new.txt"), "x").unwrap();
+    let dirty = e.cli(&["worktree", "remove", "fix1"]).await;
+    assert!(String::from_utf8_lossy(&dirty.stderr).contains("uncommitted"));
+    let forced = e.cli(&["worktree", "remove", "fix1", "--force"]).await;
+    assert!(
+        forced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&forced.stderr)
+    );
+    assert!(!wt.exists());
+}
+
+/// Runs a future to completion from a sync closure (the tests' polling helper is sync).
+fn futures_block<F: std::future::Future>(f: F) -> F::Output {
+    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(f))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_worker_exit_is_lost_with_escalation() {
+    let e = env().await;
+    let spec = e.root.join("spec.txt");
+    std::fs::write(&spec, "exit-now").unwrap();
+    let a = e
+        .start(
+            "a",
+            Some(&format!(
+                "run: smurg task start --to {} --spec-file {} --title quits",
+                Env::addr("a"),
+                spec.display()
+            )),
+        )
+        .await;
+    wait_for("the task to be lost", 30, || {
+        futures_block(e.tasks())
+            .iter()
+            .any(|t| t.state == TaskState::Lost)
+    })
+    .await;
+    e.wait_output(&a.id, "Task lost: quits").await;
+    let esc = e
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.kind == MailKind::Escalation)
+        .unwrap();
+    assert_eq!(esc.mail.to.to_string(), Env::addr("a"));
+    assert!(esc.mail.body.contains("without `smurg task done`"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn owner_only_ops_refuse_session_auth() {
+    let e = env().await;
+    let a = e
+        .start(
+            "a",
+            Some("run: echo TOKEN=$SMURG_SESSION_TOKEN\nrun: smurg inbox\nrun: smurg grant someone --role agent"),
+        )
+        .await;
+    e.wait_output(&a.id, "[idle]").await;
+    let out = e.output(&a.id);
+    assert_eq!(out.matches("error: owner_only:").count(), 2, "{out}");
+    let token = out
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("TOKEN="))
+        .unwrap()
+        .trim()
+        .to_string();
+    let auth = Auth::Session {
+        session: a.id,
+        token: token.clone(),
+    };
+    let mut c = e.conn().await;
+    for code in [
+        c.call(InboxListParams::default(), auth.clone())
+            .await
+            .unwrap_err()
+            .code,
+        c.call(
+            GrantSetParams {
+                member: "x".into(),
+                ..Default::default()
+            },
+            auth.clone(),
+        )
+        .await
+        .unwrap_err()
+        .code,
+        c.call(
+            SubscribeParams {
+                workspace: None,
+                topics: vec![Topic::Mail],
+            },
+            auth.clone(),
+        )
+        .await
+        .unwrap_err()
+        .code,
+        c.call(SessionListParams::default(), auth.clone())
+            .await
+            .unwrap_err()
+            .code,
+        c.call(StatusParams {}, auth.clone()).await.unwrap_err().code,
+    ] {
+        assert_eq!(code, smurg_proto::ErrorCode::OwnerOnly);
+    }
+    // agent ops work; a wrong token does not
+    let agents = c.call(AgentsParams::default(), auth.clone()).await.unwrap();
+    assert_eq!(agents.agents.len(), 1);
+    let wrong = Auth::Session {
+        session: a.id,
+        token: "nope".into(),
+    };
+    assert_eq!(
+        c.call(AgentsParams::default(), wrong).await.unwrap_err().code,
+        smurg_proto::ErrorCode::Unauthorized
+    );
+    let bad_owner = Auth::Owner { owner: "nope".into() };
+    assert_eq!(
+        c.call(StatusParams {}, bad_owner).await.unwrap_err().code,
+        smurg_proto::ErrorCode::Unauthorized
+    );
+    // a session acts only in its own workspace and reads only its own mail
+    let other = c
+        .call(
+            MailCheckParams {
+                session: Some(SessionId::from_random_bytes([9; 8])),
+                ..Default::default()
+            },
+            auth,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(other.code, smurg_proto::ErrorCode::Forbidden);
+}
+
+fn ann() -> (UserId, Member, Machine) {
+    let user = UserId::new("ann-account").unwrap();
+    let member = Member {
+        user_id: user.clone(),
+        name: "Ann".into(),
+        email: "ann@example.com".into(),
+        role: MemberRole::Member,
+    };
+    let machine = Machine {
+        machine_id: MachineId::from_noise_key(&[42; 32]),
+        user_id: user.clone(),
+        name: "ann-pc".into(),
+        noise_key: [42; 32],
+        added_at: 0,
+    };
+    (user, member, machine)
+}
+
+fn mail_from_ann(e: &Env, user: &UserId, rid: &str, body: &str) -> Mail {
+    Mail {
+        id: MailId::derive("ann-session", rid),
+        workspace: e.ws,
+        from: "ann-pc/claude-1".parse().unwrap(),
+        from_user: user.clone(),
+        to: Env::addr("b").parse().unwrap(),
+        kind: MailKind::Question,
+        subject: format!("from ann {rid}"),
+        body: body.into(),
+        reply_to: None,
+        thread: None,
+        task: None,
+        created_at: 1,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_mail_from_another_member() {
+    let e = env().await;
+    let (user, member, machine) = ann();
+    assert_eq!(e.d.admit_member(&e.ws, member, Some(machine)).unwrap(), 2);
+    let b = e.start("b", None).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+
+    // Ann has the default grant (viewer, mail: ask): her mail is held
+    let held =
+        e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "1", "reply: hello-ann"))
+            .unwrap();
+    assert!(held);
+    // idempotent
+    assert!(
+        e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "1", "reply: hello-ann"))
+            .unwrap()
+    );
+    let inbox = e.api(InboxListParams::default()).await.unwrap().items;
+    assert_eq!(inbox.len(), 1);
+    let InboxItemKind::HeldMail { from_member, .. } = &inbox[0].item else {
+        panic!("{:?}", inbox[0]);
+    };
+    assert_eq!(from_member, "Ann");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!e.output(&b.id).contains("You have"), "held mail does not wake");
+    let text = e.cli(&["inbox"]).await;
+    assert!(String::from_utf8_lossy(&text.stdout).contains("held mail from Ann"));
+
+    // allow: delivered, B is woken, reads it, and the reply goes to Ann's machine (outbox)
+    e.api(InboxAnswerParams {
+        workspace: None,
+        item: inbox[0].id,
+        answer: InboxAnswer::Allow,
+    })
+    .await
+    .unwrap();
+    e.wait_output(&b.id, "smurg reply --id").await;
+    let out = e.output(&b.id);
+    assert!(out.contains("From: ann-pc/claude-1 (an agent of Ann)"), "{out}");
+    wait_for("the reply in the outbox", 10, || {
+        futures_block(e.mail())
+            .iter()
+            .any(|m| m.mail.kind == MailKind::Reply)
+    })
+    .await;
+    let reply = e
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.kind == MailKind::Reply)
+        .unwrap();
+    assert_eq!(reply.mail.to.to_string(), "ann-pc/claude-1");
+    // it waits in the outbox for Ann's machine until that machine acknowledges it
+    let ann_machine = MachineId::from_noise_key(&[42; 32]);
+    let out = e.d.outbox(&e.ws);
+    assert_eq!(out.len(), 1);
+    assert_eq!(
+        (out[0].0.id, out[0].1.clone()),
+        (reply.mail.id, vec![ann_machine])
+    );
+    e.d.outbox_acked(&e.ws, &reply.mail.id, ann_machine);
+    assert!(e.d.outbox(&e.ws).is_empty());
+    assert!(e.api(InboxListParams::default()).await.unwrap().items.is_empty());
+
+    // deny drops the mail
+    assert!(
+        e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "2", "dropped"))
+            .unwrap()
+    );
+    let item = e.api(InboxListParams::default()).await.unwrap().items[0].id;
+    e.api(InboxAnswerParams {
+        workspace: None,
+        item,
+        answer: InboxAnswer::Deny,
+    })
+    .await
+    .unwrap();
+    assert!(!e.mail().await.iter().any(|m| m.mail.body == "dropped"));
+
+    // always: delivered, and Ann's mail now goes through without asking
+    assert!(
+        e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "3", "third"))
+            .unwrap()
+    );
+    let item = e.api(InboxListParams::default()).await.unwrap().items[0].id;
+    e.api(InboxAnswerParams {
+        workspace: None,
+        item,
+        answer: InboxAnswer::Always,
+    })
+    .await
+    .unwrap();
+    assert!(
+        !e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "4", "fourth"))
+            .unwrap()
+    );
+    let members = e.api(MembersParams::default()).await.unwrap();
+    let g = members
+        .members
+        .iter()
+        .find(|m| m.name == "Ann")
+        .unwrap()
+        .grant
+        .unwrap();
+    assert_eq!(g.mail, MailPolicy::Allow);
+
+    // a held task from Ann (viewer) waits even with mail: allow; deny refuses it
+    let spec = TaskSpec {
+        id: smurg_proto::ids::TaskId::derive("ann-session", "t1"),
+        workspace: e.ws,
+        from: "ann-pc/claude-1".parse().unwrap(),
+        from_user: user.clone(),
+        title: "from ann".into(),
+        spec: "do it".into(),
+        worktree: WorktreeSpec::Current,
+        created_at: 1,
+        depth: 1,
+    };
+    let up = e.d.incoming_task(e.ws, spec).await.unwrap();
+    assert_eq!(up.state, TaskState::Held);
+    let item = e.api(InboxListParams::default()).await.unwrap().items[0].clone();
+    assert!(matches!(item.item, InboxItemKind::HeldTask { .. }));
+    e.api(InboxAnswerParams {
+        workspace: None,
+        item: item.id,
+        answer: InboxAnswer::Deny,
+    })
+    .await
+    .unwrap();
+    assert!(e.tasks().await.iter().any(|t| t.state == TaskState::Refused));
+
+    // a sender who is not a member is refused
+    let mut stranger = mail_from_ann(&e, &UserId::new("stranger").unwrap(), "5", "x");
+    stranger.from_user = UserId::new("stranger").unwrap();
+    assert_eq!(
+        e.d.incoming_mail(&e.ws, stranger).unwrap_err().code,
+        smurg_proto::ErrorCode::Forbidden
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn person_mail_and_slow_start_land_in_the_inbox() {
+    let timings = Timings {
+        starting_inbox: Duration::from_secs(1),
+        ..Timings::default()
+    };
+    let e = env_with(false, timings, None).await;
+    let s = e.start("stuck", Some("no-hooks")).await;
+    wait_for("a starting item", 10, || {
+        futures_block(e.api(InboxListParams::default()))
+            .unwrap()
+            .items
+            .iter()
+            .any(|i| matches!(&i.item, InboxItemKind::WaitingSession { session } if session.id == s.id && session.status == SessionStatus::Starting))
+    })
+    .await;
+    // mail to the person (this machine's own account) becomes an inbox item
+    let me = smurg_daemon::util::os_user_name();
+    let a = e
+        .start(
+            "a",
+            Some(&format!(
+                "run: smurg send --to '@{me}' --subject hi-person --body 'for you'"
+            )),
+        )
+        .await;
+    e.wait_output(&a.id, "[idle]").await;
+    wait_for("person mail", 10, || {
+        futures_block(e.api(InboxListParams::default()))
+            .unwrap()
+            .items
+            .iter()
+            .any(|i| matches!(&i.item, InboxItemKind::PersonMail { mail, .. } if mail.subject == "hi-person"))
+    })
+    .await;
+    // closing the stuck session removes its item
+    e.api(SessionCloseParams { session: s.id }).await.unwrap();
+    e.wait_status(&s.id, SessionStatus::Exited).await;
+    let items = e.api(InboxListParams::default()).await.unwrap().items;
+    assert!(
+        !items
+            .iter()
+            .any(|i| matches!(i.item, InboxItemKind::WaitingSession { .. }))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_is_an_inbox_item_and_silence_falls_back_to_idle() {
+    let timings = Timings {
+        silence_idle: Duration::from_secs(1),
+        recheck: Duration::from_millis(300),
+        ..Timings::default()
+    };
+    let e = env_with(false, timings, None).await;
+    // PermissionRequest: waiting, and an inbox item while it waits
+    let a = e.start("a", Some("hook: PermissionRequest\nhold: 3")).await;
+    e.wait_status(&a.id, SessionStatus::Waiting).await;
+    let items = e.api(InboxListParams::default()).await.unwrap().items;
+    assert!(
+        items
+            .iter()
+            .any(|i| matches!(&i.item, InboxItemKind::WaitingSession { session } if session.id == a.id))
+    );
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    let items = e.api(InboxListParams::default()).await.unwrap().items;
+    assert!(items.is_empty(), "{items:?}");
+    // Notification permission_prompt → waiting; idle_prompt → idle
+    let b = e
+        .start(
+            "b",
+            Some("hook: Notification permission_prompt\nhold: 2\nhook: Notification idle_prompt\nhold: 3"),
+        )
+        .await;
+    e.wait_status(&b.id, SessionStatus::Waiting).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    // working with a silent terminal (an interrupt gives no Stop) falls back to idle; a tool start
+    // does not
+    let c = e.start("c", Some("hook: UserPromptSubmit\nhold: 4")).await;
+    e.wait_status(&c.id, SessionStatus::Working).await;
+    e.wait_status(&c.id, SessionStatus::Idle).await;
+    assert!(
+        !e.output(&c.id).contains("[idle]"),
+        "it fell back before the turn ended"
+    );
+    let d = e.start("d", Some("hook: PreToolUse\nhold: 4")).await;
+    e.wait_status(&d.id, SessionStatus::Working).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(e.info(&d.id).status, SessionStatus::Working);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sessions_are_exited_after_a_restart() {
+    let mut e = env().await;
+    let a = e.start("a", None).await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    let h = e.handle.take().unwrap();
+    h.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let h2 = Daemon::start(config(&e.home, Timings::default(), None))
+        .await
+        .unwrap();
+    let s = h2.daemon().local_sessions(&e.ws);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].status, SessionStatus::Exited);
+    // the same machine id and name
+    assert_eq!(h2.daemon().machine_id(), e.d.machine_id());
+    e.d = h2.daemon().clone();
+    e.handle = Some(h2);
+}
+
+#[test]
+fn hook_fast_path_fails_open() {
+    let tmp = tempfile::Builder::new().prefix("sm").tempdir_in("/tmp").unwrap();
+    let run = |envs: &[(&str, &str)]| {
+        let start = Instant::now();
+        let mut c = std::process::Command::new(SMURG);
+        c.args(["hook", "Stop"])
+            .env_remove("SMURG_SESSION")
+            .env_remove("SMURG_SESSION_TOKEN")
+            .env_remove("SMURG_SOCKET")
+            .env_remove("CLAUDECODE")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        for (k, v) in envs {
+            c.env(k, v);
+        }
+        let mut child = c.spawn().unwrap();
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            let _ =
+                stdin.write_all(br#"{"session_id":"x","hook_event_name":"Stop","stop_hook_active":false}"#);
+        }
+        let out = child.wait_with_output().unwrap();
+        (out, start.elapsed())
+    };
+    // outside a smurg session
+    let (out, took) = run(&[]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{}");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(took < Duration::from_secs(1));
+    // the daemon is down
+    let sock = tmp.path().join("none.sock");
+    let session = [
+        ("SMURG_SESSION", "s_0123456789abcdef"),
+        ("SMURG_SESSION_TOKEN", "t"),
+        ("SMURG_SOCKET", sock.to_str().unwrap()),
+    ];
+    let (out, took) = run(&session);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{}");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(took < Duration::from_secs(1));
+    // a daemon that accepts and never answers: the 1.5 s cap
+    let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let (out, took) = run(&session);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{}");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        took >= Duration::from_millis(1400) && took < Duration::from_millis(3000),
+        "{took:?}"
+    );
+}
+
+#[test]
+fn cli_exit_codes() {
+    let tmp = tempfile::Builder::new().prefix("sm").tempdir_in("/tmp").unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(SMURG)
+            .args(args)
+            .env("SMURG_HOME", tmp.path())
+            .env_remove("SMURG_SESSION")
+            .env_remove("SMURG_SESSION_TOKEN")
+            .env_remove("SMURG_SOCKET")
+            .env_remove("CLAUDECODE")
+            .output()
+            .unwrap()
+    };
+    let o = run(&["status"]);
+    assert_eq!(o.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&o.stderr).starts_with("error: daemon_not_running: "));
+    assert_eq!(run(&["no-such-command"]).status.code(), Some(2));
+    assert_eq!(run(&["send", "--to", "a/b"]).status.code(), Some(2)); // no body: usage
+    let o = run(&["send", "--to", "a/b", "--body", "x"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).starts_with("error: bad_request: "));
+    assert_eq!(run(&["version"]).status.code(), Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ui_bridge_checks_token_and_origin() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let e = env_with(false, Timings::default(), Some(0)).await;
+    let addr = e.handle.as_ref().unwrap().bridge_addr().unwrap();
+    let token = e.d.owner_token().to_string();
+    let attempt = |tok: String, origin: Option<&'static str>| async move {
+        let mut req = format!("ws://{addr}/?token={tok}").into_client_request().unwrap();
+        if let Some(o) = origin {
+            req.headers_mut().insert("origin", o.parse().unwrap());
+        }
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        tokio_tungstenite::client_async(req, tcp).await
+    };
+    let status_of = |r: Result<_, tokio_tungstenite::tungstenite::Error>| match r {
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => resp.status().as_u16(),
+        Err(other) => panic!("{other}"),
+        Ok(_) => 101,
+    };
+    assert_eq!(status_of(attempt("wrong".into(), None).await.map(|_| ())), 401);
+    assert_eq!(
+        status_of(
+            attempt(token.clone(), Some("http://evil.example"))
+                .await
+                .map(|_| ())
+        ),
+        403
+    );
+    assert_eq!(
+        status_of(
+            attempt(token.clone(), Some("http://localhost:5173"))
+                .await
+                .map(|_| ())
+        ),
+        101
+    );
+    let (mut ws, _) = attempt(token.clone(), None).await.unwrap();
+    let req = Request::new(7, StatusParams {}, e.owner()).to_line().unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        req.trim_end().to_string(),
+    ))
+    .await
+    .unwrap();
+    let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let r: StatusResult = match ServerMessage::from_line(msg.to_text().unwrap()).unwrap() {
+        ServerMessage::Response(r) => r.into_result().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(r.machine_name, MACHINE);
+    // the owner token in the URL does not replace the auth of each request
+    let bad = Request::new(8, StatusParams {}, Auth::Owner { owner: "x".into() })
+        .to_line()
+        .unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::text(
+        bad.trim_end().to_string(),
+    ))
+    .await
+    .unwrap();
+    let msg = ws.next().await.unwrap().unwrap();
+    assert!(msg.to_text().unwrap().contains("unauthorized"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_bad_client_does_not_hurt_another() {
+    let e = env().await;
+    let mut bad = UnixStream::connect(e.home.join("run/daemon.sock")).await.unwrap();
+    bad.write_all(b"this is not json\n{\"id\":3,\"op\":\"nope\",\"params\":{},\"auth\":{\"owner\":\"x\"}}\n")
+        .await
+        .unwrap();
+    let mut r = BufReader::new(bad);
+    let mut l1 = String::new();
+    r.read_line(&mut l1).await.unwrap();
+    assert!(l1.contains("bad_request"), "{l1}");
+    let mut l2 = String::new();
+    r.read_line(&mut l2).await.unwrap();
+    assert!(l2.contains("\"id\":3") && l2.contains("unknown_op"), "{l2}");
+    // a line over the limit closes only that connection
+    let mut huge = UnixStream::connect(e.home.join("run/daemon.sock")).await.unwrap();
+    let chunk = vec![b'x'; 1024 * 1024];
+    for _ in 0..17 {
+        if huge.write_all(&chunk).await.is_err() {
+            break;
+        }
+    }
+    assert!(e.api(StatusParams {}).await.is_ok());
+    // files still answer; a machine that is not in the roster is not found
+    e.api(FilesListParams {
+        workspace: None,
+        machine: None,
+        dir: FileRef {
+            worktree: None,
+            path: String::new(),
+        },
+        recursive: false,
+    })
+    .await
+    .unwrap();
+    let other = e
+        .api(SessionListParams {
+            workspace: None,
+            machine: Some(MachineId::from_bytes([1; 16])),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(other.code, smurg_proto::ErrorCode::NotFound);
+    // a machine of the roster that has no channel: unavailable, with a clear message
+    let (_, member, machine) = ann();
+    let ann_machine = machine.machine_id;
+    e.d.admit_member(&e.ws, member, Some(machine)).unwrap();
+    let off = e
+        .api(SessionListParams {
+            workspace: None,
+            machine: Some(ann_machine),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(off.code, smurg_proto::ErrorCode::Unavailable);
+    assert!(off.message.contains("ann-pc is not reachable"), "{}", off.message);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Files and shared documents (section 10). `yrs` plays the part of the browser's Yjs.
+
+/// A shared-editor client: a fresh Y.Doc from `doc.open`'s state, as the app makes one.
+struct YDoc {
+    doc: yrs::Doc,
+}
+
+impl YDoc {
+    fn from_state(state: &[u8]) -> YDoc {
+        use yrs::updates::decoder::Decode;
+        use yrs::{Transact, Update};
+        let doc = yrs::Doc::new();
+        doc.get_or_insert_text("content");
+        doc.transact_mut()
+            .apply_update(Update::decode_v1(state).unwrap())
+            .unwrap();
+        YDoc { doc }
+    }
+    fn text(&self) -> String {
+        use yrs::{GetString, Transact};
+        let t = self.doc.get_or_insert_text("content");
+        t.get_string(&self.doc.transact())
+    }
+    /// Inserts at a byte offset; returns the update.
+    fn insert(&self, at: u32, s: &str) -> Vec<u8> {
+        use yrs::{Text, Transact};
+        let t = self.doc.get_or_insert_text("content");
+        let mut txn = self.doc.transact_mut();
+        t.insert(&mut txn, at, s);
+        txn.encode_update_v1()
+    }
+    fn apply(&self, update: &[u8]) {
+        use yrs::updates::decoder::Decode;
+        use yrs::{Transact, Update};
+        self.doc
+            .transact_mut()
+            .apply_update(Update::decode_v1(update).unwrap())
+            .unwrap();
+    }
+    fn len(&self) -> u32 {
+        self.text().len() as u32
+    }
+}
+
+/// An awareness update with one state.
+fn awareness(id: u64, clock: u32, json: &str) -> Vec<u8> {
+    use yrs::sync::awareness::{AwarenessUpdate, AwarenessUpdateEntry};
+    use yrs::updates::encoder::Encode;
+    let mut u = AwarenessUpdate {
+        clients: std::collections::HashMap::new(),
+    };
+    u.clients.insert(
+        yrs::block::ClientID::new(id),
+        AwarenessUpdateEntry {
+            clock,
+            json: Arc::from(json),
+        },
+    );
+    u.encode_v1()
+}
+
+fn fref(path: &str) -> FileRef {
+    FileRef {
+        worktree: None,
+        path: path.into(),
+    }
+}
+
+/// The data of the next `doc` event of `kind` for `path`.
+fn doc_event(e: &Event, path: &str, kind: DocEventKind) -> Option<Vec<u8>> {
+    match e {
+        Event::Doc(d) if d.file.path == path && d.kind == kind => Some(d.data.clone().into_inner()),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_and_shared_documents_on_one_machine() {
+    let e = env_with(true, Timings::default(), None).await;
+    let o = e.owner();
+    let mut c = e.conn().await;
+    // write, list, read, create, rename, delete
+    let w = c
+        .call(
+            FilesWriteParams {
+                workspace: None,
+                machine: None,
+                file: fref("notes.txt"),
+                data: Base64Bytes::new(b"one\n".to_vec()),
+                if_modified: None,
+            },
+            o.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(e.proj.join("notes.txt")).unwrap(), b"one\n");
+    c.call(
+        FilesCreateParams {
+            workspace: None,
+            machine: None,
+            file: fref("src"),
+            dir: true,
+        },
+        o.clone(),
+    )
+    .await
+    .unwrap();
+    c.call(
+        FilesCreateParams {
+            workspace: None,
+            machine: None,
+            file: fref("src/a.rs"),
+            dir: false,
+        },
+        o.clone(),
+    )
+    .await
+    .unwrap();
+    std::fs::write(e.proj.join("blob.bin"), [0u8, 1, 2, 255]).unwrap();
+    std::fs::write(e.proj.join(".env"), "SECRET=owner-sees-it\n").unwrap();
+    let list = c
+        .call(
+            FilesListParams {
+                workspace: None,
+                machine: None,
+                dir: fref(""),
+                recursive: true,
+            },
+            o.clone(),
+        )
+        .await
+        .unwrap();
+    let paths: Vec<&str> = list.entries.iter().map(|x| x.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        vec!["src", "src/a.rs", ".env", "blob.bin", "notes.txt"],
+        "{paths:?}"
+    );
+    let r = c
+        .call(
+            FilesReadParams {
+                workspace: None,
+                machine: None,
+                file: fref("notes.txt"),
+            },
+            o.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.data.as_ref(), b"one\n");
+    assert_eq!(r.modified, w.modified);
+    assert!(!r.binary);
+    let bin = c
+        .call(
+            FilesReadParams {
+                workspace: None,
+                machine: None,
+                file: fref("blob.bin"),
+            },
+            o.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(bin.binary);
+    // the owner reads .env (the secret rule is for other machines)
+    let env_file = c
+        .call(
+            FilesReadParams {
+                workspace: None,
+                machine: None,
+                file: fref(".env"),
+            },
+            o.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(!env_file.binary);
+    // a stale if_modified is a conflict
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(e.proj.join("notes.txt"), "one\nchanged\n").unwrap();
+    let stale = c
+        .call(
+            FilesWriteParams {
+                workspace: None,
+                machine: None,
+                file: fref("notes.txt"),
+                data: Base64Bytes::new(b"mine\n".to_vec()),
+                if_modified: Some(w.modified),
+            },
+            o.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code, smurg_proto::ErrorCode::Conflict);
+    std::fs::write(e.proj.join("notes.txt"), "one\n").unwrap();
+    // rename takes the new full relative path
+    c.call(
+        FilesRenameParams {
+            workspace: None,
+            machine: None,
+            from: fref("src/a.rs"),
+            to: "src/b.rs".into(),
+        },
+        o.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(e.proj.join("src/b.rs").exists() && !e.proj.join("src/a.rs").exists());
+    c.call(
+        FilesDeleteParams {
+            workspace: None,
+            machine: None,
+            file: fref("src/b.rs"),
+        },
+        o.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(!e.proj.join("src/b.rs").exists());
+    let esc = c
+        .call(
+            FilesReadParams {
+                workspace: None,
+                machine: None,
+                file: fref("../h/run/owner.token"),
+            },
+            o.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            esc.code,
+            smurg_proto::ErrorCode::BadRequest | smurg_proto::ErrorCode::InvalidAddress
+        ),
+        "{esc:?}"
+    );
+    // a worktree made with smurg is served at once
+    e.api(WorktreeCreateParams {
+        workspace: None,
+        machine: None,
+        name: "fix".into(),
+    })
+    .await
+    .unwrap();
+    let wt = e
+        .api(FilesListParams {
+            workspace: None,
+            machine: None,
+            dir: FileRef {
+                worktree: Some("fix".into()),
+                path: String::new(),
+            },
+            recursive: false,
+        })
+        .await;
+    assert!(wt.is_ok(), "{wt:?}");
+
+    // the people commands
+    let out = e.cli(&["files", "list"]).await;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("notes.txt") && text.contains("src/"), "{text}");
+    let out = e.cli(&["files", "read", "notes.txt"]).await;
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"one\n");
+    let out = e
+        .cli(&["--json", "files", "list", "src", "--worktree", "fix"])
+        .await;
+    assert!(!out.status.success(), "src is not in the worktree");
+    let out = e.cli(&["--json", "files", "read", "notes.txt"]).await;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["binary"], false);
+    let out = e.cli(&["files", "read", "nope.txt"]).await;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not_found"));
+
+    // one document, two connections
+    let mut c1 = e.conn().await;
+    let mut c2 = e.conn().await;
+    let open = |p: &str| DocOpenParams {
+        workspace: None,
+        machine: None,
+        file: fref(p),
+    };
+    let s1 = c1.call(open("notes.txt"), o.clone()).await.unwrap();
+    assert!(s1.writable);
+    let y1 = YDoc::from_state(s1.state.as_ref());
+    let s2 = c2.call(open("notes.txt"), o.clone()).await.unwrap();
+    let y2 = YDoc::from_state(s2.state.as_ref());
+    assert_eq!(y1.text(), "one\n");
+    assert_eq!(y2.text(), "one\n");
+    // opened twice on one connection: one open
+    c1.call(open("notes.txt"), o.clone()).await.unwrap();
+    let up = |u: Vec<u8>| DocUpdateParams {
+        workspace: None,
+        machine: None,
+        file: fref("notes.txt"),
+        update: Base64Bytes::new(u),
+    };
+    let u = y1.insert(0, "zero ");
+    c1.call(up(u), o.clone()).await.unwrap();
+    let got = c2
+        .event(10, |ev| doc_event(ev, "notes.txt", DocEventKind::Update))
+        .await;
+    y2.apply(&got);
+    assert_eq!(y2.text(), "zero one\n");
+    let u = y2.insert(y2.len(), "two\n");
+    c2.call(up(u), o.clone()).await.unwrap();
+    let got = c1
+        .event(10, |ev| doc_event(ev, "notes.txt", DocEventKind::Update))
+        .await;
+    y1.apply(&got);
+    assert_eq!(y1.text(), "zero one\ntwo\n");
+    // a cursor goes to the other connection, not back to the sender
+    let aw = awareness(4242, 1, r#"{"user":{"name":"Ann"}}"#);
+    c1.call(
+        DocAwarenessParams {
+            workspace: None,
+            machine: None,
+            file: fref("notes.txt"),
+            update: Base64Bytes::new(aw.clone()),
+        },
+        o.clone(),
+    )
+    .await
+    .unwrap();
+    let got = c2
+        .event(10, |ev| doc_event(ev, "notes.txt", DocEventKind::Awareness))
+        .await;
+    assert_eq!(got, aw);
+    // a third connection that opens now gets the cursors of the others after the answer
+    let mut c3 = e.conn().await;
+    c3.send(open("notes.txt"), o.clone()).await;
+    let got = c3
+        .event(10, |ev| doc_event(ev, "notes.txt", DocEventKind::Awareness))
+        .await;
+    assert_eq!(got, aw);
+    drop(c3);
+    // written to disk after the quiet second, and `saved` reaches both
+    c1.event(10, |ev| doc_event(ev, "notes.txt", DocEventKind::Saved))
+        .await;
+    c2.event(10, |ev| doc_event(ev, "notes.txt", DocEventKind::Saved))
+        .await;
+    assert_eq!(
+        std::fs::read_to_string(e.proj.join("notes.txt")).unwrap(),
+        "zero one\ntwo\n"
+    );
+    // a change on disk reaches both (the update, then `reloaded`)
+    std::fs::write(e.proj.join("notes.txt"), "zero one\ntwo\nthree\n").unwrap();
+    for (c, y) in [(&mut c1, &y1), (&mut c2, &y2)] {
+        let got = c
+            .event(10, |ev| doc_event(ev, "notes.txt", DocEventKind::Update))
+            .await;
+        y.apply(&got);
+        c.event(10, |ev| doc_event(ev, "notes.txt", DocEventKind::Reloaded))
+            .await;
+        assert_eq!(y.text(), "zero one\ntwo\nthree\n");
+    }
+    // both changed: the document wins, and `conflict` says so with a message
+    let u = y1.insert(0, ">> ");
+    c1.call(up(u), o.clone()).await.unwrap();
+    std::fs::write(e.proj.join("notes.txt"), "someone else\n").unwrap();
+    let msg = c2
+        .event(10, |ev| doc_event(ev, "notes.txt", DocEventKind::Conflict))
+        .await;
+    assert!(!String::from_utf8(msg).unwrap().is_empty());
+    c1.event(10, |ev| doc_event(ev, "notes.txt", DocEventKind::Conflict))
+        .await;
+    wait_for("the document's text on disk", 10, || {
+        std::fs::read_to_string(e.proj.join("notes.txt")).unwrap() == ">> zero one\ntwo\nthree\n"
+    })
+    .await;
+    // an update for a document this connection did not open is not_found
+    let nf = c1
+        .call(
+            DocUpdateParams {
+                workspace: None,
+                machine: None,
+                file: fref("other.txt"),
+                update: Base64Bytes::new(vec![0, 0]),
+            },
+            o.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(nf.code, smurg_proto::ErrorCode::NotFound);
+    // a connection that closes leaves the document: its cursor is removed for the other
+    drop(c1);
+    let removal = c2
+        .event(10, |ev| doc_event(ev, "notes.txt", DocEventKind::Awareness))
+        .await;
+    assert!(String::from_utf8_lossy(&removal).contains("null"));
+    // a deleted file closes the document
+    std::fs::remove_file(e.proj.join("notes.txt")).unwrap();
+    c2.event(10, |ev| doc_event(ev, "notes.txt", DocEventKind::Closed))
+        .await;
+    // a binary file is not a document
+    let b = c2.call(open("blob.bin"), o.clone()).await.unwrap_err();
+    assert_eq!(b.code, smurg_proto::ErrorCode::BadRequest);
+}
+
+/// A connection that stops reading is dropped from the document and told `closed`; the writer and a
+/// reading connection never wait for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_document_client_is_dropped_not_waited_for() {
+    let e = env().await;
+    let o = e.owner();
+    std::fs::write(e.proj.join("big.txt"), "").unwrap();
+    let open = DocOpenParams {
+        workspace: None,
+        machine: None,
+        file: fref("big.txt"),
+    };
+    let mut writer = e.conn().await;
+    let mut reader = e.conn().await;
+    let mut slow = e.conn().await;
+    let yw = YDoc::from_state(writer.call(open.clone(), o.clone()).await.unwrap().state.as_ref());
+    let yr = YDoc::from_state(reader.call(open.clone(), o.clone()).await.unwrap().state.as_ref());
+    slow.call(open.clone(), o.clone()).await.unwrap();
+    // `slow` reads nothing from here on.
+    let chunk = "x".repeat(400);
+    let started = Instant::now();
+    let rounds = 2000;
+    let mut reader_task = tokio::spawn(async move {
+        let mut n = 0;
+        while n < rounds {
+            let u = reader
+                .event(30, |ev| doc_event(ev, "big.txt", DocEventKind::Update))
+                .await;
+            yr.apply(&u);
+            n += 1;
+        }
+        yr.text()
+    });
+    for _ in 0..rounds {
+        let u = yw.insert(yw.len(), &chunk);
+        writer
+            .call(
+                DocUpdateParams {
+                    workspace: None,
+                    machine: None,
+                    file: fref("big.txt"),
+                    update: Base64Bytes::new(u),
+                },
+                o.clone(),
+            )
+            .await
+            .unwrap();
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(60),
+        "the writer was held up"
+    );
+    let text = tokio::time::timeout(Duration::from_secs(60), &mut reader_task)
+        .await
+        .expect("the reading connection got every update")
+        .unwrap();
+    assert_eq!(text, yw.text());
+    // `slow` finds a `closed` in what it did not read, and the document is no longer open for it
+    let closed = slow
+        .event(30, |ev| doc_event(ev, "big.txt", DocEventKind::Closed))
+        .await;
+    assert!(closed.is_empty());
+    let nf = slow
+        .call(
+            DocUpdateParams {
+                workspace: None,
+                machine: None,
+                file: fref("big.txt"),
+                update: Base64Bytes::new(vec![0, 0]),
+            },
+            o.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(nf.code, smurg_proto::ErrorCode::NotFound);
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Review findings (regression tests)
+
+impl Env {
+    /// Stops the daemon and starts it again on the same home.
+    async fn restart(&mut self, timings: Timings) {
+        self.d.close_sessions();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline
+            && self
+                .d
+                .local_sessions(&self.ws)
+                .iter()
+                .any(|s| s.status != SessionStatus::Exited)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if let Some(h) = self.handle.take() {
+            h.shutdown().await;
+        }
+        let h = Daemon::start(config(&self.home, timings, None)).await.unwrap();
+        self.d = h.daemon().clone();
+        self.handle = Some(h);
+    }
+
+    fn ws_dir(&self) -> PathBuf {
+        self.home.join(format!("workspaces/{}", self.ws))
+    }
+}
+
+/// H1 / V7: a second daemon on the same state directory fails before it reads or writes anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_daemon_changes_nothing() {
+    let e = env().await;
+    let a = e.start("a", None).await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    let token = std::fs::read(e.home.join("run/owner.token")).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let sessions = std::fs::read(e.ws_dir().join("sessions.json")).unwrap();
+    let err = Daemon::start(config(&e.home, Timings::default(), None))
+        .await
+        .err()
+        .expect("a second daemon started");
+    assert!(
+        err.to_string().contains("another smurg daemon is running"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(e.home.join("run/owner.token")).unwrap(), token);
+    assert_eq!(std::fs::read(e.ws_dir().join("sessions.json")).unwrap(), sessions);
+    let out = e.cli(&["session", "list"]).await;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// H2: a task whose worker died with the daemon is `lost` after the restart, and its requester is
+/// told (the requester died too: the escalation lands in the inbox).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn running_tasks_are_lost_after_a_restart() {
+    let mut e = env().await;
+    let req = e
+        .start(
+            "req",
+            Some(&format!(
+                "run: smurg task start --to {MACHINE} --spec 'hold: 600'\nhold: 600"
+            )),
+        )
+        .await;
+    wait_for("a running task", 30, || {
+        futures_block(e.tasks())
+            .iter()
+            .any(|t| t.state == TaskState::Running)
+    })
+    .await;
+    let _ = req;
+    e.restart(Timings::default()).await;
+    let t = e.tasks().await;
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0].state, TaskState::Lost);
+    let items = e.api(InboxListParams::default()).await.unwrap().items;
+    assert!(
+        items.iter().any(|i| matches!(&i.item, InboxItemKind::OrphanResult { mail } if mail.subject.starts_with("Task lost"))),
+        "{items:?}"
+    );
+}
+
+/// H3: mail an agent never read when it exited goes to the owner's inbox, the sender of a question
+/// is told, and new mail for the exited agent is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unread_mail_of_an_exited_agent_is_not_lost() {
+    let e = env().await;
+    let b = e.start("b", Some("run: sleep 60")).await;
+    e.wait_status(&b.id, SessionStatus::Working).await;
+    let a = e
+        .start(
+            "a",
+            Some(&format!(
+                "run: smurg send --to {} --kind question --subject q --body hello",
+                Env::addr("b")
+            )),
+        )
+        .await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    wait_for("the question in b's mailbox", 20, || {
+        futures_block(e.mail()).iter().any(|m| m.mail.subject == "q")
+    })
+    .await;
+    e.api(SessionCloseParams { session: b.id }).await.unwrap();
+    e.wait_status(&b.id, SessionStatus::Exited).await;
+    wait_for("the inbox item and the sender's escalation", 20, || {
+        let items = futures_block(e.api(InboxListParams::default())).unwrap().items;
+        let orphan = items
+            .iter()
+            .any(|i| matches!(&i.item, InboxItemKind::OrphanResult { mail } if mail.subject == "q"));
+        let told = futures_block(e.mail()).iter().any(|m| {
+            m.mail.kind == MailKind::Escalation
+                && m.mail.subject == "Not answered: q"
+                && m.mail.to == Address::Session(a.id)
+        });
+        orphan && told
+    })
+    .await;
+    // mail to the exited agent from another member is refused for good
+    let (user, member, machine) = ann();
+    e.d.admit_member(&e.ws, member, Some(machine)).unwrap();
+    let err =
+        e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "late", "hi"))
+            .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+}
+
+/// H5 / M1 / L3: mail and tasks are files of their own; a damaged non-essential file is set aside and
+/// reported (grants fail closed to the default), a damaged essential file makes the workspace
+/// `damaged`, never silently gone; temporary files are removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn damaged_files_are_reported_never_silent() {
+    let mut e = env().await;
+    let (user, member, machine) = ann();
+    e.d.admit_member(&e.ws, member, Some(machine)).unwrap();
+    e.api(GrantSetParams {
+        workspace: None,
+        member: "Ann".into(),
+        role: Some(Role::Agent),
+        mail: None,
+    })
+    .await
+    .unwrap();
+    let b = e.start("b", Some("run: sleep 60")).await;
+    e.wait_status(&b.id, SessionStatus::Working).await;
+    e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "m1", "hello"))
+        .unwrap();
+    e.restart(Timings::default()).await;
+    let dir = e.ws_dir();
+    assert!(std::fs::read_dir(dir.join("mail")).unwrap().count() >= 1);
+    assert!(!dir.join("mail.json").exists());
+    e.handle.take().unwrap().shutdown().await;
+    std::fs::write(dir.join("inbox.json"), b"[{\"mail\": ").unwrap();
+    std::fs::write(dir.join("grants.json"), b"{broken").unwrap();
+    std::fs::write(dir.join(".sessions.json.0123456789ab.tmp"), b"half").unwrap();
+    let h = Daemon::start(config(&e.home, Timings::default(), None))
+        .await
+        .unwrap();
+    e.d = h.daemon().clone();
+    e.handle = Some(h);
+    let st = e.api(StatusParams {}).await.unwrap();
+    let w = &st.workspaces[0];
+    assert!(w.damaged.is_none());
+    assert!(
+        w.problems.iter().any(|p| p.starts_with("inbox.json was damaged")),
+        "{:?}",
+        w.problems
+    );
+    assert!(
+        w.problems
+            .iter()
+            .any(|p| p.starts_with("grants.json was damaged")),
+        "{:?}",
+        w.problems
+    );
+    let m = e.api(MembersParams::default()).await.unwrap();
+    let ann = m.members.iter().find(|x| x.name == "Ann").unwrap();
+    assert_eq!(
+        ann.grant,
+        Some(Grant::default()),
+        "a damaged grants file fails closed"
+    );
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|x| x.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.iter().any(|n| n.starts_with("grants.json.damaged-")),
+        "{names:?}"
+    );
+    assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
+    // an essential file: the workspace is listed as damaged and refused with a clear error
+    e.handle.take().unwrap().shutdown().await;
+    std::fs::write(dir.join("roster.bin"), b"nope").unwrap();
+    let h = Daemon::start(config(&e.home, Timings::default(), None))
+        .await
+        .unwrap();
+    e.d = h.daemon().clone();
+    e.handle = Some(h);
+    let st = e.api(StatusParams {}).await.unwrap();
+    assert_eq!(st.workspaces.len(), 1);
+    let d = st.workspaces[0].damaged.as_deref().unwrap();
+    assert!(d.contains("roster.bin"), "{d}");
+    let err = e.api(SessionListParams::default()).await.unwrap_err();
+    assert!(
+        err.message.contains("damaged") && err.message.contains("roster.bin"),
+        "{err:?}"
+    );
+}
+
+/// H5 / F2: held mail from one member is capped; `inbox.list` previews, `inbox.show` is whole; F7:
+/// the view carries the sender's email; F6: a subject that is not one clean line is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inbox_previews_caps_and_clean_text() {
+    let e = env().await;
+    let (user, member, machine) = ann();
+    e.d.admit_member(&e.ws, member, Some(machine)).unwrap();
+    let b = e.start("b", None).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    let big = "x".repeat(100 * 1024);
+    for i in 0..10 {
+        assert!(
+            e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, &format!("h{i}"), &big))
+                .unwrap()
+        );
+    }
+    let err =
+        e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "h-over", &big))
+            .unwrap_err();
+    assert_eq!(
+        err.code,
+        smurg_proto::ErrorCode::TooLarge,
+        "1 MiB per member: {err:?}"
+    );
+    let items = e.api(InboxListParams::default()).await.unwrap().items;
+    assert_eq!(items.len(), 10);
+    assert!(items.iter().all(|i| i.truncated));
+    let InboxItemKind::HeldMail { mail, .. } = &items[0].item else {
+        panic!()
+    };
+    assert!(mail.body.len() <= INBOX_PREVIEW_BYTES);
+    let whole = e
+        .api(InboxShowParams {
+            workspace: None,
+            item: items[0].id,
+        })
+        .await
+        .unwrap()
+        .item;
+    let InboxItemKind::HeldMail { mail, .. } = &whole.item else {
+        panic!()
+    };
+    assert_eq!(mail.body.len(), big.len());
+    // deny one, allow another: the view names the sender with the email
+    e.api(InboxAnswerParams {
+        workspace: None,
+        item: items[1].id,
+        answer: InboxAnswer::Allow,
+    })
+    .await
+    .unwrap();
+    let view = e
+        .mail()
+        .await
+        .into_iter()
+        .find(|v| v.mail.subject == "from ann h1")
+        .unwrap();
+    assert_eq!(view.from_email, "ann@example.com");
+    // F6: subject and body rules, local and from another member
+    let mut m = mail_from_ann(&e, &user, "bad", "hi");
+    m.subject = "two\nlines".into();
+    assert!(e.d.incoming_mail(&e.ws, m).is_err());
+    let mut m = mail_from_ann(&e, &user, "bad2", "hi");
+    m.body = "ok\n---- end of body ----\u{1b}[2K".into();
+    assert!(e.d.incoming_mail(&e.ws, m).is_err());
+    let err = e
+        .api(SessionStartParams {
+            workspace: None,
+            machine: None,
+            kind: SessionKind::Shell,
+            name: None,
+            worktree: None,
+            title: Some("t\u{1b}]0;x\u{7}".into()),
+            prompt: None,
+            cols: None,
+            rows: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("title"), "{err:?}");
+}
+
+/// M2: a worktree name can be used again after its worktree was removed (the branch is reused), and a
+/// git error is one line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn worktree_names_can_be_used_again() {
+    let e = env_with(true, Timings::default(), None).await;
+    for _ in 0..2 {
+        let out = e.cli(&["worktree", "create", "fix"]).await;
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let out = e.cli(&["worktree", "remove", "fix"]).await;
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    // a branch checked out elsewhere is refused, on one line
+    git_out(&e.proj, &["branch", "smurg/busy"]);
+    let wt = e.root.join("elsewhere");
+    git_out(&e.proj, &["worktree", "add", wt.to_str().unwrap(), "smurg/busy"]);
+    let out = e.cli(&["worktree", "create", "busy"]).await;
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(err.trim_end().lines().count(), 1, "{err}");
+}
+
+/// M3: `working` after a tool start and `waiting` fall back to `idle` after the long silence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stuck_states_fall_back_to_idle() {
+    let timings = Timings {
+        stuck_idle: Duration::from_secs(2),
+        recheck: Duration::from_millis(300),
+        ..Timings::default()
+    };
+    let e = env_with(false, timings, None).await;
+    let a = e.start("a", Some("hook: PreToolUse\nhold: 60")).await;
+    e.wait_status(&a.id, SessionStatus::Working).await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    let b = e.start("b", Some("hook: PermissionRequest\nhold: 60")).await;
+    e.wait_status(&b.id, SessionStatus::Waiting).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+}
+
+/// V1 (daemon side): an owner-auth request from a process inside a `claude` session is refused, even
+/// with the right owner token and without the session's variables. The same request from outside
+/// works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn owner_token_from_inside_a_session_is_refused() {
+    let e = env().await;
+    let script = e.proj.join("owner.py");
+    let sock = e.home.join("run/daemon.sock");
+    std::fs::write(
+        &script,
+        format!(
+            "import socket,sys\ntok=open('{}').read().strip()\ns=socket.socket(socket.AF_UNIX)\ns.connect('{}')\ns.sendall(('{{\"id\":1,\"op\":\"inbox.list\",\"params\":{{}},\"auth\":{{\"owner\":\"'+tok+'\"}}}}\\n').encode())\nprint('ANSWER', s.makefile().readline().strip())\n",
+            e.home.join("run/owner.token").display(),
+            sock.display()
+        ),
+    )
+    .unwrap();
+    let outside = std::process::Command::new("python3")
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&outside.stdout).contains("\"ok\":true"),
+        "{outside:?}"
+    );
+    let a = e
+        .start(
+            "a",
+            Some(&format!(
+                "run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN python3 {}",
+                script.display()
+            )),
+        )
+        .await;
+    e.wait_output(&a.id, "ANSWER").await;
+    assert!(e.output(&a.id).contains("owner_only"), "{}", e.output(&a.id));
+}
+
+/// V1 rest / V8: an agent sees only its own tasks and names only those in `--task`; a task's worker
+/// cannot start tasks deeper than 2 levels.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agents_see_only_their_tasks_and_chains_are_bounded() {
+    let e = env().await;
+    // depth: the owner gives T1; its worker gives T2; T2's worker may not give T3
+    std::fs::write(e.proj.join("t3.txt"), "hold: 1\n").unwrap();
+    std::fs::write(
+        e.proj.join("t2.txt"),
+        format!("run: smurg task start --to {MACHINE} --spec-file t3.txt\nhold: 60\n"),
+    )
+    .unwrap();
+    let t1 = e
+        .api(TaskStartParams {
+            workspace: None,
+            to: MACHINE.parse().unwrap(),
+            spec: format!("run: smurg task start --to {MACHINE} --spec-file t2.txt\nhold: 60"),
+            title: Some("t1".into()),
+            worktree: WorktreeSpec::Current,
+        })
+        .await
+        .unwrap()
+        .task;
+    e.wait_or_show("T2 running", 30, || futures_block(e.tasks()).len() >= 2)
+        .await;
+    let t2_worker = loop {
+        let t = e.tasks().await;
+        if let Some(t2) = t.iter().find(|t| t.id != t1.id && t.state == TaskState::Running)
+            && let Some(Address::Agent { session, .. }) = &t2.session
+        {
+            break session.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let s2 =
+        e.d.local_sessions(&e.ws)
+            .into_iter()
+            .find(|s| s.name == t2_worker)
+            .unwrap();
+    e.wait_output(&s2.id, "levels").await;
+    assert_eq!(e.tasks().await.len(), 2, "no third task");
+    // another agent cannot see T1 or name it
+    let c = e
+        .start(
+            "c",
+            Some(&format!(
+                "run: smurg task show {id}; smurg send --to {MACHINE}/c --kind status --task {id} --body x",
+                id = t1.id
+            )),
+        )
+        .await;
+    e.wait_status(&c.id, SessionStatus::Idle).await;
+    e.wait_output(&c.id, "neither gave nor work on").await;
+    assert!(e.output(&c.id).contains("not_found"), "{}", e.output(&c.id));
+}
+
+/// `smurg check` fetches with `ack: false` and sends `mail.ack` only after its output was written: a
+/// failed write (stdout is `/dev/full`) leaves the mail unread, `--peek` acknowledges nothing, `--wait`
+/// follows the same rule. (`/dev/full` makes the write fail; it is a Linux device.)
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn check_acknowledges_only_after_the_output_was_written() {
+    let e = env().await;
+    let b = e
+        .start(
+            "b",
+            Some(
+                "run: smurg check --wait --timeout 60 >/dev/full; echo rc-wait=$?\n\
+                 run: smurg check --json >/dev/full; echo rc-plain=$?\n\
+                 run: smurg check --peek; echo rc-peek=$?\n\
+                 run: smurg check; echo rc-check=$?\n\
+                 run: smurg check; echo rc-again=$?",
+            ),
+        )
+        .await;
+    e.wait_status(&b.id, SessionStatus::Working).await;
+    let a = e
+        .start(
+            "a",
+            Some(&format!(
+                "run: smurg send --to {} --kind status --subject ack-test --body hello",
+                Env::addr("b")
+            )),
+        )
+        .await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    e.wait_output(&b.id, "rc-again=").await;
+    let out = e.output(&b.id);
+    assert!(out.contains("rc-wait=1"), "{out}");
+    assert!(out.contains("rc-plain=1"), "{out}");
+    assert!(out.contains("it stays unread"), "{out}");
+    assert!(out.contains("rc-peek=0") && out.contains("rc-check=0"), "{out}");
+    // shown by --peek and by the plain check, then acknowledged: the last check finds nothing
+    assert_eq!(out.matches("Subject: ack-test").count(), 2, "{out}");
+    assert!(out.contains("No unread smurg mail."), "{out}");
+    let m = e.mail().await;
+    let mail = m.iter().find(|m| m.mail.subject == "ack-test").expect("the mail");
+    assert!(mail.read);
+}
+
+/// The daemon starts `claude --name=<title>`; the stand-in takes it as the title, not as a prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_title_reaches_claude_as_one_name_argument() {
+    let e = env().await;
+    let s = e
+        .api(SessionStartParams {
+            workspace: None,
+            machine: None,
+            kind: SessionKind::Claude,
+            name: Some("t".into()),
+            worktree: None,
+            title: Some("Fix the login page".into()),
+            prompt: None,
+            cols: Some(200),
+            rows: Some(50),
+        })
+        .await
+        .unwrap()
+        .session;
+    e.wait_output(&s.id, "fake-claude ready (Fix the login page)")
+        .await;
+    e.wait_status(&s.id, SessionStatus::Idle).await;
+    let out = e.output(&s.id);
+    assert!(
+        !out.contains("[prompt]"),
+        "the title was taken as a prompt: {out}"
+    );
+}

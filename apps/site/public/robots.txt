@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://smurg.ai/sitemap.xml

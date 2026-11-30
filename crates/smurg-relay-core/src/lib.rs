@@ -1,0 +1,42 @@
+//! `smurg-relay-core`: the smurg relay's logic without I/O (DESIGN.md sections 4 and 5).
+//!
+//! Two shells run it: the native dev relay (`smurg-relay-dev`, tokio) and the Cloudflare Worker
+//! (`smurg-relay-worker`, WASM). Everything they share is here:
+//!
+//! - [`room`]: one workspace's room, a state machine returning [`room::Effect`]s.
+//! - [`admission`]: the proof of the machine key a socket must give before it joins a room.
+//! - [`router`]: every HTTP route over plain [`http::Request`] / [`http::Response`] values, and
+//!   [`router::Relay::admit`] for the room socket's checks.
+//! - [`auth`]: configuration, accounts, session / identity / OAuth transaction tokens.
+//! - [`device`]: the device-code login's records, user codes and rate-limit windows.
+//! - [`oidc`]: the checks of Google's id token.
+//! - [`platform`]: what a shell provides: [`platform::Storage`], [`platform::Clock`],
+//!   [`platform::Random`], [`platform::OidcClient`].
+//! - [`memory`]: an in-memory [`platform::Storage`] (the dev relay, tests).
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod admission;
+pub mod auth;
+pub mod device;
+pub mod http;
+pub mod memory;
+pub mod oidc;
+mod pages;
+pub mod platform;
+pub mod room;
+pub mod router;
+
+pub use admission::{PendingProof, ProofOutcome, SocketState};
+pub use auth::{Account, GoogleConfig, RelayConfig};
+pub use http::{Request, Response};
+pub use platform::{
+    Clock, MaybeSend, MaybeSync, NoOidc, OidcClient, OutboundRequest, OutboundResponse, Random, Storage,
+    StorageError,
+};
+pub use room::{Attachment, ConnId, Connected, Effect, Frame, Room};
+pub use router::{Admission, Relay};
+
+#[cfg(test)]
+mod tests;

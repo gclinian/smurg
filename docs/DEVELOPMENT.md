@@ -1,238 +1,289 @@
 # Developing smurg
 
-For people who work on smurg itself: building it from source, the layout of the repository, the checks, the local
-stack, packaging and releasing, and where every document is. What a change must respect is in
-[`CONTRIBUTING.md`](../CONTRIBUTING.md). To use smurg, start from the [`README`](../README.md) and the
-[quick start](QUICKSTART.md) instead.
+How to build smurg 0.8.0, run its checks and tests, and the rules for working on it. What the product is:
+[README](../README.md) and [HOW-IT-WORKS.md](HOW-IT-WORKS.md). The design: [design/v0.8.0/DESIGN.md](design/v0.8.0/DESIGN.md).
 
-## Developing from source
+## Prerequisites
 
-You need macOS or Linux, [Node.js](https://nodejs.org/) 22 LTS (22.18 or later) or 24 LTS, and git. nvm is the
-easiest way to install Node (`nvm install 22`); Node 25 is outside vitest's supported range and is not supported. To
-run real agents you also need the `claude` command (2.1.288 or later); the tests do not need it, and neither does
-the local stack when it is started with `--stand-in-claude` (both use a scripted stand-in, see "Checks and common
-commands" and "Local development").
+- A Unix computer (Linux or macOS). The daemon uses Unix sockets and Unix file APIs; there is no Windows support.
+- **Rust** as `rust-toolchain.toml` says: the stable channel with `rustfmt`, `clippy` and the target
+  `wasm32-unknown-unknown`. rustup installs them on first use in this folder (or run `rustup toolchain install`).
+- **git** (worktrees, and the tests make git repositories).
+- **Node.js and pnpm**, only for the desktop interface and wrangler, through the repository's own setup. Node 22
+  (>= 22.18, see `.nvmrc`) or 24 must be installed (for example with nvm); pnpm is installed into `.tools/`:
 
-```sh
-git clone https://github.com/gclinian/smurg.git && cd smurg
-scripts/bootstrap-tools.sh                      # once: installs the pinned pnpm into .tools/ (nothing global)
-source scripts/env.sh                           # in every new shell (bash and zsh both work)
-scripts/with-install-lock.sh pnpm install       # installs the dependencies (about 1 GB on disk, all inside the repo)
-scripts/dev-stack.sh --stand-in-claude --role agent   # starts the whole system on this computer to try it (no account needed: its agents are a scripted stand-in); Ctrl-C stops everything
-```
+  ```sh
+  scripts/bootstrap-tools.sh        # the pinned pnpm (package.json "packageManager"), into .tools/
+  source scripts/env.sh             # in every shell: Node, the repo's pnpm, tool state kept inside the checkout
+  pnpm install
+  ```
 
-`scripts/env.sh` puts Node 22 and the repository's pnpm first in `PATH`, keeps the tools' state inside the repository
-(`XDG_CONFIG_HOME=.xdg`, the pnpm store in `.tools/`, `WRANGLER_SEND_METRICS=false`, `CI=true`) and sets
-`SMURG_NO_BROWSER=1`: a `smurg` run from this shell never opens your browser (see "Keeping smurg from opening a
-browser"). It fails with a message when it finds no supported Node. Add a new dependency to the `package.json` of
-your own package (with an exact version), then run `scripts/with-install-lock.sh pnpm install`. To run the CLI from
-source: `node packages/cli/src/main.ts <command>` (or, in this terminal,
-`alias smurg="node $SMURG_ROOT/packages/cli/src/main.ts"`; `scripts/env.sh` sets `SMURG_ROOT`).
+  `scripts/env.sh` also sets `XDG_CONFIG_HOME` to `.xdg/` (wrangler's state), keeps npm's cache in `.tools/` and
+  sets `CI=true` (non-interactive tools).
+- **For the Tauri shell on Linux**, the WebKitGTK system libraries (Debian and Ubuntu package names):
 
-Before you change code, read [`CONTRIBUTING.md`](../CONTRIBUTING.md) and the rules in
-[`docs/ARCHITECTURE.md`](ARCHITECTURE.md) §0. Every text smurg shows is written in English first and has a
-Traditional Chinese counterpart; the terms are in [`docs/GLOSSARY.md`](GLOSSARY.md).
+  ```sh
+  sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev
+  ```
 
-## Layout
+  Only the Tauri shell needs them (`pnpm check:shell`, and so `pnpm check`).
 
-```
-apps/
-  web/         React + Vite front end (the sessions view and code mode; Monaco, Yjs, xterm.js)
-  relay/       Cloudflare Worker + Durable Objects (WorkspaceDO, TransferDO, DeviceLoginDO); it also serves the front end (app.smurg.ai)
-  site/        the product page smurg.ai (static pages, plus a small Worker for redirects such as /install.sh)
-packages/
-  protocol/    message schemas (zod), constants, roles, the Noise encrypted channel, the relay's control frames and routes, the shared message catalog
-  daemon/      the host's daemon (files, documents, file locks, terminal and agent sessions, conversations, topics, inbox, worktrees, hooks)
-  cli/         the `smurg` command
-tests/
-  e2e/         acceptance tests across packages (a real relay + daemon + headless clients)
-  lint/        repository-wide checks: the language rules, the two languages in step, what the documents quote and name
-scripts/       development environment, the single executable, release files and the install script
-docs/          guides, architecture and research reports
-```
+You do not need Claude Code or a Claude account to build or to run the tests.
 
-Every package is "source first": `exports` points straight at the `.ts` sources, so developing and testing need no
-build step (Node ≥ 22.18 runs TypeScript directly).
+## The layout
 
-## Checks and common commands
+The Rust workspace (`Cargo.toml`, `members = ["crates/*"]`):
 
-```sh
-pnpm check                                  # type check + tests of every package (run it before you commit)
-pnpm typecheck                              # only the type check (TypeScript 7)
-pnpm test                                   # only the tests (vitest: one project per package, plus apps/web/e2e/smoke and tests/lint)
-pnpm --filter @smurg/protocol test          # one package only
-pnpm build                                  # builds the front end (Vite) and the relay (wrangler dry-run)
-pnpm dev:relay                              # the relay's dev server http://127.0.0.1:8787 (local workerd, no Cloudflare account)
-pnpm dev:web                                # the front end's dev server http://localhost:5173 (/auth /api /ws /xfer go to the relay)
-node packages/cli/src/main.ts --version     # runs the CLI straight from source
-```
+| Crate | What it is |
+|---|---|
+| `crates/smurg-proto` | the wire types: ids, the signed roster, invites, the Noise channel, relay frames and tokens, peer messages, the local API types (and their TypeScript export) |
+| `crates/smurg-relay-core` | the relay's logic with no I/O: the room, tokens, the device login, the HTTP router; builds natively and for WASM |
+| `crates/smurg-relay-dev` | `smurg-relay-dev`, a native relay (tokio) around the core, for development and tests |
+| `crates/smurg-relay-worker` | the relay as a Cloudflare Worker (workers-rs, Durable Objects) around the core |
+| `crates/smurg-daemon` | the daemon as a library: state, sessions (PTYs), hooks, mail, tasks, grants, inbox, peers, roster, worktrees, the local API, the WebSocket bridge |
+| `crates/smurg-files` | the file tree and the shared editor's documents (yrs), with a path guard; the daemon serves them as `files.*` and `doc.*` |
+| `crates/smurg-cli` | the `smurg` executable (daemon, people and agent commands, hook entry, the built-in guide in `skill/`) and `smurg-test-claude`, the stand-in for Claude Code used by tests |
 
-The tests never reach a network beyond 127.0.0.1 and never use a real account or credential. Agent sessions in the
-tests are driven by a stand-in for `claude` that follows a scripted scenario
-(`packages/daemon/src/testing/fake-claude.mjs`); the tests that run the real `claude` binary do so only against the
-repository's fake Anthropic API with a dummy key and an isolated configuration folder.
+The rest:
 
-**The gate**: `source scripts/env.sh && pnpm check`; do not change `TMPDIR`, and run only one at a time. The number
-of test files and tests a green run shows, how long it takes and the environments it was verified in are in
-[`docs/ACCEPTANCE.md`](ACCEPTANCE.md), "How to run the gate" (the numbers change as features are added and are
-recorded only there). Skipped by default: `packages/cli/test/sea.test.ts`, `packages/cli/test/sea-update.test.ts` and
-`packages/cli/test/sea-git-while-sharing.test.ts` (they need the single executable to be built first,
-`SMURG_SEA_BINARY`), `packages/cli/test/sea-upgrade.test.ts`
-(it also needs the executables of the published versions, `SMURG_PREVIOUS_BINARIES`; it says on stderr that it was
-skipped, and a release's gate, `SMURG_RELEASE_GATE=1`, fails without it: `docs/RELEASING.md` §4.5) and the test of
-`packages/cli/test/dev-stack.test.ts` that starts the whole stack (`SMURG_TEST_DEV_STACK=1`; the file's other test
-always runs); without a system Chrome or a verified version of `claude`, the tests that need them are skipped too,
-and the numbers differ. Temporary directories and processes that a test did not clean up (a crashed
-worker, for example) are removed after the whole run, with a line on stderr,
-`[smurg test run] removed N leftover(s)`: a green run does not print it, so when it appears, find the test that left
-them.
+| Path | What it is |
+|---|---|
+| `apps/desktop/ui` | the interface: React, Vite, TypeScript, xterm.js, Monaco with Yjs (`@smurg/desktop-ui`) |
+| `apps/desktop/e2e` | the end-to-end tests of the interface against two or three real daemons (`@smurg/desktop-e2e`, playwright-core driving the system Chrome) |
+| `apps/desktop/src-tauri` | the Tauri 2 shell (`smurg-desktop`), its own Cargo workspace with its own `Cargo.lock` |
+| `docs/design/v0.8.0` | the design |
+| `scripts/env.sh`, `scripts/bootstrap-tools.sh` | the repo-local Node and pnpm setup |
 
-## Local development
+## The checks
 
-One command starts the whole system on this computer (the relay, the web dev server, and `smurg host` sharing a
-sample folder), with no account:
+| Command | What it runs |
+|---|---|
+| `pnpm check:rust` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo check -p smurg-relay-worker --target wasm32-unknown-unknown` |
+| `pnpm check:ui` | the root `typecheck` script (the root `tsc -p tsconfig.json`, the interface's type check and the end-to-end tests' type check), the interface's tests (vitest) and its build |
+| `pnpm check:shell` | in `apps/desktop/src-tauri`: `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (needs the WebKitGTK libraries above; no window is opened) |
+| `pnpm check:notices` | `THIRD-PARTY-NOTICES.txt` is what the lock files give (below, "Third-party notices"); about a second |
+| `pnpm check` | `check:notices`, then `check:ui`, then `check:rust`, then `check:shell` |
+| `pnpm check:e2e` | the end-to-end tests (below); not part of `pnpm check`, they need Chrome |
+
+One at a time:
 
 ```sh
-scripts/dev-stack.sh --stand-in-claude      # sources scripts/env.sh by itself; Ctrl-C stops everything
-scripts/dev-stack.sh --help                 # options: --dir, --relay-port, --web-port, --host-user, --role, --stand-in-claude, --real-claude
+cargo test --workspace                                       # every Rust test
+cargo test -p smurg-cli --test peers                         # one test file (machines, relay, grants)
+cargo check -p smurg-relay-worker --target wasm32-unknown-unknown
+pnpm --filter @smurg/desktop-ui typecheck
+pnpm --filter @smurg/desktop-ui test
+pnpm --filter @smurg/desktop-ui build
+pnpm --filter @smurg/desktop-e2e typecheck
+pnpm --filter @smurg/desktop-e2e test                       # = pnpm check:e2e
+(cd apps/desktop/src-tauri && cargo test)                    # the Tauri shell
 ```
 
-Which Claude Code the stack's agent sessions run is yours to say:
+CI (`.github/workflows/ci.yml`) has four jobs: `rust`, the Rust checks on `ubuntu-24.04` and `macos-15`
+(formatting, the WASM check and the TypeScript drift check on Linux only); `ui`, the interface checks on
+`ubuntu-24.04` (the root `typecheck` script, the interface's tests and its build); `shell`, the Tauri shell on
+`ubuntu-24.04` (apt installs the WebKitGTK libraries, then `cargo fmt -- --check`, `cargo clippy --all-targets --
+-D warnings` and `cargo test` in `apps/desktop/src-tauri`; no window is opened); and `e2e`, the end-to-end tests
+on `ubuntu-24.04` with the runner's Google Chrome (it also checks that `THIRD-PARTY-NOTICES.txt` is up to date).
+A release is built by a second workflow, `.github/workflows/release.yml`, from a tag ([RELEASING.md](RELEASING.md)).
 
-- `scripts/dev-stack.sh --stand-in-claude` runs the stack's agent sessions on a scripted stand-in for Claude Code
-  (no account, no network, nothing is billed; it follows `<dir>/stand-in-claude/fake-claude-scenario.json`, read
-  again at every turn: send `try write`, `try run` or `try ask` to see an edit, a command or a question).
-- `scripts/dev-stack.sh --real-claude` runs them on the Claude Code installed on this computer, with the login it
-  finds: your own account, and what an agent does may be billed to it.
-- With neither switch: when there is no `claude` on `PATH`, an agent session answers that Claude Code was not found
-  (terminals, files and everything else work). When there is one, the script says plainly, before it starts
-  anything and again in its summary, that agent sessions run the REAL Claude Code with your login; and when it is
-  not run from a terminal (a script, a test, an agent) it starts nothing, exits with 2 and names the two switches.
-  Automated runs always pass `--stand-in-claude`.
+What was and was not verified is listed in one place: the [README](../README.md#status), Status.
 
-What it does, in order:
+## How the tests work
 
-1. Starts the relay (`pnpm run dev` in `apps/relay`, with the development login on) at `http://localhost:8787`,
-   and the web dev server (Vite) at `http://localhost:5173` (`/auth /api /ws /xfer` go to the relay). When you change
-   a port, the relay's `RELAY_ISSUER` and `ALLOWED_ORIGINS` and Vite's proxy target follow. The output of the relay
-   and of Vite is written to `<dir>/logs/`.
-2. Creates a sample project in `<dir>/project` (a git repository when git is installed; without git its work items
-   run directly in the folder, host guide §10.2), logs in as `dev:host` with
-   the development login, `smurg login --relay http://localhost:8787 --dev-user host`, and runs
-   `smurg host <dir>/project --relay http://localhost:8787 --web-origin http://localhost:5173 --role editor --no-keep-awake`
-   (a development setup does not keep the computer awake; `--role` comes from dev-stack's `--role`).
-3. Prints the host's own link and the invite link for teammates (`http://localhost:5173/join/…#k=…&s=…`, only in the
-   terminal). Open the host's link in a browser and enter `host` as the account name of the development login;
-   open the invite link in another browser profile or a private window and join under another name (`amy`, for
-   example). **The address must use `localhost`**, not `127.0.0.1`: the relay's cookie and its Origin check go by
-   `localhost`. A teammate can join with the CLI too, and dev-stack prints the full commands (the teammate gets a
-   fake `HOME` / `SMURG_HOME` of their own): `smurg login --no-browser --dev-user amy --relay http://localhost:8787`,
-   then `smurg attach --invite - --relay http://localhost:8787` (paste the invite link when it asks). The invite link
-   points at the web origin (:5173) while the CLI has to connect to the relay directly (:8787): logins are recorded
-   per address, so without `--relay` the CLI asks for a separate login to :5173 and suggests `--relay`.
-4. On Ctrl-C: first lets `smurg host` stop properly (drops every connection, ends the terminal sessions, pauses the
-   agent sessions), then stops the web server and the relay, and waits until every process group it started is empty
-   (a grandchild of pnpm can take a moment longer than its parent). Every child runs in its own process group, and
-   the script only signals the process groups it started and recorded itself.
+- **No real Claude Code.** The daemon runs whatever `SMURG_CLAUDE_BIN` names (default `claude` on `PATH`). The
+  tests point it at `smurg-test-claude`, a stand-in that never talks to a model. It loads the plugin's
+  `hooks/hooks.json` and runs the hooks the way Claude Code does, and its "turns" are scripted by the prompt text:
+  `run: <command>`, `task-done: <outcome> <text>`, `hook: <Event>`, `hold: <seconds>`, `exit-now` and more (the
+  list is at the top of `crates/smurg-cli/src/bin/test_claude.rs`). It takes the arguments the daemon passes to
+  `claude`: `--plugin-dir <dir>` (or `--plugin-dir=<dir>`), `--name=<title>` (or `--name <title>`) and a first
+  prompt.
+- **No real relay or account.** The tests start the dev relay in the same process (`smurg_relay_dev::spawn`) and
+  log in with its dev login (`POST /api/dev/login`). `crates/smurg-cli/tests/peers.rs` runs two or three daemons
+  against one relay, a hostile peer included.
+- **Short state paths.** A Unix socket path is limited to about 100 bytes, so tests make their `SMURG_HOME` as a
+  short temporary folder under `/tmp` (`sm…`, `sp…`), not under the long default temporary directory. Do the same
+  when you run a daemon by hand.
+- **Interface tests** run in jsdom against an in-memory mock of the daemon (`apps/desktop/ui/src/api/mock`).
+  `pnpm --filter @smurg/desktop-ui dev:mock` shows the same mock in a browser.
+- **End-to-end tests** run the interface against the real daemon (next section).
+- **Yjs compatibility.** `crates/smurg-files/tests/fixtures/yjs_vectors.json` holds bytes made by the JavaScript
+  yjs and y-protocols (`gen_yjs_vectors.cjs`); the Rust documents are tested against them.
 
-`<dir>` defaults to `$TMPDIR/smurg-dev-stack`. `smurg` uses a fake `HOME` (`<dir>/home`) and its own `SMURG_HOME`
-there, so it never touches your `~/.smurg`, `~/.claude` or shell startup files; when the path of `SMURG_HOME` is too
-long for a Unix socket (104 bytes on macOS), it uses `/tmp/smurg-dev-<uid>-<hash>` instead. In its summary the
-script also prints the command that attaches the host to a terminal session on this computer
-(`HOME=… SMURG_HOME=… node packages/cli/src/main.ts attach`).
+## The end-to-end tests
 
-### Keeping smurg from opening a browser
+`apps/desktop/e2e` (`pnpm check:e2e`) builds the interface (`vite build`) and the binaries (`cargo build -p
+smurg-cli -p smurg-relay-dev`: `smurg`, `smurg-test-claude`, `smurg-relay-dev`) once, then its harness
+(`src/harness.ts`):
 
-Without a relay login, `smurg login`, `smurg host` and `smurg attach` log in with a code and, on a computer with a
-desktop, open the relay's `/device` page. In automated runs, tests, reviews, over SSH or without a terminal, **the
-CLI never opens a browser by itself** and only prints the address and the code: `SMURG_NO_BROWSER=1` (which
-`scripts/env.sh` sets), `CI`, `SSH_CONNECTION`, standard input or output that is not a terminal, or Linux without a
-display: any one of these is enough. Every command that logs in also has `--no-browser`. In automation, always log
-in first with `smurg login --no-browser --dev-user <name> --relay <the address the next command will use>`. When you
-really want the CLI to open a browser to log in to a real relay, set `SMURG_NO_BROWSER=0 CI=false` for that one
-command.
+- makes one short temporary folder (`/tmp/sme…`) holding everything: the state directories (`SMURG_HOME`:
+  `<root>/a`, `<root>/b`, and `<root>/c` when the third daemon starts), A's project `<root>/proj` (a git repository
+  with a commit, a `src/app.ts`, a `README.md` and a `.env`), B's empty folder `<root>/proj-bo`, C's
+  `<root>/proj-c`, the logs (`relay.log`, `daemon-a.log`, …), Chrome's temp files;
+- starts `smurg-relay-dev` on a free port and two daemons A and B, `smurg daemon --ui-bridge <free port>`, with
+  `SMURG_CLAUDE_BIN` set to `target/debug/smurg-test-claude`, and logs them in as two people (Ann on A, Bo on B)
+  with `smurg login --relay <url> --dev-name … --dev-email …`;
+- starts a third daemon C on demand (`startThird`): Bo's second computer, with its own state directory, UI bridge
+  and page, logged in as Bo;
+- gives every process it starts (the relay, the daemons, the CLI) the test's environment without `SMURG_*`,
+  `CLAUDECODE` and `CLAUDE_CODE_*` (the people commands refuse to run inside a Claude Code session, so a run
+  started from a Claude Code terminal must not pass them on), with `target/debug` first on `PATH`;
+- serves `apps/desktop/ui/dist` on 127.0.0.1 and opens it in headless system Chrome (playwright-core, which
+  downloads no browser; `SMURG_TEST_CHROME=<absolute path>` names another Chrome), one browser context per daemon,
+  at `?bridge=<port>&token=<owner token>`. Chrome resolves no name but the loopback ones;
+- stops everything it started by its pid (the daemons, C too, with `smurg stop`, then SIGTERM and SIGKILL to the
+  same pid if needed) and removes the temporary folder in `afterAll`, also when a scenario fails.
 
-## The `smurg` command
+The scenarios (`tests/team.e2e.test.ts`) run in order on that one stack, with clicks and keys in the pages and
+checks on what the pages show; they wait for visible conditions with timeouts, never for a fixed time:
 
-`smurg <command> --help` prints every option of a command, and the [`README`](../README.md#documentation) lists the
-commands, one line each.
+1. onboarding on a fresh daemon; create the workspace, make and revoke invites, join; both pages show both
+   members and both machines online;
+2. a Claude session started from the dialog; a prompt typed into its terminal runs a turn (working, then idle); the
+   teammate watches it read-only at the owner's terminal size, then types into it after the owner gives the agent
+   role in Settings;
+3. mail from B's agent to A's agent held in A's inbox, allowed once; A's agent is woken and replies; the thread in
+   both mail panels;
+4. a task from B's agent held in A's inbox (no "Always allow"), run in a new worktree; the worker in both trees;
+   the result in B's tasks panel;
+5. code mode: B reads A's file as a viewer (no `.env` in the tree), then edits it together with A after the editor
+   role (both texts, both cursor names, the merged file on disk, a change on disk reaching both editors);
+6. A's daemon stops and starts again: B shows A offline, the terminal and the editor read-only with their notes,
+   then back, with the session the restart ended said so. A's page is loaded again: the bridge's owner token is
+   new at every start;
+7. a second computer of an existing member: C (Bo's second computer) joins with a fresh invite; its join form says
+   it waits for the owner's approval and counts the seconds; A's inbox shows who asks (name and email), the
+   computer's name, its key (the first 16 hex characters of C's machine id) and no "Always allow"; A allows it
+   once; C enters the workspace, all three pages show `bo-laptop` online, and the invite still has its use;
+8. code mode: B, an editor, opens A's `.claude/settings.json`: read-only with the tool configuration note, typing
+   changes nothing, a new file in `.claude` is refused with a notice saying why; `src/app.ts` stays editable and
+   B's edit reaches the disk;
+9. held mail: B's agent sends 17 messages to a new agent on A while Bo has `ask` there; A's inbox holds 16, the
+   17th is refused, and B's mail panel shows it "Not delivered" with smurg's notice and the plain reason;
+10. a damaged state file: A's daemon stops, its `invites.json` is overwritten with bad JSON, and A starts again;
+    A's page shows a problems banner (the file set aside as `invites.json.damaged-<time>`, nothing deleted), the
+    set-aside file keeps the bad bytes, the members and machines are there with B online, the invites list starts
+    empty, and the banner can be dismissed;
+11. hardening: in every page `Object.prototype` is frozen (a property cannot be added to it) while an object can
+    still take its own `toString`, and no page raised an uncaught script error in any scenario above.
 
-The relay is chosen in this order: `--relay`, the environment variable `SMURG_RELAY_URL`, the relay you last logged
-in to, and only then the built-in shared relay https://app.smurg.ai (`smurg attach` first uses the address in the
-invite link, or the relay it used the last time it joined that workspace). All state is in `SMURG_HOME` (default
-`~/.smurg`). When you develop or test in this repository, always set `SMURG_HOME` and a fake `HOME`, and connect to
-the local relay with `--relay http://localhost:8787`. The CLI's language follows the locale; tests pin it with
-`SMURG_LANG=en`.
+When a scenario fails, the test prints the end of every daemon's log and the text of every page; the later
+scenarios are skipped (`bail`). The stand-in for Claude Code is driven through the terminal: a typed line
+`run: <command>` runs the command (for example `smurg send …`), and mail whose body has a line `reply: <text>` is
+answered by `smurg check` and `smurg reply` (`crates/smurg-cli/src/bin/test_claude.rs`).
 
-## Packaging and releasing
+## Running things by hand
 
-The single executable (Node SEA, with native modules such as node-pty inside):
-`scripts/build-sea.sh [--node <node>] [--version X.Y.Z] [--target <platform>-<arch>]` (documented at the top of
-`scripts/build-sea.ts`). It builds `packages/cli/dist/smurg-<platform>-<arch>` for this computer's platform, then
-runs the smoke tests `packages/cli/test/sea.test.ts` and `sea-update.test.ts`; without `--version` the version is
-`<package version>-dev`. The first time the executable needs its native modules (`smurg host`), it unpacks them into
-the cache directory `~/Library/Caches/smurg/native-<id>` (Linux: `$XDG_CACHE_HOME/smurg`) and checks them with sha256
-at every start; `SMURG_CACHE_DIR` changes the place; another version's directory is deleted after 30 days without
-use.
+The walkthrough in the [README](../README.md#try-it-from-source) runs a dev relay and two daemons on one computer.
+Useful variables:
 
-Releases are built by GitHub Actions when a `v*` tag is pushed (`.github/workflows/release.yml`): one build per
-platform, four in all, each smoke-tested, after which `scripts/release-assets.sh` produces `SHA256SUMS`,
-`install.sh` and `THIRD-PARTY-NOTICES.txt`. The executables are published at https://downloads.smurg.ai (Cloudflare
-R2; `v<version>/` and `latest/`), uploaded by a maintainer after checking them on their own computer (not by CI);
-the GitHub release carries the release notes, `SHA256SUMS` and the notices. Pushes to `main` and pull requests run
-`pnpm check` on macOS and Ubuntu (`.github/workflows/ci.yml`). A maintainer deploys the shared relay to the
-Cloudflare Workers custom domain app.smurg.ai with `scripts/deploy-relay.sh` (again from the release's commit before
-every release), and smurg.ai (`apps/site`, with https://smurg.ai/docs/ and https://smurg.ai/license/) as well. The
-steps are in [`docs/RELEASING.md`](RELEASING.md); each version's changes are in [`CHANGELOG.md`](../CHANGELOG.md).
+| Variable | Used by | Meaning |
+|---|---|---|
+| `SMURG_HOME` | daemon, `smurg`, the Tauri shell | the state directory (default `~/.smurg/node`) |
+| `SMURG_CLAUDE_BIN` | daemon | the program for `claude` sessions (default `claude`) |
+| `SMURG_BIN` | the Tauri shell | the `smurg` executable to start when no daemon runs; it must say it is 0.8 (`smurg version`), else the shell reports `no_smurg` and keeps looking |
+| `SMURG_TEST_CHROME` | the end-to-end tests | another Chrome to drive (an absolute path) |
+| `SMURG_RELAY_SIGNING_KEY` | `smurg-relay-dev` | a fixed signing key (64 hex), so tokens survive a restart |
+| `SMURG_RELAY_SMOKE_URL` | the relay smoke test | run the smoke test against a relay that is already running |
+
+The interface against a daemon: start `smurg daemon --ui-bridge <port>`, run
+`pnpm --filter @smurg/desktop-ui dev` (port 5174), open `http://localhost:5174/?bridge=<port>&token=<token>` with
+the content of `$SMURG_HOME/run/owner.token`. The desktop app: `SMURG_BIN=$PWD/target/debug/smurg pnpm --filter
+@smurg/desktop-ui tauri dev`. `cargo run --example probe` in `apps/desktop/src-tauri` talks to a running daemon
+through the shell's bridge without a window.
+
+The shell starts only a `smurg` that says it is 0.8: `SMURG_BIN`, else the `smurg` next to the app's binary, else
+the first one on `PATH` whose `smurg version` answers 0.8 (an older one, such as a 0.7 in `~/.local/bin`, is
+skipped). When there is none it starts nothing and the window says "smurg 0.8 was not found"; it keeps looking.
+
+Packaging the desktop app (Linux, debug):
+
+```sh
+source scripts/env.sh
+XDG_CACHE_HOME=$PWD/.xdg/cache pnpm --filter @smurg/desktop-ui tauri build --debug --bundles deb
+```
+
+It builds the interface, then `apps/desktop/src-tauri/scripts/stage-smurg.sh` builds `smurg` and puts it at
+`apps/desktop/src-tauri/binaries/smurg-<target triple>` (git-ignored; Tauri's `externalBin`), and the `.deb` installs
+it as `/usr/bin/smurg` next to `/usr/bin/smurg-desktop`. `XDG_CACHE_HOME` keeps the bundler's downloaded tools in the
+checkout (`.xdg/`), not in `~/.cache`. Outside `tauri build`, `build.rs` writes a placeholder `smurg` there (a script
+that only says what it is), which the shell refuses, so `cargo build` and `cargo test` in `src-tauri` work on a fresh
+checkout.
+
+## The Worker under wrangler
+
+The Worker is built by `worker-build` (it runs from `crates/smurg-relay-worker/wrangler.toml`) and run by wrangler,
+which is a root dev dependency (`wrangler@4.142.0`).
+
+1. Install `worker-build` into a folder inside the checkout, not globally. Its version should match the `worker`
+   crate (0.9.0):
+
+   ```sh
+   cargo install worker-build@0.9.0 --locked --root .tools/cargo
+   export PATH="$PWD/.tools/cargo/bin:$PATH"
+   ```
+
+2. Make a signing key and start the Worker with the dev settings (`[env.dev]`: dev login on, issuer
+   `http://127.0.0.1:8787`):
+
+   ```sh
+   source scripts/env.sh
+   KEY=$(cargo run -q -p smurg-relay-dev -- --print-keys | head -1 | awk '{print $NF}')
+   cd crates/smurg-relay-worker
+   pnpm exec wrangler dev --env dev --ip 127.0.0.1 --port 8787 --var RELAY_SIGNING_KEY:$KEY
+   ```
+
+   Instead of `--var`, the key can go in `crates/smurg-relay-worker/.dev.vars` (gitignored). Never commit a key.
+
+3. Run the relay smoke test against it:
+
+   ```sh
+   SMURG_RELAY_SMOKE_URL=http://127.0.0.1:8787 cargo test -p smurg-relay-dev --test smoke -- --ignored
+   ```
+
+The local run uses wrangler's local runtime: no Cloudflare account. Durable Object hibernation and the Google
+login are not exercised this way. Deploying the shared relay is a person's job, described in [RELEASING.md](RELEASING.md): no workflow deploys it.
+
+## The TypeScript API types
+
+The interface's types for the local API (`apps/desktop/ui/src/api/generated/`) are generated from `smurg-proto`
+with ts-rs. After changing a type in `crates/smurg-proto/src/local.rs` or `types.rs`, run:
+
+```sh
+cargo test -p smurg-proto --features ts --test export_ts
+```
+
+and commit the changed files. CI runs the same command and fails when `git diff` shows a change.
 
 ## Third-party notices
 
-The third-party software in the executables and the web app keeps its own licenses: the lists and the full license
-texts are [`packages/cli/THIRD-PARTY-NOTICES.txt`](../packages/cli/THIRD-PARTY-NOTICES.txt) (the executable; the
-version `smurg licenses` prints also has the Node.js license) and
-[`apps/web/public/third-party-notices.txt`](../apps/web/public/third-party-notices.txt) (the web app,
-https://app.smurg.ai/third-party-notices.txt). `node scripts/third-party-notices.ts` generates both files from
-`pnpm-lock.yaml` and the installed packages; do not edit them by hand: regenerate and commit them when the
-dependencies change (`pnpm check`, `scripts/build-sea.sh` and the web build all refuse stale files).
-
-## The README's picture
-
-The moving picture at the top of the two READMEs is an illustration, drawn by a script: four SVG files in
-[`.github/assets/`](../.github/assets/) (light and dark, English and Traditional Chinese). It tells the story of
-the product page's own picture (`apps/site/public/index.html`) with that page's words and colours.
+`THIRD-PARTY-NOTICES.txt` at the root lists every third-party crate and npm package built into a distributed smurg
+(the `smurg` executable, the relay Worker, the desktop app and the interface it embeds) with its version, license,
+repository and license texts. Regenerate it whenever `Cargo.lock`, `apps/desktop/src-tauri/Cargo.lock` or
+`pnpm-lock.yaml` changes, and commit it with the lock file:
 
 ```sh
-node scripts/readme-picture.ts              # writes the four pictures again
-node scripts/readme-picture.ts --measure    # first, after changing a word or a text size (headless Chrome on macOS)
-node scripts/readme-picture.ts --sheet DIR  # to look at a change: every picture held at twelve moments, in DIR/index.html
+pnpm run notices          # node scripts/third-party-notices.mjs
+pnpm run check:notices    # node scripts/third-party-notices.mjs --check
 ```
 
-Run it whenever the product page's picture changes its scenes, its words or its colours, and commit the pictures:
-`tests/lint/readme-picture.test.ts` fails until they are what the script writes, and holds every word of a picture to
-the page of its language. What no test can hold is that the two drawings still tell the same story: when a scene of
-the page changes, change the drawing in `scripts/readme-picture.ts` to match and look at the sheet. Nor does a test
-open the file in a browser: the script measures and the sheet is looked at in Chrome, so after a change to how the
-picture moves or to its two drawings, push the branch and look at its page on github.com in Safari, in Firefox and
-in the GitHub phone app, light and dark (it moves, a phone shows the simpler drawing, dark shows the dark file). The
-head of that script says how the pictures are built and why. `tests/lint/readme.test.ts` holds the READMEs
-themselves: the head, the honest lines, the two languages in step, and every relative link.
+The script reads `cargo metadata --locked` (both workspaces, every platform, normal and build dependencies) and
+`pnpm licenses list --prod` for `@smurg/desktop-ui`; it needs no network once the cargo registry and `node_modules`
+are populated. `--check` regenerates in memory and exits 1 when the committed file differs. Either form exits 1,
+naming the package, when a dependency has no license among the accepted permissive ids: that needs a person's
+decision (recorded in the script's `REVIEWED` set), not a workaround.
 
-## Documents
+## Working rules
 
-| Document | What is in it |
-|---|---|
-| [`docs/QUICKSTART.md`](QUICKSTART.md) ([繁體中文](zh-TW/QUICKSTART.md)) | The quick start: from installing to a first topic that is reviewed and merged |
-| [`docs/HOW-IT-WORKS.md`](HOW-IT-WORKS.md) ([繁體中文](zh-TW/HOW-IT-WORKS.md)) | How it works, on one page: the three parts, what several people can do with one agent, a topic from discussion to merged work, what smurg is today |
-| [`docs/HOSTING.md`](HOSTING.md) ([繁體中文](zh-TW/HOSTING.md)) | Host guide: installing, logging in, the shared relay and your own, sharing, what to know before you share, the Agent access role and its risk, what agents may do and your own Claude Code settings, stopping, troubleshooting, updating and uninstalling, topics from the host's side |
-| [`docs/JOINING.md`](JOINING.md) ([繁體中文](zh-TW/JOINING.md)) | Guide for teammates, also for people new to smurg and Claude Code: roles, the inbox, talking to agents, topics from discussion to reviewed result |
-| [`docs/SECURITY-MODEL.md`](SECURITY-MODEL.md) ([繁體中文](zh-TW/SECURITY-MODEL.md)) | The security model, on one page: where things live, what is encrypted, what the relay knows, what encryption does not protect, what was checked (how to report a vulnerability is `SECURITY.md`) |
-| [`CHANGELOG.md`](../CHANGELOG.md) ([繁體中文](zh-TW/CHANGELOG.md)) | What changed in each version |
-| [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) | The contracts between the packages (read the rules in §0 before you write code), where smurg deliberately differs from SPEC (§11), known limits (§12) |
-| [`docs/GLOSSARY.md`](GLOSSARY.md) | The terms smurg uses, in English and Traditional Chinese, and the style of its texts |
-| [`docs/ACCEPTANCE.md`](ACCEPTANCE.md) | Every acceptance criterion, its automated tests and its state |
-| [`docs/RELEASING.md`](RELEASING.md) | For maintainers: deploying the shared relay, releasing a version, deploying smurg.ai, rolling back |
-| [`SPEC.md`](../SPEC.md), [`docs/research/`](research/) | The original requirements (Traditional Chinese); the technical checks done before the code was written |
-| [`docs/design/v0.5.0/`](design/v0.5.0/) | The design of the topics flow as it was written: the owner's brief and decisions, the design, the interface and its mock |
-| [`apps/relay/README.md`](../apps/relay/README.md) | The relay: routes, configuration, deploying it, running your own |
-| [`apps/site/README.md`](../apps/site/README.md) | smurg.ai: content, redirects and deploying |
-| [`CONTRIBUTING.md`](../CONTRIBUTING.md), [`SECURITY.md`](../SECURITY.md) | How to contribute; how to report a vulnerability |
+1. **Never signal a process you did not start.** Only the daemon's own recorded children get signals; in tests and
+   scripts, stop what you started by its handle or pid, never by name or pattern.
+2. **No real credentials, no real `claude`.** Tests use `smurg-test-claude` and the dev relay's dev login. Never run
+   a test, an experiment or a demo against a real Claude account or a real relay account.
+3. **Nothing global.** No global installs, no writes outside the checkout and temporary folders (tests use short
+   temporary folders and remove them; cargo keeps its usual download cache). pnpm's store and cache are in `.tools/`, wrangler's state in `.xdg/` and `.wrangler/`. Every
+   dependency is pinned to an exact version (`.npmrc` `save-exact`, `=` versions in `Cargo.toml`).
+4. **Fail closed** on checks that protect a computer (grants, the roster signature, a peer's key); **fail open** on
+   hooks (a hook that cannot reach the daemon must never block Claude Code).
+5. `unsafe` is forbidden in the workspace; clippy runs with `-D warnings`, and `unwrap`/`expect` are warned outside
+   tests.
+6. When the code and the design disagree, fix one of them; the user documents describe the code.

@@ -3,7 +3,75 @@
 Every released version's changes are recorded here (the format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow
 [Semantic Versioning](https://semver.org/)). A version's section is also its release notes; a version without a
-section is not released. This changelog in [繁體中文](docs/zh-TW/CHANGELOG.md).
+section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
+at the tag `v0.7.0`.
+
+## [0.8.0] - 2026-11-30
+
+- **A rewrite.** smurg is now a workspace where each person's Claude Code agents run on their own computer and
+  send each other mail and tasks, across computers. The interface is the real Claude Code CLI in a terminal.
+- **Gone:** the TypeScript packages (host daemon, CLI, protocol), the web app and its relay, the Decide, Plan,
+  Build, Review flow, the installer and the release scripts, and the 0.7.0 documents. They stay in the git history
+  (tag `v0.7.0`).
+- **New, in Rust:** the `smurg` executable and its daemon (sessions in a terminal, hooks, mail with three ways to
+  wake an agent, tasks, grants per machine and member, the inbox, git worktrees), the machine-to-machine channel
+  (Noise over the relay, a signed roster, invites), the relay (a native dev relay and a Cloudflare Worker), and a
+  skill that teaches agents the commands. A desktop app (Tauri, React, xterm.js) watches and types into sessions.
+- **Files and the shared editor:** each machine serves its workspace's file tree and one shared document per open
+  text file (Yjs), here and to teammates (`viewer` reads, `editor` edits). Secrets are never served to teammates:
+  `.env` and `.env.*`; the folders `.ssh`, `.aws`, `.gnupg`, `.smurg`, `.docker`, `.kube`; `.netrc`,
+  `.git-credentials`, `.npmrc`, `.pypirc`, `.claude.json`, `.credentials.json`; `.config/gh`; names ending in
+  `.pem` or `.key`, or starting with `id_rsa`, `id_ed25519`, `id_ecdsa`. Tool configuration (`.claude`, `.vscode`,
+  `.github`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`, git and package manager settings, pre-commit and lefthook
+  configuration, shell startup files and more) stays readable, but only the owner and members with `agent` change
+  it. `smurg files list|read` reads files from a terminal.
+- **The desktop app** lists and revokes invites, removes members and machines (on the owner's machine), and starts
+  only a `smurg` 0.8; its Linux package carries `smurg`. End-to-end tests drive it in Chrome against two, then
+  three, real daemons (`pnpm check:e2e`).
+- **After review (fixes in the daemon, the relay and the CLI):** one daemon per state directory (a second one
+  exits); running tasks become `lost` after a restart; mail to an agent that exited is refused, its unread mail
+  goes to the inbox and the senders of unread questions are told; a denied held mail is dropped and the sender's
+  agent told; at most 16 held items (1 MiB) per sender; a spent, expired or revoked invite is never accepted; a
+  new computer of an account that is already a member waits for the owner's approval in the inbox (no invite use
+  taken); removed machines' keys are remembered until `smurg machine forgive`; `member remove` revokes every open
+  invite; a machine proves to the relay that it holds its key; mail from another machine may only be a status, a
+  question or a reply; text from other machines is checked at entry and escaped when printed; `smurg check` frames each body
+  (every line starts with `| `, messages between `==== smurg mail <token> i of n ====` lines); members below
+  `agent` cannot change tool configuration; people commands are refused inside a session (a speed bump, not a
+  boundary). New: `smurg inbox show`, long inbox items shortened in `smurg inbox`, `smurg attach --machine` and
+  `--allow-clipboard`.
+- **`smurg check` loses no mail:** it marks mail read only after its whole output was written; when the write
+  fails the mail stays unread and shows again (exit 1).
+- **The desktop app** shows a computer that asks to join (who, which computer, its key; Allow once or Deny), problems
+  smurg found and a damaged workspace, mail that was not delivered and why, the sender's email next to a member's
+  name, whole inbox items on "Show all", and in Settings the removed computers with Forgive and how many invites a
+  removal revoked; the join form counts the seconds while it waits for approval. Refusals are said in plain words,
+  in English and Traditional Chinese.
+- **Joining commits nothing until the joiner has checked the link.** The owner's machine first answers a join
+  with an offer (the workspace key and the current roster). The joiner compares the key with the fingerprint in
+  its link and confirms; only then is an invite use spent and the member added. A link with a wrong fingerprint
+  now costs the owner nothing. A machine whose answer was lost joins again with the same invite without a second
+  use. At most 8 offers wait at once, each for 15 seconds.
+- **Removed machines are listed everywhere:** `smurg members` and the app's Settings show every machine key the
+  owner removed (the machine's name, whose it was), on every machine, also after a restart; Forgive is offered on
+  the owner's machine. The app's invite form allows the same 1 to 90 days as the daemon.
+- **The app's page freezes `Object.prototype`** before anything else runs, in a way that xterm.js and Monaco keep
+  working with (Tauri's own `freezePrototype` setting stops them from starting, and stays off).
+- **Releases:** a tag builds the `smurg` executable and the desktop app for Linux (x64, arm64: `.deb`,
+  `.AppImage`) and macOS (Apple silicon, Intel: `.dmg`, ad hoc signature) and publishes them as the GitHub release,
+  the one download place ([docs/RELEASING.md](docs/RELEASING.md)). `THIRD-PARTY-NOTICES.txt` lists every crate and
+  npm package built in, with its license text; `pnpm run check:notices` fails when it is stale.
+- **smurg.ai:** the source of the 0.7.0 product page (`apps/site`) is removed; the page that is online still
+  describes 0.7.0, and its installer still installs 0.7.0.
+- **macOS:** the tests now pass there (a Mac and GitHub's runner). Found on the way: an agent's `--spec-file` or
+  `--body-file` in `/tmp` was refused on macOS, where `$TMPDIR` is another folder (the skill guide always said
+  `/tmp` is allowed); a daemon started right after another one stopped could be told "another smurg daemon is
+  running" (it now tries the lock again for up to a second).
+- **Development:** `pnpm check` also runs `check:notices` and `check:shell` (the Tauri shell's fmt, clippy and
+  tests), and CI has a `shell` job. The end-to-end tests have 11 scenarios; the last one expects a frozen
+  `Object.prototype` and no script error in any page.
+- **No upgrade.** Nothing of 0.7.0 is read, upgraded or kept compatible: 0.8.0 keeps its state in
+  `~/.smurg/node` (0.7.0's `~/.smurg/workspaces` is not read) and speaks a new protocol (8).
 
 ## [0.7.0] - 2026-10-29
 
