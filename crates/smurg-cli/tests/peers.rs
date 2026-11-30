@@ -430,18 +430,6 @@ async fn connected(a: &Node, b: &Node) {
     .await;
 }
 
-/// `join` in the background (it waits while the owner decides).
-fn join_bg(n: &Node, link: &str) -> tokio::task::JoinHandle<Result<WorkspaceResult, ErrorBody>> {
-    let sock = n.home.join("run/daemon.sock");
-    let owner = n.owner();
-    let p = JoinParams {
-        link: link.to_string(),
-        folder: n.proj.to_string_lossy().into_owned(),
-        machine_name: None,
-    };
-    tokio::spawn(async move { Client::connect(&sock).await.call(p, owner).await })
-}
-
 fn address(n: &Node, session: &str) -> String {
     format!("{}/{session}", n.name)
 }
@@ -556,7 +544,17 @@ async fn create_invite_join_and_rosters() {
     assert_eq!(uses_left(&list, inv_w.invite_id), 1);
     // with a usable invite Bob's second machine waits for Alice's approval (a member adds a machine
     // only when the owner allows it; no use is taken)
-    let pending = join_bg(&b2, &inv_w.link);
+    let mut conn = b2.conn().await;
+    let pending = conn
+        .send(
+            JoinParams {
+                link: inv_w.link.clone(),
+                folder: b2.proj.to_string_lossy().into_owned(),
+                machine_name: None,
+            },
+            b2.owner(),
+        )
+        .await;
     let item = a
         .wait_inbox(
             |i| matches!(&i.item, InboxItemKind::MachineJoin { email, .. } if email == "bob@example.com"),
@@ -583,6 +581,12 @@ async fn create_invite_join_and_rosters() {
         3,
         "nothing added yet"
     );
+    // the app sends everything on one connection: it still answers while the join waits
+    let st = tokio::time::timeout(Duration::from_secs(5), conn.call(StatusParams {}, b2.owner()))
+        .await
+        .expect("another request is answered while the join waits")
+        .unwrap();
+    assert!(st.workspaces.is_empty());
     a.api(InboxAnswerParams {
         workspace: None,
         item: item.id,
@@ -590,7 +594,7 @@ async fn create_invite_join_and_rosters() {
     })
     .await
     .unwrap();
-    let j2 = pending.await.unwrap().unwrap();
+    let j2: WorkspaceResult = conn.response(&pending).await.into_result().unwrap();
     assert_eq!(j2.workspace.roster_version, 4);
     let list = a.api(InviteListParams::default()).await.unwrap();
     assert_eq!(
@@ -865,6 +869,14 @@ async fn mail_across_machines_with_grants() {
     );
     // Bob's copy was acknowledged: nothing left in his outbox
     wait_for("the outbox acknowledged", 20, || b.d.outbox(&b.ws()).is_empty()).await;
+    // and Bob's side knows that it waits for Alice's allow (the app's mail view says so)
+    let sent_held = |subject: &str| {
+        futures_block(b.mail())
+            .into_iter()
+            .find(|m| m.mail.subject == subject)
+            .map(|m| m.held)
+    };
+    assert_eq!(sent_held("q1"), Some(true));
     // Alice allows: her agent is woken, reads it and replies; the reply reaches Bob's agent at once
     // (an answer to mail Bob's machine sent is not held there)
     a.api(InboxAnswerParams {
@@ -886,6 +898,11 @@ async fn mail_across_machines_with_grants() {
     assert_eq!(reply.mail.from.to_string(), address(&a, "a1"));
     assert_eq!(reply.from_member, "Alice");
     assert!(!reply.held);
+    assert_eq!(
+        sent_held("q1"),
+        Some(false),
+        "allowed and answered: it no longer waits"
+    );
     b.wait_status(&b1.id, SessionStatus::Idle).await;
     a.wait_status(&a1.id, SessionStatus::Idle).await;
 
@@ -928,6 +945,7 @@ async fn mail_across_machines_with_grants() {
     let held = a
         .wait_inbox(|i| matches!(&i.item, InboxItemKind::HeldMail { mail, .. } if mail.subject == "s4"))
         .await;
+    wait_for("Bob's side says s4 waits", 20, || sent_held("s4") == Some(true)).await;
     a.api(InboxAnswerParams {
         workspace: None,
         item: held.id,
@@ -936,6 +954,65 @@ async fn mail_across_machines_with_grants() {
     .await
     .unwrap();
     a.wait_output(&a1.id, "fourth-mail").await;
+    // nobody replies to a status mail: Alice's machine says that she allowed it
+    wait_for("Bob's side says s4 was allowed", 20, || {
+        sent_held("s4") == Some(false)
+    })
+    .await;
+    assert!(
+        !b.output(&b1.id).contains("allowed"),
+        "the notice is for the machine, not for the agent"
+    );
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
+
+    // a question Alice's agent reads and does not answer (no "reply:" line): Alice gets an inbox
+    // item, and Bob's agent is woken with "Not answered yet"
+    b.input(
+        &b1.id,
+        &format!(
+            "run: smurg send --to {} --kind question --subject q5 --body 'what is 17 times 3'\r",
+            address(&a, "a1")
+        ),
+    )
+    .await;
+    let item = a
+        .wait_inbox(
+            |i| matches!(&i.item, InboxItemKind::UnansweredQuestion { mail, .. } if mail.subject == "q5"),
+        )
+        .await;
+    let InboxItemKind::UnansweredQuestion {
+        session,
+        mail,
+        from_member,
+    } = &item.item
+    else {
+        unreachable!()
+    };
+    assert_eq!((session.id, from_member.as_str()), (a1.id, "Bob"));
+    b.wait_output(&b1.id, "Subject: Not answered yet: q5").await;
+    b.wait_output(&b1.id, "ended its turn without a reply").await;
+    // It is shown as what it is: written by smurg, about Alice's machine (not as mail of Bob's own
+    // member, and not held although Alice's mail to Bob's machine would be).
+    b.wait_output(&b1.id, "(smurg on that computer; Alice's)").await;
+    b.wait_output(&b1.id, "This is a notice that smurg wrote.").await;
+    let note = b
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.subject == "Not answered yet: q5")
+        .unwrap();
+    assert_eq!((note.from_member.as_str(), note.held), ("Alice", false));
+    // Alice answers in the terminal, her agent replies: the item is gone and Bob's agent has it
+    a.input(
+        &a1.id,
+        &format!("run: smurg reply --id {} --body fifty-one\r", mail.id),
+    )
+    .await;
+    b.wait_output(&b1.id, "fifty-one").await;
+    assert!(!a.inbox().await.iter().any(|i| i.id == item.id));
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
     let g = a
         .api(MembersParams::default())
         .await
@@ -1225,6 +1302,23 @@ async fn removed_member_is_dropped_everywhere() {
             .any(|x| x.name == "Carol" && x.machines.is_empty())
     );
     wait_for("Carol's machine dropped", 20, || !a.channel_to(&c)).await;
+    // The removed machines were told before their channels closed: each took the roster without
+    // itself, says so in its inbox, and no longer shows itself as a machine of the workspace.
+    for (who, x) in [("Bob", &b), ("Carol", &c)] {
+        wait_for(&format!("{who}'s machine knows it was removed"), 20, || {
+            futures_block(x.inbox()).iter().any(
+                |i| matches!(&i.item, InboxItemKind::Problem { message } if message.contains("removed this computer")),
+            )
+        })
+        .await;
+        let m = x.api(MembersParams::default()).await.unwrap();
+        assert!(
+            m.members
+                .iter()
+                .all(|mem| mem.machines.iter().all(|mm| !mm.this_machine)),
+            "{who}: {m:?}"
+        );
+    }
     drop((a, b, c));
     r.shutdown().await;
 }
@@ -1625,10 +1719,134 @@ async fn browser_post(r: &RelayHandle, path: &str, form: &str, cookie: Option<&s
     (status, text)
 }
 
+/// The desktop app sends everything on one connection: the requests after `login.wait` are answered while
+/// it runs, so `login.cancel` is in time, and allowing the old code in the browser logs nobody in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_is_cancelled_on_the_connection_that_waits_for_it() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let mut conn = a.conn().await;
+    let start = conn
+        .call(
+            LoginStartParams {
+                relay: Some(r.url.clone()),
+            },
+            a.owner(),
+        )
+        .await
+        .unwrap();
+    let wait = conn
+        .send(
+            LoginWaitParams {
+                timeout_secs: Some(60),
+            },
+            a.owner(),
+        )
+        .await;
+    let status = tokio::time::timeout(Duration::from_secs(10), conn.call(StatusParams {}, a.owner()))
+        .await
+        .expect("another request is answered while the login waits")
+        .unwrap();
+    assert!(status.account.is_none());
+    // Both answers may come in either order.
+    let cancel = conn.send(LoginCancelParams {}, a.owner()).await;
+    let (mut cancelled, mut waited) = (None, None);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while cancelled.is_none() || waited.is_none() {
+        assert!(Instant::now() < deadline, "the cancel and the wait are answered");
+        match conn.try_next_msg(20).await {
+            Some(ServerMessage::Response(m)) if m.id == cancel => cancelled = Some(m),
+            Some(ServerMessage::Response(m)) if m.id == wait => waited = Some(m),
+            _ => {}
+        }
+    }
+    cancelled.unwrap().into_result::<serde_json::Value>().unwrap();
+    let err = waited.unwrap().into_result::<LoginResult>().unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+    // The person allows the old code in the browser after all.
+    let (st, head) = browser_post(
+        &r,
+        "/auth/dev",
+        "name=Dora&email=dora%40example.com&return_to=%2Fdevice",
+        None,
+    )
+    .await;
+    assert_eq!(st, 303, "{head}");
+    let cookie = head
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("set-cookie: ")
+                .or_else(|| l.strip_prefix("Set-Cookie: "))
+        })
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let form = format!(
+        "code={}&decision=allow&account=dev%3Adora%40example.com",
+        start.user_code.replace('-', "%2D")
+    );
+    let (st, head) = browser_post(&r, "/device", &form, Some(&cookie)).await;
+    assert_eq!(st, 200, "{head}");
+    // Nothing polls for it any more.
+    let err = conn
+        .call(
+            LoginWaitParams {
+                timeout_secs: Some(5),
+            },
+            a.owner(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::BadRequest, "{err:?}");
+    let status = conn.call(StatusParams {}, a.owner()).await.unwrap();
+    assert!(status.account.is_none());
+    assert!(!a.home.join("credentials.json").exists());
+    drop(a);
+    r.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn device_code_login_and_logout() {
     let r = relay().await;
     let a = node("a-box").await;
+    // A login the person gives up: the wait that runs ends, and nobody is logged in.
+    let given_up = a
+        .api(LoginStartParams {
+            relay: Some(r.url.clone()),
+        })
+        .await
+        .unwrap();
+    let waiting = {
+        let (mut conn, auth) = (a.conn().await, a.owner());
+        tokio::spawn(async move {
+            conn.call(
+                LoginWaitParams {
+                    timeout_secs: Some(60),
+                },
+                auth,
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    a.api(LoginCancelParams {}).await.unwrap();
+    let err = tokio::time::timeout(Duration::from_secs(20), waiting)
+        .await
+        .expect("the wait ends after the cancel")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+    assert!(a.api(StatusParams {}).await.unwrap().account.is_none());
+    let err = a
+        .api(LoginWaitParams {
+            timeout_secs: Some(5),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::BadRequest, "{err:?}");
+    let _ = given_up;
     let start = a
         .api(LoginStartParams {
             relay: Some(r.url.clone()),

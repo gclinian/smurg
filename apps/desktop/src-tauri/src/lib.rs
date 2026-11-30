@@ -67,6 +67,60 @@ fn take_pending_link(shell: tauri::State<'_, Shell>) -> Option<String> {
         .take()
 }
 
+/// Opens an address in the person's browser (the relay's login page). The webview has no opener of its
+/// own; this one takes `https` addresses, and `http` only on this computer (a dev relay).
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !browser_url_ok(&url) {
+        return Err("only https addresses (or http on this computer) can be opened".into());
+    }
+    let program = if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "xdg-open"
+    };
+    let mut child = std::process::Command::new(program)
+        .arg(&url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("cannot start {program}: {error}"))?;
+    // Reaped in the background: the opener ends as soon as it has handed the address over.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// True for an address [`open_url`] hands to the browser: `https://host…`, or `http://` on 127.0.0.1,
+/// localhost or [::1]; at most 2048 printable ASCII characters, so nothing in it can be read as an
+/// option or as a second argument.
+pub fn browser_url_ok(url: &str) -> bool {
+    if url.len() > 2048 || !url.bytes().all(|b| b.is_ascii_graphic()) {
+        return false;
+    }
+    let host_of = |rest: &str| -> String {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        rest[..end].to_ascii_lowercase()
+    };
+    if let Some(rest) = url.strip_prefix("https://") {
+        let host = host_of(rest);
+        return !host.is_empty() && !host.starts_with([':', '@', '.']) && !host.contains('@');
+    }
+    if let Some(rest) = url.strip_prefix("http://") {
+        let host = host_of(rest);
+        return ["127.0.0.1", "localhost", "[::1]"].iter().any(|h| {
+            host == *h
+                || host
+                    .strip_prefix(h)
+                    .and_then(|port| port.strip_prefix(':'))
+                    .is_some_and(|port| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+        });
+    }
+    false
+}
+
 fn deliver_link(app: &tauri::AppHandle, url: String) {
     if !url.starts_with("smurg://") {
         return;
@@ -104,7 +158,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             request,
             connection_state,
-            take_pending_link
+            take_pending_link,
+            open_url
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -150,5 +205,48 @@ pub fn run() {
     if let Err(error) = result {
         eprintln!("smurg-desktop: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::browser_url_ok;
+
+    #[test]
+    fn only_web_addresses_reach_the_browser() {
+        for ok in [
+            "https://relay.smurg.ai/device?code=ABCD-EFGH",
+            "https://example.com",
+            "http://127.0.0.1:8787/device",
+            "http://localhost:8787/device?code=X",
+            "http://[::1]:8787/",
+            "http://localhost",
+        ] {
+            assert!(browser_url_ok(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "http://example.com/",
+            "http://127.0.0.1.example.com/",
+            "http://localhost.example.com/",
+            "http://127.0.0.1:8787@example.com/",
+            "http://localhost:x/",
+            "https://",
+            "https:///path",
+            "https://user@example.com/",
+            "file:///etc/passwd",
+            "smurg://join",
+            "javascript:alert(1)",
+            "-a Calculator",
+            "https://example.com/ --args",
+            "https://example.com/\n",
+            " https://example.com/",
+        ] {
+            assert!(!browser_url_ok(bad), "{bad:?}");
+        }
+        assert!(!browser_url_ok(&format!(
+            "https://example.com/{}",
+            "a".repeat(2048)
+        )));
     }
 }

@@ -89,7 +89,7 @@ pub fn code_form(account: &Account, error: Option<&str>, typed: &str) -> String 
         body.push_str(&format!("<p class=\"err\">{}</p>", e(err)));
     }
     body.push_str(&format!(
-        "<form method=\"get\" action=\"/device\"><label>The code your terminal shows<br>\
+        "<form method=\"get\" action=\"/device\"><label>The code that smurg shows on your computer (the app or the terminal)<br>\
          <input name=\"code\" value=\"{}\" autocomplete=\"off\" maxlength=\"16\" required></label><br>\
          <button type=\"submit\">Continue</button></form>",
         e(typed)
@@ -107,7 +107,7 @@ pub fn confirm(
 ) -> String {
     let mut body = account_line(account);
     body.push_str(&format!(
-        "<p>A smurg app asks to use your account. Allow it only if your own terminal shows this code:</p>\
+        "<p>A smurg app asks to use your account. Allow it only if smurg on your own computer (the app or the terminal) shows this code:</p>\
          <p class=\"code\">{}</p>\
          <p class=\"muted\">Started {} minute(s) ago from {}.</p>\
          <form method=\"post\" action=\"/device\">\

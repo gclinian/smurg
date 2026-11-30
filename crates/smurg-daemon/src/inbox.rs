@@ -59,6 +59,7 @@ impl Daemon {
         ws: WorkspaceId,
         p: InboxAnswerParams,
     ) -> ApiResult<()> {
+        let mut allowed = None;
         let after = {
             let mut st = self.state();
             let w = st
@@ -86,6 +87,7 @@ impl Daemon {
                         } else if let Some(s) = r.mailbox {
                             wake = After::Wake(s);
                         }
+                        allowed = Some(r.clone());
                     }
                     if p.answer == InboxAnswer::Always
                         && let Some(u) = from_user
@@ -126,6 +128,7 @@ impl Daemon {
                 (
                     StoredKind::PersonMail { .. }
                     | StoredKind::WaitingSession { .. }
+                    | StoredKind::UnansweredQuestion { .. }
                     | StoredKind::OrphanResult { .. }
                     | StoredKind::Problem { .. },
                     InboxAnswer::Dismiss,
@@ -153,6 +156,9 @@ impl Daemon {
             self.publish_inbox(w);
             after
         };
+        if let Some(r) = allowed {
+            self.notify_sender(&ws, &r, crate::mail::NOTICE_ALLOWED);
+        }
         match after {
             After::Nothing => {}
             After::Wake(s) => self.mail_arrived(&s),

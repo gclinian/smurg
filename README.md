@@ -31,27 +31,27 @@ A small relay connects the computers. It passes encrypted bytes between them and
 
 ## Status
 
-**Version 0.8.1.** 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept compatible. It is young.
-The first runs with the real Claude Code, after 0.8.0 was released, found three defects that 0.8.1 fixes
-([CHANGELOG.md](CHANGELOG.md)): the desktop app started from the Finder could not start a Claude session, an agent
-was not woken for mail after its person answered Claude Code's folder trust question or used one of its menus,
-and text typed ahead while the agent worked could be sent together with the wake note. If you have 0.8.0, replace
-it. What was and was not verified, for the code on `main`:
+**Version 0.8.2.** 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept compatible. It is young.
+0.8.1 was the first version whose desktop window somebody used. That test found 18 problems; 0.8.2 fixes 15 of
+them, and what two more rounds in the window found ([CHANGELOG.md](CHANGELOG.md)). If you have 0.8.0 or 0.8.1,
+replace it: in 0.8.1 the app's buttons that ask for a confirmation do nothing (ending a session, revoking an
+invite, removing someone). The shared relay `https://relay.smurg.ai` is running. What was and was not verified,
+for the code on `main`:
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 245 tests pass, none fail, and one is ignored (the relay smoke
+- The Rust workspace (`cargo test --workspace`): 247 tests pass, none fail, and one is ignored (the relay smoke
   test against a relay that is already running). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
-- The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), three runs in a row, 243 pass each time
-  (the two Linux-only tests are not built there), and on GitHub's `macos-15` runner in CI.
-- CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1).
-- The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 142 pass, in 21
+- The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), one run, 245 pass (the two Linux-only tests
+  are not built there), and on GitHub's `macos-15` runner in CI for each release.
+- CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1, 0.8.2).
+- The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 179 pass, in 27
   files.
-- The Tauri shell (`cargo test` in `apps/desktop/src-tauri`): 28 tests pass, and clippy is clean. No window was
+- The Tauri shell (`cargo test` in `apps/desktop/src-tauri`): 29 tests pass, and clippy is clean. No window was
   opened.
 - End to end (`pnpm check:e2e`, [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)): 11 scenarios
   against a dev relay and real daemons (two, then three) with the stand-in for Claude Code, and the built
@@ -91,18 +91,34 @@ Verified
 - The desktop app started the way the Finder starts it (LaunchServices, `PATH=/usr/bin:/bin:/usr/sbin:/sbin`) on
   that Mac: with 0.8.0 the daemon it started could not find `claude`; with the fix the daemon had the login
   shell's `PATH` and started a Claude session.
+- The desktop window, used by a second Claude Code session with mouse and keyboard on another Mac (macOS 26.5,
+  Apple M3), started the way the Finder starts it, with the real Claude Code (2.1.332), in three rounds. First
+  the released 0.8.1: 13 scenarios (a Claude session and a shell session in their terminals, the editor, an
+  invite and a second member, a question between two members' agents, a task that ran on the other member's
+  machine in a new worktree, a teammate's file read as viewer and edited as editor, both languages, quitting and
+  reopening the app). All worked, and 18 problems were found. Then a build with the first fixes, and then builds
+  of 0.8.2's final code made on that Mac, which that session also corrected until it found nothing broken: the
+  13 scenarios again, the six confirmation dialogs, the keyboard after a dialog, a restart, a view change and a
+  click on the interface, the right click, narrow panes with Claude at 62 columns, a question to an idle agent
+  with its inbox item and its notice, cancelling a login, and Escape and the Ctrl keys with the Zhuyin input
+  method on (as system key events, not from the physical keyboard). Not every item was repeated on the very
+  last build; the builds of that round differ in one style value and one rule about the keyboard.
+- The shared relay on Cloudflare (`https://relay.smurg.ai`, deployed from 0.8.1): a login with Google from the
+  `smurg` command, and a login from the app's "Log in" button with the browser already logged in at the relay.
 
 Not verified
 
-- Nobody has looked at the desktop window: on Linux it was never opened (no display); on the Mac the app ran in a
-  desktop session whose screen was locked, and a second Claude Code session sent there to drive the window could
-  not read it. The frozen `Object.prototype` was checked in Chrome, not in the app's own WebKit
-  view.
-- Cloudflare Durable Object hibernation and the Google login were not exercised (wrangler's local runtime only,
-  dev login).
-- TLS to a real relay was not exercised (every test runs over loopback HTTP).
-- The real Claude Code was used from the command line only (see above), never through the desktop window, and
-  only for mail between two agents: no task, no worktree and no shared file was tried with it.
+- The packages of the 0.8.2 release were not looked at in a window: the last window tests used builds made on
+  the tester's Mac (with a newer macOS SDK than the release build's; its title bar looked different there).
+- The desktop window was used on one Mac only. Nobody has looked at it on Linux (no display on the test machine)
+  or in the light appearance, and no person has typed into it with an input method. What macOS says to an app
+  downloaded with a browser (Gatekeeper; the app is not signed by Apple) was not seen: the tests fetched it with
+  `curl` or built it.
+- Through the shared relay only logins were tried, with one account: no workspace with two machines ran through
+  it, so Cloudflare Durable Object hibernation and the room over TLS were not exercised. Nobody else's Google
+  login was tried.
+- Two real computers were never used: every test with two members ran both on one computer, through a relay on
+  the same computer. Networks, sleep and reconnecting were not tried.
 - macOS on Intel was never run, and neither was Linux on arm64: their release builds come from GitHub's runners.
 
 Also: smurg runs only on Unix (Linux and macOS); there is no Windows support.
@@ -121,9 +137,8 @@ Download from the [newest release](https://github.com/gclinian/smurg/releases/la
 `SHA256SUMS` in the release lists the checksum of every file.
 
 Computers meet through a relay. The default is the shared relay `https://relay.smurg.ai` (login with Google),
-which a maintainer deploys by hand ([docs/RELEASING.md](docs/RELEASING.md)). When `smurg login` cannot reach it,
-it is not running yet: use the dev relay of "Try it from source" below, or deploy a relay of your own and name it
-with `smurg login --relay <origin>`.
+which a maintainer deploys by hand ([docs/RELEASING.md](docs/RELEASING.md)). You can also run the dev relay of
+"Try it from source" below, or deploy a relay of your own and name it with `smurg login --relay <origin>`.
 
 ## Try it from source
 

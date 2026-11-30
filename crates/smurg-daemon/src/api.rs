@@ -179,6 +179,27 @@ impl Daemon {
                 });
                 None
             }
+            // These two wait for a person (in the browser, or the owner's approval), up to minutes. The
+            // requests after them on this connection (the app has only one), above all `login.cancel`,
+            // must not wait for them.
+            Op::LoginWait(p) => {
+                let d = self.clone();
+                let out = conn.out.clone();
+                tokio::spawn(async move {
+                    let r = d.login_wait(p).await.and_then(|v| ok(&v));
+                    let _ = out.send(respond(id, r)).await;
+                });
+                None
+            }
+            Op::Join(p) => {
+                let d = self.clone();
+                let out = conn.out.clone();
+                tokio::spawn(async move {
+                    let r = d.join(p).await.and_then(|v| ok(&v));
+                    let _ = out.send(respond(id, r)).await;
+                });
+                None
+            }
             Op::SessionAttach(p) => match self.attach(conn, &id, p).await {
                 Ok(()) => None,
                 Err(e) => Some(respond(id, Err(e))),
@@ -509,9 +530,12 @@ impl Daemon {
     ) -> ApiResult<serde_json::Value> {
         match op {
             Op::Status(_) => ok(&self.status()),
-            Op::Stop(_) | Op::Subscribe(_) | Op::SessionAttach(_) => empty(),
+            Op::Stop(_) | Op::Subscribe(_) | Op::SessionAttach(_) | Op::LoginWait(_) | Op::Join(_) => empty(),
             Op::LoginStart(p) => ok(&self.login_start(p).await?),
-            Op::LoginWait(p) => ok(&self.login_wait(p).await?),
+            Op::LoginCancel(_) => {
+                self.login_cancel();
+                empty()
+            }
             Op::LoginDev(p) => ok(&self.login_dev(p).await?),
             Op::LoginLogout(_) => {
                 self.logout().await?;
@@ -551,7 +575,6 @@ impl Daemon {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 ok(&self.machine_remove(ws, &p.machine)?)
             }
-            Op::Join(p) => ok(&self.join(p).await?),
             Op::Members(p) => {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 ok(&self.members(ws)?)

@@ -379,7 +379,7 @@ fn device_page_forms() {
     let t = T::new(true, false);
     let tok = t.dev_token("ann@example.com");
     let r = t.send(Request::new("GET", "/device").header("cookie", &cookie(&tok)));
-    assert!(r.text().contains("The code your terminal shows"));
+    assert!(r.text().contains("The code that smurg shows on your computer"));
     // dev form login sets a cookie and goes back
     let r = t.send(form(
         Request::new("POST", "/auth/dev").header("origin", ISSUER),

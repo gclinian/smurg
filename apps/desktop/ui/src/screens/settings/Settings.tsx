@@ -1,8 +1,9 @@
 // Settings: grants per member on this machine, invites, joining by link, the account, language and look.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { isInviteLink } from '../../api/adapters.ts';
 import type { InviteCreateResult, InviteView, LoginStartResult, MachineView, MemberView } from '../../api/generated/index.ts';
 import { INVITE_MAX_DAYS, INVITE_MAX_USES } from '../../api/generated/limits.ts';
+import { openUrl } from '../../api/open-url.ts';
 import { explainError } from '../../api/refusals.ts';
 import { toTransportError } from '../../api/transport.ts';
 import { useApp } from '../../app/context.tsx';
@@ -11,8 +12,9 @@ import { setLocaleChoice, useT, localeChoice, type LocaleChoice } from '../../i1
 import { notify } from '../../state/notices.ts';
 import { setThemeChoice, themeChoice, type ThemeChoice } from '../../state/prefs.ts';
 import { createStore, useStore } from '../../state/store.ts';
-import { formatTime } from '../../ui/format.ts';
+import { examplePath, formatTime } from '../../ui/format.ts';
 import { Icon } from '../../ui/icons.tsx';
+import { confirmAction } from '../../ui/confirm.tsx';
 import { Badge, Button, Field, IconButton, OnlineGlyph, Select, TextArea, TextInput, cx } from '../../ui/kit.tsx';
 import { GrantsForm } from './GrantsForm.tsx';
 
@@ -30,16 +32,19 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-export function Settings() {
+/** `noWorkspace`: this computer is in no workspace yet: only the account, joining one, and the language and look. */
+export function Settings({ noWorkspace = false }: { noWorkspace?: boolean }) {
   const t = useT();
-  const tab = useStore(settingsTab);
-  const tabs: { id: SettingsTab; label: string }[] = [
-    { id: 'grants', label: t('settings.tabGrants') },
-    { id: 'invites', label: t('settings.tabInvites') },
-    { id: 'join', label: t('settings.tabJoin') },
-    { id: 'account', label: t('settings.tabAccount') },
-    { id: 'preferences', label: t('settings.tabPreferences') },
+  const chosen = useStore(settingsTab);
+  const all: { id: SettingsTab; label: string; needsWorkspace: boolean }[] = [
+    { id: 'grants', label: t('settings.tabGrants'), needsWorkspace: true },
+    { id: 'invites', label: t('settings.tabInvites'), needsWorkspace: true },
+    { id: 'join', label: t('settings.tabJoin'), needsWorkspace: false },
+    { id: 'account', label: t('settings.tabAccount'), needsWorkspace: false },
+    { id: 'preferences', label: t('settings.tabPreferences'), needsWorkspace: false },
   ];
+  const tabs = noWorkspace ? all.filter((item) => !item.needsWorkspace) : all;
+  const tab = tabs.some((item) => item.id === chosen) ? chosen : 'account';
   return (
     <div className="settings">
       <nav className="settings-nav" aria-label={t('settings.title')}>
@@ -53,6 +58,7 @@ export function Settings() {
             </li>
           ))}
         </ul>
+        {noWorkspace && <p className="field-hint settings-nav-note">{t('settings.noWorkspaceNote')}</p>}
       </nav>
       <div className="settings-body">
         {tab === 'grants' && <GrantsSection />}
@@ -132,8 +138,14 @@ function RemoveMember({ member, workspaceName }: { member: MemberView; workspace
   const t = useT();
   const [busy, setBusy] = useState(false);
   const remove = async (): Promise<void> => {
-    const machines = member.machines.map((m) => m.name).join(', ') || t('remove.noMachines');
-    if (!window.confirm(t('remove.memberConfirm', { member: member.name, workspace: workspaceName, machines }))) return;
+    const machines = member.machines.map((m) => m.name).join(', ');
+    const yes = await confirmAction({
+      title: t('remove.memberConfirm', { member: member.name, workspace: workspaceName }),
+      body: machines ? t('remove.memberConfirmBody', { member: member.name, machines }) : t('remove.memberConfirmBodyNoMachines', { member: member.name }),
+      confirm: t('remove.memberButton', { member: member.name }),
+      danger: true,
+    });
+    if (!yes) return;
     setBusy(true);
     try {
       const ws = model.workspaceId.get();
@@ -149,7 +161,8 @@ function RemoveMember({ member, workspaceName }: { member: MemberView; workspace
   };
   return (
     <div className="remove-box">
-      {member.machines.length > 1 && (
+      {/* Also a member's only computer: removing it keeps the member (with no computer), removing the member does not. */}
+      {member.machines.length > 0 && (
         <ul className="remove-machines">
           {member.machines.map((m) => (
             <li key={m.machine_id}>
@@ -171,7 +184,13 @@ function RemoveMachineButton({ member, machine, workspaceName }: { member: Membe
   const t = useT();
   const [busy, setBusy] = useState(false);
   const remove = async (): Promise<void> => {
-    if (!window.confirm(t('remove.machineConfirm', { machine: machine.name, member: member.name, workspace: workspaceName }))) return;
+    const yes = await confirmAction({
+      title: t('remove.machineConfirm', { machine: machine.name, member: member.name, workspace: workspaceName }),
+      body: t('remove.machineConfirmBody', { member: member.name }),
+      confirm: t('remove.machineButton', { machine: machine.name }),
+      danger: true,
+    });
+    if (!yes) return;
     setBusy(true);
     try {
       const ws = model.workspaceId.get();
@@ -248,6 +267,8 @@ function InvitesSection() {
   const [list, setList] = useState<readonly InviteView[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const isOwner = workspace?.owner ?? false;
+  // A join uses an invite and changes the roster: the list is read again then (no event says an invite was used).
+  const rosterVersion = useStore(model.roster, (r) => r.version);
   const loadList = useCallback(() => {
     if (!isOwner) return;
     const ws = model.workspaceId.get();
@@ -259,9 +280,10 @@ function InvitesSection() {
       })
       .catch((e: unknown) => setListError(toTransportError(e).message));
   }, [model, isOwner]);
-  useEffect(loadList, [loadList]);
-  const revoke = (view: InviteView): void => {
-    if (!window.confirm(t('invite.revokeConfirm', { id: view.invite_id.slice(0, 8) }))) return;
+  useEffect(loadList, [loadList, rosterVersion]);
+  const revoke = async (view: InviteView): Promise<void> => {
+    const yes = await confirmAction({ title: t('invite.revokeConfirm', { id: view.invite_id.slice(0, 8) }), body: t('invite.revokeConfirmBody'), confirm: t('invite.revoke'), danger: true });
+    if (!yes) return;
     const ws = model.workspaceId.get();
     model.transport
       .request('invite.revoke', { ...(ws ? { workspace: ws } : {}), invite_id: view.invite_id })
@@ -271,6 +293,12 @@ function InvitesSection() {
         loadList();
       })
       .catch((e: unknown) => notify(toTransportError(e).message, 'error'));
+  };
+  // What the list says about the invite just made: how many joins are left, or that it is used up.
+  const inviteHint = (made: InviteCreateResult): string => {
+    const listed = list?.find((v) => v.invite_id === made.invite_id);
+    if (listed?.spent) return t('invite.linkSpent');
+    return t('invite.linkHint', { left: listed?.uses_left ?? made.uses, uses: made.uses, expires: formatTime(made.expires_at) });
   };
   const usesN = Number(uses);
   const daysN = Number(days);
@@ -335,7 +363,7 @@ function InvitesSection() {
               </div>
             </>
           )}
-          <p className="field-hint">{t('invite.linkHint', { uses: invite.uses, expires: formatTime(invite.expires_at) })}</p>
+          <p className="field-hint">{inviteHint(invite)}</p>
         </div>
       )}
       {isOwner && (
@@ -352,7 +380,7 @@ function InvitesSection() {
                   <code className="mono">{view.invite_id.slice(0, 8)}</code>
                   <span>{view.spent ? t('invite.spent') : t('invite.usesLeft', { n: view.uses_left })}</span>
                   <span className="muted">{t('invite.expires', { when: formatTime(view.expires_at) })}</span>
-                  <Button variant="ghost" size="sm" onClick={() => revoke(view)}>
+                  <Button variant="ghost" size="sm" onClick={() => void revoke(view)}>
                     {t('invite.revoke')}
                   </Button>
                 </li>
@@ -420,8 +448,8 @@ export function JoinSection({ onJoined }: { onJoined?: () => void }) {
         <Field label={t('join.link')} hint={t('join.linkHint')} error={link && !linkOk ? t('join.linkInvalid') : null}>
           {(id, d) => <TextArea id={id} aria-describedby={d} rows={2} value={link} onChange={(e) => setLink(e.target.value)} spellCheck={false} />}
         </Field>
-        <Field label={t('join.folder')} hint={t('join.folderHint')} error={folder && !folderOk ? t('join.folderInvalid') : null}>
-          {(id, d) => <TextInput id={id} aria-describedby={d} value={folder} placeholder="/home/you/src/project" onChange={(e) => setFolder(e.target.value)} />}
+        <Field label={t('join.folder')} hint={t('join.folderHint', { example: examplePath() })} error={folder && !folderOk ? t('join.folderInvalid') : null}>
+          {(id, d) => <TextInput id={id} aria-describedby={d} value={folder} onChange={(e) => setFolder(e.target.value)} />}
         </Field>
         <Field label={t('join.machineName')} hint={t('join.machineNameHint')}>
           {(id, d) => <TextInput id={id} aria-describedby={d} value={machineName} onChange={(e) => setMachineName(e.target.value)} />}
@@ -456,18 +484,34 @@ export function AccountSection() {
   const [dev, setDev] = useState({ relay: 'http://127.0.0.1:8787', name: '', email: '' });
   const account = status?.account ?? null;
 
+  // The login in progress: Cancel (or a new attempt) makes an older one's answer count for nothing, and tells the
+  // daemon to give it up (login.cancel), so that confirming the old code in the browser later logs nobody in.
+  const attempt = useRef(0);
   const start = async (): Promise<void> => {
+    const mine = ++attempt.current;
     setError(null);
     try {
       const started = await model.transport.request('login.start', {});
+      if (mine !== attempt.current) return;
       setLogin(started);
       await model.transport.request('login.wait', { timeout_secs: started.expires_in });
+      if (mine !== attempt.current) return;
       setLogin(null);
       await model.reload();
     } catch (err) {
+      if (mine !== attempt.current) return;
       setLogin(null);
       setError(toTransportError(err).message);
     }
+  };
+  const cancel = (): void => {
+    attempt.current++;
+    setLogin(null);
+    setError(null);
+    model.transport.request('login.cancel', {}).catch((err: unknown) => setError(toTransportError(err).message));
+  };
+  const open = (url: string): void => {
+    openUrl(url).catch((err: unknown) => notify(t('account.openFailed', { message: err instanceof Error ? err.message : String(err) }), 'error'));
   };
 
   return (
@@ -512,12 +556,25 @@ export function AccountSection() {
           {login ? (
             <div className="login-code" role="status">
               <p>{t('account.codeLead')}</p>
-              <p className="login-code-value">{login.user_code}</p>
               <div className="copy-row">
                 <code className="copy-text">{login.verification_uri}</code>
-                <IconButton icon="copy" label={t('common.copy')} onClick={() => void copyText(login.verification_uri).then((ok) => notify(ok ? t('common.copied') : t('common.copyFailed')))} />
               </div>
+              <div className="card-actions">
+                <Button variant="primary" size="sm" icon="link" onClick={() => open(login.verification_uri)}>
+                  {t('account.openBrowser')}
+                </Button>
+                <Button size="sm" icon="copy" onClick={() => void copyText(login.verification_uri).then((ok) => notify(ok ? t('common.copied') : t('common.copyFailed'), ok ? 'info' : 'error'))}>
+                  {t('account.copyAddress')}
+                </Button>
+              </div>
+              <p>{t('account.codeCheck')}</p>
+              <p className="login-code-value">{login.user_code}</p>
               <p className="field-hint">{t('account.waiting')}</p>
+              <div>
+                <Button variant="ghost" size="sm" onClick={cancel}>
+                  {t('common.cancel')}
+                </Button>
+              </div>
             </div>
           ) : (
             <Button variant="primary" onClick={() => void start()}>

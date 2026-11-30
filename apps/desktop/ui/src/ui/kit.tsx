@@ -11,6 +11,7 @@ import {
 } from 'react';
 import type { SessionStatus } from '../api/generated/index.ts';
 import { useT, type Key } from '../i18n/i18n.ts';
+import { returnKeyboard } from '../terminal/keyboard.ts';
 import { Icon, type IconName } from './icons.tsx';
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
@@ -206,12 +207,20 @@ export function Dialog({ open, title, onClose, children, footer, wide }: { open:
   const ref = useRef<HTMLDialogElement>(null);
   const t = useT();
   const titleId = useId();
+  // When it closes (either answer, or it goes away), the keyboard goes back to the terminal (terminal/keyboard.ts).
+  useEffect(() => {
+    if (!open) return;
+    return () => returnKeyboard();
+  }, [open]);
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     if (open && !dialog.open) {
       if (typeof dialog.showModal === 'function') dialog.showModal();
       else dialog.setAttribute('open', '');
+      // showModal() focuses the first focusable element, which is the header's close button: start where the person
+      // acts instead (an element marked data-autofocus, else the first field of the body).
+      initialFocus(dialog)?.focus();
     } else if (!open && dialog.open) {
       if (typeof dialog.close === 'function') dialog.close();
       else dialog.removeAttribute('open');
@@ -227,6 +236,13 @@ export function Dialog({ open, title, onClose, children, footer, wide }: { open:
         event.preventDefault();
         onClose();
       }}
+      // Escape answers "close" itself as well: the native cancel event needs showModal() (not every engine or test
+      // environment has it), and a handled keydown stops the native one, so it closes once.
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        onClose();
+      }}
     >
       <header className="dialog-head">
         <h2 id={titleId}>{title}</h2>
@@ -235,6 +251,14 @@ export function Dialog({ open, title, onClose, children, footer, wide }: { open:
       <div className="dialog-body">{children}</div>
       {footer && <footer className="dialog-foot">{footer}</footer>}
     </dialog>
+  );
+}
+
+/** Where the focus starts in a dialog: the element marked data-autofocus, else the first field of its body. */
+export function initialFocus(dialog: HTMLElement): HTMLElement | null {
+  return (
+    dialog.querySelector<HTMLElement>('[data-autofocus]') ??
+    dialog.querySelector<HTMLElement>('.dialog-body input:not([type="hidden"]):not(:disabled), .dialog-body select:not(:disabled), .dialog-body textarea:not(:disabled)')
   );
 }
 

@@ -22,6 +22,11 @@ export interface UiState {
   /** The machine code mode shows (this machine when null). */
   readonly codeMachine: MachineId | null;
   readonly newSession: { readonly open: boolean; readonly machine: MachineId | null };
+  /**
+   * Counts the times the person asked for a terminal (opened or picked a session, went to a pane by its shortcut):
+   * the focused pane takes the keyboard when it changes (TerminalPane), unless a dialog or a field is in use.
+   */
+  readonly keyboardRequest: number;
 }
 
 export const MAX_PANES = 4;
@@ -34,6 +39,7 @@ export const initialUi: UiState = {
   drawer: null,
   codeMachine: null,
   newSession: { open: false, machine: null },
+  keyboardRequest: 0,
 };
 
 const same = (a: PaneRef, b: PaneRef): boolean => a.machine === b.machine && a.session === b.session;
@@ -43,7 +49,7 @@ const same = (a: PaneRef, b: PaneRef): boolean => a.machine === b.machine && a.s
  * replaced). Otherwise it replaces the focused pane (or becomes the first).
  */
 export function openSession(state: UiState, ref: PaneRef, options: { beside?: boolean } = {}): UiState {
-  const base = { ...state, selected: ref, view: 'terminals' as const };
+  const base = { ...state, selected: ref, view: 'terminals' as const, keyboardRequest: state.keyboardRequest + 1 };
   const existing = state.panes.findIndex((p) => same(p, ref));
   if (existing >= 0) return { ...base, focused: existing };
   if (state.panes.length === 0) return { ...base, panes: [ref], focused: 0 };
@@ -62,10 +68,12 @@ export function closePane(state: UiState, index: number): UiState {
   return { ...state, panes, focused, selected };
 }
 
-export function focusPane(state: UiState, index: number): UiState {
+/** `keyboard`: the pane's terminal also takes the keyboard (not for a click in the pane, which places it itself). */
+export function focusPane(state: UiState, index: number, options: { keyboard?: boolean } = {}): UiState {
   const pane = state.panes[index];
   if (!pane) return state;
-  return { ...state, focused: index, selected: pane, view: 'terminals' };
+  const keyboardRequest = options.keyboard === false ? state.keyboardRequest : state.keyboardRequest + 1;
+  return { ...state, focused: index, selected: pane, view: 'terminals', keyboardRequest };
 }
 
 /** A session that no longer exists anywhere leaves its pane. */
@@ -74,6 +82,33 @@ export function dropMissing(state: UiState, exists: (ref: PaneRef) => boolean): 
   let next = state;
   for (let i = state.panes.length - 1; i >= 0; i--) if (!exists(state.panes[i] as PaneRef)) next = closePane(next, i);
   return next;
+}
+
+/** The panes of a workspace as they are remembered between runs of the app (pane-memory.ts). */
+export interface SavedPanes {
+  readonly panes: readonly PaneRef[];
+  readonly focused: number;
+}
+
+export function savedPanesOf(state: UiState): SavedPanes {
+  return { panes: state.panes, focused: state.focused };
+}
+
+/**
+ * The panes of a workspace that was just opened: the remembered ones whose sessions still run, in their order (at
+ * most four), the focus where it was when that pane is still there. Replaces the panes of a workspace left before.
+ * Asks for no keyboard: the app was started, nobody picked a terminal.
+ */
+export function restorePanes(state: UiState, saved: SavedPanes | null, exists: (ref: PaneRef) => boolean): UiState {
+  const all = saved?.panes ?? [];
+  const panes: PaneRef[] = [];
+  let focused = 0;
+  all.forEach((ref, i) => {
+    if (panes.length >= MAX_PANES || !exists(ref) || panes.some((p) => same(p, ref))) return;
+    if (i === saved?.focused) focused = panes.length;
+    panes.push(ref);
+  });
+  return { ...state, panes, focused, selected: panes[focused] ?? null };
 }
 
 export function toggleDrawer(state: UiState, drawer: Exclude<Drawer, null>): UiState {

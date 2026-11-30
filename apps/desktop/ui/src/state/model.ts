@@ -51,6 +51,8 @@ export interface DecodedOutput {
 export const APP_TOPICS: readonly Topic[] = ['sessions', 'output', 'roster', 'presence', 'inbox', 'mail', 'tasks', 'files'];
 
 const WORKSPACE_KEY = 'smurg.workspace';
+/** When an unreachable machine's session list is asked for again: about two minutes in all. */
+const LIST_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 30_000];
 
 export const outputKey = (machine: MachineId, session: SessionId): string => `${machine}/${session}`;
 
@@ -77,6 +79,8 @@ export class AppModel {
   private readonly filesListeners = new Set<(event: FilesEvent) => void>();
   private readonly reconnectListeners = new Set<() => void>();
   private readonly unlisten: (() => void)[] = [];
+  /** Machines whose list is asked for again (it was `unavailable`), with the attempt and the timer. */
+  private readonly listRetries = new Map<MachineId, { attempt: number; timer: ReturnType<typeof setTimeout> | null }>();
   private loads = 0;
 
   constructor(transport: Transport) {
@@ -115,6 +119,8 @@ export class AppModel {
 
   dispose(): void {
     for (const unlisten of this.unlisten.splice(0)) unlisten();
+    for (const retry of this.listRetries.values()) if (retry.timer) clearTimeout(retry.timer);
+    this.listRetries.clear();
   }
 
   thisMachine(): MachineId | null {
@@ -217,10 +223,37 @@ export class AppModel {
         const { [machine]: _gone, ...rest } = all;
         return rest;
       });
+      this.stopListRetry(machine);
     } catch (error) {
       const code = toTransportError(error).code;
       this.sessionErrors.set((all) => ({ ...all, [machine]: code }));
+      if (code === 'unavailable' || code === 'timeout') this.retryList(machine);
+      else this.stopListRetry(machine);
     }
+  }
+
+  /**
+   * A machine that just came online is often not reachable for a moment (its channel is still being opened), and
+   * nothing else asks again until it sends a `sessions` event, which it does only when one of its sessions changes:
+   * ask again, sooner first, while it is listed as online.
+   */
+  private retryList(machine: MachineId): void {
+    const retry = this.listRetries.get(machine) ?? { attempt: 0, timer: null };
+    if (retry.timer || retry.attempt >= LIST_RETRY_MS.length) return;
+    const delay = LIST_RETRY_MS[retry.attempt] as number;
+    retry.attempt += 1;
+    retry.timer = setTimeout(() => {
+      retry.timer = null;
+      if (machine === this.thisMachine() || this.isOffline(machine)) return this.stopListRetry(machine);
+      void this.refreshSessions(machine);
+    }, delay);
+    this.listRetries.set(machine, retry);
+  }
+
+  private stopListRetry(machine: MachineId): void {
+    const retry = this.listRetries.get(machine);
+    if (retry?.timer) clearTimeout(retry.timer);
+    this.listRetries.delete(machine);
   }
 
   // ---- events ----------------------------------------------------------------------------------------------
@@ -238,7 +271,15 @@ export class AppModel {
         const { machine, sessions } = event.data;
         // An offline machine's empty list is "unknown", not "none": its open panes wait for it to be back.
         if (sessions.length === 0 && this.isOffline(machine)) this.forgetSessions(machine);
-        else this.sessions.set((all) => ({ ...all, [machine]: sessions }));
+        else {
+          this.sessions.set((all) => ({ ...all, [machine]: sessions }));
+          this.sessionErrors.set((all) => {
+            if (!(machine in all)) return all;
+            const { [machine]: _gone, ...rest } = all;
+            return rest;
+          });
+          this.stopListRetry(machine);
+        }
         return;
       }
       case 'output': {

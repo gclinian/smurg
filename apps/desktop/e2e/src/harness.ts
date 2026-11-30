@@ -316,15 +316,20 @@ export class Stack {
   }
 
   private async openPage(d: Daemon): Promise<Page> {
-    const context = await (this.browser as Browser).newContext({ viewport: { width: 1600, height: 1000 } });
+    // The tests look for the interface's English text, whatever the language of this computer is.
+    const context = await (this.browser as Browser).newContext({ viewport: { width: 1600, height: 1000 }, locale: 'en-US' });
     this.contexts.push(context);
     const page = await context.newPage();
     page.on('pageerror', (error) => {
       this.pageErrors.push(`[page ${d.label}] ${error.message}`);
       console.error(`[page ${d.label}] ${error.message}`);
     });
-    // window.confirm() answers: the scenarios read the text and accept.
-    page.on('dialog', (dialog) => void dialog.accept());
+    // A native dialog (window.confirm, alert, prompt) is an error: the desktop app's webview never shows one, so a
+    // button that asks with it does nothing there. The app asks with its own dialog (ui/confirm.tsx).
+    page.on('dialog', (dialog) => {
+      this.pageErrors.push(`[page ${d.label}] a native ${dialog.type()} dialog: ${dialog.message()}`);
+      void dialog.dismiss();
+    });
     await page.goto(this.pageUrl(d));
     return page;
   }

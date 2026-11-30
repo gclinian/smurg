@@ -5,7 +5,7 @@ import type { KeyboardEvent } from 'react';
 import { roleOn } from '../api/adapters.ts';
 import type { MachineView, MemberView, SessionInfo } from '../api/generated/index.ts';
 import { useApp } from '../app/context.tsx';
-import { useT } from '../i18n/i18n.ts';
+import { useT, type Key } from '../i18n/i18n.ts';
 import { useStore } from '../state/store.ts';
 import { openSession } from '../state/ui.ts';
 import { Icon } from '../ui/icons.tsx';
@@ -124,13 +124,20 @@ function MachineNode({ machine, thisMachine, members }: { machine: MachineView; 
           <SessionNode key={session.id} session={session} selected={selected?.session === session.id} />
         ))}
         {list.length === 0 && (
-          <li className="tree-note">
-            {!machine.online ? t('sidebar.machineOffline') : error ? t('sidebar.cannotList', { code: error }) : sessions ? t('sidebar.noSessions') : t('common.loading')}
+          <li className="tree-note" title={machine.online && error ? error : undefined}>
+            {!machine.online ? t('sidebar.machineOffline') : error ? t(listErrorKey(error)) : sessions ? t('sidebar.noSessions') : t('common.loading')}
           </li>
         )}
       </ul>
     </li>
   );
+}
+
+/** A failed session.list in words (the code stays in the tooltip). */
+export function listErrorKey(code: string): Key {
+  if (code === 'unavailable' || code === 'timeout') return 'sidebar.cannotReach';
+  if (code === 'forbidden') return 'sidebar.listForbidden';
+  return 'sidebar.cannotList';
 }
 
 function SessionNode({ session, selected }: { session: SessionInfo; selected: boolean }) {

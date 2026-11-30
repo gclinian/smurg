@@ -31,3 +31,11 @@ export function formatBytes(bytes: number): string {
   }
   return new Intl.NumberFormat(tag, { style: 'unit', unit: units[unit], unitDisplay: 'short', maximumFractionDigits: unit === 0 ? 0 : 1 }).format(value);
 }
+
+/** An example of a project folder's full path in this computer's own form (shown in a hint, never as a value). */
+export function examplePath(nav: { userAgent?: string; platform?: string } | undefined = globalThis.navigator): string {
+  const what = `${nav?.platform ?? ''} ${nav?.userAgent ?? ''}`;
+  if (/Mac/i.test(what)) return '/Users/you/src/project';
+  if (/Win/i.test(what)) return 'C:\\Users\\you\\src\\project';
+  return '/home/you/src/project';
+}

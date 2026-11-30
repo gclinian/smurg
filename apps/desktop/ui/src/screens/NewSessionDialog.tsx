@@ -2,7 +2,7 @@
 // an optional name, title and worktree (an existing one, or a new one made first).
 import { useEffect, useState, type FormEvent } from 'react';
 import { machinesOf, roleOn } from '../api/adapters.ts';
-import type { MachineId, SessionKind, WorktreeInfo } from '../api/generated/index.ts';
+import type { MachineId, SessionInfo, SessionKind, WorktreeInfo } from '../api/generated/index.ts';
 import { toTransportError } from '../api/transport.ts';
 import { useApp } from '../app/context.tsx';
 import { useT } from '../i18n/i18n.ts';
@@ -11,6 +11,21 @@ import { openSession } from '../state/ui.ts';
 import { Button, Dialog, Field, Segmented, Select, TextInput } from '../ui/kit.tsx';
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+
+/**
+ * The name the daemon gives a session started without one: `claude-` or `shell-` and one more than the highest
+ * number of that form among the machine's sessions, ended ones too (smurg-daemon sessions.rs).
+ */
+export function defaultName(kind: SessionKind, sessions: readonly SessionInfo[]): string {
+  const prefix = kind === 'claude' ? 'claude-' : 'shell-';
+  let max = 0;
+  for (const s of sessions) {
+    if (!s.name.startsWith(prefix)) continue;
+    const rest = s.name.slice(prefix.length);
+    if (/^\d+$/.test(rest)) max = Math.max(max, Number(rest));
+  }
+  return `${prefix}${max + 1}`;
+}
 const NEW_WORKTREE = '\u0000new';
 
 export function NewSessionDialog() {
@@ -27,6 +42,7 @@ function NewSessionForm({ initialMachine, onClose }: { initialMachine: MachineId
   const thisMachine = useStore(model.status, (s) => s?.machine_id ?? null);
   const targets = machinesOf(members).filter(({ machine }) => machine.online && roleOn(members, thisMachine, machine.machine_id) === 'agent');
   const [machine, setMachine] = useState<MachineId>(initialMachine ?? thisMachine ?? targets[0]?.machine.machine_id ?? '');
+  const machineSessions = useStore(model.sessions, (all) => all[machine]);
   const [kind, setKind] = useState<SessionKind>('claude');
   const [name, setName] = useState('');
   const [title, setTitle] = useState('');
@@ -118,7 +134,7 @@ function NewSessionForm({ initialMachine, onClose }: { initialMachine: MachineId
           )}
         </Field>
         <Field label={t('session.name')} hint={t('session.nameHint')} error={nameError}>
-          {(id, describedBy) => <TextInput id={id} aria-describedby={describedBy} value={name} placeholder={kind === 'claude' ? 'claude-1' : 'shell-1'} onChange={(e) => setName(e.target.value)} />}
+          {(id, describedBy) => <TextInput id={id} aria-describedby={describedBy} value={name} placeholder={defaultName(kind, machineSessions ?? [])} onChange={(e) => setName(e.target.value)} />}
         </Field>
         {kind === 'claude' && (
           <Field label={t('session.title')} hint={t('session.titleHint')}>

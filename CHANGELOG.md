@@ -6,6 +6,57 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.8.2] - 2026-12-01
+
+Found by three rounds of using the desktop app in a real window (a Mac, with the real Claude Code). The first
+round was of 0.8.1:
+
+- **Fixed: a question to a teammate's idle agent could stop half-way with nothing to show it.** The agent read
+  the question, asked its own person in its terminal and ended its turn: its status said idle, the inbox was
+  empty and the sender heard nothing. Now that person gets an inbox item (which agent read whose question), and
+  the sender's agent gets `Not answered yet: <subject>`; the item goes away when the agent replies. An agent that
+  exits with a question it read and did not answer tells the sender too (`Not answered: <subject>`).
+- **The sender sees that mail waits for the other person's allow** (`smurg`'s mail view and the app), until that
+  person allows or denies it.
+- **A computer that is removed while it is online is told so:** its inbox says that the owner removed it, and it
+  stops connecting. Before, it kept showing itself as a member.
+- **Fixed: buttons that ask "are you sure?" did nothing in the app** (end a session, revoke an invite, remove a
+  member or a machine, remove a worktree, delete a file). The app's web view shows no dialog of its own for that
+  question and answers no. The app has its own confirmation dialog now.
+- **Changed: the `×` above a terminal closes the pane, and the session keeps running.** Ending the session is a
+  button of its own ("End session"), with a confirmation. Before, `×` ended the session.
+- **Fixed: a session you start or select did not get the keyboard**, so what you typed was lost until you
+  clicked into the terminal. The terminal in front now has the keyboard whenever nothing else needs it: also
+  after a dialog or a side panel closes, after the app restarts, after you come back from another view, and after
+  a click on the app's own buttons and lists.
+- **Fixed: terminal text was cut off**: the lower part of the last line at some window sizes, the last columns of
+  a pane beside another, and the columns under the scrollbar.
+- **Fixed: old state stayed on screen**: a new workspace said "Offline" while it was online, a computer that had
+  just joined said that its sessions could not be listed, and a used invite still said it could be used.
+- **Settings without a workspace:** your account (with log out), the language and joining a workspace can be
+  reached before you have a workspace. The other buttons say why they do nothing yet.
+- **After the app restarts, the terminals that were open are open again**, in the same arrangement.
+- The app can remove a member's only computer (before, only the command line could). The label at the top right
+  says what it means ("smurg on this computer"; whether the workspace is reachable is next to its name). A right
+  click no longer opens the web view's own menu, except on text you can copy or edit. The example folder path
+  fits the system. A new session's suggested name is one that is free. "Forgive" is now "Let … join again".
+- **Logging in from the app:** a button opens the relay's page in your browser, another copies its address, and
+  Cancel gives the login up for real (a code you cancelled can no longer log anybody in). The text says what to
+  do: check that the page shows the same code, then confirm there.
+- Notices that smurg writes ("Not answered yet", "Not allowed", "Not delivered") are shown as smurg's, with the
+  machine they are about, not as mail from a person or an agent.
+- Going to another view and back keeps the terminals as they were. Before, a shell's earlier lines could come
+  back cut when a pane had been narrower in between. (After the app restarts they can still be cut: the daemon's
+  copy of the screen does not rewrap.)
+- A Claude session in a narrow pane keeps a readable size: its smallest width is 62 columns, not 80, and it uses
+  the pane's whole height.
+- In the daemon, a login that waits for the browser and a join that waits for the owner's approval no longer
+  hold up the other requests of the same connection (the app has one connection).
+- Known and not fixed in this version: after the app restarts, a shell's earlier lines can be cut when its pane
+  was narrower before; on macOS the menu bar stays English; a computer that was offline when it
+  was removed is not told; a session's first prompt (a task's text) can be read on its command line by other
+  accounts on the same computer ([docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md)).
+
 ## [0.8.1] - 2026-11-30
 
 Found on the first runs with the real Claude Code, on a Mac:

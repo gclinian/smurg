@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withApp } from '../../testing/render.tsx';
@@ -7,6 +7,12 @@ import { notices } from '../../state/notices.ts';
 import { JoinSection, Settings, settingsTab } from './Settings.tsx';
 
 /** The texts of the notices the app shows (the Notices list is part of App, not of Settings). */
+/** Answers the app's confirmation dialog (ui/confirm.tsx) with one of its buttons. */
+async function answer(user: ReturnType<typeof userEvent.setup>, title: RegExp, button: string): Promise<void> {
+  const ask = await screen.findByRole('dialog', { name: title });
+  await user.click(within(ask).getByRole('button', { name: button }));
+}
+
 const said = (text: string): Promise<void> => waitFor(() => expect(notices.get().map((n) => n.text)).toContain(text));
 
 afterEach(() => {
@@ -20,7 +26,6 @@ describe('settings: invites and removals (the owner’s machine)', () => {
   it('lists the invites, shows the app link, and revokes one', async () => {
     const user = userEvent.setup();
     const { renderApp, mock } = await withApp();
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     settingsTab.set('invites');
     renderApp(<Settings />);
     await screen.findByText('No invites.');
@@ -29,6 +34,7 @@ describe('settings: invites and removals (the owner’s machine)', () => {
     expect(screen.getByText(/^smurg:\/\/relay\.smurg\.ai\/join\//)).toBeTruthy();
     const row = await screen.findByText('1 join(s) left');
     await user.click(within(row.closest('li') as HTMLElement).getByRole('button', { name: 'Revoke' }));
+    await answer(user, /^Revoke the invite/, 'Revoke');
     await waitFor(() => expect(mock.log.some((l) => l.op === 'invite.revoke')).toBe(true));
     await screen.findByText('No invites.');
   });
@@ -36,14 +42,19 @@ describe('settings: invites and removals (the owner’s machine)', () => {
   it('removes a member only after a confirmation that says what happens', async () => {
     const user = userEvent.setup();
     const { renderApp, mock, services } = await withApp();
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
     renderApp(<Settings />);
     const first = services.model.roster.get().members.find((m) => !m.you)!;
     const button = await screen.findByRole('button', { name: `Remove ${first.name} from the workspace` });
     await user.click(button);
-    expect(confirm.mock.calls[0]?.[0]).toMatch(new RegExp(`Every computer stops talking to them`));
+    const ask = await screen.findByRole('dialog', { name: new RegExp(`^Remove ${first.name} from `) });
+    expect(ask.textContent).toMatch(/Every computer stops talking to them/);
+    // Destructive: the focus starts on Cancel, so Enter does not remove anyone.
+    expect(document.activeElement).toBe(within(ask).getByRole('button', { name: 'Cancel' }));
+    await user.keyboard('{Enter}');
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(mock.log.some((l) => l.op === 'member.remove')).toBe(false);
     await user.click(button);
+    await answer(user, new RegExp(`^Remove ${first.name} from `), `Remove ${first.name}`);
     await waitFor(() => expect(mock.log.find((l) => l.op === 'member.remove')?.params).toMatchObject({ member: first.user_id }));
     await waitFor(() => expect(services.model.roster.get().members.some((m) => m.user_id === first.user_id)).toBe(false));
   });
@@ -51,33 +62,33 @@ describe('settings: invites and removals (the owner’s machine)', () => {
   it('says how many open invites a member removal revoked', async () => {
     const user = userEvent.setup();
     const { renderApp, services } = await withApp();
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const ws = services.model.workspaceId.get() as string;
     await services.model.transport.request('invite.create', { workspace: ws, uses: 2, days: 3 });
     await services.model.transport.request('invite.create', { workspace: ws, uses: 1, days: 3 });
     renderApp(<Settings />);
     await user.click(await screen.findByRole('button', { name: 'Remove Mei from the workspace' }));
+    await answer(user, /^Remove Mei from /, 'Remove Mei');
     await said('Mei was removed from the workspace, and 2 open invite(s) were revoked with it.');
   });
 
   it('lists the computers the daemon remembers as removed, also those removed before the app started, and forgives them', async () => {
     const user = userEvent.setup();
     const { renderApp, mock, services } = await withApp();
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderApp(<Settings />);
     // Removed before this window opened: the daemon's `members` answer lists it, with whose it was.
     const old = await screen.findByText(/belonged to Tomás, removed/);
     expect(old.closest('li')?.textContent).toContain('old-box');
     await user.click(screen.getByRole('button', { name: 'Remove ian-desktop' }));
-    await said('ian-desktop was removed. smurg remembers its key: forgive it below to let it join again.');
+    await answer(user, /^Remove the computer ian-desktop/, 'Remove ian-desktop');
+    await said('ian-desktop was removed. smurg remembers its key: to let it join again, use the button below.');
     expect(mock.removedKeys.map((k) => k.name)).toEqual(['ian-desktop', 'old-box']);
-    await screen.findByRole('button', { name: 'Forgive ian-desktop' });
+    await screen.findByRole('button', { name: 'Let ian-desktop join again' });
     expect(services.model.roster.get().removed.map((k) => k.name)).toEqual(['ian-desktop', 'old-box']);
-    await user.click(screen.getByRole('button', { name: 'Forgive ian-desktop' }));
+    await user.click(screen.getByRole('button', { name: 'Let ian-desktop join again' }));
     await waitFor(() => expect(mock.log.find((l) => l.op === 'machine.forgive')?.params).toMatchObject({ machine: 'a1b2c3d4e5f60718293a4b5c6d7e8f91' }));
-    await said('ian-desktop was forgiven: it may join again with an invite.');
-    await user.click(screen.getByRole('button', { name: 'Forgive old-box' }));
-    await said('old-box was forgiven: it may join again with an invite.');
+    await said('ian-desktop may join again with an invite.');
+    await user.click(screen.getByRole('button', { name: 'Let old-box join again' }));
+    await said('old-box may join again with an invite.');
     expect(mock.removedKeys).toEqual([]);
     await waitFor(() => expect(screen.queryByText('Removed computers')).toBeNull());
   });
@@ -99,6 +110,51 @@ describe('settings: invites and removals (the owner’s machine)', () => {
   });
 });
 
+describe('settings: what changed elsewhere, and a member’s only computer', () => {
+  it('reads the invites again when the roster changes (someone joined with one)', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp();
+    settingsTab.set('invites');
+    renderApp(<Settings />);
+    await screen.findByText('No invites.');
+    await user.click(screen.getByRole('button', { name: 'Create link' }));
+    await screen.findByText('1 join(s) left');
+    // Someone joins with it: the invite is used up, and the roster changes (no event is about invites).
+    const original = mock.request.bind(mock);
+    vi.spyOn(mock, 'request').mockImplementation((async (op: string, params: unknown) => {
+      const result = await original(op as never, params as never);
+      if (op !== 'invite.list') return result;
+      const { invites } = result as { invites: { uses_left: number; spent: boolean }[] };
+      return { invites: invites.map((i) => ({ ...i, uses_left: 0, spent: true })) };
+    }) as typeof mock.request);
+    const r = services.model.roster.get();
+    act(() => services.model.setRoster({ roster_version: r.version + 1, members: [...r.members], removed_machines: [...r.removed] }));
+    await screen.findByText('Used up or expired');
+    expect(screen.queryByText('1 join(s) left')).toBeNull();
+    // The link just made says so too, instead of how many it admits.
+    expect(screen.getByText('Used up or expired: this link no longer works.')).toBeTruthy();
+  });
+
+  it('offers to remove a member’s only computer, which keeps the member', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp();
+    renderApp(<Settings />);
+    const ravi = services.model.roster.get().members.find((m) => m.name === 'Ravi')!;
+    expect(ravi.machines).toHaveLength(1);
+    const machine = ravi.machines[0]!;
+    await user.click(await screen.findByRole('button', { name: /^Ravi/ }));
+    await user.click(await screen.findByRole('button', { name: `Remove ${machine.name}` }));
+    await answer(user, new RegExp(`^Remove the computer ${machine.name}`), `Remove ${machine.name}`);
+    await waitFor(() => expect(mock.log.find((l) => l.op === 'machine.remove')?.params).toMatchObject({ machine: machine.machine_id }));
+    await waitFor(() => expect(services.model.roster.get().members.find((m) => m.name === 'Ravi')?.machines).toEqual([]));
+    // Removing the member now says that Ravi has no computer in the workspace (not "their computers (none)").
+    await user.click(screen.getByRole('button', { name: 'Remove Ravi from the workspace' }));
+    const ask = await screen.findByRole('dialog', { name: /^Remove Ravi from / });
+    expect(ask.textContent).toContain('Ravi has no computer in the workspace now.');
+    await user.click(within(ask).getByRole('button', { name: 'Cancel' }));
+  });
+});
+
 describe('settings: removed computers on a machine that is not the owner’s', () => {
   it('lists them without a forgive button', async () => {
     const { renderApp, mock, services } = await withApp();
@@ -107,7 +163,7 @@ describe('settings: removed computers on a machine that is not the owner’s', (
     renderApp(<Settings />);
     await screen.findByText(/belonged to Tomás, removed/);
     expect(screen.getByText(/The owner removed these computers/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /^Forgive / })).toBeNull();
+    expect(screen.queryByRole('button', { name: /join again$/ })).toBeNull();
   });
 });
 

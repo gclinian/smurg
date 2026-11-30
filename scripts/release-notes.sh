@@ -64,9 +64,8 @@ install -m 755 smurg-$version-linux-x64/smurg ~/.local/bin/smurg
 \`\`\`
 
 Computers meet through a relay. The default is the shared relay \`https://relay.smurg.ai\` (login with Google),
-which a maintainer deploys by hand. When \`smurg login\` cannot reach it, it is not running yet: use a relay of
-your own (\`smurg login --relay <origin>\`) or the dev relay
-([README](https://github.com/gclinian/smurg#try-it-from-source)).
+which a maintainer deploys by hand. You can also use a relay of your own (\`smurg login --relay <origin>\`) or
+the dev relay ([README](https://github.com/gclinian/smurg#try-it-from-source)).
 
 The licenses of everything smurg is built from are in \`THIRD-PARTY-NOTICES.txt\` (in each archive and below).
 

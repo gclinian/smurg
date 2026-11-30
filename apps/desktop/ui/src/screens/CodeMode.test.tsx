@@ -183,15 +183,18 @@ describe('the file tree’s actions', () => {
     const user = userEvent.setup();
     const { mock } = await codeMode();
     await openFile(user, 'README.md');
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
     await user.click(within(tree()).getByRole('button', { name: 'Delete README.md' }));
-    expect(confirm).toHaveBeenLastCalledWith('Delete README.md? This cannot be undone.');
+    let ask = await screen.findByRole('dialog', { name: 'Delete README.md?' });
+    expect(ask.textContent).toContain('This cannot be undone.');
+    await user.click(within(ask).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
     expect(mock.files['README.md']).toBeDefined();
     await user.click(within(tree()).getByRole('button', { name: 'Delete README.md' }));
+    ask = await screen.findByRole('dialog', { name: 'Delete README.md?' });
+    await user.click(within(ask).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(mock.files['README.md']).toBeUndefined());
     await waitFor(() => expect(within(tree()).queryByRole('button', { name: 'README.md' })).toBeNull());
     await screen.findByText('No file open');
-    confirm.mockRestore();
   });
 
   it('refreshes when a files event names a changed folder', async () => {

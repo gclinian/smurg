@@ -14,6 +14,7 @@ import { notify } from '../state/notices.ts';
 import { useStore } from '../state/store.ts';
 import { openSession } from '../state/ui.ts';
 import { formatAgo } from '../ui/format.ts';
+import { smurgNoticeMachine } from './MailPanel.tsx';
 import { Badge, Button, Empty, TextArea } from '../ui/kit.tsx';
 
 export function InboxPanel() {
@@ -169,6 +170,37 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
         </article>
       );
     }
+    case 'unanswered_question': {
+      // An agent of this machine read a question from another member's agent and ended its turn without a reply: it
+      // may be asking its person in its terminal. Informational; it goes when the agent replies or ends.
+      const found = findMachine(members, k.session.machine);
+      const address = addressOf(members, k.session);
+      return (
+        <article className="card card-attn" aria-label={t('inbox.unansweredTitle', { address, member: k.from_member })}>
+          <header className="card-head">
+            <Badge tone="warn">{t('inbox.kindUnanswered')}</Badge>
+            {when}
+          </header>
+          <p className="card-lead">{t('inbox.unansweredLead', { from: k.mail.from, member: k.from_member, address })}</p>
+          <MailBody mail={k.mail} />
+          {more}
+          <div className="card-actions">
+            <Button
+              variant="primary"
+              size="sm"
+              icon="terminal"
+              onClick={() => ui.set((s) => openSession(s, { machine: k.session.machine, session: k.session.id }))}
+              disabled={!found}
+            >
+              {t('inbox.openTerminal')}
+            </Button>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => void answer('dismiss')}>
+              {t('inbox.dismiss')}
+            </Button>
+          </div>
+        </article>
+      );
+    }
     case 'orphan_result': {
       // A result or an escalation for a requester that has ended, or mail its agent never read before it exited.
       const answerMail = k.mail.kind === 'result' || k.mail.kind === 'escalation';
@@ -180,7 +212,7 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
           </header>
           <p className="card-lead">{answerMail ? t('inbox.orphanLead', { to: k.mail.to }) : t('inbox.orphanUnreadLead', { to: k.mail.to })}</p>
           <p className="card-meta">
-            <span className="mono">{k.mail.from}</span>
+            {smurgNoticeMachine(k.mail) ? t('mail.fromSmurg', { machine: k.mail.from }) : <span className="mono">{k.mail.from}</span>}
           </p>
           <MailBody mail={k.mail} />
           {more}

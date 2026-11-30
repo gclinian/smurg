@@ -794,6 +794,9 @@ export class MockTransport extends BaseTransport {
         this.loginPending = false;
         this.account = { ...fx.ME };
         return { account: this.account };
+      case 'login.cancel':
+        this.loginPending = false;
+        return {};
       case 'login.dev':
         this.account = { user_id: `u_${String(params['name']).toLowerCase()}`, name: String(params['name']), email: String(params['email']), relay: String(params['relay'] ?? 'http://127.0.0.1:8787') };
         return { account: this.account };

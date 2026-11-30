@@ -395,6 +395,19 @@ pub fn inbox_item(i: &InboxItem) {
             status(session.status),
             l(&session.name)
         ),
+        InboxItemKind::UnansweredQuestion {
+            session,
+            mail,
+            from_member,
+        } => say!(
+            "{id}  the agent {} read a question from {} ({}) and ended its turn without a reply; it may be asking you in its terminal: smurg attach {}\n    {}\n{}\n    dismiss: smurg inbox answer {id} dismiss",
+            l(&session.name),
+            l(from_member),
+            d(&mail.from),
+            l(&session.name),
+            subject_or_kind(&mail.subject, mail.kind),
+            body(&mail.body, P),
+        ),
         InboxItemKind::OrphanResult { mail } => say!(
             "{id}  {} for {}, whose session has exited: {}\n{}\n    dismiss: smurg inbox answer {id} dismiss",
             kind(mail.kind),
@@ -461,6 +474,11 @@ fn sender_lines(m: &MailView) -> (String, String, &'static str) {
             format!("{} (a person: {name})", d(&m.mail.from)),
             format!("{member} (a person)"),
             "This is mail from a person, sent through smurg; it is not your user typing in this terminal.",
+        ),
+        Address::Machine(_) | Address::MachineId(_) => (
+            format!("{} (smurg on that computer; {name}'s)", d(&m.mail.from)),
+            format!("{member} (whose computer it is; nobody wrote this)"),
+            "This is a notice that smurg wrote. No agent and no person wrote it, and it is not from your user.",
         ),
         other => (
             format!("{} (an agent of {name})", d(other)),

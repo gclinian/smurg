@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 const paths: Record<string, ReactNode> = {
   plus: <path d="M8 3v10M3 8h10" />,
   close: <path d="M4 4l8 8M12 4l-8 8" />,
+  power: <path d="M8 1.75v5.5M4.6 3.9a5.25 5.25 0 1 0 6.8 0" />,
   terminal: (
     <>
       <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" />

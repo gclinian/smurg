@@ -19,6 +19,44 @@ body {
   overflow: hidden;
 }
 
+/*
+ * The interface's own chrome (sidebar, top bar, pane headers, tabs, buttons, labels, badges) cannot be selected:
+ * WebKit selects the word under a right click, and a selection would bring back the webview's own menu
+ * (app/context-menu.ts). Text a person may want to copy is selectable again: the list is SELECTABLE_CONTENT there.
+ */
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input,
+textarea,
+[contenteditable=''],
+[contenteditable='true'],
+/* selectable-content: start */
+pre,
+code,
+.mono,
+.card-text,
+.card-lead,
+.card-meta,
+.message-body,
+.message-notice,
+.message-from,
+.message-to,
+.copy-text,
+.login-code-value,
+.facts dd,
+.form-error,
+.field-error,
+.panel-error,
+.banner-detail,
+.banner-list
+/* selectable-content: end */ {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 h1,
 h2,
 h3,

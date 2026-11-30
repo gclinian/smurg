@@ -460,8 +460,7 @@ impl Daemon {
             MailKind::Escalation => {
                 let notice = mail.from == Address::Machine(c.machine.name.clone())
                     && mail.reply_to.is_some_and(|r| ours_to_them(&r))
-                    && (mail.body == crate::mail::NOTICE_NOT_ALLOWED
-                        || mail.body == crate::mail::NOTICE_AGENT_EXITED);
+                    && crate::mail::is_notice(&mail.body);
                 if !notice {
                     return Err(forbidden(
                         "another machine may not send escalation mail; its owner's machine writes it",

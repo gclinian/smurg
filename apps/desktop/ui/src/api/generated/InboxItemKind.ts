@@ -36,7 +36,19 @@ from_member: string, } | { "kind": "waiting_session",
 /**
  * The session.
  */
-session: SessionInfo, } | { "kind": "orphan_result", 
+session: SessionInfo, } | { "kind": "unanswered_question", 
+/**
+ * The session that read the question.
+ */
+session: SessionInfo, 
+/**
+ * The question.
+ */
+mail: Mail, 
+/**
+ * The sender's member name.
+ */
+from_member: string, } | { "kind": "orphan_result", 
 /**
  * The mail.
  */

@@ -1,12 +1,13 @@
 // The window: top bar (views, drawers, connection), the sidebar tree, the main area (terminals, code mode or
 // settings) and the side drawer (inbox, mail, tasks). Keyboard shortcuts: app/shortcuts.ts.
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { inviteFromDeepLink } from '../api/adapters.ts';
 import { toTransportError } from '../api/transport.ts';
 import { useT } from '../i18n/i18n.ts';
 import { dismiss, notices } from '../state/notices.ts';
 import { useStore } from '../state/store.ts';
-import { closePane, dropMissing, focusPane, toggleDrawer, type Drawer, type MainView } from '../state/ui.ts';
+import { readPanes, writePanes } from '../state/pane-memory.ts';
+import { closePane, dropMissing, focusPane, restorePanes, savedPanesOf, toggleDrawer, type Drawer, type MainView } from '../state/ui.ts';
 import { CodeMode } from '../screens/CodeMode.tsx';
 import { InboxPanel } from '../screens/InboxPanel.tsx';
 import { MailPanel } from '../screens/MailPanel.tsx';
@@ -15,9 +16,12 @@ import { AccountSection, JoinSection, Settings, pendingInvite, settingsTab } fro
 import { Sidebar } from '../screens/Sidebar.tsx';
 import { TasksPanel } from '../screens/TasksPanel.tsx';
 import { TerminalArea } from '../screens/TerminalArea.tsx';
+import { examplePath } from '../ui/format.ts';
 import { Icon, type IconName } from '../ui/icons.tsx';
-import { Button, Field, IconButton, TextInput, cx } from '../ui/kit.tsx';
+import { Button, Field, IconButton, TextInput, cx, useInterval } from '../ui/kit.tsx';
 import { useApp } from './context.tsx';
+import { returnKeyboard } from '../terminal/keyboard.ts';
+import { SELECTABLE_CONTENT, suppressNativeMenu } from './context-menu.ts';
 import { matchShortcut, shortcutText } from './shortcuts.ts';
 
 export function App() {
@@ -32,6 +36,42 @@ export function App() {
   useShortcuts();
   useDeepLinks();
   usePrunePanes();
+  usePaneMemory();
+  useStatusWatch();
+  useEffect(() => suppressNativeMenu(document), []);
+  // The window comes to the front (also right after the app started and restored its panes): the keyboard rule again.
+  useEffect(() => {
+    const onFocus = (): void => returnKeyboard();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
+  // A press of the mouse on the interface takes the focus from the terminal, and WebKit gives it to nothing (it does
+  // not focus a clicked button): the rule again. Not when the press selected text: taking the focus would clear it.
+  // That is a press that began in text (it may end outside): one on the interface leaves an older selection as it is.
+  useEffect(() => {
+    let inText = false;
+    const onDown = (event: PointerEvent): void => {
+      inText = event.target instanceof Element && event.target.closest(SELECTABLE_CONTENT.join(', ')) !== null;
+    };
+    const onUp = (): void => {
+      const selection = window.getSelection();
+      if (inText && selection && !selection.isCollapsed && selection.toString() !== '') return;
+      returnKeyboard();
+    };
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, []);
+  // A drawer closes (by a shortcut too): what had the focus in it is gone, so the rule again.
+  useEffect(() => {
+    if (!drawer) return;
+    return () => {
+      if (!ui.get().drawer) returnKeyboard();
+    };
+  }, [drawer, ui]);
 
   const onboarding = load.state === 'ready' && status !== null && workspaceId === null;
   return (
@@ -39,14 +79,21 @@ export function App() {
       <TopBar />
       <ConnectionBanner />
       {onboarding ? (
-        <main className="onboarding" id="main">
-          <Onboarding />
-        </main>
+        view === 'settings' ? (
+          // Without a workspace: the account, the language and look, and joining one (Settings shows only those).
+          <main className="main main-full" id="main" aria-label={t('app.main')}>
+            <Settings noWorkspace />
+          </main>
+        ) : (
+          <main className="onboarding" id="main">
+            <Onboarding />
+          </main>
+        )
       ) : (
         <>
           <Sidebar />
           <main className="main" id="main" aria-label={t('app.main')}>
-            {view === 'terminals' && <TerminalArea />}
+            <TerminalArea visible={view === 'terminals'} />
             {view === 'code' && <CodeMode />}
             {view === 'settings' && <Settings />}
           </main>
@@ -72,17 +119,21 @@ function TopBar() {
   const view = useStore(ui, (s) => s.view);
   const drawer = useStore(ui, (s) => s.drawer);
   const inboxCount = useStore(model.inbox, (items) => items.length);
+  const noWorkspace = useNoWorkspace();
   const setView = (next: MainView): void => ui.set((s) => ({ ...s, view: next }));
-  const views: { id: MainView; label: string; icon: IconName; key: string }[] = [
-    { id: 'terminals', label: t('view.terminals'), icon: 'terminal', key: 'KeyT' },
-    { id: 'code', label: t('view.code'), icon: 'code', key: 'KeyE' },
-    { id: 'settings', label: t('view.settings'), icon: 'settings', key: 'Comma' },
+  // Without a workspace there is nothing to show in code mode or the panels: they say why instead of doing nothing.
+  // `terminals` is the welcome page then, and Settings has what needs no workspace.
+  const views: { id: MainView; label: string; icon: IconName; key: string; needsWorkspace: boolean }[] = [
+    { id: 'terminals', label: noWorkspace ? t('view.welcome') : t('view.terminals'), icon: 'terminal', key: 'KeyT', needsWorkspace: false },
+    { id: 'code', label: t('view.code'), icon: 'code', key: 'KeyE', needsWorkspace: true },
+    { id: 'settings', label: t('view.settings'), icon: 'settings', key: 'Comma', needsWorkspace: false },
   ];
   const drawers: { id: Exclude<Drawer, null>; label: string; icon: IconName; key: string }[] = [
     { id: 'inbox', label: t('view.inbox'), icon: 'inbox', key: 'KeyI' },
     { id: 'mail', label: t('view.mail'), icon: 'mail', key: 'KeyM' },
     { id: 'tasks', label: t('view.tasks'), icon: 'tasks', key: 'KeyK' },
   ];
+  const off = (needsWorkspace: boolean): boolean => noWorkspace && needsWorkspace;
   return (
     <header className="topbar">
       <a className="skip" href="#main">
@@ -94,7 +145,15 @@ function TopBar() {
       </span>
       <nav className="views" aria-label={t('app.views')}>
         {views.map((v) => (
-          <button key={v.id} type="button" className={cx('view-btn', view === v.id && 'view-on')} aria-current={view === v.id ? 'page' : undefined} onClick={() => setView(v.id)} title={`${v.label} (${shortcutText(v.key)})`}>
+          <button
+            key={v.id}
+            type="button"
+            className={cx('view-btn', view === v.id && !off(v.needsWorkspace) && 'view-on', off(v.needsWorkspace) && 'view-off')}
+            aria-current={view === v.id && !off(v.needsWorkspace) ? 'page' : undefined}
+            aria-disabled={off(v.needsWorkspace) || undefined}
+            onClick={() => !off(v.needsWorkspace) && setView(v.id)}
+            title={off(v.needsWorkspace) ? t('view.needsWorkspace', { what: v.label }) : `${v.label} (${shortcutText(v.key)})`}
+          >
             <Icon name={v.icon} />
             <span>{v.label}</span>
           </button>
@@ -103,7 +162,15 @@ function TopBar() {
       <span className="topbar-gap" />
       <div className="drawer-toggles" role="group" aria-label={t('app.drawers')}>
         {drawers.map((d) => (
-          <button key={d.id} type="button" className={cx('view-btn', drawer === d.id && 'view-on')} aria-pressed={drawer === d.id} onClick={() => ui.set((s) => toggleDrawer(s, d.id))} title={`${d.label} (${shortcutText(d.key)})`}>
+          <button
+            key={d.id}
+            type="button"
+            className={cx('view-btn', drawer === d.id && !noWorkspace && 'view-on', noWorkspace && 'view-off')}
+            aria-pressed={noWorkspace ? undefined : drawer === d.id}
+            aria-disabled={noWorkspace || undefined}
+            onClick={() => !noWorkspace && ui.set((s) => toggleDrawer(s, d.id))}
+            title={noWorkspace ? t('view.needsWorkspace', { what: d.label }) : `${d.label} (${shortcutText(d.key)})`}
+          >
             <Icon name={d.icon} />
             <span>{d.label}</span>
             {d.id === 'inbox' && inboxCount > 0 && (
@@ -119,6 +186,19 @@ function TopBar() {
   );
 }
 
+/** The daemon answered and this computer is in no workspace (the welcome page is shown). */
+function useNoWorkspace(): boolean {
+  const { model } = useApp();
+  const ready = useStore(model.load, (l) => l.state === 'ready');
+  const hasStatus = useStore(model.status, (s) => s !== null);
+  const workspaceId = useStore(model.workspaceId);
+  return ready && hasStatus && workspaceId === null;
+}
+
+/**
+ * The app's connection to the smurg daemon on this computer, said as such: it is not the workspace's connection to
+ * the relay (the sidebar's Online/Offline), and it is there before any login.
+ */
 function ConnectionPill() {
   const { model } = useApp();
   const t = useT();
@@ -133,8 +213,9 @@ function ConnectionPill() {
           : c.state === 'no_smurg'
             ? t('conn.noSmurg')
             : t('conn.disconnected');
+  const hint = (c.state === 'disconnected' || c.state === 'no_smurg') && c.message ? c.message : c.state === 'connected' ? t('conn.connectedHint') : text;
   return (
-    <span className={cx('conn', `conn-${c.state}`)} role="status" title={(c.state === 'disconnected' || c.state === 'no_smurg') && c.message ? c.message : text}>
+    <span className={cx('conn', `conn-${c.state}`)} role="status" title={hint}>
       <span className="conn-dot" aria-hidden="true" />
       <span>{text}</span>
       {model.transport.kind === 'mock' && <span className="conn-mock">{t('conn.mock')}</span>}
@@ -254,8 +335,8 @@ function Onboarding() {
           <h3 className="section-title">{t('onboard.createTitle')}</h3>
           <p className="section-lead">{t('onboard.createLead')}</p>
           <form className="form" onSubmit={create}>
-            <Field label={t('onboard.folder')} hint={t('onboard.folderHint')}>
-              {(id, d) => <TextInput id={id} aria-describedby={d} value={folder} placeholder="/home/you/src/project" onChange={(e) => setFolder(e.target.value)} />}
+            <Field label={t('onboard.folder')} hint={t('onboard.folderHint', { example: examplePath() })}>
+              {(id, d) => <TextInput id={id} aria-describedby={d} value={folder} onChange={(e) => setFolder(e.target.value)} />}
             </Field>
             <Field label={t('onboard.name')} hint={t('onboard.nameHint')}>
               {(id, d) => <TextInput id={id} aria-describedby={d} value={name} onChange={(e) => setName(e.target.value)} />}
@@ -281,12 +362,14 @@ function Onboarding() {
 }
 
 function useShortcuts(): void {
-  const { ui } = useApp();
+  const { model, ui } = useApp();
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       const id = matchShortcut(event);
       if (!id) return;
       event.preventDefault();
+      // Without a workspace only Settings and the welcome page are there.
+      if (model.workspaceId.get() === null && id !== 'settings' && id !== 'terminals') return;
       ui.set((s) => {
         switch (id) {
           case 'newSession':
@@ -307,7 +390,8 @@ function useShortcuts(): void {
           case 'pane2':
           case 'pane3':
           case 'pane4':
-            return focusPane(s, Number(id.slice(4)) - 1);
+            // The shortcut is explicit: its terminal takes the keyboard even from a field (below).
+            return focusPane(s, Number(id.slice(4)) - 1, { keyboard: false });
         }
       });
       if (id.startsWith('pane')) {
@@ -316,7 +400,7 @@ function useShortcuts(): void {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [ui]);
+  }, [model, ui]);
 }
 
 function useDeepLinks(): void {
@@ -348,4 +432,53 @@ function usePrunePanes(): void {
     const offline = (machine: string): boolean => machine !== thisMachine && !(members.some((m) => m.machines.some((x) => x.machine_id === machine && x.online)));
     ui.set((s) => dropMissing(s, (ref) => offline(ref.machine) || !(ref.machine in sessions) || (sessions[ref.machine] ?? []).some((x) => x.id === ref.session)));
   }, [sessions, members, thisMachine, ui]);
+}
+
+/**
+ * The panes of each workspace survive a restart of the app: when a workspace is loaded, the panes remembered for it
+ * come back for the sessions that still run; from then on every change of its panes is remembered.
+ */
+export function usePaneMemory(): void {
+  const { model, ui } = useApp();
+  const ready = useStore(model.load, (l) => l.state === 'ready');
+  const workspaceId = useStore(model.workspaceId);
+  // This machine's list is there: the workspace's sessions were listed (a switch of workspace empties them first).
+  const listed = useStore(model.sessions, (all) => {
+    const me = model.thisMachine();
+    return me !== null && me in all;
+  });
+  const restored = useRef<string | null>(null);
+  useEffect(() => {
+    if (!ready || !listed || !workspaceId || restored.current === workspaceId) return;
+    restored.current = workspaceId;
+    const sessions = model.sessions.get();
+    ui.set((s) => restorePanes(s, readPanes(workspaceId), (ref) => (sessions[ref.machine] ?? []).some((x) => x.id === ref.session && x.status !== 'exited')));
+  }, [ready, listed, workspaceId, model, ui]);
+  useEffect(() => {
+    let last = ui.get();
+    return ui.subscribe(() => {
+      const now = ui.get();
+      const changed = now.panes !== last.panes || now.focused !== last.focused;
+      last = now;
+      const ws = model.workspaceId.get();
+      // Only once the workspace's own panes are back, so its memory is never written over by the empty start.
+      if (changed && ws && restored.current === ws) writePanes(ws, savedPanesOf(now));
+    });
+  }, [model, ui]);
+}
+
+/** How often `status` is asked again while the workspace shows Offline, and while it shows Online. */
+export const STATUS_POLL_MS = { offline: 3_000, online: 30_000 } as const;
+
+/**
+ * Whether this computer reaches the relay (the sidebar's Online/Offline) is in `status`, and no event says when it
+ * changes: a new workspace is still connecting when its first `status` is read. Ask again, often while it says
+ * Offline, now and then while it says Online.
+ */
+export function useStatusWatch(): void {
+  const { model } = useApp();
+  const connected = useStore(model.connection, (c) => c.state === 'connected');
+  const workspaceId = useStore(model.workspaceId);
+  const online = useStore(model.status, (s) => s?.workspaces.find((w) => w.id === workspaceId)?.online ?? null);
+  useInterval(() => void model.refreshStatus(), connected && online !== null ? (online ? STATUS_POLL_MS.online : STATUS_POLL_MS.offline) : null);
 }

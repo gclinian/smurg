@@ -1851,7 +1851,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "smurg-cli"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "clap",
  "futures-util",
@@ -1872,7 +1872,7 @@ dependencies = [
 
 [[package]]
 name = "smurg-daemon"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -1895,7 +1895,7 @@ dependencies = [
 
 [[package]]
 name = "smurg-files"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "hex",
  "ignore",
@@ -1911,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "smurg-proto"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "base64 0.23.1",
  "blake2 0.11.0",
@@ -1930,7 +1930,7 @@ dependencies = [
 
 [[package]]
 name = "smurg-relay-core"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -1943,7 +1943,7 @@ dependencies = [
 
 [[package]]
 name = "smurg-relay-dev"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "axum",
  "futures-util",
@@ -1958,7 +1958,7 @@ dependencies = [
 
 [[package]]
 name = "smurg-relay-worker"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
