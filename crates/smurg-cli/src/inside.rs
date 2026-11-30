@@ -86,7 +86,8 @@ pub fn owner_only() -> CliError {
 }
 
 /// The folders a `--body-file` / `--spec-file` may be in when the command runs inside a session:
-/// the working directory tree, the temporary directory (`$TMPDIR` and the system's) and
+/// the working directory tree, the temporary directory (`$TMPDIR`, the system's, and `/tmp`, which on
+/// macOS is a different folder from `$TMPDIR` and is where agents often write) and
 /// `$CLAUDE_CODE_TMPDIR`. Canonical; the ones that do not exist are left out.
 fn allowed_roots() -> Vec<PathBuf> {
     let mut v = Vec::new();
@@ -94,6 +95,7 @@ fn allowed_roots() -> Vec<PathBuf> {
         v.push(d);
     }
     v.push(std::env::temp_dir());
+    v.push(PathBuf::from("/tmp"));
     for k in ["TMPDIR", "CLAUDE_CODE_TMPDIR"] {
         if let Some(d) = std::env::var_os(k).filter(|d| !d.is_empty()) {
             v.push(PathBuf::from(d));
