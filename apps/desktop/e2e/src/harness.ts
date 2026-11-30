@@ -316,7 +316,8 @@ export class Stack {
   }
 
   private async openPage(d: Daemon): Promise<Page> {
-    const context = await (this.browser as Browser).newContext({ viewport: { width: 1600, height: 1000 } });
+    // The tests look for the interface's English text, whatever the language of this computer is.
+    const context = await (this.browser as Browser).newContext({ viewport: { width: 1600, height: 1000 }, locale: 'en-US' });
     this.contexts.push(context);
     const page = await context.newPage();
     page.on('pageerror', (error) => {
