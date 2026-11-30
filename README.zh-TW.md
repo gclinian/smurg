@@ -38,6 +38,9 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
+- 同一批 Rust 測試在 macOS 上：在一台 Apple silicon 的 Mac（macOS 27）連跑五次，每次 237 個通過（兩個只在 Linux 上跑的
+  測試不會在那裡編譯），另外也在 GitHub 的 `macos-15` runner 上的 CI 跑過。
+- GitHub 上的 CI（`.github/workflows/ci.yml`）：五個工作全部通過。
 - 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：21 個檔案、142 個測試通過。
 - Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：18 個測試通過，clippy 沒有警告。沒有打開過視窗。
 - 端對端（`pnpm check:e2e`，見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)）：11 個情境，對象是
@@ -58,17 +61,18 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
   11. 強化：每個頁面都在 `Object.prototype` 凍結的狀態下執行，而且沒有任何頁面出現腳本錯誤。
 - Linux x64 的發行版建置，做法和 release workflow 相同：`.deb` 和 `.AppImage` 裡各有一個會回報自己版本的 `smurg`。
   沒有實際安裝這些套件，也沒有啟動裡面的 app。
+- macOS（Apple silicon）的發行版建置：帶 ad hoc 簽章的 `smurg.app` 和 `.dmg`。這個 app 透過 ssh 用暫存的狀態資料夾
+  啟動過一次：它持續執行、啟動了自己內含的 `smurg` daemon，`smurg status` 也有回應。沒有人看到它的視窗。
 
 沒驗證過
 
-- 桌面視窗從來沒打開過（沒有螢幕）；跑過的是 Tauri shell 的測試和 clippy，不是視窗本身。`Object.prototype` 的凍結是在
-  Chrome 裡檢查的，不是在 app 自己的 WebKit 視窗裡。
+- 還沒有人看過桌面視窗：在 Linux 上從來沒打開過（沒有螢幕），在 macOS 上是在看不到畫面的情況下啟動的。
+  `Object.prototype` 的凍結是在 Chrome 裡檢查的，不是在 app 自己的 WebKit 視窗裡。
 - Cloudflare Durable Object 的休眠（hibernation）和 Google 登入都沒實際跑過（只用了 wrangler 的本機執行環境和 dev
   login）。
 - 連到真正 relay 的 TLS 沒有實際跑過（所有測試都走 loopback 上的 HTTP）。
 - 真正的 `claude` 只手動啟動過一次並到了 `idle`；從來沒有送過任何提示給它。
-- 從來沒在 macOS 上跑過。
-- CI workflow 從來沒在 GitHub 上跑過。
+- Intel 的 macOS 和 arm64 的 Linux 都沒有跑過：它們的發行版是在 GitHub 的 runner 上建置的。
 
 另外：smurg 只能在 Unix（Linux 和 macOS）上跑，不支援 Windows。
 

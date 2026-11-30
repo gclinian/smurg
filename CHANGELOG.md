@@ -63,6 +63,10 @@ at the tag `v0.7.0`.
   npm package built in, with its license text; `pnpm run check:notices` fails when it is stale.
 - **smurg.ai:** the source of the 0.7.0 product page (`apps/site`) is removed; the page that is online still
   describes 0.7.0, and its installer still installs 0.7.0.
+- **macOS:** the tests now pass there (a Mac and GitHub's runner). Found on the way: an agent's `--spec-file` or
+  `--body-file` in `/tmp` was refused on macOS, where `$TMPDIR` is another folder (the skill guide always said
+  `/tmp` is allowed); a daemon started right after another one stopped could be told "another smurg daemon is
+  running" (it now tries the lock again for up to a second).
 - **Development:** `pnpm check` also runs `check:notices` and `check:shell` (the Tauri shell's fmt, clippy and
   tests), and CI has a `shell` job. The end-to-end tests have 11 scenarios; the last one expects a frozen
   `Object.prototype` and no script error in any page.

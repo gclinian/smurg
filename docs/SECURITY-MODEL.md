@@ -239,12 +239,15 @@ kept. Removed machine keys: at most 256.
 
 ## What was not verified
 
-- The desktop window was never opened (no display); the Tauri shell's tests and clippy ran, not the window.
+- Nobody has looked at the desktop window: on Linux it was never opened (no display), on macOS the app was started
+  without a screen to see it on. The frozen `Object.prototype` of its page was checked in Chrome, not in the app's
+  own WebKit view.
 - Cloudflare Durable Object hibernation and the Google login were not exercised (wrangler's local runtime only, dev
   login).
 - TLS to a real relay was not exercised (every test runs over loopback HTTP).
 - The real `claude` was started once by hand and reached `idle`; no prompt was ever sent to it.
-- macOS was never run.
-- The CI workflow was never run on GitHub.
+- macOS on Intel and Linux on arm64 were never run. On macOS the check that an owner request does not come from
+  one of the daemon's sessions sees less than on Linux: it knows the session's own program, its session id and its
+  process group, but cannot walk up a process's parents.
 
 Reporting a vulnerability: see [SECURITY.md](../SECURITY.md).

@@ -42,6 +42,9 @@ Verified
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
+- The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), five runs in a row, 237 pass each time
+  (the two Linux-only tests are not built there), and on GitHub's `macos-15` runner in CI.
+- CI on GitHub (`.github/workflows/ci.yml`): all five jobs pass.
 - The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 142 pass, in 21
   files.
 - The Tauri shell (`cargo test` in `apps/desktop/src-tauri`): 18 tests pass, and clippy is clean. No window was
@@ -72,17 +75,20 @@ Verified
   11. hardening: every page ran with `Object.prototype` frozen, and no page raised a script error.
 - A release build on Linux x64, made the way the release workflow makes it: the `.deb` and the `.AppImage` each
   contain a `smurg` that says its version. The packages were not installed, and the app in them was not started.
+- A release build on macOS (Apple silicon): `smurg.app` with an ad hoc signature and the `.dmg`. The app was
+  started once over ssh with a temporary state directory: it stayed up, started the `smurg` daemon it carries,
+  and `smurg status` answered. Its window was not seen.
 
 Not verified
 
-- The desktop window was never opened (no display); the Tauri shell's tests and clippy ran, not the window. The
-  frozen `Object.prototype` was checked in Chrome, not in the app's own WebKit view.
+- Nobody has looked at the desktop window: on Linux it was never opened (no display), on macOS it was started
+  without a screen to see it on. The frozen `Object.prototype` was checked in Chrome, not in the app's own WebKit
+  view.
 - Cloudflare Durable Object hibernation and the Google login were not exercised (wrangler's local runtime only,
   dev login).
 - TLS to a real relay was not exercised (every test runs over loopback HTTP).
 - The real `claude` was started once by hand and reached `idle`; no prompt was ever sent to it.
-- macOS was never run.
-- The CI workflow was never run on GitHub.
+- macOS on Intel was never run, and neither was Linux on arm64: their release builds come from GitHub's runners.
 
 Also: smurg runs only on Unix (Linux and macOS); there is no Windows support.
 

@@ -192,11 +192,12 @@ smurg 會自己刪除的東西（啟動時和每小時一次）：超過 30 天�
 
 ## 沒有驗證過的部分
 
-- 桌面視窗從來沒有打開過（沒有顯示器）；跑過的是 Tauri 外殼的測試和 clippy，不是視窗本身。
+- 還沒有人看過桌面視窗：在 Linux 上從來沒有打開過（沒有顯示器），在 macOS 上是在看不到畫面的情況下啟動的。頁面的
+  `Object.prototype` 凍結是在 Chrome 裡檢查的，不是在 app 自己的 WebKit 視窗裡。
 - Cloudflare Durable Object 的休眠和 Google 登入都沒有實際跑過（只用了 wrangler 的本機執行環境和 dev login）。
 - 連到真正 relay 的 TLS 沒有實際跑過（所有測試都走 loopback 的 HTTP）。
 - 真正的 `claude` 只手動啟動過一次，到了 `idle`；從來沒有送過提示詞給它。
-- 從來沒有在 macOS 上跑過。
-- CI workflow 從來沒有在 GitHub 上跑過。
+- Intel 的 macOS 和 arm64 的 Linux 都沒有跑過。在 macOS 上，「擁有者的請求不是來自 daemon 自己的 session」這項檢查
+  看得比 Linux 少：它認得 session 自己的程式、它的 session id 和 process group，但沒辦法沿著行程的父行程往上找。
 
 回報安全漏洞：見 [SECURITY.md](../../SECURITY.md)（英文）。
