@@ -21,7 +21,7 @@ import { Icon, type IconName } from '../ui/icons.tsx';
 import { Button, Field, IconButton, TextInput, cx, useInterval } from '../ui/kit.tsx';
 import { useApp } from './context.tsx';
 import { returnKeyboard } from '../terminal/keyboard.ts';
-import { suppressNativeMenu } from './context-menu.ts';
+import { SELECTABLE_CONTENT, suppressNativeMenu } from './context-menu.ts';
 import { matchShortcut, shortcutText } from './shortcuts.ts';
 
 export function App() {
@@ -47,14 +47,23 @@ export function App() {
   }, []);
   // A press of the mouse on the interface takes the focus from the terminal, and WebKit gives it to nothing (it does
   // not focus a clicked button): the rule again. Not when the press selected text: taking the focus would clear it.
+  // That is a press that began in text (it may end outside): one on the interface leaves an older selection as it is.
   useEffect(() => {
-    const onPress = (): void => {
+    let inText = false;
+    const onDown = (event: PointerEvent): void => {
+      inText = event.target instanceof Element && event.target.closest(SELECTABLE_CONTENT.join(', ')) !== null;
+    };
+    const onUp = (): void => {
       const selection = window.getSelection();
-      if (selection && !selection.isCollapsed && selection.toString() !== '') return;
+      if (inText && selection && !selection.isCollapsed && selection.toString() !== '') return;
       returnKeyboard();
     };
-    window.addEventListener('pointerup', onPress);
-    return () => window.removeEventListener('pointerup', onPress);
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointerup', onUp);
+    };
   }, []);
   // A drawer closes (by a shortcut too): what had the focus in it is gone, so the rule again.
   useEffect(() => {

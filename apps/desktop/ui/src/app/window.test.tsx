@@ -217,12 +217,19 @@ describe('the keyboard goes back to the terminal after a press on the interface 
     let before = keyboardHome.get();
     await user.click(document.querySelector('.sidebar') as HTMLElement);
     expect(keyboardHome.get()).toBe(before + 1);
-    // Selected text (to copy a mail, say) keeps its selection.
+    // A press that selects text (to copy a mail, say) keeps the selection, also when it ends outside the text.
+    const mail = document.createElement('p');
+    mail.className = 'message-body';
+    document.body.append(mail);
     const selection = vi.spyOn(window, 'getSelection').mockReturnValue({ isCollapsed: false, toString: () => 'some mail' } as Selection);
     before = keyboardHome.get();
-    await user.click(document.querySelector('.sidebar') as HTMLElement);
+    await user.pointer([{ keys: '[MouseLeft>]', target: mail }, { target: document.querySelector('.sidebar') as HTMLElement }, { keys: '[/MouseLeft]' }]);
     expect(keyboardHome.get()).toBe(before);
+    // A later press on the interface: WebKit leaves the old selection there (the interface cannot be selected).
+    await user.click(document.querySelector('.sidebar') as HTMLElement);
+    expect(keyboardHome.get()).toBe(before + 1);
     selection.mockRestore();
+    mail.remove();
     // A key on a button does not take the focus from the person who moves with the keyboard.
     top.focus();
     before = keyboardHome.get();
