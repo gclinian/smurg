@@ -254,8 +254,12 @@ async fn names_that_are_not_utf8_are_hidden() {
 #[tokio::test]
 async fn special_files_are_refused_and_hidden() {
     let e = env();
-    let dir = rustix::fs::open(&e.root, rustix::fs::OFlags::DIRECTORY, rustix::fs::Mode::empty()).unwrap();
-    rustix::fs::mkfifoat(&dir, "fifo", rustix::fs::Mode::from_bits_truncate(0o644)).unwrap();
+    // The `mkfifo` program, not rustix's `mkfifoat`: rustix has no such call on macOS.
+    let made = std::process::Command::new("mkfifo")
+        .arg(e.root.join("fifo"))
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo failed");
     let _sock = std::os::unix::net::UnixListener::bind(e.root.join("sock")).unwrap();
     // A read of a FIFO must not block: it is refused before any open.
     let err = tokio::time::timeout(std::time::Duration::from_secs(5), e.tree.read(OWNER, f("fifo")))
