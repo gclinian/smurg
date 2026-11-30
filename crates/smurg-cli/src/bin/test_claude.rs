@@ -22,6 +22,15 @@
 //! Enter; Ctrl-C and Ctrl-U clear the line. `FAKE_CLAUDE_NO_HOOKS=1`, or a first prompt that is exactly
 //! `no-hooks`, runs no hooks at all (a session that stays `starting`). A first prompt `da-at-start` asks
 //! the terminal for its device attributes before anything else and waits for the answer.
+//!
+//! What Claude Code shows around its prompt, for the daemon's reading of the screen:
+//! - a first prompt `trust-first` shows a question like Claude Code's folder trust question before the
+//!   session starts (no hook has run yet) and goes on at Enter;
+//! - a first prompt `boxed`, or the typed command `/menu`, turns on the input box: whenever the fake
+//!   waits for input it draws a rule, the prompt mark with the typed text, and a rule, as Claude Code
+//!   does;
+//! - the typed command `/menu` (no hook runs, as for Claude Code's own commands) shows a menu in place
+//!   of the box; Escape closes it.
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -42,6 +51,26 @@ fn out(text: &str) {
     let mut o = std::io::stdout();
     let _ = o.write_all(text.replace('\n', "\r\n").as_bytes());
     let _ = o.flush();
+}
+
+/// Claude Code's input box with `line` in it.
+fn draw_box(line: &str) {
+    let rule = "\u{2500}".repeat(40);
+    out(&format!(
+        "\n{rule}\n\u{276f}\u{a0}{line}\n{rule}\n  fake status line\n"
+    ));
+}
+
+/// A question shown before the session starts; any keys, then Enter, answer it.
+fn ask_before_start() {
+    out("\n Accessing workspace:\n\n \u{276f} No, exit\n   Yes, I trust this folder\n\n Enter to confirm\n");
+    let mut input = std::io::stdin();
+    let mut b = [0u8; 1];
+    while let Ok(1) = input.read(&mut b) {
+        if b[0] == b'\r' || b[0] == b'\n' {
+            break;
+        }
+    }
 }
 
 fn quote(s: &str) -> String {
@@ -290,6 +319,18 @@ fn main() {
         out(&format!("[da] {a}\n"));
         prompt = None;
     }
+    let mut boxed = false;
+    match prompt.as_deref() {
+        Some("trust-first") => {
+            ask_before_start();
+            prompt = None;
+        }
+        Some("boxed") => {
+            boxed = true;
+            prompt = None;
+        }
+        _ => {}
+    }
     out(&format!("fake-claude ready ({name})\n"));
     fake.hook("SessionStart", json!({ "source": "startup" }));
     if let Some(p) = prompt.filter(|p| p != "no-hooks") {
@@ -297,9 +338,13 @@ fn main() {
     } else {
         out("[idle]\n");
     }
+    if boxed {
+        draw_box("");
+    }
     let mut pending: Vec<u8> = Vec::new();
     let mut line = String::new();
     let mut in_paste = false;
+    let mut in_menu = false;
     let mut buf = [0u8; 4096];
     let mut input = std::io::stdin();
     loop {
@@ -311,6 +356,18 @@ fn main() {
         loop {
             if pending.is_empty() {
                 break;
+            }
+            if in_menu {
+                // Escape alone closes the menu; every other key (an arrow is three bytes) moves in it.
+                let b = pending.remove(0);
+                if b == 0x1b && pending.is_empty() {
+                    in_menu = false;
+                    out("[menu closed]\n");
+                    draw_box("");
+                } else if b == 0x1b {
+                    pending.drain(..pending.len().min(2));
+                }
+                continue;
             }
             if pending.starts_with(PASTE_START) {
                 in_paste = true;
@@ -330,17 +387,36 @@ fn main() {
                 b'\r' | b'\n' if in_paste => line.push('\n'),
                 b'\r' | b'\n' => {
                     let text = std::mem::take(&mut line);
+                    if text.trim() == "/menu" {
+                        boxed = true;
+                        in_menu = true;
+                        out("\n [menu]\n \u{276f} one\n   two\n Esc to close\n");
+                        continue;
+                    }
                     if !text.trim().is_empty() {
                         fake.submit(&text);
+                    }
+                    if boxed {
+                        draw_box("");
                     }
                 }
                 0x7f | 0x08 => {
                     line.pop();
+                    if boxed {
+                        draw_box(&line);
+                    }
                 }
-                0x03 | 0x15 => line.clear(),
+                0x03 | 0x15 => {
+                    line.clear();
+                    if boxed {
+                        draw_box("");
+                    }
+                }
                 b => {
                     line.push(b as char);
-                    if !in_paste {
+                    if boxed && !in_paste {
+                        draw_box(&line);
+                    } else if !in_paste {
                         out(&(b as char).to_string());
                     }
                 }

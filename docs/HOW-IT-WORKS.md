@@ -123,7 +123,8 @@ smurg never types a message into a terminal. It only tells the agent that mail w
    context, so the agent goes on and reads the mail.
 3. An `idle` agent gets the fixed line typed into its terminal, followed by Enter, but only when nobody typed into
    that terminal for 3 s and nothing is half-typed in its prompt. Otherwise the mail waits and smurg checks again
-   every 2 s.
+   every 2 s. What you typed there counts as half-typed until smurg knows it is gone: you sent it, you pressed
+   Ctrl-C or Ctrl-U, or the screen shows Claude Code's input box empty (after one of its menus, for example).
 
 `smurg check` prints the unread mail like this:
 

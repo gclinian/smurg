@@ -7,6 +7,9 @@
 //!   swallows these queries on purpose (so there is exactly one answer).
 //! - [`draft_change`]: whether a person's input leaves text in the prompt (a draft): then the idle wake
 //!   note is not pasted, so it never lands in the middle of what someone is typing.
+//! - [`ends_with_enter`]: whether the last key of a person's input was Enter (a dialog was answered).
+//! - [`prompt_is_empty`]: whether a screen shows Claude Code's input box with nothing in it: the proof
+//!   that ends a draft nothing else ended (a menu was used and closed, a dialog was answered by a key).
 
 /// A query the daemon may answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +109,8 @@ pub fn draft_change(input: &[u8]) -> Option<bool> {
                 i += 1;
             }
             b'\r' | b'\n' => i += 1,
+            // Escape alone (the last byte) closes a menu or does nothing: it never leaves text.
+            0x1b if i + 1 == input.len() => i += 1,
             0x1b => {
                 let (len, report) = escape(&input[i..]);
                 if !report {
@@ -120,6 +125,68 @@ pub fn draft_change(input: &[u8]) -> Option<bool> {
         }
     }
     if content { Some(true) } else { result }
+}
+
+/// Whether the last key of a person's input was Enter: `Some(true)` when it was, `Some(false)` when
+/// another key came after the last Enter (or there was no Enter), `None` when the input holds no key
+/// at all (only what a terminal sends by itself) or only an Escape.
+pub fn ends_with_enter(input: &[u8]) -> Option<bool> {
+    let mut result = None;
+    let mut i = 0;
+    while i < input.len() {
+        match input[i] {
+            b'\r' | b'\n' => {
+                result = Some(true);
+                i += 1;
+            }
+            0x1b if i + 1 == input.len() => i += 1,
+            0x1b => {
+                let (len, report) = escape(&input[i..]);
+                if !report {
+                    result = Some(false);
+                }
+                i += len.max(1);
+            }
+            _ => {
+                result = Some(false);
+                i += 1;
+            }
+        }
+    }
+    result
+}
+
+/// The mark Claude Code draws at the start of its input box (and before the chosen line of a menu).
+const PROMPT_MARK: char = '\u{276f}';
+/// The line Claude Code draws above and below its input box.
+const RULE: char = '\u{2500}';
+/// A rule is at least this many [`RULE`] characters.
+const RULE_MIN: usize = 8;
+
+/// True when the screen (its rows from the top) shows Claude Code's input box with nothing in it: the
+/// last row that starts with the prompt mark holds nothing else, and the rows right above and below
+/// it are rules. A menu or a dialog (they replace the box, or put text after the mark), typed text, a
+/// second line of a draft, a suggestion shown in the box, or a look this function does not know all
+/// give `false`: it only ever proves that the box is empty.
+pub fn prompt_is_empty<S: AsRef<str>>(rows: &[S]) -> bool {
+    let blank = |c: char| c.is_whitespace() || c == '\u{a0}';
+    let is_rule = |row: &str| {
+        let row = row.trim_matches(blank);
+        row.chars().count() >= RULE_MIN && row.chars().all(|c| c == RULE)
+    };
+    let Some(at) = rows
+        .iter()
+        .rposition(|row| row.as_ref().trim_start_matches(blank).starts_with(PROMPT_MARK))
+    else {
+        return false;
+    };
+    let row = rows[at].as_ref();
+    // The box starts at the left edge; a menu's mark is indented.
+    row.starts_with(PROMPT_MARK)
+        && row.chars().skip(1).all(blank)
+        && at > 0
+        && is_rule(rows[at - 1].as_ref())
+        && rows.get(at + 1).is_some_and(|below| is_rule(below.as_ref()))
 }
 
 /// The length of the escape sequence at the start of `s` and whether it is one a terminal sends by
@@ -195,6 +262,83 @@ mod tests {
         assert_eq!(draft_change(b"\x1b]11;rgb:0000/0000/0000\x1b\\"), None);
         // keys are
         assert_eq!(draft_change(b"\x1b[A"), Some(true));
+        // Escape alone leaves no text; Alt with a key (Escape first) may
+        assert_eq!(draft_change(b"\x1b"), None);
+        assert_eq!(draft_change(b"\x1b\r"), Some(true));
+        assert_eq!(draft_change(b"\x1bb"), Some(true));
         assert_eq!(draft_change(b"\x1b[200~pasted\x1b[201~"), Some(true));
+    }
+
+    #[test]
+    fn the_last_key() {
+        assert_eq!(ends_with_enter(b"\r"), Some(true));
+        assert_eq!(
+            ends_with_enter(b"\x1b[B\r"),
+            Some(true),
+            "Down then Enter: a menu answered"
+        );
+        assert_eq!(ends_with_enter(b"\x1b[B"), Some(false));
+        assert_eq!(ends_with_enter(b"\rfix th"), Some(false), "typed after the Enter");
+        assert_eq!(ends_with_enter(b"abc"), Some(false));
+        // nothing a person pressed, or only Escape: no change
+        assert_eq!(ends_with_enter(b"\x1b[I\x1b[3;4R"), None);
+        assert_eq!(ends_with_enter(b"\x1b"), None);
+        assert_eq!(ends_with_enter(b""), None);
+    }
+
+    #[test]
+    fn an_empty_input_box_is_recognised_and_nothing_else() {
+        let rule = "\u{2500}".repeat(40);
+        let status = "  \u{23f5}\u{23f5} auto mode on (shift+tab to cycle)";
+        let screen = |box_rows: &[&str]| -> Vec<String> {
+            let mut rows = vec!["\u{23fa} done".to_string(), String::new(), rule.clone()];
+            rows.extend(box_rows.iter().map(|r| r.to_string()));
+            rows.extend([rule.clone(), status.to_string(), String::new()]);
+            rows
+        };
+        // as Claude Code draws it: the mark and a no-break space
+        assert!(prompt_is_empty(&screen(&["\u{276f}\u{a0}"])));
+        assert!(prompt_is_empty(&screen(&["\u{276f}"])));
+        assert!(prompt_is_empty(&screen(&["\u{276f}   "])));
+        // typed text, a suggestion, a second line
+        assert!(!prompt_is_empty(&screen(&["\u{276f}\u{a0}fix the bug"])));
+        assert!(!prompt_is_empty(&screen(&[
+            "\u{276f}\u{a0}Try \"refactor <filepath>\""
+        ])));
+        assert!(!prompt_is_empty(&screen(&["\u{276f}\u{a0}", "  second line"])));
+        // a menu: its mark is indented and has text; no box at all
+        let trust = vec![
+            rule.clone(),
+            " Accessing workspace:".to_string(),
+            " \u{276f} No, exit".to_string(),
+            "   Yes, I trust this folder".to_string(),
+            " Enter to confirm".to_string(),
+        ];
+        assert!(!prompt_is_empty(&trust));
+        let status_menu = vec![
+            rule.clone(),
+            "  Model: opus".to_string(),
+            "  Esc to close".to_string(),
+        ];
+        assert!(!prompt_is_empty(&status_menu));
+        // an old empty box above a menu that is open now
+        let mut stale = screen(&["\u{276f}\u{a0}"]);
+        stale.extend([" \u{276f} 1. Yes".to_string(), "   2. No".to_string()]);
+        assert!(!prompt_is_empty(&stale));
+        // an indented mark alone is not the box; a box without its rules is not known
+        assert!(!prompt_is_empty(&screen(&[" \u{276f}"])));
+        assert!(!prompt_is_empty(&["\u{276f}".to_string()]));
+        assert!(!prompt_is_empty(&[
+            "text".to_string(),
+            "\u{276f}".to_string(),
+            rule.clone()
+        ]));
+        assert!(!prompt_is_empty(&[rule.clone(), "\u{276f}".to_string()]));
+        assert!(!prompt_is_empty(&[
+            rule,
+            "\u{276f}".to_string(),
+            "\u{2500}\u{2500}".to_string()
+        ]));
+        assert!(!prompt_is_empty::<String>(&[]));
     }
 }

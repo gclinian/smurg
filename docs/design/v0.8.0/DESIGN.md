@@ -285,9 +285,22 @@ Room socket
 - **Input and size.** The machine's own app types and sets the size. A peer types only with the `agent` role;
   peers never resize (their terminal scales).
 - **Drafts.** The daemon sees every byte typed into a session and keeps a `draft` flag: set when a person's
-  input holds anything but a bare Enter (what a terminal answers by itself, such as focus and cursor reports,
-  does not count); cleared by the `UserPromptSubmit` hook, by Ctrl-C or Ctrl-U in the input, and when the
-  session becomes `working`. The idle wake note is never pasted while `draft` is set.
+  input holds anything but a bare Enter or a lone Escape (what a terminal answers by itself, such as focus and
+  cursor reports, does not count). The idle wake note is never pasted while `draft` is set. The flag is cleared
+  only on evidence that the prompt holds nothing:
+  - the `UserPromptSubmit` hook, and Ctrl-C or Ctrl-U in the input;
+  - a `SessionStart` hook (`startup`, `resume`, `clear`) when the last key was Enter: a question before the
+    start was answered (Claude Code asks whether it may trust a new folder, and the answer is an arrow key and
+    Enter);
+  - keys typed while the session was `waiting` (the answer to a dialog) stop counting when a hook says the turn
+    goes on (`working`). Text typed at any other time stays a draft through the tool hooks of a turn: a person
+    may type ahead while the agent works;
+  - the screen: when the session is `idle`, nobody typed for 3 s and the daemon's screen model shows Claude
+    Code's input box with nothing in it (the last row that starts with `❯` holds nothing else and has a rule
+    `─` right above and below). This ends the draft that a command of Claude Code's own leaves (`/status`,
+    `/model`: no hook runs). The screen is only ever used as this proof: a menu, a dialog, typed text, a
+    suggestion in the box, or a look the daemon does not know leaves the flag set, and the mail is then told at
+    the `Stop` of the next turn.
 - **Terminal queries.** When the program writes Primary Device Attributes (`ESC [ c`), Device Status Report
   (`ESC [ 5 n`) or Cursor Position Report (`ESC [ 6 n`), the daemon always answers from its screen model, whether
   or not anyone watches. The app's terminal swallows these queries on purpose, so there is exactly one answer.
@@ -495,6 +508,18 @@ The skill
   the local API on 127.0.0.1 with the owner token as a required query value and an Origin check).
 - `apps/desktop/src-tauri`: connects to the daemon's socket (starting `smurg daemon` when none runs), forwards
   requests and events, registers the `smurg://` link scheme for invites.
+- **The daemon the app starts gets the environment of the person's login shell.** An app started from the
+  Finder or a desktop launcher does not have it (on macOS its `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin`, so
+  `claude` in `~/.local/bin` is not found), and the daemon hands its environment to every session. The app asks
+  the shell once (`$SHELL -l -i -c`, printing `env -0` between two marks; 5 s at most) and adds, for the daemon
+  only: each variable the app itself does not have, except `SMURG_*` and the shell's bookkeeping (`_`, `SHLVL`,
+  `PWD`, `OLDPWD`); and `PATH`, which is the shell's when it contains every directory of the app's, otherwise
+  the app's followed by the shell's other directories. An app that has a terminal does not ask (its environment
+  is the person's already). When the shell cannot be asked, the directories `~/.local/bin`, `/opt/homebrew/bin`
+  and `/usr/local/bin` that exist are added to `PATH`. A daemon that is already running keeps the environment
+  it was started with.
+- A `claude` session whose program is not found is refused with `not_found` before anything is made; the
+  message names the program, the daemon's `PATH` and `SMURG_CLAUDE_BIN`.
 - Screens: a sidebar (workspace, members, their machines, each machine's sessions with status); the main area
   with one to four terminals side by side (xterm.js); the inbox; the mail of the selected agent; code mode (file
   tree, shared editor, worktrees) for the selected machine; settings (grants for each member on this machine,

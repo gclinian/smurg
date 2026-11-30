@@ -42,6 +42,16 @@ fn config(home: &Path, timings: Timings, bridge: Option<u16>) -> Config {
 }
 
 async fn env_with(git: bool, timings: Timings, bridge: Option<u16>) -> Env {
+    env_custom(git, timings, bridge, |_| {}).await
+}
+
+/// [`env_with`], with a change to the daemon's configuration.
+async fn env_custom(
+    git: bool,
+    timings: Timings,
+    bridge: Option<u16>,
+    change: impl FnOnce(&mut Config),
+) -> Env {
     // Short paths: a Unix socket path is limited to about 100 bytes.
     let tmp = tempfile::Builder::new().prefix("sm").tempdir_in("/tmp").unwrap();
     let root = tmp.path().to_path_buf();
@@ -72,7 +82,9 @@ async fn env_with(git: bool, timings: Timings, bridge: Option<u16>) -> Env {
             assert!(st.success());
         }
     }
-    let handle = Daemon::start(config(&home, timings, bridge)).await.unwrap();
+    let mut cfg = config(&home, timings, bridge);
+    change(&mut cfg);
+    let handle = Daemon::start(cfg).await.unwrap();
     let d = handle.daemon().clone();
     let mut e = Env {
         _tmp: tmp,
@@ -231,6 +243,54 @@ impl Drop for Env {
             })
         });
     }
+}
+
+/// A daemon started by a desktop app may not have the `PATH` of the person's terminal (macOS, from the Finder):
+/// it says that Claude Code was not found, with a code of its own, before it makes a worktree or a record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claude_that_is_not_found_is_said_before_anything_is_made() {
+    let e = env_custom(true, Timings::default(), None, |cfg| {
+        cfg.claude_bin = "smurg-test-no-such-claude".to_string();
+    })
+    .await;
+    let start = |kind: SessionKind, name: &str, worktree: Option<&str>| SessionStartParams {
+        workspace: None,
+        machine: None,
+        kind,
+        name: Some(name.into()),
+        worktree: worktree.map(str::to_string),
+        title: None,
+        prompt: None,
+        cols: Some(80),
+        rows: Some(24),
+    };
+    let err = e
+        .api(start(SessionKind::Claude, "web", Some("fix")))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::NotFound, "{err:?}");
+    assert!(
+        err.message.contains("smurg-test-no-such-claude") && err.message.contains("PATH"),
+        "{err:?}"
+    );
+    assert!(!err.message.contains('\n'), "one line: {err:?}");
+    let listed = e.api(SessionListParams::default()).await.unwrap();
+    assert!(listed.sessions.is_empty(), "{listed:?}");
+    assert!(
+        !git_out(&e.proj, &["branch", "--list"]).contains("fix"),
+        "no worktree was made"
+    );
+    let out = e.cli(&["session", "start", "--name", "web"]).await;
+    assert!(!out.status.success());
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        text.contains("not_found") && text.contains("SMURG_CLAUDE_BIN"),
+        "{text}"
+    );
+
+    // A shell session does not need Claude Code.
+    let shell = e.api(start(SessionKind::Shell, "sh", None)).await.unwrap();
+    assert_eq!(shell.session.kind, SessionKind::Shell);
 }
 
 async fn wait_for(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
@@ -627,6 +687,163 @@ async fn idle_note_waits_for_typing_to_stop_and_for_a_draft() {
         e.d.session_draft(&b.id) == Some(false)
     })
     .await;
+}
+
+/// Claude Code asks whether the folder is trusted before a session starts, and the answer takes an arrow
+/// key and Enter. Those keys are not a draft: the agent is woken for mail without a prompt from its person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_answer_to_a_question_before_the_start_is_not_a_draft() {
+    let e = env().await;
+    let b = e.start("b", Some("trust-first")).await;
+    e.wait_output(&b.id, "Yes, I trust this folder").await;
+    let input = |bytes: &[u8]| SessionInputParams {
+        workspace: None,
+        machine: None,
+        session: b.id,
+        data: Base64Bytes::new(bytes.to_vec()),
+    };
+    e.api(input(b"\x1b[B")).await.unwrap();
+    assert_eq!(
+        e.d.session_draft(&b.id),
+        Some(true),
+        "an arrow key may be a draft"
+    );
+    assert_eq!(e.info(&b.id).status, SessionStatus::Starting);
+    e.api(input(b"\r")).await.unwrap();
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    assert_eq!(
+        e.d.session_draft(&b.id),
+        Some(false),
+        "the session started right after the Enter"
+    );
+    e.api(MailSendParams {
+        workspace: None,
+        to: Env::addr("b").parse().unwrap(),
+        kind: MailKind::Status,
+        subject: "s".into(),
+        body: "hello".into(),
+        task: None,
+    })
+    .await
+    .unwrap();
+    e.wait_output(&b.id, "smurg message(s). Run: smurg check").await;
+}
+
+/// A menu of Claude Code's own (`/status`, `/model`) runs no hook. While it is open nothing is pasted; once
+/// the screen shows the empty input box again the agent is woken. Text in the box keeps the note away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_menu_used_while_idle_delays_the_note_only_while_it_is_open() {
+    let e = env().await;
+    let b = e.start("b", Some("boxed")).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    let input = |bytes: &[u8]| SessionInputParams {
+        workspace: None,
+        machine: None,
+        session: b.id,
+        data: Base64Bytes::new(bytes.to_vec()),
+    };
+    let mail = |body: &str| MailSendParams {
+        workspace: None,
+        to: Env::addr("b").parse().unwrap(),
+        kind: MailKind::Status,
+        subject: "s".into(),
+        body: body.into(),
+        task: None,
+    };
+    let notes = |e: &Env| e.output(&b.id).matches("[prompt] You have").count();
+
+    e.api(input(b"/menu\r")).await.unwrap();
+    e.wait_output(&b.id, "Esc to close").await;
+    assert_eq!(e.d.session_draft(&b.id), Some(true));
+    // one connection for both: a mail's id comes from its request's id, and a new connection counts from 1
+    let mut owner = e.conn().await;
+    owner.call(mail("first-mail"), e.owner()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(notes(&e), 0, "nothing is typed into an open menu");
+    assert_eq!(e.d.session_draft(&b.id), Some(true));
+    // Escape closes the menu: the empty box is back, and the note follows once nobody typed for 3 s
+    e.api(input(b"\x1b")).await.unwrap();
+    let closed = Instant::now();
+    e.wait_output(&b.id, "[prompt] You have 1 smurg message(s)").await;
+    assert!(
+        closed.elapsed() >= Duration::from_millis(2900),
+        "{:?}",
+        closed.elapsed()
+    );
+    // the turn the note started reads the mail and ends (mail that comes during it is told at its Stop)
+    e.wait_output(&b.id, "first-mail").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+
+    // text in the box: the screen shows it, the draft stays, nothing is pasted
+    e.api(input(b"half a sentence")).await.unwrap();
+    owner.call(mail("second-mail"), e.owner()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(notes(&e), 1, "no note into a draft");
+    assert_eq!(e.d.session_draft(&b.id), Some(true));
+    e.api(input(b"\x15")).await.unwrap();
+    wait_for("the second note", 15, || notes(&e) == 2).await;
+}
+
+/// A person types ahead while the agent works. The tool hooks of that turn do not end the draft (they did:
+/// the note was then pasted into the person's text and sent with it). Keys typed into a permission dialog
+/// are not a draft once the turn goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn text_typed_while_the_agent_works_stays_a_draft() {
+    let e = env().await;
+    let b = e
+        .start("b", Some("hold: 2\nrun: echo step-$((1+1))\nhold: 1"))
+        .await;
+    let input = |bytes: &[u8]| SessionInputParams {
+        workspace: None,
+        machine: None,
+        session: b.id,
+        data: Base64Bytes::new(bytes.to_vec()),
+    };
+    e.wait_status(&b.id, SessionStatus::Working).await;
+    e.api(input(b"half a sentence")).await.unwrap();
+    e.wait_output(&b.id, "step-2").await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    assert_eq!(
+        e.d.session_draft(&b.id),
+        Some(true),
+        "the tool hooks left the draft"
+    );
+    e.api(MailSendParams {
+        workspace: None,
+        to: Env::addr("b").parse().unwrap(),
+        kind: MailKind::Status,
+        subject: "s".into(),
+        body: "hello".into(),
+        task: None,
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(
+        !e.output(&b.id).contains("smurg message(s)"),
+        "no note into what the person typed"
+    );
+    e.api(input(b"\x15")).await.unwrap();
+    e.wait_output(&b.id, "smurg message(s). Run: smurg check").await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+
+    // a key typed into a permission dialog
+    e.api(input(
+        b"\x1b[200~hook: PermissionRequest\nhold: 3\nrun: echo granted-$((2+2))\x1b[201~\r",
+    ))
+    .await
+    .unwrap();
+    e.wait_status(&b.id, SessionStatus::Waiting).await;
+    assert_eq!(e.d.session_draft(&b.id), Some(false), "the prompt was submitted");
+    e.api(input(b"1")).await.unwrap();
+    assert_eq!(e.d.session_draft(&b.id), Some(true));
+    e.wait_output(&b.id, "granted-4").await;
+    assert_eq!(
+        e.d.session_draft(&b.id),
+        Some(false),
+        "the turn went on: the dialog was answered"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

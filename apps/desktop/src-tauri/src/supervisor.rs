@@ -10,13 +10,14 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::bridge::{Connection, EventSink, IdSource};
+use crate::login_env::{self, Var};
 use crate::protocol::ErrorBody;
 
 /// What the webview is told about the daemon connection.
@@ -155,18 +156,21 @@ pub fn state_dir() -> Option<PathBuf> {
 /// next to this app's binary (the bundled sidecar), else the first smurg 0.8 on `PATH`. Every candidate is asked
 /// for its version; `Err` lists the ones refused (empty when there was none at all).
 pub fn find_smurg() -> Result<PathBuf, Vec<Rejected>> {
-    find_smurg_with(&mut check_smurg)
+    find_smurg_with(std::env::var_os("PATH"), &mut check_smurg)
 }
 
-/// [`find_smurg`] with its own check of a candidate.
-fn find_smurg_with(check: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<PathBuf, Vec<Rejected>> {
+/// [`find_smurg`] with the `PATH` to search and its own check of a candidate.
+fn find_smurg_with(
+    path: Option<OsString>,
+    check: &mut dyn FnMut(&Path) -> Result<(), String>,
+) -> Result<PathBuf, Vec<Rejected>> {
     let explicit = std::env::var_os("SMURG_BIN")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     let beside = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("smurg")));
-    find_smurg_in(explicit, beside, std::env::var_os("PATH"), check)
+    find_smurg_in(explicit, beside, path, check)
 }
 
 /// [`find_smurg`] with its inputs given (tests).
@@ -225,11 +229,13 @@ pub fn no_smurg_message(rejected: &[Rejected]) -> String {
 }
 
 /// Starts `smurg daemon` detached from the app (its own process group, no stdio), so closing the app does not
-/// stop it. The child is reaped by a thread; the app never signals it.
-fn spawn_daemon(smurg: &Path) -> std::io::Result<()> {
+/// stop it. The child is reaped by a thread; the app never signals it. `additions` are set on top of the app's
+/// own environment ([`crate::login_env`]).
+fn spawn_daemon(smurg: &Path, additions: &[Var]) -> std::io::Result<()> {
     let mut command = Command::new(smurg);
     command
         .arg("daemon")
+        .envs(additions.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -284,9 +290,12 @@ impl From<&str> for StartFailure {
 /// calls it on a blocking thread.
 pub type Starter = Arc<dyn Fn() -> Result<(), StartFailure> + Send + Sync>;
 
-/// Finds a smurg 0.8 ([`find_smurg`]) and starts `smurg daemon` with it. A candidate refused once is not asked
-/// again while its file is unchanged (the search repeats while the app waits for an install).
+/// Finds a smurg 0.8 ([`find_smurg`]) and starts `smurg daemon` with it, in the environment of the person's
+/// login shell ([`crate::login_env`], asked once: the first start may wait for the shell's start-up files). A
+/// candidate refused once is not asked again while its file is unchanged (the search repeats while the app waits
+/// for an install).
 pub fn default_starter() -> Starter {
+    let login: Arc<OnceLock<Vec<Var>>> = Arc::new(OnceLock::new());
     type Seen = HashMap<PathBuf, (Option<SystemTime>, u64, String)>;
     let refused: Arc<Mutex<Seen>> = Arc::new(Mutex::new(HashMap::new()));
     Arc::new(move || {
@@ -311,8 +320,10 @@ pub fn default_starter() -> Starter {
             }
             result
         };
-        let smurg = find_smurg_with(&mut check).map_err(StartFailure::NoSmurg)?;
-        spawn_daemon(&smurg)
+        let additions = login.get_or_init(login_env::daemon_additions);
+        let path = login_env::value_with(additions, "PATH");
+        let smurg = find_smurg_with(path, &mut check).map_err(StartFailure::NoSmurg)?;
+        spawn_daemon(&smurg, additions)
             .map_err(|e| StartFailure::Failed(format!("could not start {}: {e}", smurg.display())))
     })
 }

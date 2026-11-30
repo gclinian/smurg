@@ -2,10 +2,11 @@
 //! status changes, and every `recheck` (2 s):
 //!
 //! - an `idle` agent with unread mail it was not yet woken for, whose terminal nobody typed into for
-//!   `typing_quiet` (3 s), that has no unsubmitted draft (`draft`: a person typed text, cleared by
-//!   `UserPromptSubmit`, Ctrl-C, Ctrl-U or the session becoming `working`), whose last hook was not a
-//!   `PermissionRequest`, and that is not blocked in `check --wait`, gets the fixed note pasted and
-//!   Enter; no part of a message is ever typed. Mail a `Stop` answer announced counts as woken for
+//!   `typing_quiet` (3 s), that has no unsubmitted draft (`draft`: a person typed something; ended by
+//!   `UserPromptSubmit`, Ctrl-C, Ctrl-U, a session start right after an Enter, the turn going on after
+//!   keys typed into a dialog, or, checked here, a screen that shows Claude Code's empty input box),
+//!   whose last hook was not a `PermissionRequest`, and that is not blocked in `check --wait`, gets the
+//!   fixed note pasted and Enter; no part of a message is ever typed. Mail a `Stop` answer announced counts as woken for
 //!   `stop_grace` (20 s) only: that answer may never have reached Claude Code. Before the Enter the
 //!   engine checks again that nobody typed since the paste and that no permission dialog came up;
 //!   otherwise it leaves the Enter out;
@@ -14,7 +15,7 @@
 //!   after `stuck_idle` too (Esc and a dismissed dialog run no hook);
 //! - a session `starting` for longer than `starting_inbox` (10 s) becomes an inbox item.
 
-use crate::sessions::{Session, Woken};
+use crate::sessions::{Draft, Session, Woken};
 use crate::{Daemon, lock};
 use smurg_proto::ids::MailId;
 use smurg_proto::local::{HookEvent, wake_note};
@@ -67,10 +68,14 @@ fn tick(d: &Arc<Daemon>) {
 
 /// True when the note must not be typed now (a person is at the terminal, or a dialog is open).
 fn blocked(m: &crate::sessions::Meta, quiet: std::time::Duration) -> bool {
+    m.draft.is_set() || blocked_but_for_a_draft(m, quiet)
+}
+
+/// [`blocked`] without the draft.
+fn blocked_but_for_a_draft(m: &crate::sessions::Meta, quiet: std::time::Duration) -> bool {
     let typed_recently = m.last_input.is_some_and(|t: Instant| t.elapsed() < quiet);
     m.info.status != SessionStatus::Idle
         || m.last_hook == Some(HookEvent::PermissionRequest)
-        || m.draft
         || m.waiters > 0
         || m.noting
         || typed_recently
@@ -99,7 +104,19 @@ fn note_if_due(d: &Arc<Daemon>, s: &Arc<Session>) {
             return;
         };
         let unread: Vec<MailId> = ws.unread(&s.id).iter().map(|m| m.mail.id).collect();
+        if unread.is_empty() {
+            return;
+        }
         let mut m = lock(&s.meta);
+        // A draft that nothing ended (a menu was used and closed, a dialog was answered by a key) ends
+        // when the screen proves that the input box is there and empty. The screen never does more:
+        // a look it does not know leaves the draft, and the note waits for the next turn's `Stop`.
+        if m.draft.is_set() {
+            if blocked_but_for_a_draft(&m, quiet) || !s.pty.prompt_is_empty() {
+                return;
+            }
+            m.draft = Draft::None;
+        }
         if blocked(&m, quiet) || !due(&m.woken_for, &unread, grace) {
             return;
         }
@@ -184,7 +201,8 @@ mod tests {
             waiters: 0,
             noting: false,
             status_item: None,
-            draft: false,
+            draft: Draft::None,
+            enter_last: false,
         };
         let q = Duration::from_secs(3);
         assert!(!blocked(&m, q));

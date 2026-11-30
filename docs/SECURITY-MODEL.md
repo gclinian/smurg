@@ -245,7 +245,8 @@ kept. Removed machine keys: at most 256.
 - Cloudflare Durable Object hibernation and the Google login were not exercised (wrangler's local runtime only, dev
   login).
 - TLS to a real relay was not exercised (every test runs over loopback HTTP).
-- The real `claude` was started once by hand and reached `idle`; no prompt was ever sent to it.
+- The real Claude Code was used from the command line only (two daemons on one Mac, mail between two agents),
+  never through the desktop window; no task, worktree or shared file was tried with it.
 - macOS on Intel and Linux on arm64 were never run. On macOS the check that an owner request does not come from
   one of the daemon's sessions sees less than on Linux: it knows the session's own program, its session id and its
   process group, but cannot walk up a process's parents.

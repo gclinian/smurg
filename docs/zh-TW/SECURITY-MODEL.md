@@ -196,7 +196,8 @@ smurg 會自己刪除的東西（啟動時和每小時一次）：超過 30 天�
   `Object.prototype` 凍結是在 Chrome 裡檢查的，不是在 app 自己的 WebKit 視窗裡。
 - Cloudflare Durable Object 的休眠和 Google 登入都沒有實際跑過（只用了 wrangler 的本機執行環境和 dev login）。
 - 連到真正 relay 的 TLS 沒有實際跑過（所有測試都走 loopback 的 HTTP）。
-- 真正的 `claude` 只手動啟動過一次，到了 `idle`；從來沒有送過提示詞給它。
+- 真的 Claude Code 只從命令列用過（同一台 Mac 上兩個 daemon，兩個 agent 之間的信件），沒有透過桌面視窗用過；
+  沒有用它試過任務、worktree 或共用檔案。
 - Intel 的 macOS 和 arm64 的 Linux 都沒有跑過。在 macOS 上，「擁有者的請求不是來自 daemon 自己的 session」這項檢查
   看得比 Linux 少：它認得 session 自己的程式、它的 session id 和 process group，但沒辦法沿著行程的父行程往上找。
 

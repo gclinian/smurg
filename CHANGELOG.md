@@ -6,6 +6,25 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.8.1] - 2026-11-30
+
+Found on the first runs with the real Claude Code, on a Mac:
+
+- **Fixed: the desktop app, started from the Finder or a desktop launcher, could not start a Claude session**
+  ("Unable to spawn claude … No viable candidates found in PATH"). Such an app does not have the `PATH` of your
+  terminal, and the daemon it starts hands its environment to every session. The app now asks your login shell
+  once and starts the daemon with that environment (your own variables first; `PATH` from the shell). With 0.8.0,
+  start `smurg daemon` in a terminal before you open the app.
+- **Fixed: an agent was not woken for mail after you answered Claude Code's folder trust question**, or after you
+  used one of Claude Code's own menus in its terminal (`/status`, `/model`), until you typed a prompt there. The
+  arrow keys and the command counted as an unsent draft that nothing ended. A session start right after an Enter
+  ends it now, and so does a screen that shows Claude Code's empty input box.
+- **Fixed: text you typed ahead while the agent worked could be sent together with the wake note.** The hooks of
+  the agent's tools ended the draft although your text was still in the prompt. Only a submitted prompt, Ctrl-C,
+  Ctrl-U or the empty input box ends it now.
+- `smurg session start` says plainly when Claude Code is not found (`not_found`, with the daemon's `PATH` and
+  `SMURG_CLAUDE_BIN`), before it makes a worktree or a session.
+
 ## [0.8.0] - 2026-11-30
 
 - **A rewrite.** smurg is now a workspace where each person's Claude Code agents run on their own computer and

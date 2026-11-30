@@ -31,23 +31,27 @@ A small relay connects the computers. It passes encrypted bytes between them and
 
 ## Status
 
-**Version 0.8.0.** It is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept compatible. It is young.
-What was and was not verified before the release:
+**Version 0.8.1.** 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept compatible. It is young.
+The first runs with the real Claude Code, after 0.8.0 was released, found three defects that 0.8.1 fixes
+([CHANGELOG.md](CHANGELOG.md)): the desktop app started from the Finder could not start a Claude session, an agent
+was not woken for mail after its person answered Claude Code's folder trust question or used one of its menus,
+and text typed ahead while the agent worked could be sent together with the wake note. If you have 0.8.0, replace
+it. What was and was not verified, for the code on `main`:
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 239 tests pass, none fail, and one is ignored (the relay smoke
+- The Rust workspace (`cargo test --workspace`): 245 tests pass, none fail, and one is ignored (the relay smoke
   test against a relay that is already running). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
-- The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), five runs in a row, 237 pass each time
+- The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), three runs in a row, 243 pass each time
   (the two Linux-only tests are not built there), and on GitHub's `macos-15` runner in CI.
-- CI on GitHub (`.github/workflows/ci.yml`): all five jobs pass.
+- CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1).
 - The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 142 pass, in 21
   files.
-- The Tauri shell (`cargo test` in `apps/desktop/src-tauri`): 18 tests pass, and clippy is clean. No window was
+- The Tauri shell (`cargo test` in `apps/desktop/src-tauri`): 28 tests pass, and clippy is clean. No window was
   opened.
 - End to end (`pnpm check:e2e`, [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)): 11 scenarios
   against a dev relay and real daemons (two, then three) with the stand-in for Claude Code, and the built
@@ -79,15 +83,26 @@ Verified
   started once over ssh with a temporary state directory: it stayed up, started the `smurg` daemon it carries,
   and `smurg status` answered. Its window was not seen.
 
+- The real Claude Code (2.1.332) on that Mac, with two daemons and the dev relay, from the command line
+  (`smurg attach` in tmux): a session answered a typed prompt; asked to, one member's Claude found the other
+  member's agent with the skill and sent it a question; the question waited in the other person's inbox until it
+  was allowed; that agent was woken, asked its person, and replied; the first agent was woken with the reply. The
+  two wake fixes were each seen to fail with 0.8.0 and to work with the fix.
+- The desktop app started the way the Finder starts it (LaunchServices, `PATH=/usr/bin:/bin:/usr/sbin:/sbin`) on
+  that Mac: with 0.8.0 the daemon it started could not find `claude`; with the fix the daemon had the login
+  shell's `PATH` and started a Claude session.
+
 Not verified
 
-- Nobody has looked at the desktop window: on Linux it was never opened (no display), on macOS it was started
-  without a screen to see it on. The frozen `Object.prototype` was checked in Chrome, not in the app's own WebKit
+- Nobody has looked at the desktop window: on Linux it was never opened (no display); on the Mac the app ran in a
+  desktop session whose screen was locked, and a second Claude Code session sent there to drive the window could
+  not read it. The frozen `Object.prototype` was checked in Chrome, not in the app's own WebKit
   view.
 - Cloudflare Durable Object hibernation and the Google login were not exercised (wrangler's local runtime only,
   dev login).
 - TLS to a real relay was not exercised (every test runs over loopback HTTP).
-- The real `claude` was started once by hand and reached `idle`; no prompt was ever sent to it.
+- The real Claude Code was used from the command line only (see above), never through the desktop window, and
+  only for mail between two agents: no task, no worktree and no shared file was tried with it.
 - macOS on Intel was never run, and neither was Linux on arm64: their release builds come from GitHub's runners.
 
 Also: smurg runs only on Unix (Linux and macOS); there is no Windows support.

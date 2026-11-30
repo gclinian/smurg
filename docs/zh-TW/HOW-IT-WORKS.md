@@ -106,7 +106,8 @@ smurg 絕不會把訊息內容打進終端機。它只會用一行固定的文�
 1. 正在執行 `smurg check --wait` 的 agent，會直接拿到這封 mail 作為指令的結果。
 2. agent 結束一輪時如果還有未讀的 mail，`Stop` hook 會把那行固定文字當成額外的上下文交給 Claude Code，agent 就會接著去讀信。
 3. 處於 `idle` 的 agent，會在終端機裡被打上那行固定文字再按 Enter，但前提是 3 秒內沒有人在那個終端機打字，而且提示列裡沒有
-   打到一半的內容。否則 mail 會繼續等，smurg 每 2 秒再檢查一次。
+   打到一半的內容。否則 mail 會繼續等，smurg 每 2 秒再檢查一次。你在那裡打過的字，在 smurg 確定它已經不在之前都算
+   「打到一半」：你送出了、按了 Ctrl-C 或 Ctrl-U，或畫面上 Claude Code 的輸入框是空的（例如用完它的選單之後）。
 
 `smurg check` 印出未讀 mail 的樣子如下：
 

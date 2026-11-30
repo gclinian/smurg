@@ -9,8 +9,8 @@ Do not open a public issue for a vulnerability.
 Say what you found, how to reproduce it, and which version (`smurg version`) or commit it affects. You will get an
 answer in the advisory thread.
 
-smurg 0.8.0 is a prototype on the branch `v0.8.0` and is not released. Reports about it are welcome; fixes go into
-that branch. The model it is held to is [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
+smurg 0.8 is a prototype. Reports about the latest release and about `main` are welcome; fixes go into `main` and
+the next release. The model it is held to is [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 
 ## What is in scope
 
