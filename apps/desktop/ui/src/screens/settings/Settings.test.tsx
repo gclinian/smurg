@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withApp } from '../../testing/render.tsx';
 import { TransportError } from '../../api/transport.ts';
 import { notices } from '../../state/notices.ts';
-import { JoinSection, Settings, removedMachines, settingsTab } from './Settings.tsx';
+import { JoinSection, Settings, settingsTab } from './Settings.tsx';
 
 /** The texts of the notices the app shows (the Notices list is part of App, not of Settings). */
 const said = (text: string): Promise<void> => waitFor(() => expect(notices.get().map((n) => n.text)).toContain(text));
@@ -14,7 +14,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   settingsTab.set('grants');
-  removedMachines.set([]);
 });
 
 describe('settings: invites and removals (the owner’s machine)', () => {
@@ -61,27 +60,54 @@ describe('settings: invites and removals (the owner’s machine)', () => {
     await said('Mei was removed from the workspace, and 2 open invite(s) were revoked with it.');
   });
 
-  it('a removed computer is remembered and can be forgiven, from the list or by its name', async () => {
+  it('lists the computers the daemon remembers as removed, also those removed before the app started, and forgives them', async () => {
     const user = userEvent.setup();
-    const { renderApp, mock } = await withApp();
+    const { renderApp, mock, services } = await withApp();
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderApp(<Settings />);
-    await user.click(await screen.findByRole('button', { name: 'Remove ian-desktop' }));
+    // Removed before this window opened: the daemon's `members` answer lists it, with whose it was.
+    const old = await screen.findByText(/belonged to Tomás, removed/);
+    expect(old.closest('li')?.textContent).toContain('old-box');
+    await user.click(screen.getByRole('button', { name: 'Remove ian-desktop' }));
     await said('ian-desktop was removed. smurg remembers its key: forgive it below to let it join again.');
-    expect(mock.removedKeys.map((k) => k.name)).toEqual(['ian-desktop']);
+    expect(mock.removedKeys.map((k) => k.name)).toEqual(['ian-desktop', 'old-box']);
+    await screen.findByRole('button', { name: 'Forgive ian-desktop' });
+    expect(services.model.roster.get().removed.map((k) => k.name)).toEqual(['ian-desktop', 'old-box']);
     await user.click(screen.getByRole('button', { name: 'Forgive ian-desktop' }));
     await waitFor(() => expect(mock.log.find((l) => l.op === 'machine.forgive')?.params).toMatchObject({ machine: 'a1b2c3d4e5f60718293a4b5c6d7e8f91' }));
     await said('ian-desktop was forgiven: it may join again with an invite.');
-    expect(mock.removedKeys).toEqual([]);
-    // One removed before this window opened: typed by name.
-    mock.removedKeys.push({ id: 'ffffffffffffffffffffffffffffffff', name: 'old-box', user: 'u_ravi' });
-    await user.type(screen.getByRole('textbox', { name: 'Computer name or id' }), 'old-box');
-    await user.click(screen.getByRole('button', { name: 'Forgive' }));
+    await user.click(screen.getByRole('button', { name: 'Forgive old-box' }));
     await said('old-box was forgiven: it may join again with an invite.');
-    // An unknown one: the daemon's refusal is shown.
-    await user.type(screen.getByRole('textbox', { name: 'Computer name or id' }), 'nope');
-    await user.click(screen.getByRole('button', { name: 'Forgive' }));
-    await said('Could not forgive: no removed machine "nope"');
+    expect(mock.removedKeys).toEqual([]);
+    await waitFor(() => expect(screen.queryByText('Removed computers')).toBeNull());
+  });
+
+  it('the invite form allows what the daemon allows (1 to 90 days)', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock } = await withApp();
+    settingsTab.set('invites');
+    renderApp(<Settings />);
+    expect(await screen.findByText('Days until it expires (1 to 90).')).toBeTruthy();
+    const days = screen.getByRole('textbox', { name: 'Days' });
+    await user.clear(days);
+    await user.type(days, '91');
+    expect((screen.getByRole('button', { name: 'Create link' }) as HTMLButtonElement).disabled).toBe(true);
+    await user.clear(days);
+    await user.type(days, '90');
+    await user.click(screen.getByRole('button', { name: 'Create link' }));
+    await waitFor(() => expect(mock.log.find((l) => l.op === 'invite.create')?.params).toMatchObject({ days: 90 }));
+  });
+});
+
+describe('settings: removed computers on a machine that is not the owner’s', () => {
+  it('lists them without a forgive button', async () => {
+    const { renderApp, mock, services } = await withApp();
+    mock.workspaces[0] = { ...mock.workspaces[0]!, owner: false };
+    await services.model.reload();
+    renderApp(<Settings />);
+    await screen.findByText(/belonged to Tomás, removed/);
+    expect(screen.getByText(/The owner removed these computers/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Forgive / })).toBeNull();
   });
 });
 

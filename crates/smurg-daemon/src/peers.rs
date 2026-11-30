@@ -234,6 +234,10 @@ enum Phase {
     Ready,
     /// A join channel (owner side): waiting for the `JoinRequest`.
     Join { invite: smurg_proto::ids::InviteId },
+    /// A join channel (owner side) whose request was offered: waiting for the joiner's
+    /// `JoinConfirm` (or `JoinDecline`). Nothing is committed until then; dropping the plan (a
+    /// decline, a timeout, a closed channel) gives its place back.
+    JoinOffered { plan: Box<crate::join::JoinPlan> },
     /// A join channel that was answered: closes soon.
     JoinDone,
 }
@@ -331,6 +335,11 @@ pub(crate) async fn run_actor(
     a.teardown(false).await;
 }
 
+/// The one refusal on a join channel.
+fn join_refused() -> PeerMsg {
+    PeerMsg::JoinRefused(PeerError::new(ErrorCode::InvalidInvite, crate::join::REFUSED))
+}
+
 async fn recv_out(rx: &mut Option<mpsc::Receiver<PeerMsg>>) -> Option<PeerMsg> {
     match rx {
         Some(r) => r.recv().await,
@@ -420,7 +429,7 @@ impl Actor {
                     return;
                 }
                 self.teardown(false).await;
-                let psk = self.d.join_psk(&self.ws, &invite_id);
+                let psk = self.d.join_psk(&self.ws, &invite_id, &self.peer);
                 self.respond(message, Some(psk), Some(invite_id)).await;
             }
             Wire::Handshake(m) => self.continue_handshake(m).await,
@@ -602,6 +611,7 @@ impl Actor {
             Await(bool),
             Ready,
             Join(smurg_proto::ids::InviteId),
+            Offered,
             Done,
         }
         let (p, key) = match &self.chan {
@@ -610,6 +620,7 @@ impl Actor {
                     Phase::AwaitHello { sent } => P::Await(*sent),
                     Phase::Ready => P::Ready,
                     Phase::Join { invite } => P::Join(*invite),
+                    Phase::JoinOffered { .. } => P::Offered,
                     Phase::JoinDone => P::Done,
                 },
                 *key,
@@ -619,21 +630,46 @@ impl Actor {
         match (p, msg) {
             (P::Await(sent), PeerMsg::Hello(h)) => self.on_hello(h, sent, key).await,
             (P::Join(invite), PeerMsg::Join(req)) => {
-                let answer = match self.d.accept_join(&self.ws, &key, &invite, req).await {
+                // First the offer: nothing is committed before the joiner confirms it.
+                match self.d.accept_join(&self.ws, &key, &invite, req).await {
+                    crate::join::OfferAnswer::Offer(offer, plan) => {
+                        self.seal_and_send(&PeerMsg::JoinOffer(offer)).await;
+                        if let Chan::Up { phase, deadline, .. } = &mut self.chan {
+                            *phase = Phase::JoinOffered { plan };
+                            *deadline = Some(Instant::now() + crate::join::JOIN_CONFIRM_WAIT);
+                        }
+                    }
+                    crate::join::OfferAnswer::Refused => self.join_answered(&join_refused()).await,
+                }
+            }
+            (P::Offered, PeerMsg::JoinConfirm) => {
+                let plan = match &mut self.chan {
+                    Chan::Up { phase, .. } => match std::mem::replace(phase, Phase::JoinDone) {
+                        Phase::JoinOffered { plan } => plan,
+                        _ => return,
+                    },
+                    _ => return,
+                };
+                let answer = match self.d.commit_join(&self.ws, &plan) {
                     crate::join::JoinAnswer::Accepted(acc) => PeerMsg::JoinAccepted(acc),
                     crate::join::JoinAnswer::Pending(m) => PeerMsg::JoinPending(m),
-                    crate::join::JoinAnswer::Refused => {
-                        PeerMsg::JoinRefused(PeerError::new(ErrorCode::InvalidInvite, crate::join::REFUSED))
-                    }
+                    crate::join::JoinAnswer::Refused => join_refused(),
                 };
-                self.seal_and_send(&answer).await;
-                if let Chan::Up { phase, deadline, .. } = &mut self.chan {
-                    *phase = Phase::JoinDone;
-                    *deadline = Some(Instant::now() + Duration::from_secs(5));
-                }
+                // The plan's place among the unconfirmed joins is given back here.
+                drop(plan);
+                self.join_answered(&answer).await;
                 if matches!(answer, PeerMsg::JoinAccepted(_)) {
                     self.d.roster_changed(&self.ws, &[self.peer]);
                 }
+            }
+            (P::Offered, PeerMsg::JoinDecline(why)) => {
+                eprintln!(
+                    "smurg daemon: the machine {} declined to join {}: {}",
+                    self.peer,
+                    self.ws,
+                    clip(&why)
+                );
+                self.teardown(true).await;
             }
             (P::Ready, PeerMsg::Req { id, body }) => {
                 if let Some(h) = &self.handle {
@@ -658,6 +694,15 @@ impl Actor {
             }
             // Anything else breaks the protocol.
             _ => self.teardown(true).await,
+        }
+    }
+
+    /// Sends the last answer on a join channel; the channel closes soon after.
+    async fn join_answered(&mut self, answer: &PeerMsg) {
+        self.seal_and_send(answer).await;
+        if let Chan::Up { phase, deadline, .. } = &mut self.chan {
+            *phase = Phase::JoinDone;
+            *deadline = Some(Instant::now() + Duration::from_secs(5));
         }
     }
 
@@ -955,6 +1000,7 @@ impl Daemon {
                     workspace: *ws,
                     roster_version: m.roster_version,
                     members: m.members,
+                    removed_machines: m.removed_machines,
                 },
             ));
         }

@@ -3,8 +3,6 @@ packages:
   - apps/desktop/ui
   # the end-to-end tests of the interface against the real daemon (@smurg/desktop-e2e)
   - apps/desktop/e2e
-  # smurg.ai (@smurg/site): still the 0.7.0 site, kept as it is until it is rewritten; not part of `pnpm check`
-  - apps/site
 
 # Keep pnpm's content-addressable store and metadata cache inside the repo (docs/DEVELOPMENT.md, working rules: nothing global).
 # Relative to this file. Changing these makes pnpm ask for a full reinstall (ERR_PNPM_UNEXPECTED_STORE).

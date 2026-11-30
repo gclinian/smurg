@@ -491,21 +491,34 @@ async fn create_invite_join_and_rosters() {
     let e = b.join(&bad.to_link()).await.unwrap_err();
     assert_eq!(e.code, smurg_proto::ErrorCode::InvalidInvite, "{e:?}");
     assert!(e.message.starts_with("the invite was refused"), "{}", e.message);
-    // a link whose key fingerprint is not the workspace key's: the joiner refuses the owner's answer
-    // (the owner's machine took it: that invite is spent now, and Bob is a member)
+    // a link whose key fingerprint is not the workspace key's: the joiner declines the owner's offer
+    // before anything is committed, so the owner's machine is exactly as it was
     let inv_w = a.invite(1).await;
     let mut wrong_key = smurg_proto::invite::Invite::parse(&inv_w.link).unwrap();
     wrong_key.key_fingerprint =
         smurg_proto::roster::key_fingerprint(&smurg_proto::SigningKey::from_bytes(&[3; 32]).verifying_key());
     let e = b.join(&wrong_key.to_link()).await.unwrap_err();
     assert_eq!(e.code, smurg_proto::ErrorCode::InvalidInvite, "{e:?}");
+    assert!(e.message.contains("does not match the invite"), "{}", e.message);
     assert!(b.d.workspace_ids().is_empty(), "nothing pinned");
+    let uses_left = |l: &smurg_proto::local::InviteListResult, id| {
+        l.invites.iter().find(|i| i.invite_id == id).unwrap().uses_left
+    };
+    let list = a.api(InviteListParams::default()).await.unwrap();
+    assert_eq!(uses_left(&list, inv_w.invite_id), 1, "no use spent");
+    assert_eq!(uses_left(&list, inv.invite_id), 1, "no use spent");
+    let m = a.api(MembersParams::default()).await.unwrap();
+    assert_eq!(m.roster_version, 2, "no roster signed");
+    assert_eq!(m.members.len(), 1, "no member added");
 
-    // the real link (Bob's machine is in the roster already: the answer is that roster, no use taken)
+    // the real link: one use spent, Bob and his machine in roster version 3
     let j = b.join(&inv.link).await.unwrap();
     assert_eq!(j.workspace.id, a.ws());
     assert!(!j.workspace.owner);
     assert_eq!(j.workspace.roster_version, 3);
+    let list = a.api(InviteListParams::default()).await.unwrap();
+    assert_eq!(uses_left(&list, inv.invite_id), 0, "exactly one use spent");
+    assert_eq!(uses_left(&list, inv_w.invite_id), 1);
     connected(&a, &b).await;
     // both rosters are the same signed bytes (and each daemon verified them against its pinned key)
     assert_eq!(a.d.signed_roster(&a.ws()), b.d.signed_roster(&b.ws()));
@@ -520,16 +533,30 @@ async fn create_invite_join_and_rosters() {
     assert!(!gv.own);
 
     // the spent invite is refused: for Carol, and for Bob's second machine too (F1: a spent invite is
-    // never accepted for anything)
+    // never accepted for anything; only the machine it brought in may fetch its roster again)
     c.login(&r, "Carol").await;
-    let e = c.join(&inv_w.link).await.unwrap_err();
+    let e = c.join(&inv.link).await.unwrap_err();
     assert_eq!(e.code, smurg_proto::ErrorCode::InvalidInvite);
     b2.login(&r, "Bob").await;
-    let e = b2.join(&inv_w.link).await.unwrap_err();
+    let e = b2.join(&inv.link).await.unwrap_err();
     assert_eq!(e.code, smurg_proto::ErrorCode::InvalidInvite);
+    // a machine of a member with a wrong key fingerprint: declined before the owner's machine makes
+    // the approval item, so there is nothing to approve and nothing is spent
+    let e = b2.join(&wrong_key.to_link()).await.unwrap_err();
+    assert_eq!(e.code, smurg_proto::ErrorCode::InvalidInvite, "{e:?}");
+    assert!(
+        a.inbox()
+            .await
+            .iter()
+            .all(|i| !matches!(i.item, InboxItemKind::MachineJoin { .. })),
+        "no approval was asked for"
+    );
+    assert_eq!(a.api(MembersParams::default()).await.unwrap().roster_version, 3);
+    let list = a.api(InviteListParams::default()).await.unwrap();
+    assert_eq!(uses_left(&list, inv_w.invite_id), 1);
     // with a usable invite Bob's second machine waits for Alice's approval (a member adds a machine
     // only when the owner allows it; no use is taken)
-    let pending = join_bg(&b2, &inv.link);
+    let pending = join_bg(&b2, &inv_w.link);
     let item = a
         .wait_inbox(
             |i| matches!(&i.item, InboxItemKind::MachineJoin { email, .. } if email == "bob@example.com"),
@@ -550,7 +577,7 @@ async fn create_invite_join_and_rosters() {
             .to_string()
             .starts_with(key_fingerprint.as_str())
     );
-    assert!(via.contains(&inv.invite_id.to_string()), "{via}");
+    assert!(via.contains(&inv_w.invite_id.to_string()), "{via}");
     assert_eq!(
         a.api(MembersParams::default()).await.unwrap().roster_version,
         3,
@@ -566,12 +593,11 @@ async fn create_invite_join_and_rosters() {
     let j2 = pending.await.unwrap().unwrap();
     assert_eq!(j2.workspace.roster_version, 4);
     let list = a.api(InviteListParams::default()).await.unwrap();
-    let left = list
-        .invites
-        .iter()
-        .find(|i| i.invite_id == inv.invite_id)
-        .unwrap();
-    assert_eq!(left.uses_left, 1, "a member's machine takes no use");
+    assert_eq!(
+        uses_left(&list, inv_w.invite_id),
+        1,
+        "a member's machine takes no use"
+    );
     connected(&a, &b2).await;
     connected(&b, &b2).await;
     wait_for("the same roster everywhere", 20, || {
@@ -1146,6 +1172,16 @@ async fn removed_member_is_dropped_everywhere() {
         .await
         .unwrap();
     assert!(!m.members.iter().any(|x| x.name == "Bob"));
+    // Bob's machine is listed as removed, with his name and email (he is no longer a member to look up)
+    let bob_box = m.removed_machines.iter().find(|k| k.machine_id == bm).unwrap();
+    assert_eq!(
+        (
+            bob_box.name.as_str(),
+            bob_box.member_name.as_str(),
+            bob_box.email.as_str()
+        ),
+        ("b-box", "Bob", "bob@example.com")
+    );
     // the others drop Bob's machine
     wait_for("channels to Bob dropped", 20, || {
         !a.channel_to(&b) && !c.channel_to(&b) && !b.channel_to(&a) && !b.channel_to(&c)
@@ -1349,10 +1385,14 @@ impl Raw {
     async fn presence(&mut self) {
         // the relay's hello
         loop {
-            if let Some(Ok(Message::Text(t))) = self.sock.next().await
-                && let Ok(RelayMsg::Hello { .. }) = RelayMsg::from_json(t.as_str())
-            {
-                return;
+            match self.sock.next().await {
+                Some(Ok(Message::Text(t)))
+                    if matches!(RelayMsg::from_json(t.as_str()), Ok(RelayMsg::Hello { .. })) =>
+                {
+                    return;
+                }
+                Some(Ok(_)) => {}
+                other => panic!("the relay closed the room before its hello: {other:?}"),
             }
         }
     }
@@ -2130,10 +2170,35 @@ async fn identity(r: &RelayHandle, token: &str, ws: WorkspaceId, m: MachineId) -
     res.identity_token
 }
 
+/// What the hand-driven joiner does with the owner's `JoinOffer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnOffer {
+    /// Answers `JoinConfirm` and returns the owner's last answer.
+    Confirm,
+    /// Answers `JoinDecline` and returns the offer.
+    Decline,
+    /// Answers nothing and returns the offer (the channel stays open).
+    Ignore,
+}
+
 impl Raw {
-    /// The join by hand: `XXpsk3` with the invite's psk, then the `JoinRequest`. `Err` when the owner's
-    /// machine refuses the handshake (a spent, expired or unknown invite gets a random psk) or closes.
+    /// The join by hand, confirming the owner's offer: the owner's last answer.
     async fn try_join(&mut self, owner: MachineId, link: &str, id_token: &str) -> Result<PeerMsg, String> {
+        self.try_join_as(owner, link, id_token, OnOffer::Confirm)
+            .await
+            .map(|(m, _)| m)
+    }
+
+    /// The join by hand: `XXpsk3` with the invite's psk, the `JoinRequest`, then what `on` says to
+    /// the `JoinOffer`. `Err` when the owner's machine refuses the handshake (a spent, expired or
+    /// unknown invite gets a random psk) or closes. Also returns the channel.
+    async fn try_join_as(
+        &mut self,
+        owner: MachineId,
+        link: &str,
+        id_token: &str,
+        on: OnOffer,
+    ) -> Result<(PeerMsg, Channel), String> {
         let inv = smurg_proto::invite::Invite::parse(link).unwrap();
         let mut hs = Handshake::new(Side::Initiator, &self.key, &self.ws, Some(&inv.psk())).unwrap();
         let m1 = hs.write_message().unwrap();
@@ -2164,9 +2229,29 @@ impl Raw {
             machine_name: "evil-box".into(),
         });
         self.send_msg(&mut ch, owner, &req).await;
-        self.recv(&mut ch, owner, 20)
+        let first = self
+            .recv(&mut ch, owner, 20)
             .await
-            .map_err(|_| "closed".to_string())
+            .map_err(|_| "closed".to_string())?;
+        if !matches!(first, PeerMsg::JoinOffer(_)) {
+            return Ok((first, ch));
+        }
+        match on {
+            OnOffer::Confirm => {
+                self.send_msg(&mut ch, owner, &PeerMsg::JoinConfirm).await;
+                let last = self
+                    .recv(&mut ch, owner, 20)
+                    .await
+                    .map_err(|_| "closed".to_string())?;
+                Ok((last, ch))
+            }
+            OnOffer::Decline => {
+                self.send_msg(&mut ch, owner, &PeerMsg::JoinDecline("wrong key".into()))
+                    .await;
+                Ok((first, ch))
+            }
+            OnOffer::Ignore => Ok((first, ch)),
+        }
     }
 
     /// Reads and drops what `peer` still sends (a close left from a refused handshake) for a second.
@@ -2317,6 +2402,108 @@ async fn f1_spent_invite_or_member_token_never_adds_a_machine() {
     r.shutdown().await;
 }
 
+/// The owner's machine commits a join only on the joiner's confirmation: a declined or unconfirmed
+/// offer changes nothing, unconfirmed offers are bounded, and a retry after a lost `JoinAccepted`
+/// gets the roster again without a second use or a second member, even once the invite is used up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn join_commits_only_after_confirmation_and_retries_are_free() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let ws = a.ws();
+    let am = a.d.machine_id();
+    let inv = a.invite(1).await;
+    let snapshot = || {
+        let list = futures_block(a.api(InviteListParams::default())).unwrap();
+        let left = list
+            .invites
+            .iter()
+            .find(|i| i.invite_id == inv.invite_id)
+            .unwrap()
+            .uses_left;
+        let m = futures_block(a.api(MembersParams::default())).unwrap();
+        (left, m.roster_version, m.members.len(), a.d.signed_roster(&ws))
+    };
+    let before = snapshot();
+    assert_eq!(before.0, 1);
+
+    // declined: the offer carried the workspace key and the roster as it is, nothing added
+    let t = dev_token(&r, "Carol").await;
+    let mut m = Raw::connect(&r, &t, ws).await;
+    m.presence().await;
+    let idt = identity(&r, &t, ws, m.me).await;
+    let (offer, _) = m
+        .try_join_as(am, &inv.link, &idt, OnOffer::Decline)
+        .await
+        .unwrap();
+    let PeerMsg::JoinOffer(o) = offer else {
+        panic!("{offer:?}")
+    };
+    assert_eq!(Some(o.roster), before.3, "the offer is the current roster");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(snapshot(), before, "a declined offer commits nothing");
+
+    // unconfirmed: eight machines (of eight accounts: the relay admits at most eight machines per
+    // account) hold an offer each; a ninth is refused; nothing is committed
+    let mut holders = Vec::new();
+    for i in 0..8 {
+        let th = dev_token(&r, &format!("Holder{i}")).await;
+        let mut h = Raw::connect(&r, &th, ws).await;
+        h.presence().await;
+        let idt = identity(&r, &th, ws, h.me).await;
+        let (o, ch) = h.try_join_as(am, &inv.link, &idt, OnOffer::Ignore).await.unwrap();
+        assert!(matches!(o, PeerMsg::JoinOffer(_)), "{o:?}");
+        holders.push((h, ch));
+    }
+    let t9 = dev_token(&r, "Ninth").await;
+    let mut ninth = Raw::connect(&r, &t9, ws).await;
+    ninth.presence().await;
+    let idt9 = identity(&r, &t9, ws, ninth.me).await;
+    let (o, _) = ninth
+        .try_join_as(am, &inv.link, &idt9, OnOffer::Ignore)
+        .await
+        .unwrap();
+    assert!(matches!(o, PeerMsg::JoinRefused(_)), "{o:?}");
+    assert_eq!(snapshot(), before, "unconfirmed offers commit nothing");
+    // the owner's machine stops waiting for them (and gives their places back)
+    for (h, ch) in &mut holders {
+        assert!(h.closed(ch, am).await, "an unconfirmed offer is dropped");
+    }
+    drop(holders);
+    assert_eq!(snapshot(), before);
+
+    // confirmed: one use spent, Carol and her machine added
+    m.drain(am).await;
+    let idt = identity(&r, &t, ws, m.me).await;
+    let ans = m.try_join(am, &inv.link, &idt).await.unwrap();
+    let PeerMsg::JoinAccepted(first) = ans else {
+        panic!("{ans:?}")
+    };
+    let after = snapshot();
+    assert_eq!(after.0, 0, "one use spent");
+    assert_eq!(after.1, before.1 + 1);
+    assert_eq!(after.2, before.2 + 1);
+
+    // the answer was "lost": the same machine and account run the join again with the used-up invite
+    m.drain(am).await;
+    let idt = identity(&r, &t, ws, m.me).await;
+    let again = m.try_join(am, &inv.link, &idt).await.unwrap();
+    let PeerMsg::JoinAccepted(second) = again else {
+        panic!("{again:?}")
+    };
+    assert_eq!(second.roster, first.roster, "the same roster again");
+    assert_eq!(snapshot(), after, "no second use, no second member");
+    // and the used-up invite still admits nobody else
+    ninth.drain(am).await;
+    let idt9 = identity(&r, &t9, ws, ninth.me).await;
+    assert!(
+        ninth.try_join(am, &inv.link, &idt9).await.is_err(),
+        "a spent invite was served to another machine"
+    );
+    assert_eq!(snapshot(), after);
+    drop((a, b));
+    r.shutdown().await;
+}
+
 /// The roster inside a signed roster, verified with the key the owner's machine pinned.
 fn verified(n: &Node, s: &smurg_proto::roster::SignedRoster) -> smurg_proto::roster::Roster {
     let meta: serde_json::Value = serde_json::from_slice(
@@ -2354,23 +2541,45 @@ async fn f5_removed_machine_and_member_stay_removed() {
     })
     .await;
     b.grant("Carol", Some(Role::Editor), None).await;
-    a.api(MachineRemoveParams {
-        workspace: None,
-        machine: "evil-box".into(),
+    let res = a
+        .api(MachineRemoveParams {
+            workspace: None,
+            machine: "evil-box".into(),
+        })
+        .await
+        .unwrap();
+    // the answer and every machine's `members` list the removed machine, with whose it was
+    let me = m.me;
+    let listed = move |r: &smurg_proto::local::MembersResult| {
+        r.removed_machines
+            .iter()
+            .find(|k| k.machine_id == me)
+            .map(|k| (k.name.clone(), k.member_name.clone(), k.email.clone()))
+    };
+    let want = Some((
+        "evil-box".to_string(),
+        "Carol".to_string(),
+        "carol@example.com".to_string(),
+    ));
+    assert_eq!(listed(&res), want);
+    assert_eq!(listed(&a.api(MembersParams::default()).await.unwrap()), want);
+    wait_for("Bob lists the removed machine", 20, || {
+        listed(&futures_block(b.api(MembersParams::default())).unwrap()) == want
     })
-    .await
-    .unwrap();
+    .await;
     m.drain(am).await;
     let idt = identity(&r, &t, ws, m.me).await;
     let back = m.try_join(am, &inv.link, &idt).await;
     assert!(matches!(back, Ok(PeerMsg::JoinRefused(_))), "{back:?}");
     // forgiven, it may ask again: Carol is still a member, so the owner decides
-    a.api(MachineForgiveParams {
-        workspace: None,
-        machine: "evil-box".into(),
-    })
-    .await
-    .unwrap();
+    let res = a
+        .api(MachineForgiveParams {
+            workspace: None,
+            machine: "evil-box".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(listed(&res), None, "forgiven: no longer listed");
     m.drain(am).await;
     let back = m.try_join(am, &inv.link, &idt).await;
     assert!(matches!(back, Ok(PeerMsg::JoinPending(_))), "{back:?}");
@@ -2383,6 +2592,7 @@ async fn f5_removed_machine_and_member_stay_removed() {
         .await
         .unwrap();
     assert_eq!(res.invites_revoked, Some(1));
+
     assert!(
         a.api(InviteListParams::default())
             .await

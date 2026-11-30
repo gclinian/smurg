@@ -108,6 +108,18 @@ pub struct RemovedKey {
     pub name: String,
     /// When it was removed (ms since the epoch).
     pub removed_at: u64,
+    /// The name of the machine's member when it was removed (at most 200 characters), so that a
+    /// person can recognise the machine after the member is gone too.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub member_name: String,
+    /// The email of the machine's member when it was removed (at most 254 characters).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub email: String,
+}
+
+/// The first `max` characters of `s`.
+fn clip(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
 }
 
 impl Roster {
@@ -138,14 +150,21 @@ impl Roster {
         self.removed_keys.iter().any(|k| &k.machine_id == id)
     }
 
-    /// Remembers a removed machine (the oldest is dropped beyond [`MAX_REMOVED_KEYS`]).
+    /// Remembers a removed machine (the oldest is dropped beyond [`MAX_REMOVED_KEYS`]). The member's
+    /// name and email are taken from this roster, so call it before the member is dropped.
     pub fn remember_removed(&mut self, m: &Machine, at: u64) {
+        let (member_name, email) = self
+            .member(&m.user_id)
+            .map(|u| (clip(&u.name, 200), clip(&u.email, 254)))
+            .unwrap_or_default();
         self.removed_keys.retain(|k| k.machine_id != m.machine_id);
         self.removed_keys.push(RemovedKey {
             machine_id: m.machine_id,
             user_id: m.user_id.clone(),
-            name: m.name.clone(),
+            name: clip(&m.name, 200),
             removed_at: at,
+            member_name,
+            email,
         });
         while self.removed_keys.len() > MAX_REMOVED_KEYS {
             self.removed_keys.remove(0);
@@ -454,6 +473,9 @@ mod tests {
         r.remember_removed(&m, 6);
         assert_eq!(r.removed_keys.len(), 1);
         assert!(r.is_removed(&m.machine_id));
+        assert_eq!(r.removed_keys[0].member_name, "Ann");
+        assert_eq!(r.removed_keys[0].email, "ann@example.com");
+        assert_eq!(r.removed_keys[0].name, "ann-pc");
         let s = SignedRoster::sign(&r, &key(5)).unwrap();
         assert!(
             s.verify(&key(5).verifying_key())

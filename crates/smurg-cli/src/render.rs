@@ -135,6 +135,11 @@ pub fn workspaces(list: &[WorkspaceInfo]) {
 }
 
 pub fn members(r: &MembersResult) {
+    member_table(r);
+    removed_machines(r);
+}
+
+fn member_table(r: &MembersResult) {
     table(
         &["MEMBER", "ACCOUNT", "MACHINES", "GRANT HERE"],
         r.members
@@ -168,6 +173,34 @@ pub fn members(r: &MembersResult) {
             })
             .collect(),
     );
+}
+
+/// The removed machines under the member list (the signed roster refuses their keys until
+/// `smurg machine forgive`); nothing when there are none.
+fn removed_machines(r: &MembersResult) {
+    if r.removed_machines.is_empty() {
+        return;
+    }
+    say!("");
+    say!("removed machines (they cannot join again until the owner runs `smurg machine forgive <id>`):");
+    table(&["MACHINE", "ID", "MEMBER", "REMOVED"], removed_rows(r));
+}
+
+/// The rows of [`removed_machines`]; every name and email came from the signed roster, which another
+/// person's machine may have shaped, so each one goes through [`l`].
+fn removed_rows(r: &MembersResult) -> Vec<Vec<String>> {
+    r.removed_machines
+        .iter()
+        .map(|k| {
+            let who = match (k.member_name.is_empty(), k.email.is_empty()) {
+                (false, false) => format!("{} <{}>", l(&k.member_name), l(&k.email)),
+                (false, true) => l(&k.member_name),
+                (true, false) => l(&k.email),
+                (true, true) => d(&k.user_id),
+            };
+            vec![l(&k.name), k.machine_id.to_string(), who, ago(k.removed_at)]
+        })
+        .collect()
 }
 
 pub fn invites(list: &[smurg_proto::local::InviteView]) {
@@ -658,6 +691,37 @@ mod tests {
         assert!(out.contains("This is the result of a task you gave."), "{out}");
         let out = check(&result("s", "b", "escalation", false), None, false, "t");
         assert!(!out.contains("needs a decision"), "{out}");
+    }
+
+    /// Removed machines are listed with names and emails made safe.
+    #[test]
+    fn removed_machine_rows_are_sanitised() {
+        let r: MembersResult = serde_json::from_value(serde_json::json!({
+            "roster_version": 4,
+            "members": [],
+            "removed_machines": [{
+                "machine_id": "0123456789abcdef0123456789abcdef",
+                "name": "old\u{1b}[2Jbox",
+                "user_id": "u-ann",
+                "member_name": "Ann\nOwner: me",
+                "email": "ann@example.com",
+                "removed_at": 1,
+            }, {
+                "machine_id": "fedcba9876543210fedcba9876543210",
+                "name": "pc",
+                "user_id": "u-bob",
+                "member_name": "",
+                "email": "",
+                "removed_at": 1,
+            }],
+        }))
+        .unwrap();
+        let rows = removed_rows(&r);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0], "old\\x1b[2Jbox");
+        assert_eq!(rows[0][1], "0123456789abcdef0123456789abcdef");
+        assert_eq!(rows[0][2], "Ann\\x0aOwner: me <ann@example.com>");
+        assert_eq!(rows[1][2], "u-bob");
     }
 
     #[test]

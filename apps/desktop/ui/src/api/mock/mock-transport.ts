@@ -14,7 +14,9 @@ import type {
   MachineId,
   MailView,
   MemberView,
+  MembersResult,
   OpName,
+  RemovedMachineView,
   SessionInfo,
   Task,
   Topic,
@@ -102,8 +104,8 @@ export class MockTransport extends BaseTransport {
   private loginPending = false;
   private rosterVersion = fx.WORKSPACE.roster_version;
   private invites: InviteView[] = [];
-  /** Removed machine keys the roster remembers (`machine.forgive` lets one join again). */
-  readonly removedKeys: { id: string; name: string; user: string }[] = [];
+  /** Removed machine keys the roster remembers, newest first (`machine.forgive` lets one join again). */
+  readonly removedKeys: RemovedMachineView[];
 
   constructor(options: MockOptions = {}) {
     super();
@@ -112,6 +114,7 @@ export class MockTransport extends BaseTransport {
     this.workspaces = options.empty ? [] : options.live ? [{ ...fx.WORKSPACE, problems: [...fx.DEMO_PROBLEMS] }, { ...fx.DAMAGED_WORKSPACE }] : [{ ...fx.WORKSPACE }];
     if (options.empty) this.account = null;
     this.roster = fx.members();
+    this.removedKeys = options.empty ? [] : fx.removedMachines();
     this.sessions = fx.sessions();
     this.mail = fx.mail();
     this.tasks = fx.tasks();
@@ -415,7 +418,20 @@ export class MockTransport extends BaseTransport {
   }
 
   private emitRoster(): void {
-    this.emit({ event: 'roster', data: { workspace: fx.WORKSPACE.id, roster_version: ++this.rosterVersion, members: structuredClone(this.roster) } });
+    this.rosterVersion += 1;
+    this.emit({ event: 'roster', data: { workspace: fx.WORKSPACE.id, ...this.membersResult() } });
+  }
+
+  /** The `members` answer, as the daemon gives it (also after `member.remove`, `machine.remove` and `machine.forgive`). */
+  private membersResult(): MembersResult {
+    return { roster_version: this.rosterVersion, members: structuredClone(this.roster), removed_machines: structuredClone(this.removedKeys), invites_revoked: null };
+  }
+
+  /** As the daemon: a removed machine key is remembered with its name, its member and when. */
+  private rememberRemoved(id: MachineId, name: string, member: MemberView): void {
+    const at = this.removedKeys.findIndex((k) => k.machine_id === id);
+    if (at >= 0) this.removedKeys.splice(at, 1);
+    this.removedKeys.unshift({ machine_id: id, name, user_id: member.user_id, member_name: member.name, email: member.email, removed_at: Date.now() });
   }
 
   private later(run: () => void): void {
@@ -499,7 +515,7 @@ export class MockTransport extends BaseTransport {
         return { workspace: ws };
       }
       case 'members':
-        return { roster_version: this.rosterVersion, members: structuredClone(this.roster) };
+        return this.membersResult();
       case 'grant.set': {
         const member = this.roster.find((m) => m.user_id === params['member'] || m.name === params['member']);
         if (!member || member.you) throw new TransportError('not_found', 'no such member');
@@ -545,12 +561,12 @@ export class MockTransport extends BaseTransport {
         if (!member) throw new TransportError('not_found', 'no such member');
         if (member.you) throw new TransportError('bad_request', 'the owner cannot remove themselves');
         this.roster = this.roster.filter((m) => m !== member);
-        for (const m of member.machines) this.removedKeys.push({ id: m.machine_id, name: m.name, user: member.user_id });
+        for (const m of member.machines) this.rememberRemoved(m.machine_id, m.name, member);
         // As the daemon: every open invite is revoked with it, and the count is said.
         const revoked = this.invites.filter((i) => !i.spent).length;
         this.invites = [];
         this.emitRoster();
-        return { roster_version: this.rosterVersion, members: structuredClone(this.roster), invites_revoked: revoked };
+        return { ...this.membersResult(), invites_revoked: revoked };
       }
       case 'machine.remove': {
         if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine removes machines');
@@ -558,19 +574,19 @@ export class MockTransport extends BaseTransport {
         const member = this.roster.find((m) => m.machines.some((x) => x.machine_id === wanted || x.name === wanted));
         if (!member) throw new TransportError('not_found', 'no such machine');
         if (member.machines.some((x) => (x.machine_id === wanted || x.name === wanted) && x.this_machine)) throw new TransportError('bad_request', 'this machine cannot be removed');
-        for (const x of member.machines) if (x.machine_id === wanted || x.name === wanted) this.removedKeys.push({ id: x.machine_id, name: x.name, user: member.user_id });
+        for (const x of member.machines) if (x.machine_id === wanted || x.name === wanted) this.rememberRemoved(x.machine_id, x.name, member);
         member.machines = member.machines.filter((x) => x.machine_id !== wanted && x.name !== wanted);
         this.emitRoster();
-        return { roster_version: this.rosterVersion, members: structuredClone(this.roster) };
+        return this.membersResult();
       }
       case 'machine.forgive': {
         if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine forgives machines');
         const wanted = String(params['machine'] ?? '');
-        const index = this.removedKeys.findIndex((k) => k.id === wanted || k.name === wanted);
+        const index = this.removedKeys.findIndex((k) => k.machine_id === wanted || k.name === wanted);
         if (index < 0) throw new TransportError('not_found', `no removed machine "${wanted}"`);
         this.removedKeys.splice(index, 1);
         this.emitRoster();
-        return { roster_version: this.rosterVersion, members: structuredClone(this.roster) };
+        return this.membersResult();
       }
       case 'inbox.list':
         return { items: this.inbox.map(fx.previewItem) };
@@ -803,7 +819,7 @@ export class MockTransport extends BaseTransport {
       // As the daemon: allowed, the machine is added (its next join attempt gets the roster); denied, its key is
       // remembered as removed.
       if (answer === 'allow') member.machines.push({ machine_id: k.machine_id, name: k.machine_name, online: false, this_machine: false, grants_for_you: null });
-      else this.removedKeys.push({ id: k.machine_id, name: k.machine_name, user: k.user_id });
+      else this.rememberRemoved(k.machine_id, k.machine_name, member);
       this.emitRoster();
     }
     // As the daemon: a task from a member without the agent role always asks, so "always" means nothing for it.

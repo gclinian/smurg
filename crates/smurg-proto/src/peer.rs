@@ -5,9 +5,21 @@
 //!
 //! - On an `XX` channel the first message from both sides is [`PeerMsg::Hello`]; then requests,
 //!   responses and events.
-//! - On an `XXpsk3` (join) channel the joiner sends [`PeerMsg::Join`] and the owner answers
-//!   [`PeerMsg::JoinAccepted`] or [`PeerMsg::JoinRefused`]; then the channel closes and the joiner
-//!   connects again with `XX`.
+//! - On an `XXpsk3` (join) channel the owner's machine commits nothing before the joiner confirms:
+//!   1. the joiner sends [`PeerMsg::Join`];
+//!   2. the owner checks it and answers [`PeerMsg::JoinOffer`] (the workspace verify key and the
+//!      roster as it is now, nothing added) or [`PeerMsg::JoinRefused`];
+//!   3. the joiner checks the offer ([`JoinOffer::check`]: the key fingerprint against the link, the
+//!      roster's signature and workspace, the answering machine being the owner's) and answers
+//!      [`PeerMsg::JoinConfirm`], or [`PeerMsg::JoinDecline`] when a check fails, after which the
+//!      owner drops the attempt with nothing changed;
+//!   4. only on the confirmation does the owner commit (spend an invite use and sign a roster with
+//!      the new machine, or make the inbox item of a machine that waits for approval) and answer
+//!      [`PeerMsg::JoinAccepted`], [`PeerMsg::JoinPending`] or [`PeerMsg::JoinRefused`];
+//!   5. the joiner checks [`JoinAccepted::check`] and that the roster lists its own machine.
+//!
+//!   A channel that closes, or a confirmation that does not come within the owner's wait, commits
+//!   nothing. Then the channel closes and the joiner connects again with `XX`.
 //!
 //! The receiver checks every [`PeerReq`] against the grant of the caller's member first
 //! ([`PeerReq::capability`]); a refusal is [`PeerError`] with [`ErrorCode::Forbidden`].
@@ -74,7 +86,46 @@ pub struct JoinRequest {
     pub machine_name: String,
 }
 
-/// The owner's answer to a valid [`JoinRequest`].
+/// The owner's first answer to a valid [`JoinRequest`]: what the joiner checks before the owner's
+/// machine commits anything. Nothing was added to the roster yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinOffer {
+    /// The workspace verify key (Ed25519, 32 bytes).
+    #[serde(with = "serde_bytes")]
+    pub verify_key: [u8; 32],
+    /// The roster as it is now (without the joiner's machine), signed with that key.
+    pub roster: SignedRoster,
+}
+
+impl JoinOffer {
+    /// The joiner's checks before it confirms: the fingerprint of `verify_key` equals the invite's
+    /// `k`, the roster verifies with that key and is for the invite's workspace, and `owner_key` (the
+    /// static key of the machine that answered) is a machine of the roster's owner. Returns the key
+    /// and the roster.
+    pub fn check(&self, invite: &Invite, owner_key: &[u8; 32]) -> Result<(VerifyingKey, Roster)> {
+        let key = VerifyingKey::from_bytes(&self.verify_key)
+            .map_err(|_| Error::BadSignature("bad workspace verify key".into()))?;
+        if !invite.matches_key(&key) {
+            return Err(Error::InvalidInvite(
+                "the workspace key does not match the invite".into(),
+            ));
+        }
+        let roster = self.roster.verify_for(&key, &invite.workspace_id)?;
+        let owner_ok = roster
+            .machine_by_key(owner_key)
+            .zip(roster.owner())
+            .is_some_and(|(m, o)| m.user_id == o.user_id);
+        if !owner_ok {
+            return Err(Error::InvalidInvite(
+                "the machine that answered is not the owner's".into(),
+            ));
+        }
+        Ok((key, roster))
+    }
+}
+
+/// The owner's last answer on a join channel, after the joiner's [`PeerMsg::JoinConfirm`]: the
+/// machine is in the roster.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinAccepted {
     /// The workspace verify key (Ed25519, 32 bytes).
@@ -123,13 +174,23 @@ pub enum PeerMsg {
     Ev(PeerEvent),
     /// Join channel: the joiner's request.
     Join(JoinRequest),
-    /// Join channel: the owner accepts.
+    /// Join channel: the owner would accept the request; the joiner checks it before anything is
+    /// committed.
+    JoinOffer(JoinOffer),
+    /// Join channel: the joiner checked the [`PeerMsg::JoinOffer`] and wants to join. Only now does
+    /// the owner's machine spend an invite use, sign a roster or make an inbox item.
+    JoinConfirm,
+    /// Join channel: the joiner's check of the offer failed (the text says which, for the owner's
+    /// log); the owner drops the attempt with nothing changed.
+    JoinDecline(String),
+    /// Join channel: the owner accepts (after [`PeerMsg::JoinConfirm`]).
     JoinAccepted(JoinAccepted),
     /// Join channel: the owner refuses (bad token, unknown or used-up invite, ...).
     JoinRefused(PeerError),
     /// Join channel: the request is valid but adds a machine to an account that is already a member
-    /// (or the owner's own): it waits for the owner's approval in the owner's inbox. The joiner closes
-    /// the channel and sends the same request again later; the text is for people.
+    /// (or the owner's own): after [`PeerMsg::JoinConfirm`] it waits for the owner's approval in the
+    /// owner's inbox. The joiner closes the channel and sends the same request again later; the text
+    /// is for people.
     JoinPending(String),
 }
 
@@ -785,6 +846,12 @@ mod tests {
             verify_key: [1; 32],
             roster,
         }));
+        round_trip(PeerMsg::JoinOffer(JoinOffer {
+            verify_key: [2; 32],
+            roster: signed().1,
+        }));
+        round_trip(PeerMsg::JoinConfirm);
+        round_trip(PeerMsg::JoinDecline("wrong key".into()));
         round_trip(PeerMsg::JoinPending("waiting".into()));
         round_trip(PeerMsg::JoinRefused(PeerError::new(
             ErrorCode::InvalidInvite,
@@ -842,6 +909,20 @@ mod tests {
         )
         .unwrap();
         assert!(ok.check(&other_ws).is_err());
+
+        // The offer: the same key and roster checks, and the answering machine is the owner's.
+        let offer = JoinOffer {
+            verify_key: key.verifying_key().to_bytes(),
+            roster: ok.roster.clone(),
+        };
+        assert!(offer.check(&invite, &[5; 32]).is_ok());
+        assert!(offer.check(&invite, &[6; 32]).is_err());
+        assert!(offer.check(&other_ws, &[5; 32]).is_err());
+        let wrong_offer = JoinOffer {
+            verify_key: other.verifying_key().to_bytes(),
+            roster: SignedRoster::sign(&ok.roster.verify(&key.verifying_key()).unwrap(), &other).unwrap(),
+        };
+        assert!(wrong_offer.check(&invite, &[5; 32]).is_err());
     }
 
     #[test]

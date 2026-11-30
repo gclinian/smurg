@@ -41,7 +41,7 @@ body:
         - Between machines (invites, joining, mail, tasks)
         - The desktop app
         - The relay
-        - Documentation or smurg.ai
+        - Documentation
     validations:
       required: true
   - type: input

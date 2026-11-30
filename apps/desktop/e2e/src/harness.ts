@@ -222,6 +222,8 @@ export class Stack {
   pageA!: Page;
   pageB!: Page;
   pageC: Page | null = null;
+  /** Every uncaught script error of every page, as `[page <label>] <message>`: a scenario at the end expects none. */
+  readonly pageErrors: string[] = [];
   private contexts: BrowserContext[] = [];
   private readonly processes: Started[] = [];
   private server: Server | null = null;
@@ -317,7 +319,10 @@ export class Stack {
     const context = await (this.browser as Browser).newContext({ viewport: { width: 1600, height: 1000 } });
     this.contexts.push(context);
     const page = await context.newPage();
-    page.on('pageerror', (error) => console.error(`[page ${d.label}] ${error.message}`));
+    page.on('pageerror', (error) => {
+      this.pageErrors.push(`[page ${d.label}] ${error.message}`);
+      console.error(`[page ${d.label}] ${error.message}`);
+    });
     // window.confirm() answers: the scenarios read the text and accept.
     page.on('dialog', (dialog) => void dialog.accept());
     await page.goto(this.pageUrl(d));

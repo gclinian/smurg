@@ -4,7 +4,7 @@
   "private": true,
   "license": "MIT",
   "repository": "github:gclinian/smurg",
-  "homepage": "https://smurg.ai",
+  "homepage": "https://github.com/gclinian/smurg",
   "bugs": "https://github.com/gclinian/smurg/issues",
   "type": "module",
   "description": "smurg: Claude Code agents on each person's own computer that send each other mail and tasks (repository root: the Rust workspace in crates/, the desktop interface in apps/desktop/ui).",
@@ -21,7 +21,9 @@
     "check:e2e": "pnpm --filter @smurg/desktop-e2e test",
     "check:rust": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo check -p smurg-relay-worker --target wasm32-unknown-unknown",
     "check:shell": "cd apps/desktop/src-tauri && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo test",
-    "check": "pnpm run check:ui && pnpm run check:rust && pnpm run check:shell"
+    "notices": "node scripts/third-party-notices.mjs",
+    "check:notices": "node scripts/third-party-notices.mjs --check",
+    "check": "pnpm run check:notices && pnpm run check:ui && pnpm run check:rust && pnpm run check:shell"
   },
   "devDependencies": {
     "@types/node": "22.20.4",

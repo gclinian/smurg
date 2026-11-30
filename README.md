@@ -31,24 +31,24 @@ A small relay connects the computers. It passes encrypted bytes between them and
 
 ## Status
 
-**Prototype. Not released.** Version 0.8.0 is a rewrite in Rust on the branch `v0.8.0`; nothing of 0.7.0 is read,
-upgraded or kept compatible. What was and was not verified while it was built:
+**Version 0.8.0.** It is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept compatible. It is young.
+What was and was not verified before the release:
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 237 tests pass, none fail, and one is ignored (the relay smoke
+- The Rust workspace (`cargo test --workspace`): 239 tests pass, none fail, and one is ignored (the relay smoke
   test against a relay that is already running). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
-- The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 136 pass, in 20
+- The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 142 pass, in 21
   files.
 - The Tauri shell (`cargo test` in `apps/desktop/src-tauri`): 18 tests pass, and clippy is clean. No window was
   opened.
-- End to end (`pnpm check:e2e`, [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)): 10 scenarios
+- End to end (`pnpm check:e2e`, [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)): 11 scenarios
   against a dev relay and real daemons (two, then three) with the stand-in for Claude Code, and the built
-  interface in headless system Chrome, one page per daemon. All of them pass, in three runs in a row:
+  interface in headless system Chrome, one page per daemon. All of them pass:
   1. onboarding: a fresh daemon shows the welcome; after create, invite and join both pages show the same members
      and machines, online;
   2. a Claude session: started from the dialog, a typed prompt runs a turn; B watches read-only, then types with
@@ -68,11 +68,15 @@ Verified
   9. held mail: a member without the agent role has at most 16 messages waiting; the 17th is refused and B's page
      says why;
   10. a damaged state file: after A's daemon restarts, A's page lists it as set aside, nothing deleted, and the
-      workspace still works.
+      workspace still works;
+  11. hardening: every page ran with `Object.prototype` frozen, and no page raised a script error.
+- A release build on Linux x64, made the way the release workflow makes it: the `.deb` and the `.AppImage` each
+  contain a `smurg` that says its version. The packages were not installed, and the app in them was not started.
 
 Not verified
 
-- The desktop window was never opened (no display); the Tauri shell's tests and clippy ran, not the window.
+- The desktop window was never opened (no display); the Tauri shell's tests and clippy ran, not the window. The
+  frozen `Object.prototype` was checked in Chrome, not in the app's own WebKit view.
 - Cloudflare Durable Object hibernation and the Google login were not exercised (wrangler's local runtime only,
   dev login).
 - TLS to a real relay was not exercised (every test runs over loopback HTTP).
@@ -80,8 +84,25 @@ Not verified
 - macOS was never run.
 - The CI workflow was never run on GitHub.
 
-Also: smurg runs only on Unix (Linux and macOS); there is no Windows support. There is no installer and no release
-build. No 0.8.0 relay is known to run at the default address `https://relay.smurg.ai`: use a dev relay.
+Also: smurg runs only on Unix (Linux and macOS); there is no Windows support.
+
+## Install
+
+Download from the [newest release](https://github.com/gclinian/smurg/releases/latest). You also need Claude Code
+(`claude`) and git.
+
+- **The desktop app** carries the `smurg` executable. Linux: `smurg-desktop-<version>-linux-<x64|arm64>.deb`
+  (Debian, Ubuntu) or `.AppImage` (any distribution). macOS: `smurg-desktop-<version>-darwin-<arm64|x64>.dmg`; the
+  app has no Apple signature, so after copying it to Applications run once
+  `xattr -dr com.apple.quarantine /Applications/smurg.app`.
+- **Only the `smurg` command:** unpack `smurg-<version>-<target>.tar.gz` and put `smurg` on your `PATH`.
+
+`SHA256SUMS` in the release lists the checksum of every file.
+
+Computers meet through a relay. The default is the shared relay `https://relay.smurg.ai` (login with Google),
+which a maintainer deploys by hand ([docs/RELEASING.md](docs/RELEASING.md)). When `smurg login` cannot reach it,
+it is not running yet: use the dev relay of "Try it from source" below, or deploy a relay of your own and name it
+with `smurg login --relay <origin>`.
 
 ## Try it from source
 
@@ -226,7 +247,6 @@ crates/
   smurg-cli/            the smurg executable: daemon, people and agent commands, hook entry, the skill
 apps/
   desktop/              the desktop app: src-tauri/ (Tauri 2 shell) and ui/ (React, xterm.js, Monaco)
-  site/                 smurg.ai, still describing 0.7.0 until it is rewritten
 ```
 
 The daemon starts each session in a pseudo-terminal and gives it a plugin directory with the smurg skill and
@@ -317,11 +337,12 @@ running" exits 3.
   against.
 - [Agents guide](docs/AGENTS-GUIDE.md): what your agents can do with the smurg skill, with examples.
 - [Development](docs/DEVELOPMENT.md): building, testing, the checks, the working rules.
+- [Releasing](docs/RELEASING.md): how a release is cut and how the shared relay is deployed.
 - [Design of 0.8.0](docs/design/v0.8.0/DESIGN.md), [changelog](CHANGELOG.md), [contributing](CONTRIBUTING.md),
   [security policy](SECURITY.md).
 
-The 0.7.0 product (a host daemon, a web app, the Decide/Plan/Build/Review flow) is in the git history: the branch
-`main` and the tag `v0.7.0`.
+The 0.7.0 product (a host daemon, a web app, the Decide/Plan/Build/Review flow) is in the git history: the tag
+`v0.7.0`.
 
 ## License
 

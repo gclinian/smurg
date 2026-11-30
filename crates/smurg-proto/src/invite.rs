@@ -14,7 +14,7 @@
 use crate::b64;
 use crate::error::{Error, Result};
 use crate::hash::blake2s;
-use crate::ids::{InviteId, WorkspaceId};
+use crate::ids::{InviteId, MachineId, WorkspaceId};
 use crate::roster::key_fingerprint;
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
@@ -182,7 +182,16 @@ pub struct InviteRecord {
     pub expires_at: u64,
     /// Joins left; a join of an account that is already a member does not use one.
     pub uses_left: u32,
+    /// The machines this invite brought into the roster (a new member's machine, or a machine the
+    /// owner allowed), at most [`MAX_INVITE_USED_BY`]. Such a machine may run the join again with
+    /// the same invite after it is used up, to get the roster it never received (its answer was
+    /// lost); that never spends a use and is refused to every other machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used_by: Vec<MachineId>,
 }
+
+/// The most machines an [`InviteRecord`] remembers in `used_by` (the oldest dropped first).
+pub const MAX_INVITE_USED_BY: usize = 128;
 
 impl InviteRecord {
     /// The record of a new invite.
@@ -193,12 +202,29 @@ impl InviteRecord {
             created_at,
             expires_at,
             uses_left: uses,
+            used_by: Vec::new(),
         }
     }
 
     /// True when the invite can still admit a new member at `now` (ms).
     pub fn usable(&self, now: u64) -> bool {
         now < self.expires_at && self.uses_left > 0
+    }
+
+    /// True when `machine` may run a join with this invite at `now` (ms): the invite is usable, or
+    /// it has not expired and brought `machine` in before (a retry after a lost answer).
+    pub fn usable_by(&self, now: u64, machine: &MachineId) -> bool {
+        self.usable(now) || (self.unexpired(now) && self.used_by.contains(machine))
+    }
+
+    /// Remembers that the invite brought `machine` into the roster.
+    pub fn note_used_by(&mut self, machine: MachineId) {
+        if !self.used_by.contains(&machine) {
+            self.used_by.push(machine);
+        }
+        while self.used_by.len() > MAX_INVITE_USED_BY {
+            self.used_by.remove(0);
+        }
     }
 
     /// True when the invite has not expired at `now` (ms); enough for a member adding another machine.

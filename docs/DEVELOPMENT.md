@@ -51,10 +51,8 @@ The rest:
 | `apps/desktop/ui` | the interface: React, Vite, TypeScript, xterm.js, Monaco with Yjs (`@smurg/desktop-ui`) |
 | `apps/desktop/e2e` | the end-to-end tests of the interface against two or three real daemons (`@smurg/desktop-e2e`, playwright-core driving the system Chrome) |
 | `apps/desktop/src-tauri` | the Tauri 2 shell (`smurg-desktop`), its own Cargo workspace with its own `Cargo.lock` |
-| `apps/site` | smurg.ai. It still describes 0.7.0 and is kept unchanged until it is rewritten. Its tests depend on 0.7.0 packages that were removed, so they do not pass, and no default check (`pnpm check`, `pnpm test`, CI) runs them. |
 | `docs/design/v0.8.0` | the design |
 | `scripts/env.sh`, `scripts/bootstrap-tools.sh` | the repo-local Node and pnpm setup |
-| `scripts/assert-env.mjs` | a guard used by `apps/site`'s scripts |
 
 ## The checks
 
@@ -63,7 +61,8 @@ The rest:
 | `pnpm check:rust` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo check -p smurg-relay-worker --target wasm32-unknown-unknown` |
 | `pnpm check:ui` | the root `typecheck` script (the root `tsc -p tsconfig.json`, the interface's type check and the end-to-end tests' type check), the interface's tests (vitest) and its build |
 | `pnpm check:shell` | in `apps/desktop/src-tauri`: `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (needs the WebKitGTK libraries above; no window is opened) |
-| `pnpm check` | `check:ui`, then `check:rust`, then `check:shell` |
+| `pnpm check:notices` | `THIRD-PARTY-NOTICES.txt` is what the lock files give (below, "Third-party notices"); about a second |
+| `pnpm check` | `check:notices`, then `check:ui`, then `check:rust`, then `check:shell` |
 | `pnpm check:e2e` | the end-to-end tests (below); not part of `pnpm check`, they need Chrome |
 
 One at a time:
@@ -85,16 +84,10 @@ CI (`.github/workflows/ci.yml`) has four jobs: `rust`, the Rust checks on `ubunt
 `ubuntu-24.04` (the root `typecheck` script, the interface's tests and its build); `shell`, the Tauri shell on
 `ubuntu-24.04` (apt installs the WebKitGTK libraries, then `cargo fmt -- --check`, `cargo clippy --all-targets --
 -D warnings` and `cargo test` in `apps/desktop/src-tauri`; no window is opened); and `e2e`, the end-to-end tests
-on `ubuntu-24.04` with the runner's Google Chrome. The workflow has not yet run on GitHub.
+on `ubuntu-24.04` with the runner's Google Chrome (it also checks that `THIRD-PARTY-NOTICES.txt` is up to date).
+A release is built by a second workflow, `.github/workflows/release.yml`, from a tag ([RELEASING.md](RELEASING.md)).
 
-What was verified at the time of writing (README, Status): `pnpm check` passes. In it, `cargo test --workspace`:
-237 passed, 0 failed, 1 ignored (the relay smoke test against an already running relay;
-`check_acknowledges_only_after_the_output_was_written` writes to `/dev/full` and runs on Linux only); the
-interface's unit tests: 136 passed in 20 files; the Tauri shell's `cargo test`: 18 passed, clippy clean. The 10
-end-to-end scenarios (below) pass. Not verified: the desktop window (no display), Durable Object hibernation and the
-Google login (wrangler's local runtime only, dev login), TLS to a real relay (every test runs over loopback HTTP),
-a prompt sent to the real `claude` (it was started once by hand and reached `idle`), macOS, and the CI workflow on
-GitHub.
+What was and was not verified is listed in one place: the [README](../README.md#status), Status.
 
 ## How the tests work
 
@@ -170,7 +163,9 @@ checks on what the pages show; they wait for visible conditions with timeouts, n
 10. a damaged state file: A's daemon stops, its `invites.json` is overwritten with bad JSON, and A starts again;
     A's page shows a problems banner (the file set aside as `invites.json.damaged-<time>`, nothing deleted), the
     set-aside file keeps the bad bytes, the members and machines are there with B online, the invites list starts
-    empty, and the banner can be dismissed.
+    empty, and the banner can be dismissed;
+11. hardening: in every page `Object.prototype` is frozen (a property cannot be added to it) while an object can
+    still take its own `toString`, and no page raised an uncaught script error in any scenario above.
 
 When a scenario fails, the test prints the end of every daemon's log and the text of every page; the later
 scenarios are skipped (`bail`). The stand-in for Claude Code is driven through the terminal: a typed line
@@ -247,8 +242,7 @@ which is a root dev dependency (`wrangler@4.142.0`).
    ```
 
 The local run uses wrangler's local runtime: no Cloudflare account. Durable Object hibernation and the Google
-login are not exercised this way. Deploying is not described here: there is no deploy job and no deploy script for
-0.8.0.
+login are not exercised this way. Deploying the shared relay is a person's job, described in [RELEASING.md](RELEASING.md): no workflow deploys it.
 
 ## The TypeScript API types
 
@@ -260,6 +254,24 @@ cargo test -p smurg-proto --features ts --test export_ts
 ```
 
 and commit the changed files. CI runs the same command and fails when `git diff` shows a change.
+
+## Third-party notices
+
+`THIRD-PARTY-NOTICES.txt` at the root lists every third-party crate and npm package built into a distributed smurg
+(the `smurg` executable, the relay Worker, the desktop app and the interface it embeds) with its version, license,
+repository and license texts. Regenerate it whenever `Cargo.lock`, `apps/desktop/src-tauri/Cargo.lock` or
+`pnpm-lock.yaml` changes, and commit it with the lock file:
+
+```sh
+pnpm run notices          # node scripts/third-party-notices.mjs
+pnpm run check:notices    # node scripts/third-party-notices.mjs --check
+```
+
+The script reads `cargo metadata --locked` (both workspaces, every platform, normal and build dependencies) and
+`pnpm licenses list --prod` for `@smurg/desktop-ui`; it needs no network once the cargo registry and `node_modules`
+are populated. `--check` regenerates in memory and exits 1 when the committed file differs. Either form exits 1,
+naming the package, when a dependency has no license among the accepted permissive ids: that needs a person's
+decision (recorded in the script's `REVIEWED` set), not a workaround.
 
 ## Working rules
 

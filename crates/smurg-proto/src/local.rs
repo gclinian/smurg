@@ -832,10 +832,15 @@ pub struct InviteCreateParams {
     /// How many new members it admits (default 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uses: Option<u32>,
-    /// Days until it expires (default 7).
+    /// Days until it expires (default 7, at most [`INVITE_MAX_DAYS`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub days: Option<u32>,
 }
+
+/// The most new members one invite admits (`invite.create`'s `uses`, from 1).
+pub const INVITE_MAX_USES: u32 = 100;
+/// The longest an invite lasts, in days (`invite.create`'s `days`, from 1).
+pub const INVITE_MAX_DAYS: u32 = 90;
 
 /// `invite.create` result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -965,9 +970,30 @@ pub struct MembersResult {
     pub roster_version: u64,
     /// The members.
     pub members: Vec<MemberView>,
+    /// Machines the owner removed whose keys the signed roster still refuses (until
+    /// `machine.forgive`), newest first.
+    pub removed_machines: Vec<RemovedMachineView>,
     /// `member.remove`: how many open invites were revoked with it (all of them are).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invites_revoked: Option<u32>,
+}
+
+/// A removed machine, as the signed roster remembers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RemovedMachineView {
+    /// The machine's id.
+    pub machine_id: MachineId,
+    /// The machine's name when it was removed.
+    pub name: String,
+    /// The account the machine belonged to.
+    pub user_id: UserId,
+    /// That member's name when the machine was removed (empty when the roster does not say).
+    pub member_name: String,
+    /// That member's email when the machine was removed (empty when the roster does not say).
+    pub email: String,
+    /// When it was removed (ms since the epoch).
+    pub removed_at: u64,
 }
 
 /// `grant.set`: changes only the fields that are given.
@@ -1814,6 +1840,8 @@ pub struct RosterEvent {
     pub roster_version: u64,
     /// The members.
     pub members: Vec<MemberView>,
+    /// The removed machines the roster remembers, as in [`MembersResult::removed_machines`].
+    pub removed_machines: Vec<RemovedMachineView>,
 }
 
 /// `presence` event data.

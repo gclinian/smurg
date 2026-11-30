@@ -32,7 +32,6 @@ crates/
   smurg-cli/               the `smurg` executable: daemon, agent commands, hook entry, skills
 apps/
   desktop/                 the desktop app: `src-tauri/` (Tauri 2 shell) and `ui/` (React, xterm.js, Monaco)
-  site/                    smurg.ai (static), unchanged until the product text is rewritten
 ```
 
 Words used everywhere (the glossary):
@@ -125,33 +124,58 @@ dropped (and logged), never the whole list.
 - **Invite.** `https://<relay>/join/<workspaceId>#k=<fingerprint of the workspace verify key>&s=<32 random bytes>`
   (both base64url). The fragment never reaches the relay. `inviteId` = BLAKE2s("smurg-invite-id" ‖ s)[..16],
   `psk` = BLAKE2s("smurg-invite-psk" ‖ s). The owner's daemon keeps invites as `{invite_id, psk, created_at,
-  expires_at, uses_left}`. The app's deep link is the same invite as `smurg://<relay host>/join/<workspaceId>#k=…&s=…`
+  expires_at, uses_left, used_by}` (`used_by`: the machines the invite brought into the roster, at most 128).
+  `uses` is 1 to 100 and `days` 1 to 90 (`INVITE_MAX_USES`, `INVITE_MAX_DAYS` in `smurg-proto::local`, exported
+  to the app as `generated/limits.ts`). The app's deep link is the same invite as `smurg://<relay host>/join/<workspaceId>#k=…&s=…`
   (`smurg://` means an `https://` relay). The owner lists invites with `invite.list` and revokes one with
   `invite.revoke`; neither ever shows the secret or the psk.
 - **Join.** The joiner's daemon logs in, connects to the relay room, picks an online machine the relay marks as
-  the claimant's (`owner: true`), and runs Noise `XXpsk3` with the invite's psk. Inside the channel it sends
-  `JoinRequest { invite_id, identity_token, machine_name }`. The owner's daemon verifies the token (signature,
-  audience, expiry, `mk` equals the handshake's static key), adds the member and the machine, signs roster
-  version+1 and answers `JoinAccepted { verify_key, roster }`. The joiner checks that the fingerprint of
-  `verify_key` equals `k` and that the roster verifies, then pins the key. A spent, expired or revoked invite is
-  never accepted for anything: the owner's machine answers its handshake with a random psk.
+  the claimant's (`owner: true`), and runs Noise `XXpsk3` with the invite's psk. The owner's machine commits
+  nothing until the joiner has confirmed, inside that channel, that the owner's answer passed its checks:
+  1. The joiner sends `JoinRequest { invite_id, identity_token, machine_name }`.
+  2. The owner's daemon verifies the token (signature, issuer, audience, expiry, `mk` equals the handshake's
+     static key) and checks the request against the invite and the roster without changing anything. It answers
+     `JoinOffer { verify_key, roster }` with the roster as it is (signed, nothing added), or `JoinRefused`.
+  3. The joiner checks that the fingerprint of `verify_key` equals `k`, that the roster verifies with that key
+     for the link's workspace, and that the machine that answered is a machine of the roster's owner. It then
+     answers `JoinConfirm`, or `JoinDecline { reason }` when a check fails; on a decline the owner's machine
+     drops the attempt at once.
+  4. On `JoinConfirm` the owner's daemon checks everything again on its state as it is then and only now
+     commits: for a new member it adds the member and the machine, takes one use of the invite, signs roster
+     version+1 and answers `JoinAccepted { verify_key, roster }`; for a machine of an existing member it makes the
+     inbox item and answers `JoinPending` (below).
+  5. The joiner checks `JoinAccepted` again (the same key, the roster verifies, this machine and the owner's
+     machine are listed), then pins the key.
+
+  A channel that closes, or a `JoinConfirm` that does not come within 15 s of the offer, commits nothing; at
+  most 8 offers per workspace wait for their confirmation at once (a ninth request is refused), so a holder of
+  a valid invite secret who never confirms holds nothing for long. A join whose link has a wrong `k` therefore
+  leaves the owner's machine exactly as it was: the same uses left, the same roster, no inbox item.
+  If the last answer is lost after the commit, the joiner runs the join again: a machine that is already in the
+  roster with the same key and account gets the current roster again without a use being taken, and since the
+  invite lists it in `used_by`, this works even when its own join used the invite up. A spent, expired or
+  revoked invite is never accepted for anything else: the owner's machine answers its handshake with a random
+  psk (for a spent invite, unless the relay's sender of the frames is a machine in its `used_by`, and the
+  handshake key must match that sender).
 - **A machine of an existing member.** When the token's `sub` is already a member (the owner's own account too),
   the join alone never adds the machine. The owner's daemon makes an inbox item `machine_join` (who, the machine
   name, the key fingerprint, the invite it came with) and answers `JoinPending`. The joiner's `join` waits and
   sends the same request again every 10 s, for at most 100 s (within the CLI's 2-minute wait), and says so when
-  it gives up. When the owner allows it, the machine is added and the roster signed; its next attempt gets
-  `JoinAccepted`. No invite use is taken. A denial remembers the key as removed.
+  it gives up. The inbox item is made only after the joiner's `JoinConfirm` (step 4 above), so a wrong `k`
+  asks the owner nothing. When the owner allows it, the machine is added, the roster signed and the machine
+  noted in the invite's `used_by`; its next attempt gets `JoinAccepted`. No invite use is taken. A denial
+  remembers the key as removed.
 - A new member's name is made unique at the join (`Ann`, `Ann (2)`); mail views and the task preamble show the
   sender's email next to the name.
 - **Removal.** The owner signs a roster without the member or machine (`member.remove` drops the member and all
   their machines, `machine.remove` one machine; both on the owner's machine only). Peers drop channels to
   machines that are no longer listed. The removed keys stay in the signed roster (`removed_keys`, at most 256,
-  the oldest dropped first); a join with one is refused until the owner runs `machine.forgive`.
+  the oldest dropped first: `{machine_id, user_id, name, removed_at, member_name, email}`, the machine's name
+  and its member's name and email as they were at the removal, each cut to 200 and 254 characters, so a person
+  can recognise the machine after the member is gone); a join with one is refused until the owner runs
+  `machine.forgive`. Every machine lists them in `members` (`removed_machines`) and the `roster` event.
   `member.remove` also revokes every open invite and says how many. Every machine that takes a roster without a
   member deletes its grants for that member.
-- Note: the joiner checks the key fingerprint only after the owner's machine answered, so a join whose link has
-  a wrong `k` still takes a use of the invite on the owner's side (and adds the member); the joiner pins
-  nothing. A retry with the right link then gets the roster again without a use while the invite is usable.
 
 ## 5. The relay
 
@@ -438,6 +462,10 @@ The skill
   close`, `agents`, `mail.send|check|ack|reply|list`, `task.start|list|show|done`, `worktree.*`, `files.*`, `doc.*`,
   `hook`, `subscribe` (events: `sessions`, `output`, `roster`, `presence`, `inbox`, `mail`, `tasks`, `files`,
   `doc`). Ops that name a machine other than this one are forwarded over the peer channel.
+- `members`, `member.remove`, `machine.remove` and `machine.forgive` answer the same `MembersResult`: the roster
+  version, the members (with their machines, presence and grants) and `removed_machines` (the roster's
+  `removed_keys`, newest first: id, name, user id, member name, email, when). The `roster` event carries the
+  same three.
 - `inbox.list` and the `inbox` event always fit in one line: every body or spec is cut to 2 KiB and the item says
   `truncated`; `inbox.show {item}` returns one item whole.
 - State directory: `$SMURG_HOME` or `~/.smurg/node`. `node.key`, `config.json`, `credentials.json`,
@@ -471,6 +499,15 @@ The skill
   with one to four terminals side by side (xterm.js); the inbox; the mail of the selected agent; code mode (file
   tree, shared editor, worktrees) for the selected machine; settings (grants for each member on this machine,
   invites, login).
+- The page shows text that other people wrote (terminal output, file names, mail, titles), so it is closed down:
+  a content security policy that allows only the app's own scripts and no network but the shell's own channel
+  (`tauri.conf.json`), no Tauri command beyond the ones the shell defines, and a frozen `Object.prototype`. The
+  freeze is the page's own (`apps/desktop/ui/src/harden.ts`, run first by `main.tsx`), not Tauri's
+  `freezePrototype` setting: a plain freeze makes every inherited name read-only, and xterm.js and Monaco assign
+  their own `toString` and the like, so they would not start. The page's version first turns each property of
+  `Object.prototype` into a getter with a setter that gives the assigning object its own property, then freezes.
+  An end-to-end scenario checks that the prototype is frozen in every page and that no page raised a script
+  error.
 - Languages: English and Traditional Chinese, one catalog per language with the same keys.
 
 ## 13. Build order

@@ -8,6 +8,7 @@ import type {
   MachineId,
   MailView,
   MemberView,
+  RemovedMachineView,
   SessionInfo,
   Task,
   WorkspaceInfo,
@@ -38,6 +39,11 @@ export const WORKSPACE: WorkspaceInfo = {
 };
 
 const viewerAsk: Grant = { role: 'viewer', mail: 'ask' };
+
+/** A computer the owner removed before the app started: the signed roster still refuses its key. */
+export function removedMachines(): RemovedMachineView[] {
+  return [{ machine_id: 'ffffffffffffffffffffffffffffffff', name: 'old-box', user_id: 'u_tomas', member_name: 'Tomás', email: 'tomas@example.com', removed_at: min(3 * 24 * 60) }];
+}
 
 export function members(): MemberView[] {
   return [

@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { isInviteLink } from '../../api/adapters.ts';
 import type { InviteCreateResult, InviteView, LoginStartResult, MachineView, MemberView } from '../../api/generated/index.ts';
+import { INVITE_MAX_DAYS, INVITE_MAX_USES } from '../../api/generated/limits.ts';
 import { explainError } from '../../api/refusals.ts';
 import { toTransportError } from '../../api/transport.ts';
 import { useApp } from '../../app/context.tsx';
@@ -19,12 +20,6 @@ export type SettingsTab = 'grants' | 'invites' | 'join' | 'account' | 'preferenc
 export const settingsTab = createStore<SettingsTab>('grants');
 /** An invite link handed to the app (smurg:// link), waiting in the join form. */
 export const pendingInvite = createStore<string | null>(null);
-/**
- * Machines removed while the app runs (name and id), offered for `machine.forgive`. The daemon remembers every
- * removed key in the signed roster, but `members` does not list them, so a key removed before this run is forgiven
- * by typing its name or id.
- */
-export const removedMachines = createStore<readonly { readonly id: string; readonly name: string }[]>([]);
 
 export async function copyText(text: string): Promise<boolean> {
   try {
@@ -114,7 +109,7 @@ function GrantsSection() {
           );
         })}
       </ul>
-      {isOwner && <ForgiveMachines />}
+      <RemovedMachines isOwner={isOwner} />
       {isOwner && otherOwnMachines.length > 0 && me && (
         <div className="remove-box">
           <h4 className="field-label">{t('remove.ownMachinesTitle')}</h4>
@@ -143,8 +138,7 @@ function RemoveMember({ member, workspaceName }: { member: MemberView; workspace
     try {
       const ws = model.workspaceId.get();
       const result = await model.transport.request('member.remove', { ...(ws ? { workspace: ws } : {}), member: member.user_id });
-      model.roster.set({ version: result.roster_version, members: result.members });
-      removedMachines.set((all) => [...all.filter((x) => !member.machines.some((m) => m.machine_id === x.id)), ...member.machines.map((m) => ({ id: m.machine_id, name: m.name }))]);
+      model.setRoster(result);
       const n = result.invites_revoked ?? 0;
       notify(n > 0 ? t('remove.memberDoneInvites', { member: member.name, n }) : t('remove.memberDone', { member: member.name }));
     } catch (error) {
@@ -182,8 +176,7 @@ function RemoveMachineButton({ member, machine, workspaceName }: { member: Membe
     try {
       const ws = model.workspaceId.get();
       const result = await model.transport.request('machine.remove', { ...(ws ? { workspace: ws } : {}), machine: machine.machine_id });
-      model.roster.set({ version: result.roster_version, members: result.members });
-      removedMachines.set((all) => [...all.filter((x) => x.id !== machine.machine_id), { id: machine.machine_id, name: machine.name }]);
+      model.setRoster(result);
       notify(t('remove.machineDoneForgive', { machine: machine.name }));
     } catch (error) {
       notify(t('remove.failed', { message: explainError(error) }), 'error');
@@ -198,21 +191,22 @@ function RemoveMachineButton({ member, machine, workspaceName }: { member: Membe
   );
 }
 
-/** `machine.forgive`: a removed machine key may join again (with an invite, and the owner's approval). */
-function ForgiveMachines() {
+/**
+ * The machines the owner removed, as the signed roster remembers them (every machine of the workspace sees the list).
+ * Only the owner's machine can forgive one (`machine.forgive`): a forgiven key may join again (with an invite, and
+ * the owner's approval when its account is already a member).
+ */
+function RemovedMachines({ isOwner }: { isOwner: boolean }) {
   const { model } = useApp();
   const t = useT();
-  const removed = useStore(removedMachines);
-  const [typed, setTyped] = useState('');
+  const removed = useStore(model.roster, (r) => r.removed);
   const [busy, setBusy] = useState(false);
+  if (removed.length === 0) return null;
   const forgive = async (machine: string, label: string): Promise<void> => {
     setBusy(true);
     try {
       const ws = model.workspaceId.get();
-      const result = await model.transport.request('machine.forgive', { ...(ws ? { workspace: ws } : {}), machine });
-      model.roster.set({ version: result.roster_version, members: result.members });
-      removedMachines.set((all) => all.filter((x) => x.id !== machine && x.name !== machine));
-      setTyped('');
+      model.setRoster(await model.transport.request('machine.forgive', { ...(ws ? { workspace: ws } : {}), machine }));
       notify(t('forgive.done', { machine: label }));
     } catch (error) {
       notify(t('forgive.failed', { message: explainError(error) }), 'error');
@@ -225,33 +219,20 @@ function ForgiveMachines() {
       <h4 id="forgive-title" className="field-label">
         {t('forgive.title')}
       </h4>
-      <p className="field-hint">{t('forgive.lead')}</p>
-      {removed.length > 0 && (
-        <ul className="forgive-list">
-          {removed.map((m) => (
-            <li key={m.id}>
-              {m.name} <span className="mono muted">{m.id.slice(0, 12)}…</span>{' '}
-              <Button size="sm" disabled={busy} onClick={() => void forgive(m.id, m.name)}>
+      <p className="field-hint">{isOwner ? t('forgive.lead') : t('forgive.leadNotOwner')}</p>
+      <ul className="forgive-list">
+        {removed.map((m) => (
+          <li key={m.machine_id}>
+            {m.name} <span className="mono muted">{m.machine_id.slice(0, 12)}…</span>{' '}
+            <span className="muted">{t('forgive.whose', { member: m.member_name || m.email || m.user_id, when: formatTime(m.removed_at) })}</span>{' '}
+            {isOwner && (
+              <Button size="sm" disabled={busy} onClick={() => void forgive(m.machine_id, m.name)}>
                 {t('forgive.button', { machine: m.name })}
               </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <form
-        className="form form-row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (typed.trim()) void forgive(typed.trim(), typed.trim());
-        }}
-      >
-        <Field label={t('forgive.machine')} hint={t('forgive.gap')}>
-          {(id, d) => <TextInput id={id} aria-describedby={d} value={typed} onChange={(e) => setTyped(e.target.value)} spellCheck={false} />}
-        </Field>
-        <Button type="submit" disabled={busy || !typed.trim()}>
-          {t('forgive.submit')}
-        </Button>
-      </form>
+            )}
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -293,7 +274,7 @@ function InvitesSection() {
   };
   const usesN = Number(uses);
   const daysN = Number(days);
-  const valid = Number.isInteger(usesN) && usesN >= 1 && usesN <= 100 && Number.isInteger(daysN) && daysN >= 1 && daysN <= 30;
+  const valid = Number.isInteger(usesN) && usesN >= 1 && usesN <= INVITE_MAX_USES && Number.isInteger(daysN) && daysN >= 1 && daysN <= INVITE_MAX_DAYS;
   const create = async (): Promise<void> => {
     setBusy(true);
     try {
@@ -320,10 +301,10 @@ function InvitesSection() {
           if (valid) void create();
         }}
       >
-        <Field label={t('invite.uses')} hint={t('invite.usesHint')}>
+        <Field label={t('invite.uses')} hint={t('invite.usesHint', { max: INVITE_MAX_USES })}>
           {(id, d) => <TextInput id={id} aria-describedby={d} inputMode="numeric" value={uses} onChange={(e) => setUses(e.target.value)} />}
         </Field>
-        <Field label={t('invite.days')} hint={t('invite.daysHint')}>
+        <Field label={t('invite.days')} hint={t('invite.daysHint', { max: INVITE_MAX_DAYS })}>
           {(id, d) => <TextInput id={id} aria-describedby={d} inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />}
         </Field>
         <Button variant="primary" type="submit" icon="link" disabled={!valid || busy || (workspace ? !workspace.owner : false)}>

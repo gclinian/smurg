@@ -1,0 +1,246 @@
+# A release of smurg 0.8 and later: push a tag vX.Y.Z and this workflow
+#   1. checks, before any build, that the tag, every version field (the Cargo workspace, the Tauri shell, the
+#      package.json files, tauri.conf.json) and a dated `## [X.Y.Z] - YYYY-MM-DD` section of CHANGELOG.md agree,
+#      and that THIRD-PARTY-NOTICES.txt is up to date (scripts/release-check.sh);
+#   2. builds, on each target's own runner, the `smurg` executable and the desktop app (Tauri) that carries it:
+#        linux-x64    ubuntu-24.04       smurg, .deb, .AppImage
+#        linux-arm64  ubuntu-24.04-arm   smurg, .deb, .AppImage
+#        darwin-arm64 macos-15           smurg, .dmg
+#        darwin-x64   macos-15-intel     smurg, .dmg
+#      and checks each build where it was made: the executable says the version, the package contains `smurg`;
+#   3. creates the GitHub release vX.Y.Z as a draft with those files, SHA256SUMS, THIRD-PARTY-NOTICES.txt and the
+#      notes (the CHANGELOG section, how to install, the checksums), checks the list of uploaded files, then
+#      publishes it. A version with a pre-release part (0.9.0-rc.1) is published as a pre-release.
+# The GitHub release is the one download place. Nothing is deployed: the relay (a Cloudflare Worker) is deployed by a
+# person (docs/RELEASING.md), and no workflow holds a Cloudflare or Google credential.
+#
+# Signing: none from Apple or anyone else. The macOS app and executable are signed ad hoc (tauri.conf.json,
+# bundle.macOS.signingIdentity "-"), so macOS asks before the first start (docs/RELEASING.md says what to do).
+#
+# Manual run (Actions, Release, Run workflow): a DRY RUN of the same pipeline for the version given, from the chosen
+# branch. Everything is built and checked and kept as workflow artifacts; no GitHub release is made, and the
+# changelog date check only warns.
+#
+# Only a tag push (write access) or a manual run starts it; it never runs for a pull request. Actions are pinned by
+# full commit SHA (the version tag is in the comment).
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Dry run (nothing is published) of this version, X.Y.Z
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # scripts/env.sh prefers a Node installed by nvm, and the Ubuntu images ship nvm: use setup-node's Node (.nvmrc).
+  NVM_DIR: /dev/null/no-nvm
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: tag, versions and changelog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: version
+        name: Version from the tag
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = push ]; then tag="$GITHUB_REF_NAME"; else tag="v${INPUT_VERSION#v}"; fi
+          version="${tag#v}"
+          [[ "$version" =~ ^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}(-[0-9A-Za-z.-]{1,40})?$ ]] || { echo "::error::$tag is not a version tag vX.Y.Z (or vX.Y.Z-pre.N)"; exit 1; }
+          { echo "version=$version"; echo "tag=$tag"; } >>"$GITHUB_OUTPUT"
+          echo "smurg $version ($EVENT)"
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Every version field and the changelog agree with the tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # A manual dry run may come before the changelog section is dated.
+          if [ "$EVENT" = push ]; then scripts/release-check.sh "$VERSION"; else scripts/release-check.sh "$VERSION" --undated-ok; fi
+
+      - name: Repo-local pnpm
+        run: scripts/bootstrap-tools.sh
+
+      - name: THIRD-PARTY-NOTICES.txt is up to date
+        run: |
+          set -euo pipefail
+          rustup toolchain install || rustup show
+          # shellcheck source=/dev/null # scripts/env.sh ends with a top-level return, which shellcheck reads as an exit
+          source scripts/env.sh
+          pnpm install --frozen-lockfile
+          pnpm run check:notices
+
+  build:
+    name: ${{ matrix.target }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      # Every target reports; the release job needs all four anyway.
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+            bundles: deb,appimage
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            bundles: deb,appimage
+          - target: darwin-arm64
+            runner: macos-15
+            bundles: app,dmg
+          - target: darwin-x64
+            runner: macos-15-intel
+            bundles: app,dmg
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      BUNDLES: ${{ matrix.bundles }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: WebKitGTK and the other system libraries of Tauri on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev patchelf file xdg-utils
+
+      - name: Toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install || rustup show
+          rustc -vV
+          cargo --version
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Repo-local pnpm
+        run: scripts/bootstrap-tools.sh
+
+      - name: Install dependencies
+        run: |
+          # shellcheck source=/dev/null
+          source scripts/env.sh
+          pnpm install --frozen-lockfile
+
+      - name: Build the interface, smurg and the desktop app
+        env:
+          # The AppImage tools are AppImages themselves, and the runners have no FUSE: they unpack and run.
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source scripts/env.sh
+          # beforeBuildCommand builds the interface (apps/desktop/ui/dist) and a release `smurg` (target/release),
+          # staged where the bundler takes it from (apps/desktop/src-tauri/scripts/stage-smurg.sh).
+          cd apps/desktop/ui
+          pnpm tauri build --ci --bundles "$BUNDLES"
+
+      - name: Collect and check the files of this target
+        run: scripts/release-collect.sh "$VERSION" "$TARGET" release-files
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: smurg-${{ needs.prepare.outputs.version }}-${{ matrix.target }}
+          path: release-files/
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: GitHub release
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: smurg-${{ needs.prepare.outputs.version }}-*
+          path: release-files
+          merge-multiple: true
+
+      - name: Checksums and notes
+        run: |
+          set -euo pipefail
+          cp THIRD-PARTY-NOTICES.txt release-files/
+          scripts/release-notes.sh "$VERSION" release-files >release-notes.md
+          cat release-files/SHA256SUMS
+          cat release-notes.md >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-${{ needs.prepare.outputs.version }}
+          path: |
+            release-files/SHA256SUMS
+            release-notes.md
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create the GitHub release (a draft first, published when its files are all there)
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          prerelease=()
+          case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "smurg $VERSION" \
+            --notes-file release-notes.md "${prerelease[@]}" release-files/*
+          wanted="$(cd release-files && ls -1 | sort)"
+          have="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort)"
+          if [ "$wanted" != "$have" ]; then
+            echo "::error::the draft release does not hold exactly the built files"
+            diff <(echo "$wanted") <(echo "$have") || true
+            exit 1
+          fi
+          if [ "${#prerelease[@]}" -eq 0 ]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          else
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url

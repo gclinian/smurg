@@ -1,3 +1,5 @@
+// Must stay the first import: it freezes Object.prototype before any other module of the page runs (harden.ts).
+import './harden-boot.ts';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createTransport } from './api/create-transport.ts';

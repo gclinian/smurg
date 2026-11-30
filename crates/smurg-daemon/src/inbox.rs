@@ -6,7 +6,7 @@ use crate::{Daemon, Save};
 use smurg_proto::ids::{SessionId, UserId, WorkspaceId};
 use smurg_proto::local::{
     GrantSetParams, GrantSetResult, InboxAnswerParams, InboxListResult, InboxShowParams, InboxShowResult,
-    MachineView, MemberView, MembersResult,
+    MachineView, MemberView, MembersResult, RemovedMachineView,
 };
 use smurg_proto::types::{GrantView, InboxAnswer, MailPolicy};
 use std::sync::Arc;
@@ -285,9 +285,24 @@ impl Daemon {
             .workspaces
             .get(&ws)
             .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+        let mut removed_machines: Vec<RemovedMachineView> = w
+            .roster
+            .removed_keys
+            .iter()
+            .map(|k| RemovedMachineView {
+                machine_id: k.machine_id,
+                name: k.name.clone(),
+                user_id: k.user_id.clone(),
+                member_name: k.member_name.clone(),
+                email: k.email.clone(),
+                removed_at: k.removed_at,
+            })
+            .collect();
+        removed_machines.sort_by_key(|k| std::cmp::Reverse(k.removed_at));
         Ok(MembersResult {
             roster_version: w.roster.version,
             members: self.members_of(w),
+            removed_machines,
             invites_revoked: None,
         })
     }

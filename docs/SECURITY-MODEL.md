@@ -110,22 +110,30 @@ would need the relay to know the members' accounts, which 0.8.0 does not do.
   (1 to 90) say otherwise; `smurg invite revoke <id>` cancels it. The owner's machine keeps only keys derived from
   the secret, and `smurg invite list` shows neither.
 - **A spent, expired or revoked invite is refused** for everything: the owner's machine answers its handshake with
-  a random key, so it fails like a wrong secret.
+  a random key, so it fails like a wrong secret. The one exception is the machine a spent invite brought in, which
+  may run the join again to fetch the roster when the answer to its first join was lost; that takes no use and
+  adds nothing.
 - **A new member.** The joining machine proves who logged in (an identity token signed by the relay, bound to the
-  machine's key), and the owner's machine adds the person and the machine to a new signed roster. This takes one use
-  of the invite. The joining machine checks the fingerprint of the workspace key in the link before it trusts the
-  roster.
+  machine's key). The owner's machine first answers with the workspace key and the current signed roster, and
+  changes nothing yet. The joining machine checks the fingerprint of the workspace key against the link and the
+  roster's signature, and confirms only when they match. Only then does the owner's machine add the person and the
+  machine to a new signed roster, which takes one use of the invite. A link with a wrong fingerprint (mistyped or
+  tampered) is declined by the joining machine, and the owner's machine stays exactly as it was. An offer that is
+  never confirmed is dropped after 15 seconds, and at most 8 wait at once per workspace.
 - **A new machine for an account that is already a member** (yours too) is never added by the invite alone. It
   needs a usable invite, takes no use of it, and waits for the owner's approval: the owner's inbox shows who (name
   and email), which machine (its name and id) and its key fingerprint (the first 16 characters of the machine id).
-  Compare the fingerprint with what `smurg status` prints on that computer before you allow it. The joining machine
+  Compare the fingerprint with what `smurg status` prints on that computer before you allow it. The approval request
+  appears only after the joining machine has confirmed the workspace key, as for a new member. The joining machine
   asks again every 10 s for at most 100 s, then gives up and says so. Deny remembers the key as removed. At most 8
   such joins wait at once.
 - **Removal.** `smurg member remove` drops a member and all their machines; `smurg machine remove` drops one
   machine. Both also remember the removed keys in the signed roster (at most 256, the oldest dropped first): a
   removed machine cannot join again, with any invite, until the owner runs `smurg machine forgive <machine>`.
   Removing a member also revokes every open invite, and says how many, so that a removed member cannot come back
-  with one they kept. Every machine that takes the new roster drops its grants for that member.
+  with one they kept. Every machine that takes the new roster drops its grants for that member. `smurg members`
+  and the app's Settings list the removed machines (name, id, whose it was, when) on every machine; only the
+  owner's machine can forgive one.
 
 **What a dishonest relay could and could not do.** The relay is trusted to say who logged in, and only for that.
 
@@ -138,10 +146,9 @@ would need the relay to know the members' accounts, which 0.8.0 does not do.
   the join waits for your approval, and the key fingerprint you compare with `smurg status` on the real computer is
   what tells a real machine of that member from a stranger's. Allow a machine only when that person just joined
   from it.
-- The joining machine checks the workspace key's fingerprint from the link only after the owner's machine has
-  answered. A link with a wrong fingerprint (a tampered link) therefore still takes one use of the invite on the
-  owner's side and adds the member, while the joining machine pins nothing. If the members list shows someone you
-  did not expect, remove them.
+- It cannot make a tampered link cost you anything: a link whose key fingerprint was changed is declined by the
+  joining machine before the owner's machine commits, so no use is taken and nobody is added. If the members list
+  shows someone you did not expect, remove them.
 
 ## Mail and agents
 

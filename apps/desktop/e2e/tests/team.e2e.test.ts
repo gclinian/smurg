@@ -453,4 +453,28 @@ describe('the desktop interface against two real daemons', () => {
       await banner.getByRole('button', { name: 'Dismiss' }).click();
       await gone(banner, 'the banner dismissed');
     }));
+
+  // Last on purpose: it looks back at every scenario above (terminals, the shared editor, the dialogs).
+  it('hardening: every page ran with Object.prototype frozen, and no page raised a script error', () =>
+    step(async () => {
+      const pages: [string, Page | null][] = [['A', A], ['B', B], ['C', stack.pageC]];
+      for (const [label, page] of pages) {
+        if (!page) continue;
+        const state = await page.evaluate(() => {
+          let added = false;
+          try {
+            (Object.prototype as Record<string, unknown>)['pollutedByTest'] = true;
+            added = 'pollutedByTest' in {};
+          } catch {
+            added = false;
+          }
+          // What xterm.js and Monaco do, and what a plain freeze breaks: an own value for an inherited name.
+          const own: { toString: () => string } = {} as { toString: () => string };
+          own.toString = () => 'own';
+          return { frozen: Object.isFrozen(Object.prototype), added, own: own.toString() };
+        });
+        expect(state, `page ${label}`).toEqual({ frozen: true, added: false, own: 'own' });
+      }
+      expect(stack.pageErrors).toEqual([]);
+    }));
 });

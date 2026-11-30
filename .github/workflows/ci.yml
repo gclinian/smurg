@@ -6,8 +6,8 @@
 # The e2e job runs the interface against three real daemons and a dev relay in the runner's own Google Chrome
 # (apps/desktop/e2e, `pnpm check:e2e`).
 #
-# Not checked here: the shell's window (no display), the Worker under wrangler, and apps/site (the 0.7.0 site,
-# kept unchanged until it is rewritten). No job deploys or releases anything.
+# Not checked here: the shell's window (no display) and the Worker under wrangler. No job deploys or releases
+# anything: a release is built by .github/workflows/release.yml from a tag (docs/RELEASING.md).
 #
 # Actions are pinned by full commit SHA (the version tag is in the comment). Rust comes from the runner's own
 # rustup, which installs what rust-toolchain.toml names on first use: no third-party toolchain action.
@@ -196,6 +196,13 @@ jobs:
           # shellcheck source=/dev/null
           source scripts/env.sh
           pnpm install --frozen-lockfile
+
+      - name: THIRD-PARTY-NOTICES.txt is up to date
+        # Here because this job has both cargo and the installed npm packages, which the list is made from.
+        run: |
+          # shellcheck source=/dev/null
+          source scripts/env.sh
+          pnpm run check:notices
 
       - name: Chrome from the runner image
         run: /usr/bin/google-chrome --version

@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Writes <dir>/SHA256SUMS for every file in <dir> and prints a release's notes (Markdown) to stdout:
+#   scripts/release-notes.sh X.Y.Z <dir> >release-notes.md
+# The notes are the section of CHANGELOG.md for the version, how to install, and the checksums.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+version="${1:-}"
+dir="${2:-}"
+if [ -z "$version" ] || [ ! -d "$dir" ]; then
+  echo "usage: scripts/release-notes.sh X.Y.Z <dir>" >&2
+  exit 2
+fi
+
+sum() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+(
+  cd "$dir"
+  rm -f SHA256SUMS
+  files=()
+  for f in *; do [ -f "$f" ] && files+=("$f"); done
+  [ "${#files[@]}" -gt 0 ] || { echo "release-notes: $dir is empty" >&2; exit 1; }
+  sum "${files[@]}" >SHA256SUMS
+)
+
+# The lines of the version's section, without its heading; stops at the next version's heading.
+section="$(awk -v want="## [$version]" '
+  index($0, want) == 1 { inside = 1; next }
+  inside && /^## \[/ { exit }
+  inside { print }
+' CHANGELOG.md)"
+[ -n "${section//[[:space:]]/}" ] || { echo "release-notes: CHANGELOG.md has no text for $version" >&2; exit 1; }
+
+base="https://github.com/gclinian/smurg/releases/download/v$version"
+cat <<EOF
+$section
+
+## Install
+
+smurg runs on Linux and macOS (no Windows). You also need Claude Code (\`claude\`) and git.
+
+**The desktop app** carries the \`smurg\` executable; nothing else is needed.
+
+| Computer | File |
+|---|---|
+| Linux x64, Debian or Ubuntu | [smurg-desktop-$version-linux-x64.deb]($base/smurg-desktop-$version-linux-x64.deb) |
+| Linux x64, any distribution | [smurg-desktop-$version-linux-x64.AppImage]($base/smurg-desktop-$version-linux-x64.AppImage) |
+| Linux arm64, Debian or Ubuntu | [smurg-desktop-$version-linux-arm64.deb]($base/smurg-desktop-$version-linux-arm64.deb) |
+| Linux arm64, any distribution | [smurg-desktop-$version-linux-arm64.AppImage]($base/smurg-desktop-$version-linux-arm64.AppImage) |
+| macOS, Apple silicon | [smurg-desktop-$version-darwin-arm64.dmg]($base/smurg-desktop-$version-darwin-arm64.dmg) |
+| macOS, Intel | [smurg-desktop-$version-darwin-x64.dmg]($base/smurg-desktop-$version-darwin-x64.dmg) |
+
+The macOS app has no Apple signature (an ad hoc one only). After copying it to Applications, run once:
+\`xattr -dr com.apple.quarantine /Applications/smurg.app\`
+
+**Only the \`smurg\` command** (no window): unpack \`smurg-$version-<target>.tar.gz\` and put \`smurg\` on your
+\`PATH\`, for example:
+
+\`\`\`sh
+curl -fsSLO $base/smurg-$version-linux-x64.tar.gz
+tar -xzf smurg-$version-linux-x64.tar.gz
+install -m 755 smurg-$version-linux-x64/smurg ~/.local/bin/smurg
+\`\`\`
+
+The licenses of everything smurg is built from are in \`THIRD-PARTY-NOTICES.txt\` (in each archive and below).
+
+## Checksums (sha256)
+
+\`\`\`
+$(cat "$dir/SHA256SUMS")
+\`\`\`
+EOF

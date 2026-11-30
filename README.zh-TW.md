@@ -28,21 +28,21 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 
 ## 目前狀態
 
-**原型，尚未發行。** 0.8.0 是在 `v0.8.0` 分支上用 Rust 重寫的版本；0.7.0 的任何資料都不會讀取、升級，也不保持相容。
-開發過程中驗證過和沒驗證過的部分如下：
+**0.8.0 版。** 這是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。它還很新。
+發行前驗證過和沒驗證過的部分如下：
 
 驗證過
 
-- Rust workspace（`cargo test --workspace`）：237 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
+- Rust workspace（`cargo test --workspace`）：239 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
   smoke test）。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
-- 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：20 個檔案、136 個測試通過。
+- 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：21 個檔案、142 個測試通過。
 - Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：18 個測試通過，clippy 沒有警告。沒有打開過視窗。
-- 端對端（`pnpm check:e2e`，見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)）：10 個情境，對象是
+- 端對端（`pnpm check:e2e`，見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)）：11 個情境，對象是
   一個開發用 relay 和真的 daemon（先兩個，後來三個，都用 Claude Code 替身），以及在無頭（headless）系統 Chrome 裡跑的
-  建置後介面，每個 daemon 一個頁面。連續跑三次，全部通過：
+  建置後介面，每個 daemon 一個頁面。全部通過：
   1. 初次設定：新的 daemon 顯示歡迎畫面；建立工作區、邀請、加入之後，兩個頁面顯示同樣的成員和機器，都在線上；
   2. Claude session：從對話框開啟，打一個提示就跑一輪；B 先唯讀觀看，拿到 agent 權限後就能打字；
   3. mail：B 的 agent 問 A 的 agent；A 在收件匣允許一次；A 的 agent 回覆；兩邊的 mail 面板都看得到這串對話；
@@ -54,11 +54,15 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
      邀請的次數；
   8. 程式碼模式：editor 可以改一般檔案，但不能改工具設定（`.claude/settings.json`）；頁面會說明原因；
   9. 被擋下的 mail：沒有 agent 權限的成員最多只能有 16 封信在等；第 17 封會被拒絕，B 的頁面會說明原因；
-  10. 損壞的狀態檔：A 的 daemon 重新啟動後，A 的頁面列出它已被移到一旁、什麼都沒刪除，工作區照常運作。
+  10. 損壞的狀態檔：A 的 daemon 重新啟動後，A 的頁面列出它已被移到一旁、什麼都沒刪除，工作區照常運作；
+  11. 強化：每個頁面都在 `Object.prototype` 凍結的狀態下執行，而且沒有任何頁面出現腳本錯誤。
+- Linux x64 的發行版建置，做法和 release workflow 相同：`.deb` 和 `.AppImage` 裡各有一個會回報自己版本的 `smurg`。
+  沒有實際安裝這些套件，也沒有啟動裡面的 app。
 
 沒驗證過
 
-- 桌面視窗從來沒打開過（沒有螢幕）；跑過的是 Tauri shell 的測試和 clippy，不是視窗本身。
+- 桌面視窗從來沒打開過（沒有螢幕）；跑過的是 Tauri shell 的測試和 clippy，不是視窗本身。`Object.prototype` 的凍結是在
+  Chrome 裡檢查的，不是在 app 自己的 WebKit 視窗裡。
 - Cloudflare Durable Object 的休眠（hibernation）和 Google 登入都沒實際跑過（只用了 wrangler 的本機執行環境和 dev
   login）。
 - 連到真正 relay 的 TLS 沒有實際跑過（所有測試都走 loopback 上的 HTTP）。
@@ -66,8 +70,22 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 - 從來沒在 macOS 上跑過。
 - CI workflow 從來沒在 GitHub 上跑過。
 
-另外：smurg 只能在 Unix（Linux 和 macOS）上跑，不支援 Windows。沒有安裝程式，也沒有正式的發行版本。預設的 relay 位址
-`https://relay.smurg.ai` 上目前並沒有確定在跑的 0.8.0 relay：請用開發用 relay。
+另外：smurg 只能在 Unix（Linux 和 macOS）上跑，不支援 Windows。
+
+## 安裝
+
+從[最新的 release](https://github.com/gclinian/smurg/releases/latest) 下載。另外需要 Claude Code（`claude`）和 git。
+
+- **桌面 app** 內含 `smurg` 執行檔。Linux：`smurg-desktop-<版本>-linux-<x64|arm64>.deb`（Debian、Ubuntu）或
+  `.AppImage`（任何發行版）。macOS：`smurg-desktop-<版本>-darwin-<arm64|x64>.dmg`；app 沒有 Apple 簽章，複製到
+  「應用程式」之後請執行一次 `xattr -dr com.apple.quarantine /Applications/smurg.app`。
+- **只要 `smurg` 指令：** 解開 `smurg-<版本>-<target>.tar.gz`，把 `smurg` 放到你的 `PATH` 上。
+
+release 裡的 `SHA256SUMS` 列出每個檔案的檢查碼。
+
+電腦之間透過 relay 相連。預設是共用的 relay `https://relay.smurg.ai`（用 Google 登入），由維護者手動部署
+（[docs/RELEASING.md](docs/RELEASING.md)，英文）。如果 `smurg login` 連不上它，表示它還沒上線：請用下面「從原始碼試用」
+的開發用 relay，或自己部署一個 relay，再用 `smurg login --relay <origin>` 指定。
 
 ## 從原始碼試用
 
@@ -203,7 +221,6 @@ crates/
   smurg-cli/            smurg 執行檔：daemon、給人和給 agent 用的指令、hook 入口、skill
 apps/
   desktop/              桌面 app：src-tauri/（Tauri 2 shell）和 ui/（React、xterm.js、Monaco）
-  site/                 smurg.ai，改寫之前內容仍然是 0.7.0
 ```
 
 daemon 把每個 session 開在一個虛擬終端機（PTY）裡，並給它一個 plugin 目錄，裡面有 smurg 的 skill 和 Claude Code
@@ -288,10 +305,11 @@ Unix socket 跟 daemon 溝通。設計文件在 [docs/design/v0.8.0/DESIGN.md](d
 - [安全模型](docs/zh-TW/SECURITY-MODEL.md)：誰能做什麼、relay 看得到什麼、smurg 不防範什麼。
 - [Agents guide](docs/AGENTS-GUIDE.md)（英文）：你的 agent 透過 smurg skill 能做哪些事，附範例。
 - [Development](docs/DEVELOPMENT.md)（英文）：編譯、測試、檢查項目、工作守則。
+- [Releasing](docs/RELEASING.md)（英文）：如何發行新版本、如何部署共用的 relay。
 - [0.8.0 設計文件](docs/design/v0.8.0/DESIGN.md)、[變更紀錄](CHANGELOG.md)、[貢獻指南](CONTRIBUTING.md)、
   [安全政策](SECURITY.md)（皆為英文）。
 
-0.7.0 的產品（主機 daemon、網頁 app、Decide/Plan/Build/Review 流程）保留在 git 歷史裡：`main` 分支和 `v0.7.0` 標籤。
+0.7.0 的產品（主機 daemon、網頁 app、Decide/Plan/Build/Review 流程）保留在 git 歷史裡：`v0.7.0` 標籤。
 
 ## 授權
 

@@ -95,6 +95,7 @@ export type * from "./OpAuth";
 export type * from "./OutputEvent";
 export type * from "./Presence";
 export type * from "./PresenceEvent";
+export type * from "./RemovedMachineView";
 export type * from "./Request";
 export type * from "./RequestId";
 export type * from "./Response";

@@ -14,6 +14,6 @@ workspace?: WorkspaceId | null,
  */
 uses?: number | null, 
 /**
- * Days until it expires (default 7).
+ * Days until it expires (default 7, at most [`INVITE_MAX_DAYS`]).
  */
 days?: number | null, };

@@ -28,7 +28,9 @@ its roster.
 
 To join, a person gets an invite link from the owner and runs `smurg join <link> <folder>` (or opens the link in
 the app). The secret part of the link (after `#`) never reaches the relay. The joining machine proves who logged
-in, the owner's machine checks the invite and adds the person and the machine to a new roster. An invite has a
+in, the owner's machine checks the invite and answers with the workspace key, the joining machine checks that key
+against the fingerprint in the link and confirms, and only then does the owner's machine add the person and the
+machine to a new roster (a link with a wrong fingerprint therefore changes nothing on the owner's side). An invite has a
 number of uses and an expiry (one use and 7 days unless `smurg invite --uses n --days n` says otherwise) and can be
 revoked (`smurg invite revoke`); a spent, expired or revoked invite is refused.
 
@@ -42,7 +44,8 @@ roster. After `deny`, the key is remembered as removed.
 
 Removing a member (`smurg member remove`) drops them and all their machines and revokes every open invite;
 `smurg machine remove` drops one machine. A removed machine's key stays in the signed roster and its joins are
-refused until the owner runs `smurg machine forgive <machine>`.
+refused until the owner runs `smurg machine forgive <machine>`. `smurg members` and the app's Settings list the
+removed machines on every machine, with whose they were and when they were removed.
 
 ## Grants
 

@@ -11,8 +11,10 @@ import type {
   MachineId,
   MailId,
   MailView,
+  MembersResult,
   MemberView,
   Presence,
+  RemovedMachineView,
   Role,
   MailPolicy,
   SessionId,
@@ -28,6 +30,8 @@ import { createStore, type Store } from './store.ts';
 export interface RosterState {
   readonly version: number;
   readonly members: readonly MemberView[];
+  /** Machines the owner removed whose keys the signed roster still refuses (newest first). */
+  readonly removed: readonly RemovedMachineView[];
 }
 
 export interface LoadState {
@@ -55,7 +59,7 @@ export class AppModel {
   readonly connection: Store<ConnectionState>;
   readonly status = createStore<StatusResult | null>(null);
   readonly workspaceId = createStore<WorkspaceId | null>(null);
-  readonly roster = createStore<RosterState>({ version: 0, members: [] });
+  readonly roster = createStore<RosterState>({ version: 0, members: [], removed: [] });
   readonly sessions = createStore<Readonly<Record<MachineId, readonly SessionInfo[]>>>({});
   /**
    * Every session seen per machine, never removed while the app runs: when a machine goes offline its daemon's list
@@ -158,15 +162,20 @@ export class AppModel {
       this.transport.request('task.list', { workspace }),
     ]);
     if (run !== this.loads) return;
-    this.roster.set({ version: members.roster_version, members: members.members });
+    this.setRoster(members);
     this.inbox.set(inbox.items);
     this.mail.set(mail.messages);
     this.tasks.set(tasks.tasks);
     await this.refreshAllSessions();
   }
 
+  /** The roster as a `members` answer (or a `roster` event) says it is. */
+  setRoster(r: Pick<MembersResult, 'roster_version' | 'members' | 'removed_machines'>): void {
+    this.roster.set({ version: r.roster_version, members: r.members, removed: r.removed_machines });
+  }
+
   private clearWorkspace(): void {
-    this.roster.set({ version: 0, members: [] });
+    this.roster.set({ version: 0, members: [], removed: [] });
     this.inbox.set([]);
     this.mail.set([]);
     this.tasks.set([]);
@@ -241,7 +250,7 @@ export class AppModel {
       }
       case 'roster': {
         const before = new Set(this.roster.get().members.flatMap((m) => m.machines.filter((x) => x.online).map((x) => x.machine_id)));
-        this.roster.set({ version: event.data.roster_version, members: event.data.members });
+        this.setRoster(event.data);
         for (const member of event.data.members) for (const m of member.machines) if (!m.online && m.machine_id !== this.thisMachine()) this.forgetSessions(m.machine_id);
         // The relay connection of this machine (WorkspaceInfo.online) is in `status`, which no event carries.
         void this.refreshStatus();

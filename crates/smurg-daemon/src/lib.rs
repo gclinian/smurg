@@ -75,6 +75,8 @@ pub struct Daemon {
     wake: Notify,
     net: room::Net,
     files: files::Files,
+    /// The joins this machine offered that wait for the joiner's confirmation (bounded per workspace).
+    join_offers: join::JoinOffers,
     default_relay: Option<String>,
     /// `run/daemon.lock`, locked for the daemon's life (one daemon per state directory).
     /// Released by [`DaemonHandle::shutdown`] (tasks may hold the daemon a little longer).
@@ -212,6 +214,7 @@ impl Daemon {
             wake: Notify::new(),
             net: room::Net::default(),
             files: files::Files::default(),
+            join_offers: join::JoinOffers::default(),
             default_relay: loaded.relay,
             lock_file: Mutex::new(Some(lock_file)),
         });

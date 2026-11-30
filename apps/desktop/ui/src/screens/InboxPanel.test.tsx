@@ -99,7 +99,7 @@ describe('the inbox', () => {
     renderApp(<InboxPanel />);
     const card = screen.getByRole('article', { name: 'Mei asks to add the computer mei-desktop' });
     await user.click(within(card).getByRole('button', { name: 'Deny' }));
-    await waitFor(() => expect(mock.removedKeys.map((k) => k.name)).toEqual(['mei-desktop']));
+    await waitFor(() => expect(mock.removedKeys.map((k) => k.name)).toEqual(['mei-desktop', 'old-box']));
     expect(mock.roster.find((m) => m.name === 'Mei')?.machines.map((m) => m.name)).not.toContain('mei-desktop');
   });
 
