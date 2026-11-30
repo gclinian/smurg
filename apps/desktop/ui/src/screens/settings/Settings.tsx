@@ -1,8 +1,9 @@
 // Settings: grants per member on this machine, invites, joining by link, the account, language and look.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { isInviteLink } from '../../api/adapters.ts';
 import type { InviteCreateResult, InviteView, LoginStartResult, MachineView, MemberView } from '../../api/generated/index.ts';
 import { INVITE_MAX_DAYS, INVITE_MAX_USES } from '../../api/generated/limits.ts';
+import { openUrl } from '../../api/open-url.ts';
 import { explainError } from '../../api/refusals.ts';
 import { toTransportError } from '../../api/transport.ts';
 import { useApp } from '../../app/context.tsx';
@@ -137,10 +138,10 @@ function RemoveMember({ member, workspaceName }: { member: MemberView; workspace
   const t = useT();
   const [busy, setBusy] = useState(false);
   const remove = async (): Promise<void> => {
-    const machines = member.machines.map((m) => m.name).join(', ') || t('remove.noMachines');
+    const machines = member.machines.map((m) => m.name).join(', ');
     const yes = await confirmAction({
       title: t('remove.memberConfirm', { member: member.name, workspace: workspaceName }),
-      body: t('remove.memberConfirmBody', { member: member.name, machines }),
+      body: machines ? t('remove.memberConfirmBody', { member: member.name, machines }) : t('remove.memberConfirmBodyNoMachines', { member: member.name }),
       confirm: t('remove.memberButton', { member: member.name }),
       danger: true,
     });
@@ -293,6 +294,12 @@ function InvitesSection() {
       })
       .catch((e: unknown) => notify(toTransportError(e).message, 'error'));
   };
+  // What the list says about the invite just made: how many joins are left, or that it is used up.
+  const inviteHint = (made: InviteCreateResult): string => {
+    const listed = list?.find((v) => v.invite_id === made.invite_id);
+    if (listed?.spent) return t('invite.linkSpent');
+    return t('invite.linkHint', { left: listed?.uses_left ?? made.uses, uses: made.uses, expires: formatTime(made.expires_at) });
+  };
   const usesN = Number(uses);
   const daysN = Number(days);
   const valid = Number.isInteger(usesN) && usesN >= 1 && usesN <= INVITE_MAX_USES && Number.isInteger(daysN) && daysN >= 1 && daysN <= INVITE_MAX_DAYS;
@@ -356,7 +363,7 @@ function InvitesSection() {
               </div>
             </>
           )}
-          <p className="field-hint">{t('invite.linkHint', { uses: invite.uses, expires: formatTime(invite.expires_at) })}</p>
+          <p className="field-hint">{inviteHint(invite)}</p>
         </div>
       )}
       {isOwner && (
@@ -477,18 +484,34 @@ export function AccountSection() {
   const [dev, setDev] = useState({ relay: 'http://127.0.0.1:8787', name: '', email: '' });
   const account = status?.account ?? null;
 
+  // The login in progress: Cancel (or a new attempt) makes an older one's answer count for nothing, and tells the
+  // daemon to give it up (login.cancel), so that confirming the old code in the browser later logs nobody in.
+  const attempt = useRef(0);
   const start = async (): Promise<void> => {
+    const mine = ++attempt.current;
     setError(null);
     try {
       const started = await model.transport.request('login.start', {});
+      if (mine !== attempt.current) return;
       setLogin(started);
       await model.transport.request('login.wait', { timeout_secs: started.expires_in });
+      if (mine !== attempt.current) return;
       setLogin(null);
       await model.reload();
     } catch (err) {
+      if (mine !== attempt.current) return;
       setLogin(null);
       setError(toTransportError(err).message);
     }
+  };
+  const cancel = (): void => {
+    attempt.current++;
+    setLogin(null);
+    setError(null);
+    model.transport.request('login.cancel', {}).catch((err: unknown) => setError(toTransportError(err).message));
+  };
+  const open = (url: string): void => {
+    openUrl(url).catch((err: unknown) => notify(t('account.openFailed', { message: err instanceof Error ? err.message : String(err) }), 'error'));
   };
 
   return (
@@ -533,12 +556,25 @@ export function AccountSection() {
           {login ? (
             <div className="login-code" role="status">
               <p>{t('account.codeLead')}</p>
-              <p className="login-code-value">{login.user_code}</p>
               <div className="copy-row">
                 <code className="copy-text">{login.verification_uri}</code>
-                <IconButton icon="copy" label={t('common.copy')} onClick={() => void copyText(login.verification_uri).then((ok) => notify(ok ? t('common.copied') : t('common.copyFailed')))} />
               </div>
+              <div className="card-actions">
+                <Button variant="primary" size="sm" icon="link" onClick={() => open(login.verification_uri)}>
+                  {t('account.openBrowser')}
+                </Button>
+                <Button size="sm" icon="copy" onClick={() => void copyText(login.verification_uri).then((ok) => notify(ok ? t('common.copied') : t('common.copyFailed'), ok ? 'info' : 'error'))}>
+                  {t('account.copyAddress')}
+                </Button>
+              </div>
+              <p>{t('account.codeCheck')}</p>
+              <p className="login-code-value">{login.user_code}</p>
               <p className="field-hint">{t('account.waiting')}</p>
+              <div>
+                <Button variant="ghost" size="sm" onClick={cancel}>
+                  {t('common.cancel')}
+                </Button>
+              </div>
             </div>
           ) : (
             <Button variant="primary" onClick={() => void start()}>

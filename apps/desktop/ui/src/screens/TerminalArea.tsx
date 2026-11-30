@@ -7,7 +7,12 @@ import { closePane, focusPane } from '../state/ui.ts';
 import { TerminalPane } from '../terminal/TerminalPane.tsx';
 import { Button, Empty, Kbd } from '../ui/kit.tsx';
 
-export function TerminalArea() {
+/**
+ * `visible` false: another view is shown. The panes stay mounted (hidden) with their terminals and attachments, so
+ * coming back needs no new snapshot: the daemon's screen cuts lines that a narrower PTY made too long, xterm.js
+ * re-wraps them. A hidden pane measures zero and sends no resize; it is laid out again when shown.
+ */
+export function TerminalArea({ visible = true }: { visible?: boolean }) {
   const { ui, model } = useApp();
   const t = useT();
   const panes = useStore(ui, (s) => s.panes);
@@ -16,7 +21,7 @@ export function TerminalArea() {
   const hasWorkspace = useStore(model.workspaceId, (id) => id !== null);
   if (panes.length === 0) {
     return (
-      <div className="terminals terminals-empty">
+      <div className="terminals terminals-empty" hidden={!visible}>
         <Empty icon="terminal" title={t('terminals.emptyTitle')}>
           <p>{t('terminals.emptyBody')}</p>
           <p className="empty-keys">
@@ -32,7 +37,7 @@ export function TerminalArea() {
     );
   }
   return (
-    <div className="terminals" data-count={panes.length}>
+    <div className="terminals" data-count={panes.length} hidden={!visible}>
       {panes.map((pane, index) => (
         <TerminalPane
           key={`${pane.machine}/${pane.session}`}
@@ -41,6 +46,7 @@ export function TerminalArea() {
           count={panes.length}
           focused={index === focused}
           keyboardRequest={index === focused ? keyboardRequest : 0}
+          visible={visible}
           onFocus={() => {
             if (ui.get().focused !== index) ui.set((s) => focusPane(s, index, { keyboard: false }));
           }}

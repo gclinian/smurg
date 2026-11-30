@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_UPSCALE, PTY_MAX, SCROLLBAR_GUTTER, contentBox, fitScale, naturalSize, planLocalSize, sameSize } from './terminal-fit.ts';
+import { CLAUDE_FLOOR, MAX_UPSCALE, PTY_MAX, SCROLLBAR_GUTTER, contentBox, fitScale, naturalSize, planLocalSize, sameSize } from './terminal-fit.ts';
 
 const geometry = { cellWidth: 8, cellHeight: 16, reserveX: 12 };
 
@@ -8,9 +8,27 @@ describe('terminal size', () => {
     expect(planLocalSize({ ...geometry, width: 812, height: 480 }, 'shell')).toEqual({ cols: 100, rows: 30 });
   });
 
-  it('keeps Claude Code at 80 x 24 at least (the pane then scales the terminal down)', () => {
-    expect(planLocalSize({ ...geometry, width: 300, height: 200 }, 'claude')).toEqual({ cols: 80, rows: 24 });
+  it('keeps Claude Code at its floor at least (the pane then scales the terminal down), and fills the pane', () => {
+    // Too low for 24 rows: scaled by the height (0.52), and the width is counted in cells of that scale.
+    expect(planLocalSize({ ...geometry, width: 300, height: 200 }, 'claude')).toEqual({ cols: 70, rows: 24 });
     expect(planLocalSize({ ...geometry, width: 300, height: 200 }, 'shell')).toEqual({ cols: 36, rows: 12 });
+    expect(CLAUDE_FLOOR.cols).toBeGreaterThanOrEqual(60);
+  });
+
+  // The first real-window test: two panes and a side panel left room for 47 columns; at 80 the scale was 0.59, and
+  // 40% of the pane's height stayed empty, because the rows were counted at scale 1.
+  it('a narrow Claude pane: a scale of at least 0.75, and rows that fill the height at that scale', () => {
+    const cell = { cellWidth: 7.8, cellHeight: 15, reserveX: SCROLLBAR_GUTTER };
+    const room = { width: 47 * 7.8 + SCROLLBAR_GUTTER, height: 600 };
+    const plan = planLocalSize({ ...cell, ...room }, 'claude')!;
+    expect(plan.cols).toBe(CLAUDE_FLOOR.cols);
+    const drawn = naturalSize({ width: plan.cols * 7.8, height: plan.rows * 15 });
+    const scale = fitScale(room, drawn, false);
+    expect(scale).toBeGreaterThanOrEqual(0.75);
+    // Filled: the scaled terminal is within one scaled row of the pane's height, and not taller.
+    expect(drawn.height * scale).toBeLessThanOrEqual(room.height + 1e-9);
+    expect(room.height - drawn.height * scale).toBeLessThan(15 * scale);
+    expect(drawn.width * scale).toBeLessThanOrEqual(room.width + 1e-9);
   });
 
   it('stays within the daemon’s clamp and needs a measurable pane', () => {

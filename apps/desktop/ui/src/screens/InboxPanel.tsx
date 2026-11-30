@@ -14,6 +14,7 @@ import { notify } from '../state/notices.ts';
 import { useStore } from '../state/store.ts';
 import { openSession } from '../state/ui.ts';
 import { formatAgo } from '../ui/format.ts';
+import { smurgNoticeMachine } from './MailPanel.tsx';
 import { Badge, Button, Empty, TextArea } from '../ui/kit.tsx';
 
 export function InboxPanel() {
@@ -211,7 +212,7 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
           </header>
           <p className="card-lead">{answerMail ? t('inbox.orphanLead', { to: k.mail.to }) : t('inbox.orphanUnreadLead', { to: k.mail.to })}</p>
           <p className="card-meta">
-            <span className="mono">{k.mail.from}</span>
+            {smurgNoticeMachine(k.mail) ? t('mail.fromSmurg', { machine: k.mail.from }) : <span className="mono">{k.mail.from}</span>}
           </p>
           <MailBody mail={k.mail} />
           {more}

@@ -431,6 +431,10 @@
 }
 
 /* ---- terminals --------------------------------------------------------------------------------------- */
+.terminals[hidden] {
+  display: none;
+}
+
 .terminals {
   display: grid;
   grid-auto-flow: column;
@@ -452,6 +456,16 @@
   min-width: 0;
   min-height: 0;
   background: var(--term-bg);
+  container-type: inline-size;
+}
+
+/* A narrow pane: the words of the status and of "End session" give way to their marks (tooltips keep them), so the
+   session's name keeps its room. */
+@container (max-width: 480px) {
+  .pane-end > span,
+  .pane-head .status-text {
+    display: none;
+  }
 }
 
 .pane-focused .pane-head {
@@ -478,13 +492,34 @@
 }
 
 .pane-name {
+  display: flex;
+  min-width: 0;
+  flex: 0 1 auto;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 600;
   white-space: nowrap;
 }
 
+/* The machine part of the address gives way (an ellipsis) before the session's name, which tells panes apart. */
+.pane-machine {
+  min-width: 1.5ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1000 auto;
+  color: var(--text-2);
+}
+
+.pane-session {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+}
+
 .pane-subtitle {
+  flex: 0 100000 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -496,6 +531,9 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  min-width: 0;
+  flex: 0 100000 auto;
+  overflow: hidden;
   color: var(--text-3);
   font-size: var(--text-xs);
   white-space: nowrap;
@@ -701,6 +739,7 @@
 .card-fingerprint {
   font-size: var(--text-md);
   letter-spacing: 0.04em;
+  -webkit-user-select: all;
   user-select: all;
 }
 

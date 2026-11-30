@@ -62,6 +62,7 @@ export type * from "./InviteListResult";
 export type * from "./InviteRevokeParams";
 export type * from "./InviteView";
 export type * from "./JoinParams";
+export type * from "./LoginCancelParams";
 export type * from "./LoginDevParams";
 export type * from "./LoginResult";
 export type * from "./LoginStartParams";

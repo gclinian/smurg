@@ -1,7 +1,8 @@
 // How big a terminal is and how it fits its pane (pure; the idea of the legacy web app's terminal-fit.ts).
 //  - A session on THIS machine: the PTY follows the pane (columns and rows that fit), never below a floor the
-//    program needs (Claude Code's TUI was verified at 80 x 24; a shell re-flows, so only the daemon's clamp).
-//    Below the floor the PTY keeps the floor and the terminal is scaled down to fit instead.
+//    program needs (CLAUDE_FLOOR below; a shell re-flows, so only the daemon's clamp). Below the floor the PTY keeps
+//    the floor and the terminal is scaled down to fit instead; the other dimension is then counted in scaled cells,
+//    so the scaled terminal fills the pane (0.8.1 counted rows at scale 1: a pane scaled to 0.6 stayed 40% empty).
 //  - A session on another machine: the PTY size is the owner's; the terminal renders at that size and is scaled
 //    to fit the pane (never above 1.25x, so a small remote terminal does not turn into a poster).
 import type { SessionKind } from '../api/generated/index.ts';
@@ -13,7 +14,14 @@ export interface TerminalSize {
 
 export const PTY_MIN: TerminalSize = { cols: 20, rows: 5 };
 export const PTY_MAX: TerminalSize = { cols: 500, rows: 200 };
-export const SIZE_FLOOR: Record<SessionKind, TerminalSize> = { claude: { cols: 80, rows: 24 }, shell: PTY_MIN };
+/**
+ * Claude Code's floor. Its interface re-flows to the width it gets (only its diff panel asks for 110 columns, and
+ * says so); 80 x 24 was the size it was first verified at, not a limit it has. 62 columns keep a pane of 47 columns
+ * of room (two panes and a side panel, in the first real-window test) at a scale of about 0.76, where 80 made it
+ * 0.59 and hard to read. Not below 60.
+ */
+export const CLAUDE_FLOOR: TerminalSize = { cols: 62, rows: 24 };
+export const SIZE_FLOOR: Record<SessionKind, TerminalSize> = { claude: CLAUDE_FLOOR, shell: PTY_MIN };
 export const MAX_UPSCALE = 1.25;
 
 export interface PaneGeometry {
@@ -65,8 +73,11 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.m
 export function planLocalSize(g: PaneGeometry, kind: SessionKind): TerminalSize | null {
   if (!(g.width > 0 && g.height > 0 && g.cellWidth > 0 && g.cellHeight > 0)) return null;
   const floor = SIZE_FLOOR[kind];
-  const cols = Math.floor((g.width - g.reserveX) / g.cellWidth);
-  const rows = Math.floor(g.height / g.cellHeight);
+  // The scale the floor forces (1 when the pane has room for it): the terminal, its gutter included, is scaled.
+  const scale = Math.min(1, g.width / (floor.cols * g.cellWidth + g.reserveX), g.height / (floor.rows * g.cellHeight));
+  // Columns and rows in cells of that scale, so the scaled terminal fills the pane in both directions.
+  const cols = Math.floor((g.width / scale - g.reserveX) / g.cellWidth + 1e-9);
+  const rows = Math.floor(g.height / scale / g.cellHeight + 1e-9);
   return {
     cols: clamp(Math.max(cols, floor.cols), PTY_MIN.cols, PTY_MAX.cols),
     rows: clamp(Math.max(rows, floor.rows), PTY_MIN.rows, PTY_MAX.rows),

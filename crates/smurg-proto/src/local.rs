@@ -385,6 +385,9 @@ ops! {
     LoginStart = "login.start", Owner, LoginStartParams => LoginStartResult;
     /// Wait until the device-code login completes.
     LoginWait = "login.wait", Owner, LoginWaitParams => LoginResult;
+    /// Give up the device-code login in progress: a `login.wait` that runs ends, and confirming the
+    /// code in the browser later logs nobody in.
+    LoginCancel = "login.cancel", Owner, LoginCancelParams => Empty;
     /// Log in at a dev relay.
     LoginDev = "login.dev", Owner, LoginDevParams => LoginResult;
     /// Forget the account.
@@ -784,6 +787,11 @@ pub struct LoginDevParams {
     /// The email.
     pub email: String,
 }
+
+/// `login.cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LoginCancelParams {}
 
 /// `login.logout`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

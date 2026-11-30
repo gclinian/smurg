@@ -826,7 +826,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             if status == DeviceStatus::Approved {
                 pages::message(
                     "Device connected",
-                    "You can close this page and go back to your terminal.",
+                    "You can close this page and go back to smurg.",
                 )
             } else {
                 pages::message(

@@ -1062,11 +1062,15 @@ impl Daemon {
                 .machine(&m)
                 .map(|x| x.name.clone())
                 .unwrap_or_else(|| m.to_string());
-            (
-                orig,
-                name,
-                w.my_user(&self.machine_id).unwrap_or_else(crate::local_user),
-            )
+            // The notice is about machine `m`: it is shown with that machine's member, not with this
+            // machine's own (a notice "from bo-box" that names another person reads as forged).
+            let user = w
+                .roster
+                .machine(&m)
+                .map(|x| x.user_id.clone())
+                .or_else(|| w.my_user(&self.machine_id))
+                .unwrap_or_else(crate::local_user);
+            (orig, name, user)
         };
         let (subject, body) = notice_text(&notice.body, &orig.mail, &machine_name);
         let id = MailId::derive(
@@ -1089,7 +1093,9 @@ impl Daemon {
                     task: orig.mail.task,
                     created_at: util::now_ms(),
                 };
-                self.send_mail(ws, mail, None).map(|_| ())
+                // Written here, about mail this machine sent: delivered whatever that member's grant
+                // says (it is not their mail).
+                self.incoming_mail_from(ws, mail, true, None).map(|_| ())
             }
             None => {
                 self.note_problem(ws, body);

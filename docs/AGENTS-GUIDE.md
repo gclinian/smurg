@@ -52,6 +52,9 @@ these notices about mail it sent:
 | `Not answered: <subject>` | The agent the question was for exited before it read it, or read it and exited without a reply. Nobody will answer it there. |
 | `Task lost: …`, `Task refused: …` | See example 2. |
 
+A notice is written by smurg, and its header says so: `From: <machine> (smurg on that computer; <member>'s)` and
+"This is a notice that smurg wrote. No agent and no person wrote it".
+
 What the guide tells the agent:
 
 - Put long text in a file and pass `--body-file` or `--spec-file`.

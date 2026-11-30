@@ -143,6 +143,18 @@ impl Daemon {
         })
     }
 
+    /// `login.cancel`: forgets the login in progress. A `login.wait` for it ends at its next step.
+    pub(crate) fn login_cancel(&self) {
+        lock(&self.net.login).take();
+    }
+
+    /// True while `device_code` is the login in progress (not cancelled, not replaced by a new start).
+    fn login_is(&self, device_code: &str) -> bool {
+        lock(&self.net.login)
+            .as_ref()
+            .is_some_and(|p| p.device_code == device_code)
+    }
+
     /// `login.wait`: polls the device code until the login is done in the browser.
     pub(crate) async fn login_wait(self: &Arc<Self>, p: LoginWaitParams) -> ApiResult<LoginResult> {
         let pending = lock(&self.net.login)
@@ -152,7 +164,11 @@ impl Daemon {
             Instant::now() + Duration::from_secs(p.timeout_secs.unwrap_or(DEVICE_CODE_TTL_SECS).min(900));
         let deadline = deadline.min(pending.expires);
         let mut interval = pending.interval;
+        let cancelled = || ApiError::conflict("the login was cancelled");
         loop {
+            if !self.login_is(&pending.device_code) {
+                return Err(cancelled());
+            }
             let r: ApiResult<DevicePollResponse> = net::post_json(
                 &pending.origin,
                 paths::DEVICE_POLL,
@@ -164,6 +180,10 @@ impl Daemon {
             .await;
             match r {
                 Ok(DevicePollResponse::Done { session_token }) => {
+                    // Cancelled (or replaced) while this poll was on its way: nobody is logged in.
+                    if !self.login_is(&pending.device_code) {
+                        return Err(cancelled());
+                    }
                     lock(&self.net.login).take();
                     return self.finish_login(&pending.origin, session_token).await;
                 }
@@ -173,7 +193,9 @@ impl Daemon {
                 }
                 Err(e) if e.code == ErrorCode::Unavailable || e.code == ErrorCode::Timeout => {}
                 Err(e) => {
-                    lock(&self.net.login).take();
+                    if self.login_is(&pending.device_code) {
+                        lock(&self.net.login).take();
+                    }
                     return Err(e);
                 }
             }

@@ -131,6 +131,8 @@ describe('settings: what changed elsewhere, and a member’s only computer', () 
     act(() => services.model.setRoster({ roster_version: r.version + 1, members: [...r.members], removed_machines: [...r.removed] }));
     await screen.findByText('Used up or expired');
     expect(screen.queryByText('1 join(s) left')).toBeNull();
+    // The link just made says so too, instead of how many it admits.
+    expect(screen.getByText('Used up or expired: this link no longer works.')).toBeTruthy();
   });
 
   it('offers to remove a member’s only computer, which keeps the member', async () => {
@@ -145,6 +147,11 @@ describe('settings: what changed elsewhere, and a member’s only computer', () 
     await answer(user, new RegExp(`^Remove the computer ${machine.name}`), `Remove ${machine.name}`);
     await waitFor(() => expect(mock.log.find((l) => l.op === 'machine.remove')?.params).toMatchObject({ machine: machine.machine_id }));
     await waitFor(() => expect(services.model.roster.get().members.find((m) => m.name === 'Ravi')?.machines).toEqual([]));
+    // Removing the member now says that Ravi has no computer in the workspace (not "their computers (none)").
+    await user.click(screen.getByRole('button', { name: 'Remove Ravi from the workspace' }));
+    const ask = await screen.findByRole('dialog', { name: /^Remove Ravi from / });
+    expect(ask.textContent).toContain('Ravi has no computer in the workspace now.');
+    await user.click(within(ask).getByRole('button', { name: 'Cancel' }));
   });
 });
 

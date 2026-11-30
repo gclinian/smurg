@@ -176,7 +176,7 @@ export const en = {
   'mailKind.reply': 'Reply',
   'mailKind.task': 'Task',
   'mailKind.result': 'Result',
-  'mailKind.escalation': 'Escalation',
+  'mailKind.escalation': 'Notice from smurg',
 
   'tasks.title': 'Tasks',
   'tasks.emptyTitle': 'No tasks',
@@ -288,7 +288,7 @@ export const en = {
   'invite.create': 'Create link',
   'invite.failed': 'Could not create the invite: {message}',
   'invite.linkLabel': 'Invite link',
-  'invite.linkHint': 'Admits {uses} person(s). Expires {expires}.',
+  'invite.linkHint': '{left} of {uses} join(s) left. Expires {expires}.',
 
   'join.title': 'Join a workspace',
   'join.lead': 'Paste the invite link a teammate sent you, and choose the folder on this computer where the workspace’s code lives.',
@@ -313,7 +313,7 @@ export const en = {
   'account.logout': 'Log out',
   'account.loggedOutLead': 'Log in to create or join a workspace and to reach your teammates’ computers.',
   'account.login': 'Log in',
-  'account.codeLead': 'Open this page in your browser and enter the code:',
+  'account.codeLead': 'Open this address in your browser and log in there:',
   'account.waiting': 'Waiting for you to finish in the browser…',
   'account.devTitle': 'Development relay',
   'account.devLead': 'For a local development relay started with DEV_LOGIN=1 only.',
@@ -358,7 +358,6 @@ export const en = {
   'terminal.machineOffline': '{machine} is offline. The terminal is read-only and shows its last screen; it catches up when the computer is back.',
   'terminal.endedRestart': 'smurg on {machine} stopped while this session ran, so the session has ended (sessions do not survive a restart). Start a new one if you need it.',
   'remove.ownMachinesTitle': 'Your other computers',
-  'remove.noMachines': 'none',
   'remove.member': 'Remove {member} from the workspace',
   'remove.memberHint': 'Only this computer (it holds the workspace key) can do this.',
   'remove.memberConfirm': 'Remove {member} from {workspace}?',
@@ -425,7 +424,7 @@ export const en = {
   'workspace.damagedOption': '{name} (damaged)',
   'terminal.endConfirmBody': 'The program in it stops, for everyone who watches it. To only stop showing it here, close the pane instead.',
   'terminal.endSessionHint': 'End the session {name}: the program in it stops',
-  'remove.memberConfirmBody': 'The workspace’s signed list of members drops {member} and their computers ({machines}). Every computer stops talking to them as soon as it has the new list; sessions on their own computers keep running there. Every open invite is revoked too.\n\nsmurg remembers the keys of their computers: to let one back, make a new invite and allow the computer to join again first (Settings, People on this computer).',
+  'remove.memberConfirmBody': 'The workspace’s signed list of members drops {member} and their computers ({machines}). Every computer stops talking to them as soon as it has the new list; sessions on their own computers keep running there. Every open invite is revoked too.\n\nsmurg remembers the keys of their computers: to let one back, make a new invite and let the computer join again first (People on this computer, Removed computers).',
   'remove.memberButton': 'Remove {member}',
   'remove.machineConfirmBody': 'It is dropped from the workspace’s signed list of computers; the others stop talking to it as soon as they have the new list. smurg remembers its key: it cannot join again, not even with a new invite, until you allow it here. {member} stays a member.',
   'remove.machineButton': 'Remove {machine}',
@@ -452,6 +451,13 @@ export const en = {
   'inbox.kindUnanswered': 'Question not answered',
   'inbox.unansweredTitle': '{address} read a question from {member} and did not answer',
   'inbox.unansweredLead': '{from} ({member}) asked {address}, which ended its turn without a reply. It may be asking you in its terminal.',
+  'mail.fromSmurg': 'smurg on {machine}',
+  'account.codeCheck': 'Check that the page shows this code, then confirm on the page:',
+  'account.openBrowser': 'Open in the browser',
+  'account.copyAddress': 'Copy the address',
+  'account.openFailed': 'Could not open the browser ({message}). Copy the address and open it yourself.',
+  'invite.linkSpent': 'Used up or expired: this link no longer works.',
+  'remove.memberConfirmBodyNoMachines': 'The workspace’s signed list of members drops {member}. {member} has no computer in the workspace now. Every open invite is revoked too.',
 } as const;
 
 export type Key = keyof typeof en;

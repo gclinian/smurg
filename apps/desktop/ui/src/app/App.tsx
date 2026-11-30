@@ -20,6 +20,7 @@ import { examplePath } from '../ui/format.ts';
 import { Icon, type IconName } from '../ui/icons.tsx';
 import { Button, Field, IconButton, TextInput, cx, useInterval } from '../ui/kit.tsx';
 import { useApp } from './context.tsx';
+import { returnKeyboard } from '../terminal/keyboard.ts';
 import { suppressNativeMenu } from './context-menu.ts';
 import { matchShortcut, shortcutText } from './shortcuts.ts';
 
@@ -38,6 +39,12 @@ export function App() {
   usePaneMemory();
   useStatusWatch();
   useEffect(() => suppressNativeMenu(document), []);
+  // The window comes to the front (also right after the app started and restored its panes): the keyboard rule again.
+  useEffect(() => {
+    const onFocus = (): void => returnKeyboard();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
 
   const onboarding = load.state === 'ready' && status !== null && workspaceId === null;
   return (
@@ -59,7 +66,7 @@ export function App() {
         <>
           <Sidebar />
           <main className="main" id="main" aria-label={t('app.main')}>
-            {view === 'terminals' && <TerminalArea />}
+            <TerminalArea visible={view === 'terminals'} />
             {view === 'code' && <CodeMode />}
             {view === 'settings' && <Settings />}
           </main>

@@ -19,7 +19,7 @@ import type { PaneRef } from '../state/ui.ts';
 import { Icon } from '../ui/icons.tsx';
 import { confirmAction } from '../ui/confirm.tsx';
 import { Badge, Button, IconButton, StatusGlyph, cx } from '../ui/kit.tsx';
-import { mayTakeKeyboard } from './keyboard.ts';
+import { keyboardHome, mayTakeKeyboard } from './keyboard.ts';
 import { TerminalFeed } from './terminal-feed.ts';
 import { SCROLLBAR_GUTTER, contentBox, fitScale, naturalSize, planLocalSize, sameSize, type TerminalSize } from './terminal-fit.ts';
 import { applyTerminalTheme, createViewerTerminal, type ViewerTerminal } from './xterm.ts';
@@ -31,6 +31,7 @@ export function TerminalPane({
   index,
   focused,
   keyboardRequest = 0,
+  visible = true,
   count,
   onFocus,
   onClose,
@@ -40,6 +41,8 @@ export function TerminalPane({
   focused: boolean;
   /** UiState.keyboardRequest while this pane is the focused one: a change gives it the keyboard. */
   keyboardRequest?: number;
+  /** False while another view (code, settings) is shown: the pane stays, hidden, with its terminal and attachment. */
+  visible?: boolean;
   count: number;
   onFocus: () => void;
   onClose: () => void;
@@ -257,15 +260,17 @@ export function TerminalPane({
     if (status !== 'exited') feedRef.current?.reattach();
   }, [local, machineOnline, status]);
 
-  // The person opened or picked this session (sidebar, new-session dialog, inbox): its terminal takes the keyboard
-  // and shows its cursor, after the dialog that started it has closed; never from a dialog or a field in use.
+  // The focused pane's terminal has the keyboard (keyboard.ts): when the person opens or picks a session, when the
+  // pane appears (at start too), when the terminals view is shown again, and when a dialog closes; one frame later, so
+  // that the dialog is gone, and never from a dialog or a field in use. Shows its cursor.
+  const home = useStore(keyboardHome);
   useEffect(() => {
-    if (!focused || keyboardRequest === 0) return;
+    if (!focused || !visible) return;
     const frame = requestAnimationFrame(() => {
       if (mayTakeKeyboard(document)) viewerRef.current?.term.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [focused, keyboardRequest]);
+  }, [focused, visible, keyboardRequest, home]);
 
   const focusTerminal = (): void => {
     onFocus();
@@ -283,8 +288,18 @@ export function TerminalPane({
     >
       <header className="pane-head">
         {session && <StatusGlyph status={session.status} withLabel />}
-        <span className="pane-title" title={session?.title ?? undefined}>
-          <span className="pane-name">{name}</span>
+        <span className="pane-title" title={session?.title ? `${name}: ${session.title}` : name}>
+          {/* The session's name tells panes apart: in a narrow pane the title, then the machine give way first. */}
+          <span className="pane-name">
+            {session ? (
+              <>
+                <span className="pane-machine">{name.slice(0, name.length - session.name.length)}</span>
+                <span className="pane-session">{session.name}</span>
+              </>
+            ) : (
+              <span className="pane-session">{name}</span>
+            )}
+          </span>
           {session?.title && <span className="pane-subtitle">{session.title}</span>}
         </span>
         {session && (
@@ -308,6 +323,7 @@ export function TerminalPane({
               size="sm"
               icon="power"
               className="pane-end danger-hover"
+              aria-label={t('terminal.endSession')}
               title={t('terminal.endSessionHint', { name })}
               onClick={() => {
                 void confirmAction({ title: t('terminal.endConfirm', { name }), body: t('terminal.endConfirmBody'), confirm: t('terminal.endSession'), danger: true }).then((yes) => {

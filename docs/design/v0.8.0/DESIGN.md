@@ -331,7 +331,9 @@ Mail
   machine writes a task's result and escalations itself from the `TaskUpdate`. The one exception is a notice
   about mail this machine sent there (`escalation` from the machine itself, `reply_to` that mail, body
   `not_allowed`, `agent_exited`, `not_answered_yet`, `agent_exited_unanswered` or `allowed`); the receiver
-  writes the text itself and gives it to the agent that sent the mail. `allowed` (the owner allowed a held
+  writes the text itself and gives it to the agent that sent the mail, as mail from that machine and with that
+  machine's member (never held: it is not that member's mail); `smurg check` heads it "smurg on that computer"
+  and "a notice that smurg wrote". `allowed` (the owner allowed a held
   mail) is not shown to the agent: the sender's machine only stops saying that the mail waits. A machine that
   does not know a notice refuses it, and nobody is told.
 - **Solicited mail** (delivered without the grant's hold): a reply to mail this machine sent to that machine, or
@@ -523,7 +525,10 @@ The skill
   and events, production) and a WebSocket bridge (development and tests: `smurg daemon --ui-bridge <port>` serves
   the local API on 127.0.0.1 with the owner token as a required query value and an Origin check).
 - `apps/desktop/src-tauri`: connects to the daemon's socket (starting `smurg daemon` when none runs), forwards
-  requests and events, registers the `smurg://` link scheme for invites.
+  requests and events, registers the `smurg://` link scheme for invites. Its page has four commands and nothing
+  else (no file, shell, network or dialog access): `request`, `connection_state`, `take_pending_link`, and
+  `open_url`, which hands an `https` address (or an `http` one on this computer) to the person's browser, for
+  the relay's login page.
 - **The daemon the app starts gets the environment of the person's login shell.** An app started from the
   Finder or a desktop launcher does not have it (on macOS its `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin`, so
   `claude` in `~/.local/bin` is not found), and the daemon hands its environment to every session. The app asks

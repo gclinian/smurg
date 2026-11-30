@@ -988,6 +988,17 @@ async fn mail_across_machines_with_grants() {
     assert_eq!((session.id, from_member.as_str()), (a1.id, "Bob"));
     b.wait_output(&b1.id, "Subject: Not answered yet: q5").await;
     b.wait_output(&b1.id, "ended its turn without a reply").await;
+    // It is shown as what it is: written by smurg, about Alice's machine (not as mail of Bob's own
+    // member, and not held although Alice's mail to Bob's machine would be).
+    b.wait_output(&b1.id, "(smurg on that computer; Alice's)").await;
+    b.wait_output(&b1.id, "This is a notice that smurg wrote.").await;
+    let note = b
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.subject == "Not answered yet: q5")
+        .unwrap();
+    assert_eq!((note.from_member.as_str(), note.held), ("Alice", false));
     // Alice answers in the terminal, her agent replies: the item is gone and Bob's agent has it
     a.input(
         &a1.id,
@@ -1708,6 +1719,42 @@ async fn browser_post(r: &RelayHandle, path: &str, form: &str, cookie: Option<&s
 async fn device_code_login_and_logout() {
     let r = relay().await;
     let a = node("a-box").await;
+    // A login the person gives up: the wait that runs ends, and nobody is logged in.
+    let given_up = a
+        .api(LoginStartParams {
+            relay: Some(r.url.clone()),
+        })
+        .await
+        .unwrap();
+    let waiting = {
+        let (mut conn, auth) = (a.conn().await, a.owner());
+        tokio::spawn(async move {
+            conn.call(
+                LoginWaitParams {
+                    timeout_secs: Some(60),
+                },
+                auth,
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    a.api(LoginCancelParams {}).await.unwrap();
+    let err = tokio::time::timeout(Duration::from_secs(20), waiting)
+        .await
+        .expect("the wait ends after the cancel")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+    assert!(a.api(StatusParams {}).await.unwrap().account.is_none());
+    let err = a
+        .api(LoginWaitParams {
+            timeout_secs: Some(5),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::BadRequest, "{err:?}");
+    let _ = given_up;
     let start = a
         .api(LoginStartParams {
             relay: Some(r.url.clone()),

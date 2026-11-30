@@ -1,17 +1,22 @@
 // The window as the first test in a real one found it (0.8.2): what works without a workspace, what the connection
 // pill says, and that state on screen follows the daemon.
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { M, WORKSPACE } from '../api/mock/fixtures.ts';
 import { MockTransport } from '../api/mock/mock-transport.ts';
 import { withApp } from '../testing/render.tsx';
 import { examplePath } from '../ui/format.ts';
 import { App } from './App.tsx';
-import { allowsNativeMenu } from './context-menu.ts';
+import { keyboardHome } from '../terminal/keyboard.ts';
+import { ConfirmHost, confirmAction } from '../ui/confirm.tsx';
+import { SELECTABLE_CONTENT, allowsNativeMenu } from './context-menu.ts';
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe('without a workspace', () => {
@@ -130,6 +135,75 @@ describe('the right-click menu', () => {
     selection.removeAllRanges();
     selection.addRange(range);
     expect(allowsNativeMenu(body, selection)).toBe(true);
+    // WebKit selects the word under a right click first: on the interface's own text that is no reason for the menu.
+    const name = at('<span class="tree-machine-name">bo-box</span>', 'span');
+    const word = document.createRange();
+    word.selectNodeContents(name);
+    selection.removeAllRanges();
+    selection.addRange(word);
+    expect(allowsNativeMenu(name, selection)).toBe(false);
+    // Text selected in a mail, a right click elsewhere: no menu there.
+    document.body.innerHTML = '<pre class="message-body">mail</pre><button>x</button>';
+    const range2 = document.createRange();
+    range2.selectNodeContents(document.querySelector('pre') as Node);
+    selection.removeAllRanges();
+    selection.addRange(range2);
+    expect(allowsNativeMenu(document.querySelector('button'), selection)).toBe(false);
+    selection.removeAllRanges();
     document.body.innerHTML = '';
   });
+
+  it('only the content areas can be selected: the stylesheet lists exactly SELECTABLE_CONTENT', () => {
+    const css = readFileSync(join(import.meta.dirname, '..', 'styles', 'base.css'), 'utf8');
+    expect(css).toMatch(/body \{\s*-webkit-user-select: none;\s*user-select: none;/);
+    const block = /\/\* selectable-content: start \*\/([\s\S]*?)\/\* selectable-content: end \*\//.exec(css)?.[1] ?? '';
+    const listed = block
+      .split(',')
+      .map((x) => x.trim())
+      .filter(Boolean);
+    expect(listed).toEqual([...SELECTABLE_CONTENT]);
+  });
 });
+
+describe('the terminals stay while another view is shown', () => {
+  it('Code and Settings hide the panes instead of closing them (no new attach, no new snapshot)', async () => {
+    const user = userEvent.setup();
+    // xterm.js asks for matchMedia (device pixel ratio), which jsdom lacks.
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
+    const { renderApp, services, mock } = await withApp();
+    renderApp(<App />);
+    act(() => services.ui.set((s) => ({ ...s, panes: [{ machine: M.ianLaptop, session: 's_1a00000000000003' }], focused: 0 })));
+    await waitFor(() => expect(mock.log.filter((l) => l.op === 'session.attach')).toHaveLength(1));
+    const pane = document.querySelector('section.pane') as HTMLElement;
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(pane.isConnected).toBe(true);
+    expect(pane.closest('.terminals')?.hasAttribute('hidden')).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Terminals' }));
+    expect(document.querySelector('section.pane')).toBe(pane);
+    expect(pane.closest('.terminals')?.hasAttribute('hidden')).toBe(false);
+    expect(mock.log.filter((l) => l.op === 'session.attach')).toHaveLength(1);
+    expect(mock.log.filter((l) => l.op === 'session.detach')).toHaveLength(0);
+  });
+});
+
+describe('the keyboard goes back to the terminal when a dialog closes', () => {
+  it('counts every close, whatever the answer, and Escape closes', async () => {
+    const user = userEvent.setup();
+    render(<ConfirmHost />);
+    const before = keyboardHome.get();
+    let answer: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      answer = confirmAction({ title: 'End it?', confirm: 'End', danger: true });
+    });
+    await user.keyboard('{Escape}');
+    await expect(answer).resolves.toBe(false);
+    expect(keyboardHome.get()).toBe(before + 1);
+    act(() => {
+      answer = confirmAction({ title: 'End it?', confirm: 'End', danger: true });
+    });
+    await user.click(screen.getByRole('button', { name: 'End' }));
+    await expect(answer).resolves.toBe(true);
+    expect(keyboardHome.get()).toBe(before + 2);
+  });
+});
+

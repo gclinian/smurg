@@ -37,6 +37,16 @@ Found by the first test of the desktop app in a real window (a Mac, with the rea
   says what it means ("smurg on this computer"; whether the workspace is reachable is next to its name). A right
   click no longer opens the web view's own menu, except on text you can copy or edit. The example folder path
   fits the system. A new session's suggested name is one that is free. "Forgive" is now "Let … join again".
+- **Logging in from the app:** a button opens the relay's page in your browser, another copies its address, and
+  Cancel gives the login up for real (a code you cancelled can no longer log anybody in). The text says what to
+  do: check that the page shows the same code, then confirm there.
+- Notices that smurg writes ("Not answered yet", "Not allowed", "Not delivered") are shown as smurg's, with the
+  machine they are about, not as mail from a person or an agent.
+- Going to another view and back keeps the terminals as they were. Before, a shell's earlier lines could come
+  back cut when a pane had been narrower in between. (After the app restarts they can still be cut: the daemon's
+  copy of the screen does not rewrap.)
+- A Claude session in a narrow pane keeps a readable size: its smallest width is 62 columns, not 80, and it uses
+  the pane's whole height.
 - Known and not fixed in this version: on macOS the menu bar stays English; a computer that was offline when it
   was removed is not told; a session's first prompt (a task's text) can be read on its command line by other
   accounts on the same computer ([docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md)).

@@ -34,6 +34,7 @@ import type { InviteListParams } from "./InviteListParams";
 import type { InviteListResult } from "./InviteListResult";
 import type { InviteRevokeParams } from "./InviteRevokeParams";
 import type { JoinParams } from "./JoinParams";
+import type { LoginCancelParams } from "./LoginCancelParams";
 import type { LoginDevParams } from "./LoginDevParams";
 import type { LoginResult } from "./LoginResult";
 import type { LoginStartParams } from "./LoginStartParams";
@@ -89,6 +90,7 @@ export interface OpTypes {
   "stop": { params: StopParams; result: Empty; auth: "owner" };
   "login.start": { params: LoginStartParams; result: LoginStartResult; auth: "owner" };
   "login.wait": { params: LoginWaitParams; result: LoginResult; auth: "owner" };
+  "login.cancel": { params: LoginCancelParams; result: Empty; auth: "owner" };
   "login.dev": { params: LoginDevParams; result: LoginResult; auth: "owner" };
   "login.logout": { params: LogoutParams; result: Empty; auth: "owner" };
   "workspace.create": { params: WorkspaceCreateParams; result: WorkspaceResult; auth: "owner" };

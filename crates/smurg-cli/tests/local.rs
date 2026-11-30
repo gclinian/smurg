@@ -894,6 +894,7 @@ async fn a_question_read_and_not_answered_is_shown_to_the_owner_and_the_sender()
     );
     // the sender's agent is woken with it
     e.wait_output(&a.id, "Subject: Not answered yet: q1").await;
+    e.wait_output(&a.id, "This is a notice that smurg wrote.").await;
     let text = e.cli(&["inbox"]).await;
     let text = String::from_utf8_lossy(&text.stdout).into_owned();
     assert!(text.contains("the agent b read a question from"), "{text}");

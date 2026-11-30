@@ -512,6 +512,10 @@ impl Daemon {
             Op::Stop(_) | Op::Subscribe(_) | Op::SessionAttach(_) => empty(),
             Op::LoginStart(p) => ok(&self.login_start(p).await?),
             Op::LoginWait(p) => ok(&self.login_wait(p).await?),
+            Op::LoginCancel(_) => {
+                self.login_cancel();
+                empty()
+            }
             Op::LoginDev(p) => ok(&self.login_dev(p).await?),
             Op::LoginLogout(_) => {
                 self.logout().await?;

@@ -11,6 +11,7 @@ import {
 } from 'react';
 import type { SessionStatus } from '../api/generated/index.ts';
 import { useT, type Key } from '../i18n/i18n.ts';
+import { returnKeyboard } from '../terminal/keyboard.ts';
 import { Icon, type IconName } from './icons.tsx';
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
@@ -206,6 +207,11 @@ export function Dialog({ open, title, onClose, children, footer, wide }: { open:
   const ref = useRef<HTMLDialogElement>(null);
   const t = useT();
   const titleId = useId();
+  // When it closes (either answer, or it goes away), the keyboard goes back to the terminal (terminal/keyboard.ts).
+  useEffect(() => {
+    if (!open) return;
+    return () => returnKeyboard();
+  }, [open]);
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
@@ -227,6 +233,13 @@ export function Dialog({ open, title, onClose, children, footer, wide }: { open:
       className={cx('dialog', wide && 'dialog-wide')}
       aria-labelledby={titleId}
       onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      // Escape answers "close" itself as well: the native cancel event needs showModal() (not every engine or test
+      // environment has it), and a handled keydown stops the native one, so it closes once.
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
         event.preventDefault();
         onClose();
       }}

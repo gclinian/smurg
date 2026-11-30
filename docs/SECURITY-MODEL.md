@@ -179,6 +179,9 @@ would need the relay to know the members' accounts, which 0.8.0 does not do.
   `claude` on its command line, which every account on the computer can list (`ps`). For a task that is the task's
   whole text, with the requester's name and email. On a computer that other people also log in to, do not put
   secrets in a task.
+- The desktop app's page can ask the app to open an address in your browser (the relay's login page). The app
+  opens only `https` addresses, and `http` ones on this computer. The page has no other way out: no files, no
+  programs, no network of its own.
 - The desktop app keeps its window's own data (the language you chose, the panes that were open) in the system's
   place for the app, not in smurg's state directory: two state directories on one computer share it.
 

@@ -53,7 +53,7 @@ describe('the mail panel', () => {
     renderApp(<MailPanel />);
     await screen.findByRole('button', { name: /Currency format for JPY/ });
     const notice = (id: string, subject: string, body: string) => ({
-      mail: { id, workspace: WORKSPACE.id, from: 'mei-mbp', from_user: 'u_mei', to: 'ian-laptop/api', kind: 'escalation' as const, subject, body, reply_to: null, thread: null, task: null, created_at: Date.now() },
+      mail: { id, workspace: WORKSPACE.id, from: 'mei-mbp', from_user: 'u_mei', to: 's_1a00000000000001', kind: 'escalation' as const, subject, body, reply_to: null, thread: null, task: null, created_at: Date.now() },
       from_member: 'Mei',
       from_email: '',
       read: false,
@@ -70,8 +70,16 @@ describe('the mail panel', () => {
         },
       }),
     );
-    await user.click(await screen.findByRole('button', { name: /Not answered yet: Pool size\?/ }));
+    const row = await screen.findByRole('button', { name: /Not answered yet: Pool size\?/ });
+    // Written by smurg on that machine, not by a person or an agent.
+    expect(row.textContent).toContain('smurg on mei-mbp');
+    await user.click(row);
     expect(screen.getByText('Not answered yet')).toBeTruthy();
+    expect(screen.getByText('Notice from smurg')).toBeTruthy();
+    expect(screen.getByText('smurg on mei-mbp')).toBeTruthy();
+    expect(screen.queryByText(/· Mei/)).toBeNull();
+    // `to` was the raw session id: shown as the session's address.
+    expect(screen.getByText('to ian-laptop/api')).toBeTruthy();
     expect(screen.getByRole('note').textContent).toMatch(/^The agent read the question and ended its turn without a reply/);
     expect(screen.queryByText('Not delivered')).toBeNull();
   });

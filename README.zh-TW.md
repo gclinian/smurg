@@ -44,8 +44,8 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 - 同一批 Rust 測試在 macOS 上：在一台 Apple silicon 的 Mac（macOS 27）跑一次，244 個通過（兩個只在 Linux 上跑的
   測試不會在那裡編譯），另外每次發行也在 GitHub 的 `macos-15` runner 上的 CI 跑過。
 - GitHub 上的 CI（`.github/workflows/ci.yml`）：每次發行（0.8.0、0.8.1）的那個 commit，五個工作全部通過。
-- 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：26 個檔案、171 個測試通過。
-- Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：28 個測試通過，clippy 沒有警告。沒有打開過視窗。
+- 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：27 個檔案、177 個測試通過。
+- Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：29 個測試通過，clippy 沒有警告。沒有打開過視窗。
 - 端對端（`pnpm check:e2e`，見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)）：11 個情境，對象是
   一個開發用 relay 和真的 daemon（先兩個，後來三個，都用 Claude Code 替身），以及在無頭（headless）系統 Chrome 裡跑的
   建置後介面，每個 daemon 一個頁面。全部通過：

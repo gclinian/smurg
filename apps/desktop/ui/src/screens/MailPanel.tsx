@@ -34,6 +34,26 @@ export interface Thread {
   readonly heldReceived: boolean;
 }
 
+/**
+ * A notice smurg wrote itself (not delivered, not allowed, not answered yet …): an `escalation` whose sender is a
+ * machine (no `/name`, no `@person`). Shown as written by smurg on that machine, not as mail from a person or agent.
+ */
+export function smurgNoticeMachine(mail: { kind: string; from: string }): string | null {
+  return mail.kind === 'escalation' && !mail.from.includes('/') && !mail.from.startsWith('@') ? mail.from : null;
+}
+
+const SESSION_ID = /^s_[0-9A-Za-z]+$/;
+
+/** An address as a person reads it: a raw session id (`s_…`) as its session's address when the session is known. */
+export function readableAddress(address: string, members: readonly MemberView[], sessions: Readonly<Record<string, readonly SessionInfo[]>>): string {
+  if (!SESSION_ID.test(address)) return address;
+  for (const list of Object.values(sessions)) {
+    const found = list.find((x) => x.id === address);
+    if (found) return addressOf(members, found);
+  }
+  return address;
+}
+
 /** Did this agent (its address, or its session id for mail made on this machine) send this mail? */
 export const sentBy = (view: MailView, mine: readonly string[]): boolean => mine.includes(view.mail.from);
 
@@ -93,6 +113,7 @@ function AgentMail({ session }: { session: SessionInfo }) {
   const members = useStore(model.roster, (r) => r.members);
   const live = useStore(model.mail);
   const me = useStore(model.status, (s) => s?.account?.name ?? null);
+  const seen = useStore(model.seenSessions);
   const address = addressOf(members, session);
   const [loaded, setLoaded] = useState<readonly MailView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -144,7 +165,13 @@ function AgentMail({ session }: { session: SessionInfo }) {
                     <time className="thread-time">{formatTime(th.last)}</time>
                   </span>
                   <span className="thread-bottom">
-                    <span className="thread-who">{lastMail.mail.from === address ? t('mail.toWho', { who: lastMail.mail.to }) : t('mail.fromWho', { who: lastMail.mail.from })}</span>
+                    <span className="thread-who">
+                      {sentBy(lastMail, [address, session.id])
+                        ? t('mail.toWho', { who: readableAddress(lastMail.mail.to, members, seen) })
+                        : smurgNoticeMachine(lastMail.mail)
+                          ? t('mail.fromSmurg', { machine: smurgNoticeMachine(lastMail.mail) ?? '' })
+                          : t('mail.fromWho', { who: lastMail.mail.from })}
+                    </span>
                     {th.messages.length > 1 && <span className="muted">{t('mail.count', { n: th.messages.length })}</span>}
                     {th.heldSent && <Badge tone="warn">{t('mail.heldSent', { who: ownerOf(members, (th.messages.find((m) => m.held && sentBy(m, [address, session.id])) as MailView).mail.to) })}</Badge>}
                     {th.heldReceived && <Badge tone="warn">{t('mail.heldReceived')}</Badge>}
@@ -165,6 +192,7 @@ function ThreadView({ thread, me, mine, onBack }: { thread: Thread; me: string |
   const { model } = useApp();
   const t = useT();
   const members = useStore(model.roster, (r) => r.members);
+  const seen = useStore(model.seenSessions);
   const person = me ? `@${me}` : null;
   const answerable = [...thread.messages].reverse().find((m) => person !== null && m.mail.to === person) ?? null;
   return (
@@ -178,23 +206,28 @@ function ThreadView({ thread, me, mine, onBack }: { thread: Thread; me: string |
           // smurg's own notice (not delivered, not allowed, not answered yet or at all): said plainly too.
           const notice = mailNotice(view.mail);
           const sent = sentBy(view, mine);
+          const byMachine = smurgNoticeMachine(view.mail);
           return (
             <li key={view.mail.id} className="message">
               <header className="message-head">
-                <span className="message-from">
-                  <span className="mono">{view.mail.from}</span>
-                  <span className="muted">
-                    {' '}
-                    · {view.from_member}
-                    {view.from_email && <span className="message-email"> &lt;{view.from_email}&gt;</span>}
+                {byMachine ? (
+                  <span className="message-from">{t('mail.fromSmurg', { machine: byMachine })}</span>
+                ) : (
+                  <span className="message-from">
+                    <span className="mono">{view.mail.from}</span>
+                    <span className="muted">
+                      {' '}
+                      · {view.from_member}
+                      {view.from_email && <span className="message-email"> &lt;{view.from_email}&gt;</span>}
+                    </span>
                   </span>
-                </span>
+                )}
                 <Badge>{t(KIND[view.mail.kind])}</Badge>
                 {notice && <Badge tone="warn">{t(notice.badge)}</Badge>}
                 {view.held && <Badge tone="warn">{sent ? t('mail.heldSent', { who: ownerOf(members, view.mail.to) }) : t('mail.heldReceived')}</Badge>}
                 <time className="message-time">{formatTime(view.mail.created_at)}</time>
               </header>
-              <p className="message-to">{t('mail.toWho', { who: view.mail.to })}</p>
+              <p className="message-to">{t('mail.toWho', { who: readableAddress(view.mail.to, members, seen) })}</p>
               {notice?.text && (
                 <p className="message-notice" role="note">
                   {notice.text}
@@ -202,7 +235,7 @@ function ThreadView({ thread, me, mine, onBack }: { thread: Thread; me: string |
               )}
               {view.held && (
                 <p className="message-notice" role="note">
-                  {sent ? t('mail.heldSentNote', { to: view.mail.to }) : t('mail.heldReceivedNote', { to: view.mail.to })}
+                  {sent ? t('mail.heldSentNote', { to: readableAddress(view.mail.to, members, seen) }) : t('mail.heldReceivedNote', { to: readableAddress(view.mail.to, members, seen) })}
                 </p>
               )}
               <pre className="message-body">{view.mail.body}</pre>
