@@ -45,6 +45,24 @@ export function App() {
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, []);
+  // A press of the mouse on the interface takes the focus from the terminal, and WebKit gives it to nothing (it does
+  // not focus a clicked button): the rule again. Not when the press selected text: taking the focus would clear it.
+  useEffect(() => {
+    const onPress = (): void => {
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed && selection.toString() !== '') return;
+      returnKeyboard();
+    };
+    window.addEventListener('pointerup', onPress);
+    return () => window.removeEventListener('pointerup', onPress);
+  }, []);
+  // A drawer closes (by a shortcut too): what had the focus in it is gone, so the rule again.
+  useEffect(() => {
+    if (!drawer) return;
+    return () => {
+      if (!ui.get().drawer) returnKeyboard();
+    };
+  }, [drawer, ui]);
 
   const onboarding = load.state === 'ready' && status !== null && workspaceId === null;
   return (

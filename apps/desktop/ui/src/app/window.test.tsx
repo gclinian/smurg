@@ -10,7 +10,7 @@ import { MockTransport } from '../api/mock/mock-transport.ts';
 import { withApp } from '../testing/render.tsx';
 import { examplePath } from '../ui/format.ts';
 import { App } from './App.tsx';
-import { keyboardHome } from '../terminal/keyboard.ts';
+import { keyboardHome, mayTakeKeyboard } from '../terminal/keyboard.ts';
 import { ConfirmHost, confirmAction } from '../ui/confirm.tsx';
 import { SELECTABLE_CONTENT, allowsNativeMenu } from './context-menu.ts';
 
@@ -207,3 +207,38 @@ describe('the keyboard goes back to the terminal when a dialog closes', () => {
   });
 });
 
+describe('the keyboard goes back to the terminal after a press on the interface and when a drawer closes', () => {
+  it('counts a mouse press and a closed drawer, not a press that selected text, and not a key on a button', async () => {
+    const user = userEvent.setup();
+    const { renderApp, services } = await withApp();
+    renderApp(<App />);
+    const top = await screen.findByRole('button', { name: 'Mail' });
+    // A press on the interface (here: nothing that takes the focus, as a name or an empty part of the sidebar).
+    let before = keyboardHome.get();
+    await user.click(document.querySelector('.sidebar') as HTMLElement);
+    expect(keyboardHome.get()).toBe(before + 1);
+    // Selected text (to copy a mail, say) keeps its selection.
+    const selection = vi.spyOn(window, 'getSelection').mockReturnValue({ isCollapsed: false, toString: () => 'some mail' } as Selection);
+    before = keyboardHome.get();
+    await user.click(document.querySelector('.sidebar') as HTMLElement);
+    expect(keyboardHome.get()).toBe(before);
+    selection.mockRestore();
+    // A key on a button does not take the focus from the person who moves with the keyboard.
+    top.focus();
+    before = keyboardHome.get();
+    await user.keyboard('{Enter}');
+    expect(services.ui.get().drawer).toBe('mail');
+    expect(keyboardHome.get()).toBe(before);
+    // A drawer that closes, by a shortcut too: what had the focus in it is gone.
+    act(() => services.ui.set((s) => ({ ...s, drawer: null })));
+    expect(keyboardHome.get()).toBe(before + 1);
+  });
+
+  it('never from a field in use', () => {
+    document.body.innerHTML = '<textarea id="reply"></textarea><button id="b">x</button>';
+    (document.getElementById('reply') as HTMLElement).focus();
+    expect(mayTakeKeyboard(document)).toBe(false);
+    (document.getElementById('reply') as HTMLElement).blur();
+    expect(mayTakeKeyboard(document)).toBe(true);
+  });
+});

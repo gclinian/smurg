@@ -3,9 +3,11 @@ import { createStore } from '../state/store.ts';
 // The rule: whenever the terminals view is showing, no dialog is open and the focus is not in a text field or the
 // editor, the focused pane's terminal has the keyboard. TerminalPane applies it when the person opens or picks a
 // session, when its pane appears (also when the panes come back at start), when the terminals view becomes the
-// visible one, and when a dialog closes (returnKeyboard, called by ui/kit.tsx's Dialog), whatever its answer.
+// visible one, and when a dialog closes (returnKeyboard, called by ui/kit.tsx's Dialog), whatever its answer. App.tsx
+// calls returnKeyboard too: when the window comes to the front, after a press of the mouse that selected no text, and
+// when a drawer closes.
 
-/** Counts the times the keyboard was handed back (a dialog closed): the focused, visible pane takes it. */
+/** Counts the times the keyboard was handed back (see above): the focused, visible pane takes it. */
 export const keyboardHome = createStore(0);
 
 export function returnKeyboard(): void {
