@@ -320,19 +320,38 @@ async fn watcher_reports_coalesced_changes_without_git_or_ignored() {
     };
     let _w = FileWatcher::start(&tree.roots(), tx, opts).unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    std::fs::write(root.join(".git/HEAD"), "ref").unwrap();
-    std::fs::write(root.join("target/out.o"), "o").unwrap();
-    std::fs::write(root.join("debug.log"), "l").unwrap();
-    std::fs::write(root.join("a.txt"), "1").unwrap();
-    std::fs::write(root.join("a.txt"), "2").unwrap();
-    std::fs::write(root.join("b.txt"), "b").unwrap();
-    // Our own atomic writes do not show their temporary files.
-    tree.write(OWNER, f("c.txt"), b"c".to_vec(), None).await.unwrap();
     let mut seen = std::collections::BTreeSet::new();
-    while !(seen.contains("a.txt") && seen.contains("b.txt") && seen.contains("c.txt")) {
-        let ev = next_change(&mut rx).await.expect("no change reported");
-        assert_eq!(ev.worktree, None);
-        seen.extend(ev.paths);
+    let all = |seen: &std::collections::BTreeSet<String>| {
+        seen.contains("a.txt") && seen.contains("b.txt") && seen.contains("c.txt")
+    };
+    // The files are written again until every change was reported: on macOS the system's watcher may
+    // not be running yet when `start` returns, and it does not report what changed before that (seen
+    // on a busy CI runner).
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut round = 0u32;
+    while !all(&seen) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no change reported, only {seen:?}"
+        );
+        round += 1;
+        std::fs::write(root.join(".git/HEAD"), format!("ref {round}")).unwrap();
+        std::fs::write(root.join("target/out.o"), format!("o {round}")).unwrap();
+        std::fs::write(root.join("debug.log"), format!("l {round}")).unwrap();
+        std::fs::write(root.join("a.txt"), format!("1 {round}")).unwrap();
+        std::fs::write(root.join("a.txt"), format!("2 {round}")).unwrap();
+        std::fs::write(root.join("b.txt"), format!("b {round}")).unwrap();
+        // Our own atomic writes do not show their temporary files.
+        tree.write(OWNER, f("c.txt"), format!("c {round}").into_bytes(), None)
+            .await
+            .unwrap();
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await {
+            assert_eq!(ev.worktree, None);
+            seen.extend(ev.paths);
+            if all(&seen) {
+                break;
+            }
+        }
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
     while let Ok(ev) = rx.try_recv() {
