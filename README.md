@@ -31,12 +31,12 @@ A small relay connects the computers. It passes encrypted bytes between them and
 
 ## Status
 
-**Version 0.8.0.** It is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept compatible. It is young.
-The first runs with the real Claude Code, after the release, found three defects in 0.8.0 that are fixed on
-`main` and not released yet ([CHANGELOG.md](CHANGELOG.md), 0.8.1): the desktop app started from the Finder could
-not start a Claude session (with 0.8.0, start `smurg daemon` in a terminal before you open the app), and an agent
-was not woken for mail after its person answered Claude Code's folder trust question or used one of its menus.
-What was and was not verified, for the code on `main`:
+**Version 0.8.1.** 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept compatible. It is young.
+The first runs with the real Claude Code, after 0.8.0 was released, found three defects that 0.8.1 fixes
+([CHANGELOG.md](CHANGELOG.md)): the desktop app started from the Finder could not start a Claude session, an agent
+was not woken for mail after its person answered Claude Code's folder trust question or used one of its menus,
+and text typed ahead while the agent worked could be sent together with the wake note. If you have 0.8.0, replace
+it. What was and was not verified, for the code on `main`:
 
 Verified
 
@@ -48,7 +48,7 @@ Verified
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
 - The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), three runs in a row, 243 pass each time
   (the two Linux-only tests are not built there), and on GitHub's `macos-15` runner in CI.
-- CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed for 0.8.0.
+- CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1).
 - The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 142 pass, in 21
   files.
 - The Tauri shell (`cargo test` in `apps/desktop/src-tauri`): 28 tests pass, and clippy is clean. No window was

@@ -6,7 +6,7 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
-## [0.8.1] (unreleased)
+## [0.8.1] - 2026-11-30
 
 Found on the first runs with the real Claude Code, on a Mac:
 

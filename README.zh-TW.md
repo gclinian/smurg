@@ -28,10 +28,10 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 
 ## 目前狀態
 
-**0.8.0 版。** 這是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。它還很新。
-發行後第一次用真的 Claude Code 實測，找到 0.8.0 的三個缺陷，已在 `main` 修正、尚未發行
-（[CHANGELOG.md](CHANGELOG.md) 的 0.8.1，英文）：從 Finder 啟動的桌面 app 開不了 Claude session（用 0.8.0 時，請先在終端機
-執行 `smurg daemon` 再開 app）；使用者回答 Claude Code 的「信任此資料夾」問題或用過它的選單之後，agent 收到信不會被叫醒。
+**0.8.1 版。** 0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。它還很新。
+0.8.0 發行後第一次用真的 Claude Code 實測，找到三個缺陷，0.8.1 已修正（[CHANGELOG.md](CHANGELOG.md)，英文）：從 Finder
+啟動的桌面 app 開不了 Claude session；使用者回答 Claude Code 的「信任此資料夾」問題或用過它的選單之後，agent 收到信
+不會被叫醒；agent 工作中先打的字可能和喚醒訊息一起送出。如果你裝的是 0.8.0，請換成 0.8.1。
 以下是 `main` 上的程式驗證過和沒驗證過的部分：
 
 驗證過
@@ -43,7 +43,7 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
 - 同一批 Rust 測試在 macOS 上：在一台 Apple silicon 的 Mac（macOS 27）連跑三次，每次 243 個通過（兩個只在 Linux 上跑的
   測試不會在那裡編譯），另外也在 GitHub 的 `macos-15` runner 上的 CI 跑過。
-- GitHub 上的 CI（`.github/workflows/ci.yml`）：0.8.0 的五個工作全部通過。
+- GitHub 上的 CI（`.github/workflows/ci.yml`）：每次發行（0.8.0、0.8.1）的那個 commit，五個工作全部通過。
 - 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：21 個檔案、142 個測試通過。
 - Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：28 個測試通過，clippy 沒有警告。沒有打開過視窗。
 - 端對端（`pnpm check:e2e`，見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)）：11 個情境，對象是
