@@ -58,8 +58,29 @@ pub(crate) struct Meta {
     pub noting: bool,
     /// The inbox item for `starting` too long or `waiting`.
     pub status_item: Option<InboxItemId>,
-    /// A person typed something that is not submitted yet: the idle note waits (section 8).
-    pub draft: bool,
+    /// What a person typed that may not be submitted yet: the idle note waits (section 8).
+    pub draft: Draft,
+    /// The last key a person pressed was Enter.
+    pub enter_last: bool,
+}
+
+/// What a person typed into a session that may still be in its prompt (section 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Draft {
+    /// Nothing.
+    #[default]
+    None,
+    /// Keys typed while the session was `waiting`: the answer to a dialog. It ends when the turn goes on.
+    Dialog,
+    /// Typed at any other time: it may be text in the prompt. Only a submitted prompt, Ctrl-C, Ctrl-U,
+    /// a session start right after an Enter, or a screen that shows the empty input box ends it.
+    Text,
+}
+
+impl Draft {
+    pub fn is_set(self) -> bool {
+        self != Draft::None
+    }
 }
 
 impl Session {
@@ -108,6 +129,23 @@ const DROP_ENV: &[&str] = &[
 ];
 const DROP_ENV_PREFIX: &[&str] = &["SMURG_", "CLAUDE_AGENT_SDK_", "CLAUDE_PREVIEW_"];
 
+/// The file a program name stands for: a name with a `/` is that path; another name is the first executable
+/// file of that name in the directories of `path`.
+fn find_program(program: &str, path: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = |p: &std::path::Path| {
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if program.contains('/') {
+        let p = std::path::PathBuf::from(program);
+        return executable(&p).then_some(p);
+    }
+    std::env::split_paths(path)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(program))
+        .find(|candidate| executable(candidate))
+}
+
 impl Daemon {
     /// This machine's name in a workspace: the roster's (the owner may have made it unique at the
     /// join), else the configured name.
@@ -145,6 +183,18 @@ impl Daemon {
                     "{n:?} is not a valid session name (1 to 64 of A-Z a-z 0-9 . _ -)"
                 ))
             })?;
+        }
+        // Said before anything is made (a worktree, a record): a daemon started by a desktop app or a service
+        // may not have the `PATH` of the person's terminal.
+        if req.kind == SessionKind::Claude {
+            let path = self.session_path();
+            if find_program(&self.cfg.claude_bin, &path).is_none() {
+                return Err(ApiError::not_found(format!(
+                    "Claude Code ({:?}) was not found; this daemon's PATH is {path:?}. Install Claude Code, or \
+                     restart the daemon where `claude` is on PATH, or with SMURG_CLAUDE_BIN set to its full path",
+                    self.cfg.claude_bin
+                )));
+            }
         }
         if let Some(p) = &req.prompt
             && p.len() > smurg_proto::types::MAX_TASK_SPEC + 16 * 1024
@@ -310,7 +360,8 @@ impl Daemon {
                 waiters: 0,
                 noting: false,
                 status_item: None,
-                draft: false,
+                draft: Draft::None,
+                enter_last: false,
             }),
             mail_notify: Notify::new(),
         });
@@ -345,6 +396,21 @@ impl Daemon {
         Ok(session)
     }
 
+    /// The `PATH` of every session: the folder of this `smurg` first (so that `smurg` inside a session is this
+    /// one), then the daemon's own `PATH`.
+    fn session_path(&self) -> String {
+        let exe_dir = self
+            .cfg
+            .smurg_exe
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match std::env::var("PATH") {
+            Ok(p) if !p.is_empty() => format!("{exe_dir}:{p}"),
+            _ => format!("{exe_dir}:/usr/local/bin:/usr/bin:/bin"),
+        }
+    }
+
     fn session_env(&self, id: &SessionId, token: &str, ws: &WorkspaceId) -> Vec<(String, String)> {
         let mut env: Vec<(String, String)> = std::env::vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
@@ -353,17 +419,7 @@ impl Daemon {
             })
             .filter(|(k, _)| k != "PATH" && k != "TERM" && k != "COLORTERM")
             .collect();
-        let exe_dir = self
-            .cfg
-            .smurg_exe
-            .parent()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let path = match std::env::var("PATH") {
-            Ok(p) if !p.is_empty() => format!("{exe_dir}:{p}"),
-            _ => format!("{exe_dir}:/usr/local/bin:/usr/bin:/bin"),
-        };
-        env.push(("PATH".into(), path));
+        env.push(("PATH".into(), self.session_path()));
         env.push(("TERM".into(), "xterm-256color".into()));
         env.push(("COLORTERM".into(), "truecolor".into()));
         env.push((
@@ -403,8 +459,10 @@ impl Daemon {
         let (changed, old) = {
             let mut m = lock(&s.meta);
             let old = m.info.status;
-            if status == SessionStatus::Working {
-                m.draft = false;
+            // The turn goes on: a dialog was answered. Text typed at another time may still be in the
+            // prompt (a person types ahead while the agent works) and stays a draft.
+            if status == SessionStatus::Working && m.draft == Draft::Dialog {
+                m.draft = Draft::None;
             }
             if old == SessionStatus::Exited || old == status {
                 (false, old)
@@ -472,7 +530,15 @@ impl Daemon {
             let mut m = lock(&s.meta);
             m.last_hook = Some(p.event);
             if p.event == HookEvent::UserPromptSubmit {
-                m.draft = false;
+                m.draft = Draft::None;
+            }
+            // The program has just started (or cleared) its conversation and the last key was Enter: a
+            // question before the start was answered (the folder trust question), nothing is in the prompt.
+            if p.event == HookEvent::SessionStart
+                && matches!(source, Some("clear" | "startup" | "resume") | None)
+                && m.enter_last
+            {
+                m.draft = Draft::None;
             }
             // A new or cleared conversation knows nothing of earlier wakes.
             if p.event == HookEvent::SessionStart
@@ -519,8 +585,16 @@ impl Daemon {
         {
             let mut m = lock(&s.meta);
             m.last_input = Some(Instant::now());
-            if let Some(d) = crate::termq::draft_change(&bytes) {
-                m.draft = d;
+            match crate::termq::draft_change(&bytes) {
+                Some(false) => m.draft = Draft::None,
+                Some(true) if m.info.status == SessionStatus::Waiting && m.draft != Draft::Text => {
+                    m.draft = Draft::Dialog;
+                }
+                Some(true) => m.draft = Draft::Text,
+                None => {}
+            }
+            if let Some(enter) = crate::termq::ends_with_enter(&bytes) {
+                m.enter_last = enter;
             }
         }
         if s.pty.write(bytes) {
@@ -575,7 +649,7 @@ impl Daemon {
 
     /// True while a person's typed text is not submitted (tests and diagnostics).
     pub fn session_draft(&self, id: &SessionId) -> Option<bool> {
-        self.session(id).map(|s| lock(&s.meta).draft)
+        self.session(id).map(|s| lock(&s.meta).draft.is_set())
     }
 
     /// Looks a session up in the records of a workspace (live or exited) by name.

@@ -29,20 +29,23 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 ## 目前狀態
 
 **0.8.0 版。** 這是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。它還很新。
-發行前驗證過和沒驗證過的部分如下：
+發行後第一次用真的 Claude Code 實測，找到 0.8.0 的三個缺陷，已在 `main` 修正、尚未發行
+（[CHANGELOG.md](CHANGELOG.md) 的 0.8.1，英文）：從 Finder 啟動的桌面 app 開不了 Claude session（用 0.8.0 時，請先在終端機
+執行 `smurg daemon` 再開 app）；使用者回答 Claude Code 的「信任此資料夾」問題或用過它的選單之後，agent 收到信不會被叫醒。
+以下是 `main` 上的程式驗證過和沒驗證過的部分：
 
 驗證過
 
-- Rust workspace（`cargo test --workspace`）：239 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
+- Rust workspace（`cargo test --workspace`）：245 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
   smoke test）。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
-- 同一批 Rust 測試在 macOS 上：在一台 Apple silicon 的 Mac（macOS 27）連跑五次，每次 237 個通過（兩個只在 Linux 上跑的
+- 同一批 Rust 測試在 macOS 上：在一台 Apple silicon 的 Mac（macOS 27）連跑三次，每次 243 個通過（兩個只在 Linux 上跑的
   測試不會在那裡編譯），另外也在 GitHub 的 `macos-15` runner 上的 CI 跑過。
-- GitHub 上的 CI（`.github/workflows/ci.yml`）：五個工作全部通過。
+- GitHub 上的 CI（`.github/workflows/ci.yml`）：0.8.0 的五個工作全部通過。
 - 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：21 個檔案、142 個測試通過。
-- Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：18 個測試通過，clippy 沒有警告。沒有打開過視窗。
+- Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：28 個測試通過，clippy 沒有警告。沒有打開過視窗。
 - 端對端（`pnpm check:e2e`，見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)）：11 個情境，對象是
   一個開發用 relay 和真的 daemon（先兩個，後來三個，都用 Claude Code 替身），以及在無頭（headless）系統 Chrome 裡跑的
   建置後介面，每個 daemon 一個頁面。全部通過：
@@ -64,14 +67,23 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 - macOS（Apple silicon）的發行版建置：帶 ad hoc 簽章的 `smurg.app` 和 `.dmg`。這個 app 透過 ssh 用暫存的狀態資料夾
   啟動過一次：它持續執行、啟動了自己內含的 `smurg` daemon，`smurg status` 也有回應。沒有人看到它的視窗。
 
+- 真的 Claude Code（2.1.332）在那台 Mac 上，兩個 daemon 加開發用 relay，從命令列操作（在 tmux 裡用 `smurg attach`）：
+  session 回答了打進去的提示；一位成員的 Claude 依要求用 skill 找到另一位成員的 agent 並送出問題；問題先停在對方
+  的收件匣，等對方允許；對方的 agent 被叫醒、先問了自己的使用者、再回覆；第一個 agent 被叫醒並拿到回覆。兩個喚醒的修正
+  都各自看過「0.8.0 會失敗、修正後成功」。
+- 用 Finder 的方式（LaunchServices，`PATH=/usr/bin:/bin:/usr/sbin:/sbin`）在那台 Mac 上啟動桌面 app：0.8.0 啟動的
+  daemon 找不到 `claude`；修正後 daemon 拿到登入 shell 的 `PATH`，並成功開了 Claude session。
+
 沒驗證過
 
-- 還沒有人看過桌面視窗：在 Linux 上從來沒打開過（沒有螢幕），在 macOS 上是在看不到畫面的情況下啟動的。
+- 還沒有人看過桌面視窗：在 Linux 上從來沒打開過（沒有螢幕）；在 Mac 上，app 跑在螢幕鎖定中的桌面工作階段裡，
+  派去操作視窗的另一個 Claude Code session 讀不到它。
   `Object.prototype` 的凍結是在 Chrome 裡檢查的，不是在 app 自己的 WebKit 視窗裡。
 - Cloudflare Durable Object 的休眠（hibernation）和 Google 登入都沒實際跑過（只用了 wrangler 的本機執行環境和 dev
   login）。
 - 連到真正 relay 的 TLS 沒有實際跑過（所有測試都走 loopback 上的 HTTP）。
-- 真正的 `claude` 只手動啟動過一次並到了 `idle`；從來沒有送過任何提示給它。
+- 真的 Claude Code 只從命令列用過（見上），沒有透過桌面視窗用過，而且只測了兩個 agent 之間的信件：沒有用它試過
+  任務、worktree 或共用檔案。
 - Intel 的 macOS 和 arm64 的 Linux 都沒有跑過：它們的發行版是在 GitHub 的 runner 上建置的。
 
 另外：smurg 只能在 Unix（Linux 和 macOS）上跑，不支援 Windows。

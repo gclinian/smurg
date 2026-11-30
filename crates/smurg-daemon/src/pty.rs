@@ -314,6 +314,15 @@ impl Pty {
         lock(&self.term).parser.screen().contents()
     }
 
+    /// True when the screen shows Claude Code's input box with nothing in it
+    /// ([`crate::termq::prompt_is_empty`]).
+    pub fn prompt_is_empty(&self) -> bool {
+        let term = lock(&self.term);
+        let screen = term.parser.screen();
+        let rows: Vec<String> = screen.rows(0, screen.size().1.get()).collect();
+        crate::termq::prompt_is_empty(&rows)
+    }
+
     /// True when the program turned on bracketed paste.
     pub fn bracketed_paste(&self) -> bool {
         lock(&self.term).parser.screen().bracketed_paste()

@@ -1,7 +1,8 @@
 //! The smurg desktop shell (DESIGN.md section 12). Thin on purpose:
 //!
 //! - finds the state directory and keeps one connection to the daemon's socket, starting `smurg daemon` when
-//!   none answers and reconnecting with backoff ([`supervisor`]);
+//!   none answers (in the environment of the person's login shell, [`login_env`]) and reconnecting with backoff
+//!   ([`supervisor`]);
 //! - `request {op, params, id?}`: the shell adds the id (unless the webview retries with its own) and the owner
 //!   auth, writes one line, and resolves with the result or rejects with `{code, message}` ([`bridge`]);
 //! - forwards every event line to the webview as `smurg:event`, and every connection change as
@@ -13,6 +14,7 @@
 //! crosses into the webview.
 
 pub mod bridge;
+pub mod login_env;
 pub mod protocol;
 pub mod supervisor;
 
