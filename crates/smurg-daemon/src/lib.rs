@@ -112,12 +112,27 @@ fn take_lock(paths: &StatePaths) -> std::io::Result<std::fs::File> {
         .truncate(false)
         .mode(0o600)
         .open(paths.run().join("daemon.lock"))?;
-    match f.try_lock() {
-        Ok(()) => Ok(f),
-        Err(std::fs::TryLockError::WouldBlock) => Err(already_running(paths)),
-        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    // A lock that is held is tried again for a short time before it means "another daemon". The lock
+    // belongs to the open file, and a child process holds a copy of every open file from its fork
+    // until its exec closes it: a daemon that stopped a moment ago in a process that is just starting
+    // a child (a session, git) can still seem to hold the lock for a few milliseconds.
+    let deadline = std::time::Instant::now() + LOCK_PATIENCE;
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(already_running(paths));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
     }
 }
+
+/// How long [`take_lock`] tries a held lock again before it reports another daemon.
+const LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_millis(1000);
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())

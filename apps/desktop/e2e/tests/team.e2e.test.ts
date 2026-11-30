@@ -270,6 +270,10 @@ describe('the desktop interface against two real daemons', () => {
         await page.locator('.editor .view-lines').click();
         await page.keyboard.press('Control+End');
         await page.keyboard.type(`\n// ${word}`, { delay: 5 });
+        // One after the other: the second person types only when both editors show the first one's whole line.
+        // Typing before the last letters arrived is a real concurrent edit, and its merge puts those letters
+        // inside the second line (seen once on a CI runner: "// fromAnn", "// 1fromBo2").
+        for (const other of [A, B]) await until(`${word} in both editors`, async () => (await editorText(other)).includes(word));
       }
       for (const page of [A, B]) await until('both editors have both lines', async () => {
         const text = await editorText(page);
