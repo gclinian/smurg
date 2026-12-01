@@ -2659,7 +2659,10 @@ async fn join_commits_only_after_confirmation_and_retries_are_free() {
         panic!("{offer:?}")
     };
     assert_eq!(Some(o.roster), before.3, "the offer is the current roster");
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The owner's machine answers a decline with nothing. A close sent now would reach the joiner's
+    // next attempt (a person who tries the right link straight after a wrong one) and refuse it.
+    let answer = m.frame(am, 1).await.map(|p| format!("{:?}", Wire::decode(&p)));
+    assert_eq!(answer, None, "the owner's machine answered a decline");
     assert_eq!(snapshot(), before, "a declined offer commits nothing");
 
     // unconfirmed: eight machines (of eight accounts: the relay admits at most eight machines per
