@@ -6,6 +6,14 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.8.3] (unreleased)
+
+- **Fixed: the app named this computer by its host name where the workspace knows it by another name.** A
+  computer that joined with a name of its own ("Name of this computer") was listed under that name, but the
+  foot of the sidebar, the title of the permissions for it and the account card still showed the daemon's own
+  name, the host name. They now show the name teammates see; the host name only where no workspace lists the
+  computer.
+
 ## [0.8.2] - 2026-12-01
 
 Found by three rounds of using the desktop app in a real window (a Mac, with the real Claude Code). The first

@@ -1,6 +1,6 @@
 // Settings: grants per member on this machine, invites, joining by link, the account, language and look.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isInviteLink } from '../../api/adapters.ts';
+import { isInviteLink, thisMachineName } from '../../api/adapters.ts';
 import type { InviteCreateResult, InviteView, LoginStartResult, MachineView, MemberView } from '../../api/generated/index.ts';
 import { INVITE_MAX_DAYS, INVITE_MAX_USES } from '../../api/generated/limits.ts';
 import { openUrl } from '../../api/open-url.ts';
@@ -75,7 +75,7 @@ function GrantsSection() {
   const { model } = useApp();
   const t = useT();
   const members = useStore(model.roster, (r) => r.members);
-  const machineName = useStore(model.status, (s) => s?.machine_name ?? '');
+  const machineName = thisMachineName(members, useStore(model.status, (s) => s?.machine_name ?? ''));
   const workspace = useStore(model.status, (s) => s?.workspaces.find((w) => w.id === model.workspaceId.get()) ?? null);
   const isOwner = workspace?.owner ?? false;
   const me = members.find((m) => m.you) ?? null;
@@ -479,6 +479,7 @@ export function AccountSection() {
   const { model } = useApp();
   const t = useT();
   const status = useStore(model.status);
+  const members = useStore(model.roster, (r) => r.members);
   const [login, setLogin] = useState<LoginStartResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dev, setDev] = useState({ relay: 'http://127.0.0.1:8787', name: '', email: '' });
@@ -523,7 +524,7 @@ export function AccountSection() {
         <dl className="facts">
           <dt>{t('account.machine')}</dt>
           <dd>
-            {status.machine_name} <span className="mono muted">{status.machine_id.slice(0, 12)}…</span>
+            {thisMachineName(members, status.machine_name)} <span className="mono muted">{status.machine_id.slice(0, 12)}…</span>
           </dd>
           <dt>{t('account.version')}</dt>
           <dd>{status.version}</dd>

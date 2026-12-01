@@ -51,7 +51,7 @@ Verified
 - The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), one run of the 247 tests of 0.8.2, of which 245 pass
   (the two Linux-only tests are not built there; the site's tests came later), and on GitHub's `macos-15` runner in CI for each release.
 - CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1, 0.8.2).
-- The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 179 pass, in 27
+- The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 181 pass, in 27
   files.
 - The Tauri shell (`cargo test` in `apps/desktop/src-tauri`): 29 tests pass, and clippy is clean. No window was
   opened.
