@@ -52,7 +52,7 @@
   "dl.mac.1": "打開 <code>.dmg</code>，把 smurg 拖進「應用程式」。",
   "dl.mac.2": "第一次打開之前，先在「終端機」執行這一行。這個 app 沒有 Apple 簽章，不這樣做會被 macOS 擋下來。",
   "dl.mac.3": "打開 smurg。",
-  "dl.mac.or": "不用終端機的做法：打開 smurg，關掉警告，再到「系統設定」的「隱私權與安全性」按<strong>「強制打開」</strong>（<a href=\"https://support.apple.com/zh-tw/guide/mac-help/mh40616/mac\">Apple 的說明</a>）。",
+  "dl.mac.or": "不用終端機的做法：打開 smurg，在警告視窗按<strong>「完成」</strong>，不要按「丟到垃圾桶」。再到「系統設定」的「隱私權與安全性」按<strong>「強制打開」</strong>（<a href=\"https://support.apple.com/zh-tw/guide/mac-help/mh40616/mac\">Apple 的說明</a>）。",
   "dl.linuxDeb": "x64（.deb）",
   "dl.linuxAppImage": "x64（.AppImage）",
   "dl.linuxArm": "arm64：",

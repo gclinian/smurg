@@ -52,7 +52,7 @@
   "dl.mac.1": "Open the <code>.dmg</code> and drag smurg to Applications.",
   "dl.mac.2": "Before the first start, run this in Terminal. The app has no Apple signature, so macOS blocks it otherwise.",
   "dl.mac.3": "Open smurg.",
-  "dl.mac.or": "Without Terminal: open smurg, close the warning, then choose <strong>Open Anyway</strong> in System Settings, Privacy &amp; Security (<a href=\"https://support.apple.com/guide/mac-help/mh40616/mac\">Apple’s steps</a>).",
+  "dl.mac.or": "Without Terminal: open smurg and choose <strong>Done</strong> in the warning, not Move to Trash. Then choose <strong>Open Anyway</strong> in System Settings, Privacy &amp; Security (<a href=\"https://support.apple.com/guide/mac-help/mh40616/mac\">Apple’s steps</a>).",
   "dl.linuxDeb": "x64 (.deb)",
   "dl.linuxAppImage": "x64 (.AppImage)",
   "dl.linuxArm": "arm64:",

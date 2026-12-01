@@ -113,11 +113,12 @@ Not verified
 - The packages of the 0.8.2 release were not looked at in a window: the last window tests used builds made on
   the tester's Mac (with a newer macOS SDK than the release build's; its title bar looked different there).
 - The desktop window was used on one Mac only. Nobody has looked at it on Linux (no display on the test machine)
-  or in the light appearance, and no person has typed into it with an input method. What macOS says to an app
-  downloaded with a browser (Gatekeeper; the app is not signed by Apple) was not read: on macOS 27.2, a copy of
-  the released 0.8.2 that carried a browser's quarantine mark (set by hand) was held with a warning, on a locked
-  screen where nobody could read or answer it; a fresh copy whose mark was removed before its first start
-  started normally. Apple's own way (Open Anyway in System Settings) was not tried.
+  or in the light appearance, and no person has typed into it with an input method. The app is not signed
+  by Apple, so macOS (Gatekeeper) holds it when it comes from a browser. On macOS 26.5.1 in Chinese, the released
+  0.8.2 for Apple silicon, downloaded with Chrome and copied in the Finder to a test folder, was held with the
+  warning “smurg” Not Opened and the buttons Done and Move to Trash, which is the highlighted one (the English
+  words are from macOS's own translations). On macOS 27.2, a copy whose quarantine mark (set by hand) was removed
+  before its first start started normally. Apple's own way (Open Anyway in System Settings) was not tried.
 - Through the shared relay only logins were tried, with one account: no workspace with two machines ran through
   it, so Cloudflare Durable Object hibernation and the room over TLS were not exercised. Nobody else's Google
   login was tried.
@@ -137,7 +138,7 @@ and git.
   (Debian, Ubuntu) or `.AppImage` (any distribution). macOS: `smurg-desktop-<version>-darwin-<arm64|x64>.dmg`; the
   app has no Apple signature, so after copying it to Applications, and before you open it for the first time, run
   `xattr -dr com.apple.quarantine /Applications/smurg.app` (on macOS 27 the command did not help a copy whose
-  warning was still open: close the warning, or copy the app from the `.dmg` again).
+  warning was still open: choose Done in the warning, not Move to Trash, or copy the app from the `.dmg` again).
 - **Only the `smurg` command:** unpack `smurg-<version>-<target>.tar.gz` and put `smurg` on your `PATH`.
 
 `SHA256SUMS` in the release lists the checksum of every file.
