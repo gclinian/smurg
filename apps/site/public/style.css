@@ -547,6 +547,8 @@ html:lang(zh-Hant) .facts li::before {
 
 .steps {
   display: grid;
+  /* A long command scrolls in its own box; it must not widen the list (and, on a phone, the page). */
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-top: 20px;
   counter-reset: step;
