@@ -1,0 +1,39 @@
+# https://smurg.ai as a Cloudflare Worker with static assets (crates/smurg-site-worker, workers-rs).
+#
+# Build: [build] below first generates the pages into apps/site/dist/ (`smurg-site build`), then
+# `worker-build --release` compiles the crate to WASM and writes build/worker/shim.mjs.
+# Local run: `wrangler dev --env dev` (no route; see [env.dev]). No secrets, no vars, no Durable Objects.
+
+# "smurg-site" IS the name of the Worker that serves https://smurg.ai today: a deploy of this file
+# replaces it, on purpose. It is NOT "smurg-relay" (the 0.7.0 relay, https://app.smurg.ai) nor
+# "smurg-relay-rs" (the 0.8 relay, https://relay.smurg.ai, crates/smurg-relay-worker).
+name = "smurg-site"
+main = "build/worker/shim.mjs"
+# Keep this <= the date of the workerd that the repo's wrangler bundles.
+compatibility_date = "2026-09-26"
+workers_dev = false
+preview_urls = false
+# The apex only. NEVER add www.smurg.ai here: it is the owner's own proxied DNS record plus a zone
+# Redirect Rule to the apex, and wrangler (without a terminal) replaces conflicting records without asking.
+routes = [{ pattern = "smurg.ai", custom_domain = true }]
+
+[build]
+command = "cargo run --quiet --locked -p smurg-site -- build && worker-build --release"
+
+# The pages are static files, answered by Cloudflare's asset server. The Worker runs FIRST only for
+# /download and /download/* (the redirects to the newest release): Workers Free counts 100,000 Worker
+# requests a day for the whole account, and the shared relay is on the same account; requests that the
+# static assets answer cost none of them.
+[assets]
+directory = "../../apps/site/dist"
+binding = "ASSETS"
+not_found_handling = "404-page"
+html_handling = "auto-trailing-slash"
+run_worker_first = ["/download", "/download/*"]
+
+# LOCAL runs only (`wrangler dev --env dev`): no route. To try the fallback (the lookup at GitHub
+# failing), add `--var DEV_LATEST_RELEASE:http://127.0.0.1:<port>/`; the Worker honours that only for a
+# request to a loopback host and a http://127.0.0.1: address, so it can never apply on smurg.ai.
+[env.dev]
+workers_dev = false
+routes = []

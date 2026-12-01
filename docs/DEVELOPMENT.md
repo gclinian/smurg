@@ -58,7 +58,7 @@ The rest:
 
 | Command | What it runs |
 |---|---|
-| `pnpm check:rust` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo check -p smurg-relay-worker --target wasm32-unknown-unknown` |
+| `pnpm check:rust` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo check -p smurg-relay-worker -p smurg-site-worker --target wasm32-unknown-unknown` |
 | `pnpm check:ui` | the root `typecheck` script (the root `tsc -p tsconfig.json`, the interface's type check and the end-to-end tests' type check), the interface's tests (vitest) and its build |
 | `pnpm check:shell` | in `apps/desktop/src-tauri`: `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (needs the WebKitGTK libraries above; no window is opened) |
 | `pnpm check:notices` | `THIRD-PARTY-NOTICES.txt` is what the lock files give (below, "Third-party notices"); about a second |
@@ -70,7 +70,7 @@ One at a time:
 ```sh
 cargo test --workspace                                       # every Rust test
 cargo test -p smurg-cli --test peers                         # one test file (machines, relay, grants)
-cargo check -p smurg-relay-worker --target wasm32-unknown-unknown
+cargo check -p smurg-relay-worker -p smurg-site-worker --target wasm32-unknown-unknown
 pnpm --filter @smurg/desktop-ui typecheck
 pnpm --filter @smurg/desktop-ui test
 pnpm --filter @smurg/desktop-ui build

@@ -68,9 +68,9 @@ jobs:
         # account, no network.
         run: cargo test --workspace
 
-      - name: The relay as WASM (smurg-relay-worker, smurg-relay-core, smurg-proto without Noise)
+      - name: The Workers as WASM (smurg-relay-worker with smurg-relay-core and smurg-proto without Noise; smurg-site-worker with smurg-site)
         if: runner.os == 'Linux'
-        run: cargo check -p smurg-relay-worker --target wasm32-unknown-unknown
+        run: cargo check -p smurg-relay-worker -p smurg-site-worker --target wasm32-unknown-unknown
 
       - name: The interface's TypeScript API types are up to date
         if: runner.os == 'Linux'

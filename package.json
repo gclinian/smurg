@@ -19,7 +19,7 @@
     "dev:ui": "pnpm --filter @smurg/desktop-ui run dev",
     "check:ui": "pnpm run typecheck && pnpm --filter @smurg/desktop-ui run test && pnpm --filter @smurg/desktop-ui run build",
     "check:e2e": "pnpm --filter @smurg/desktop-e2e test",
-    "check:rust": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo check -p smurg-relay-worker --target wasm32-unknown-unknown",
+    "check:rust": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo check -p smurg-relay-worker -p smurg-site-worker --target wasm32-unknown-unknown",
     "check:shell": "cd apps/desktop/src-tauri && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo test",
     "notices": "node scripts/third-party-notices.mjs",
     "check:notices": "node scripts/third-party-notices.mjs --check",
