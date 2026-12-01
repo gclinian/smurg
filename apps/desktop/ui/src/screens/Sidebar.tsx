@@ -2,7 +2,7 @@
 // Enter or click shows a session in the focused pane, Shift+Enter / Shift+click (or the split button) beside it.
 // Up and Down move between the sessions.
 import type { KeyboardEvent } from 'react';
-import { roleOn } from '../api/adapters.ts';
+import { roleOn, thisMachineName } from '../api/adapters.ts';
 import type { MachineView, MemberView, SessionInfo } from '../api/generated/index.ts';
 import { useApp } from '../app/context.tsx';
 import { useT, type Key } from '../i18n/i18n.ts';
@@ -69,7 +69,7 @@ export function Sidebar() {
       {status && (
         <footer className="sidebar-foot">
           <Icon name="laptop" size={14} />
-          <span className="sidebar-foot-name">{status.machine_name}</span>
+          <span className="sidebar-foot-name">{thisMachineName(members, status.machine_name)}</span>
           <span className="sidebar-foot-account">{status.account ? status.account.name : t('sidebar.notLoggedIn')}</span>
         </footer>
       )}

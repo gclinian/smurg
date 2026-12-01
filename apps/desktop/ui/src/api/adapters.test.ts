@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canType, inviteFromDeepLink, isInviteLink, roleOn } from './adapters.ts';
+import { canType, inviteFromDeepLink, isInviteLink, roleOn, thisMachineName } from './adapters.ts';
 import { M, members, sessions } from './mock/fixtures.ts';
 
 const LINK = 'https://relay.smurg.ai/join/ws_Q2hlY2tvdXRBcHBEZW1vMQ#k=abc&s=def';
@@ -41,5 +41,19 @@ describe('what this person may do on a machine', () => {
     expect(canType(roster, M.ianLaptop, (all[M.mei] ?? [])[0]!)).toBe(true);
     expect(canType(roster, M.ianLaptop, ravi[0]!)).toBe(false);
     expect(canType(roster, M.ianLaptop, { ...(all[M.ianLaptop] ?? [])[0]!, status: 'exited' })).toBe(false);
+  });
+});
+
+describe('what this computer is called', () => {
+  it('its name in the workspace, which teammates see, not the daemon’s own name', () => {
+    expect(thisMachineName(members(), 'some-host-name')).toBe('ian-laptop');
+    const renamed = members().map((m) => ({ ...m, machines: m.machines.map((x) => (x.this_machine ? { ...x, name: 'bo-desktop' } : x)) }));
+    expect(thisMachineName(renamed, 'some-host-name')).toBe('bo-desktop');
+  });
+
+  it('the daemon’s own name where no workspace lists this computer', () => {
+    expect(thisMachineName([], 'some-host-name')).toBe('some-host-name');
+    const others = members().map((m) => ({ ...m, machines: m.machines.filter((x) => !x.this_machine) }));
+    expect(thisMachineName(others, 'some-host-name')).toBe('some-host-name');
   });
 });

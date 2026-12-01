@@ -52,6 +52,16 @@ export function findMachine(members: readonly MemberView[], id: MachineId): { me
  * machine's hello said (own machines count as `agent`); elsewhere the role the last hello gave (`viewer` when
  * none was received yet: the machine decides anyway, and refuses with `forbidden`).
  */
+/**
+ * What this computer is called in the workspace on screen: its name in the roster, which is the one its person
+ * chose when joining and the one teammates see. The daemon's own name (the host name, unless configured) only
+ * where no workspace lists this computer.
+ */
+export function thisMachineName(members: readonly MemberView[], daemonName: string): string {
+  for (const member of members) for (const machine of member.machines) if (machine.this_machine) return machine.name;
+  return daemonName;
+}
+
 export function roleOn(members: readonly MemberView[], thisMachine: MachineId | null, machine: MachineId): Role {
   if (machine === thisMachine) return 'agent';
   const found = findMachine(members, machine);
