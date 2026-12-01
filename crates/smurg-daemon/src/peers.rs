@@ -669,7 +669,10 @@ impl Actor {
                     self.ws,
                     clip(&why)
                 );
-                self.teardown(true).await;
+                // No close in answer: the joiner has dropped the attempt and closes by itself. A close
+                // sent now can arrive after that machine started its next attempt (the right link,
+                // straight after a wrong one) and would be read there as a refusal.
+                self.teardown(false).await;
             }
             (P::Ready, PeerMsg::Req { id, body }) => {
                 if let Some(h) = &self.handle {

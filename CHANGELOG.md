@@ -19,6 +19,11 @@ at the tag `v0.7.0`.
   daemon stops; smurg never signals a process it did not start. New commands: `smurg session register`, `me` and
   `leave` (run by the Claude Code about itself), `smurg plugin install`, `uninstall` and `path` (run by you).
   Tried with Claude Code 2.1.333 on Linux; not on macOS.
+- **Fixed: joining with the right link straight after a wrong one could be refused.** When a link's key did not
+  match the workspace, the joining computer declined the owner's offer, and the owner's computer answered that
+  with a close. If the person tried the right link at once, that late close could reach the new attempt, which
+  then said "the invite was refused". The owner's computer now answers a decline with nothing. (Seen once as a
+  failed test on a macOS runner.)
 - **Fixed: the app named this computer by its host name where the workspace knows it by another name.** A
   computer that joined with a name of its own ("Name of this computer") was listed under that name, but the
   foot of the sidebar, the title of the permissions for it and the account card still showed the daemon's own
