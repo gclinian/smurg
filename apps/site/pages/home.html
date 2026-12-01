@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="{{html_lang}}">
+<head>
+{{>head}}
+<script src="/site.js" defer></script>
+</head>
+<body data-copy="{{copy.do}}" data-copied="{{copy.done}}">
+{{>header}}
+<main id="main">
+
+<section class="hero">
+  <div class="wrap hero-text">
+    <h1>{{hero.h1}}</h1>
+    <div class="cta" id="get">
+      <a class="btn btn-primary" data-for="any" href="#download">{{cta.any}}</a>
+      <a class="btn btn-primary" data-for="darwin-arm64" href="/download/smurg-desktop-darwin-arm64.dmg" hidden>{{cta.mac}}</a>
+      <a class="btn btn-primary" data-for="darwin-x64" href="/download/smurg-desktop-darwin-x64.dmg" hidden>{{cta.mac}}</a>
+      <a class="btn btn-primary" data-for="linux-x64" href="/download/smurg-desktop-linux-x64.deb" hidden>{{cta.linux}}</a>
+      <a class="btn btn-primary" data-for="linux-arm64" href="/download/smurg-desktop-linux-arm64.deb" hidden>{{cta.linux}}</a>
+      <a class="btn" href="https://github.com/gclinian/smurg">{{cta.source}}</a>
+    </div>
+    <div class="cta-note" id="get-note">
+      <p data-for="any">{{note.any}}</p>
+      <p data-for="darwin-arm64" hidden>{{note.macArm}}</p>
+      <p data-for="darwin-x64" hidden>{{note.macIntel}}</p>
+      <p data-for="linux-x64" hidden>{{note.linuxX64}}</p>
+      <p data-for="linux-arm64" hidden>{{note.linuxArm}}</p>
+      <p data-for="windows" hidden>{{note.windows}}</p>
+      <p data-for="mobile" hidden>{{note.mobile}}</p>
+    </div>
+  </div>
+  <div class="hero-stage">
+    <div class="wrap wide">
+    <figure class="shot hero-shot">
+      <img src="{{shot.terminals}}" width="2480" height="1550" alt="{{shot.terminalsAlt}}" fetchpriority="high">
+    </figure>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="features">
+  <div class="wrap features">
+    <article class="feature">
+      <h2>{{f.mail.h}}</h2>
+      <img src="/shots/mail.webp" width="763" height="842" alt="{{f.mail.alt}}" loading="lazy">
+    </article>
+    <article class="feature">
+      <h2>{{f.inbox.h}}</h2>
+      <img src="/shots/inbox.webp" width="763" height="842" alt="{{f.inbox.alt}}" loading="lazy">
+    </article>
+    <article class="feature">
+      <h2>{{f.task.h}}</h2>
+      <img src="/shots/task.webp" width="763" height="842" alt="{{f.task.alt}}" loading="lazy">
+    </article>
+    <article class="feature">
+      <h2>{{f.files.h}}</h2>
+      <img src="/shots/editor.webp" width="1200" height="1320" alt="{{f.files.alt}}" loading="lazy">
+    </article>
+  </div>
+</section>
+
+<section class="band band-sunk" id="download">
+  <div class="wrap">
+    <h2 class="section-title">{{dl.title}}</h2>
+    <p class="section-lead">{{dl.lead}}</p>
+
+    <div class="downloads">
+      <article class="os" id="download-mac">
+        <h3>macOS</h3>
+        <p class="os-files">
+          <a class="btn btn-primary" href="/download/smurg-desktop-darwin-arm64.dmg">{{dl.macArm}}</a>
+          <a class="btn" href="/download/smurg-desktop-darwin-x64.dmg">{{dl.macIntel}}</a>
+        </p>
+        <ol class="steps">
+          <li>{{dl.mac.1}}</li>
+          <li>{{dl.mac.2}}
+            <div class="cmd"><pre><code>xattr -dr com.apple.quarantine /Applications/smurg.app</code></pre></div>
+          </li>
+          <li>{{dl.mac.3}}</li>
+        </ol>
+        <p class="or">{{dl.mac.or}}</p>
+      </article>
+
+      <article class="os" id="download-linux">
+        <h3>Linux</h3>
+        <p class="os-files">
+          <a class="btn btn-primary" href="/download/smurg-desktop-linux-x64.deb">{{dl.linuxDeb}}</a>
+          <a class="btn" href="/download/smurg-desktop-linux-x64.AppImage">{{dl.linuxAppImage}}</a>
+        </p>
+        <p class="os-more">{{dl.linuxArm}}
+          <a href="/download/smurg-desktop-linux-arm64.deb">.deb</a>,
+          <a href="/download/smurg-desktop-linux-arm64.AppImage">.AppImage</a>
+        </p>
+        <p class="or">{{dl.linux.deb}}</p>
+        <div class="cmd"><pre><code>sudo apt install ./smurg-desktop-*.deb</code></pre></div>
+        <p class="or">{{dl.linux.appimage}}</p>
+        <div class="cmd"><pre><code>chmod +x smurg-desktop-*.AppImage &amp;&amp; ./smurg-desktop-*.AppImage</code></pre></div>
+      </article>
+    </div>
+
+    <div class="more-files">
+      <p><strong>{{dl.cli.title}}</strong> {{dl.cli.p}}
+        <a href="/download/smurg-darwin-arm64.tar.gz">{{dl.cli.macArm}}</a>,
+        <a href="/download/smurg-darwin-x64.tar.gz">{{dl.cli.macIntel}}</a>,
+        <a href="/download/smurg-linux-x64.tar.gz">{{dl.cli.linuxX64}}</a>,
+        <a href="/download/smurg-linux-arm64.tar.gz">{{dl.cli.linuxArm}}</a>
+      </p>
+      <p>{{dl.more}}
+        <a href="/download/SHA256SUMS">SHA256SUMS</a> ·
+        <a href="/download/THIRD-PARTY-NOTICES.txt">{{dl.notices}}</a> ·
+        <a href="https://github.com/gclinian/smurg/releases">{{dl.releases}}</a>
+      </p>
+      <p>{{dl.windows}}</p>
+    </div>
+  </div>
+</section>
+
+</main>
+{{>footer}}
+</body>
+</html>

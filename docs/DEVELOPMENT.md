@@ -43,6 +43,8 @@ The Rust workspace (`Cargo.toml`, `members = ["crates/*"]`):
 | `crates/smurg-daemon` | the daemon as a library: state, sessions (PTYs), hooks, mail, tasks, grants, inbox, peers, roster, worktrees, the local API, the WebSocket bridge |
 | `crates/smurg-files` | the file tree and the shared editor's documents (yrs), with a path guard; the daemon serves them as `files.*` and `doc.*` |
 | `crates/smurg-cli` | the `smurg` executable (daemon, people and agent commands, hook entry, the built-in guide in `skill/`) and `smurg-test-claude`, the stand-in for Claude Code used by tests |
+| `crates/smurg-site` | <https://smurg.ai>: the list of a release's files with the site's addresses for them, and `smurg-site build`, the generator of the pages (from `apps/site/`) |
+| `crates/smurg-site-worker` | the site as a Cloudflare Worker (workers-rs): static pages, and `/download/<name>` redirected to the newest release |
 
 The rest:
 
@@ -51,6 +53,7 @@ The rest:
 | `apps/desktop/ui` | the interface: React, Vite, TypeScript, xterm.js, Monaco with Yjs (`@smurg/desktop-ui`) |
 | `apps/desktop/e2e` | the end-to-end tests of the interface against two or three real daemons (`@smurg/desktop-e2e`, playwright-core driving the system Chrome) |
 | `apps/desktop/src-tauri` | the Tauri 2 shell (`smurg-desktop`), its own Cargo workspace with its own `Cargo.lock` |
+| `apps/site` | the site's pages: templates, the words of both languages, pictures ([its README](../apps/site/README.md)) |
 | `docs/design/v0.8.0` | the design |
 | `scripts/env.sh`, `scripts/bootstrap-tools.sh` | the repo-local Node and pnpm setup |
 
@@ -58,7 +61,7 @@ The rest:
 
 | Command | What it runs |
 |---|---|
-| `pnpm check:rust` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo check -p smurg-relay-worker --target wasm32-unknown-unknown` |
+| `pnpm check:rust` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo check -p smurg-relay-worker -p smurg-site-worker --target wasm32-unknown-unknown` |
 | `pnpm check:ui` | the root `typecheck` script (the root `tsc -p tsconfig.json`, the interface's type check and the end-to-end tests' type check), the interface's tests (vitest) and its build |
 | `pnpm check:shell` | in `apps/desktop/src-tauri`: `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (needs the WebKitGTK libraries above; no window is opened) |
 | `pnpm check:notices` | `THIRD-PARTY-NOTICES.txt` is what the lock files give (below, "Third-party notices"); about a second |
@@ -70,7 +73,7 @@ One at a time:
 ```sh
 cargo test --workspace                                       # every Rust test
 cargo test -p smurg-cli --test peers                         # one test file (machines, relay, grants)
-cargo check -p smurg-relay-worker --target wasm32-unknown-unknown
+cargo check -p smurg-relay-worker -p smurg-site-worker --target wasm32-unknown-unknown
 pnpm --filter @smurg/desktop-ui typecheck
 pnpm --filter @smurg/desktop-ui test
 pnpm --filter @smurg/desktop-ui build
@@ -210,9 +213,10 @@ checkout (`.xdg/`), not in `~/.cache`. Outside `tauri build`, `build.rs` writes 
 that only says what it is), which the shell refuses, so `cargo build` and `cargo test` in `src-tauri` work on a fresh
 checkout.
 
-## The Worker under wrangler
+## The Workers under wrangler
 
-The Worker is built by `worker-build` (it runs from `crates/smurg-relay-worker/wrangler.toml`) and run by wrangler,
+There are two: the relay (below) and the site (`crates/smurg-site-worker`, see [apps/site/README.md](../apps/site/README.md)
+for running it). Each is built by `worker-build` (it runs from the crate's `wrangler.toml`) and run by wrangler,
 which is a root dev dependency (`wrangler@4.142.0`).
 
 1. Install `worker-build` into a folder inside the checkout, not globally. Its version should match the `worker`
@@ -278,7 +282,9 @@ decision (recorded in the script's `REVIEWED` set), not a workaround.
 1. **Never signal a process you did not start.** Only the daemon's own recorded children get signals; in tests and
    scripts, stop what you started by its handle or pid, never by name or pattern.
 2. **No real credentials, no real `claude`.** Tests use `smurg-test-claude` and the dev relay's dev login. Never run
-   a test, an experiment or a demo against a real Claude account or a real relay account.
+   a test, an experiment or a demo against a real Claude account or a real relay account. The exceptions are the
+   maintainer's own, on the maintainer's computers with the maintainer's own Claude Code login: the tests with
+   the real Claude Code that the README lists, and the pictures of the site ([apps/site/README.md](../apps/site/README.md)).
 3. **Nothing global.** No global installs, no writes outside the checkout and temporary folders (tests use short
    temporary folders and remove them; cargo keeps its usual download cache). pnpm's store and cache are in `.tools/`, wrangler's state in `.xdg/` and `.wrangler/`. Every
    dependency is pinned to an exact version (`.npmrc` `save-exact`, `=` versions in `Cargo.toml`).

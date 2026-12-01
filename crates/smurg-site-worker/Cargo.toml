@@ -1,0 +1,23 @@
+[package]
+name = "smurg-site-worker"
+description = "smurg.ai as a Cloudflare Worker (workers-rs): the static pages, and /download/<name> redirected to the newest release"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+smurg-site = { path = "../smurg-site" }
+
+# workers-rs only for the Worker itself: native builds of the workspace never compile it.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-util.workspace = true
+wasm-bindgen.workspace = true
+worker.workspace = true
+
+[lints]
+workspace = true

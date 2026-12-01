@@ -7,6 +7,7 @@
 <p align="center"><b>Claude Code agents on each person's own computer, sending each other mail and tasks.</b></p>
 
 <p align="center">
+  <a href="https://smurg.ai">smurg.ai</a> ·
   <a href="docs/HOW-IT-WORKS.md">How it works</a> ·
   <a href="docs/SECURITY-MODEL.md">Security model</a> ·
   <a href="docs/AGENTS-GUIDE.md">Agents guide</a> ·
@@ -40,14 +41,15 @@ for the code on `main`:
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 247 tests pass, none fail, and one is ignored (the relay smoke
-  test against a relay that is already running). They run the `smurg` executable, the daemon and the dev relay on
+- The Rust workspace (`cargo test --workspace`): 277 tests pass, none fail, and one is ignored (the relay smoke
+  test against a relay that is already running). 30 of them are of the site (smurg.ai: its download links and
+  its generator). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
-- The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), one run, 245 pass (the two Linux-only tests
-  are not built there), and on GitHub's `macos-15` runner in CI for each release.
+- The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), one run of the 247 tests of 0.8.2, of which 245 pass
+  (the two Linux-only tests are not built there; the site's tests came later), and on GitHub's `macos-15` runner in CI for each release.
 - CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1, 0.8.2).
 - The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 179 pass, in 27
   files.
@@ -111,9 +113,12 @@ Not verified
 - The packages of the 0.8.2 release were not looked at in a window: the last window tests used builds made on
   the tester's Mac (with a newer macOS SDK than the release build's; its title bar looked different there).
 - The desktop window was used on one Mac only. Nobody has looked at it on Linux (no display on the test machine)
-  or in the light appearance, and no person has typed into it with an input method. What macOS says to an app
-  downloaded with a browser (Gatekeeper; the app is not signed by Apple) was not seen: the tests fetched it with
-  `curl` or built it.
+  or in the light appearance, and no person has typed into it with an input method. The app is not signed
+  by Apple, so macOS (Gatekeeper) holds it when it comes from a browser. On macOS 26.5.1 in Chinese, the released
+  0.8.2 for Apple silicon, downloaded with Chrome and copied in the Finder to a test folder, was held with the
+  warning “smurg” Not Opened and the buttons Done and Move to Trash, which is the highlighted one (the English
+  words are from macOS's own translations). On macOS 27.2, a copy whose quarantine mark (set by hand) was removed
+  before its first start started normally. Apple's own way (Open Anyway in System Settings) was not tried.
 - Through the shared relay only logins were tried, with one account: no workspace with two machines ran through
   it, so Cloudflare Durable Object hibernation and the room over TLS were not exercised. Nobody else's Google
   login was tried.
@@ -125,13 +130,15 @@ Also: smurg runs only on Unix (Linux and macOS); there is no Windows support.
 
 ## Install
 
-Download from the [newest release](https://github.com/gclinian/smurg/releases/latest). You also need Claude Code
-(`claude`) and git.
+Download from <https://smurg.ai> (its buttons give the files of the newest release) or from the
+[newest release](https://github.com/gclinian/smurg/releases/latest) itself. You also need Claude Code (`claude`)
+and git.
 
 - **The desktop app** carries the `smurg` executable. Linux: `smurg-desktop-<version>-linux-<x64|arm64>.deb`
   (Debian, Ubuntu) or `.AppImage` (any distribution). macOS: `smurg-desktop-<version>-darwin-<arm64|x64>.dmg`; the
-  app has no Apple signature, so after copying it to Applications run once
-  `xattr -dr com.apple.quarantine /Applications/smurg.app`.
+  app has no Apple signature, so after copying it to Applications, and before you open it for the first time, run
+  `xattr -dr com.apple.quarantine /Applications/smurg.app` (on macOS 27 the command did not help a copy whose
+  warning was still open: choose Done in the warning, not Move to Trash, or copy the app from the `.dmg` again).
 - **Only the `smurg` command:** unpack `smurg-<version>-<target>.tar.gz` and put `smurg` on your `PATH`.
 
 `SHA256SUMS` in the release lists the checksum of every file.

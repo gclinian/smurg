@@ -1972,6 +1972,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "smurg-site"
+version = "0.8.2"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "smurg-site-worker"
+version = "0.8.2"
+dependencies = [
+ "futures-util",
+ "smurg-site",
+ "wasm-bindgen",
+ "worker",
+]
+
+[[package]]
 name = "snow"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

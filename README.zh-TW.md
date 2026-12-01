@@ -7,6 +7,7 @@
 <p align="center"><b>每個人的 Claude Code agent 都在自己的電腦上跑，彼此可以互寄訊息、互派任務。</b></p>
 
 <p align="center">
+  <a href="https://smurg.ai/zh-TW/">smurg.ai</a> ·
   <a href="docs/zh-TW/HOW-IT-WORKS.md">運作方式</a> ·
   <a href="docs/zh-TW/SECURITY-MODEL.md">安全模型</a> ·
   <a href="docs/AGENTS-GUIDE.md">Agents guide（英文）</a> ·
@@ -36,13 +37,13 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 
 驗證過
 
-- Rust workspace（`cargo test --workspace`）：247 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
-  smoke test）。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
+- Rust workspace（`cargo test --workspace`）：277 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
+  smoke test）。其中 30 個是網站（smurg.ai：下載連結和頁面產生器）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
-- 同一批 Rust 測試在 macOS 上：在一台 Apple silicon 的 Mac（macOS 27）跑一次，245 個通過（兩個只在 Linux 上跑的
-  測試不會在那裡編譯），另外每次發行也在 GitHub 的 `macos-15` runner 上的 CI 跑過。
+- 同一批 Rust 測試在 macOS 上：在一台 Apple silicon 的 Mac（macOS 27）把 0.8.2 的 247 個測試跑一次，245 個通過（兩個只在
+  Linux 上跑的測試不會在那裡編譯；網站的測試是之後才加的），另外每次發行也在 GitHub 的 `macos-15` runner 上的 CI 跑過。
 - GitHub 上的 CI（`.github/workflows/ci.yml`）：每次發行（0.8.0、0.8.1、0.8.2）的那個 commit，五個工作全部通過。
 - 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：27 個檔案、179 個測試通過。
 - Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：29 個測試通過，clippy 沒有警告。沒有打開過視窗。
@@ -89,7 +90,10 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 - 0.8.2 發行的安裝檔本身沒有在視窗裡看過：最後幾輪視窗測試用的是在測試者的 Mac 上建置的版本（用的 macOS SDK 比發行版
   新，標題列在那裡看起來不一樣）。
 - 桌面視窗只在一台 Mac 上用過。Linux 上沒有人看過（測試機沒有螢幕），淺色外觀也沒試過，也沒有人用輸入法實際在裡面打過字。
-  用瀏覽器下載的 app 會被 macOS 怎麼處理（Gatekeeper；這個 app 沒有 Apple 簽章）也沒看過：測試時是用 `curl` 下載或自行建置的。
+  這個 app 沒有 Apple 簽章，所以用瀏覽器下載後，macOS（Gatekeeper）會擋下它。在中文的 macOS 26.5.1 上，用 Chrome 下載
+  發佈的 0.8.2（Apple 晶片版），再用 Finder 複製到測試資料夾，打開時出現「未打開「smurg」」的警告，按鈕是「完成」和
+  「丟到垃圾桶」，後者是醒目的那一個。在 macOS 27.2 上，手動加上隔離標記、又在第一次啟動之前移除的副本則正常啟動。
+  Apple 自己的做法（在「系統設定」按「強制打開」）沒有試過。
 - 共用 relay 只試過登入，而且只用一個帳號：沒有讓兩台機器的工作區透過它運作，所以 Cloudflare Durable Object 的休眠
   （hibernation）和經過 TLS 的 room 都沒有實際跑過。其他人的 Google 登入也沒試過。
 - 從來沒有用過兩台真的電腦：所有兩位成員的測試，都是兩邊跑在同一台電腦上，透過同一台電腦上的 relay。網路、睡眠和
@@ -100,11 +104,13 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 
 ## 安裝
 
-從[最新的 release](https://github.com/gclinian/smurg/releases/latest) 下載。另外需要 Claude Code（`claude`）和 git。
+從 <https://smurg.ai/zh-TW/> 下載（按鈕給的就是最新 release 的檔案），或直接到
+[最新的 release](https://github.com/gclinian/smurg/releases/latest) 下載。另外需要 Claude Code（`claude`）和 git。
 
 - **桌面 app** 內含 `smurg` 執行檔。Linux：`smurg-desktop-<版本>-linux-<x64|arm64>.deb`（Debian、Ubuntu）或
   `.AppImage`（任何發行版）。macOS：`smurg-desktop-<版本>-darwin-<arm64|x64>.dmg`；app 沒有 Apple 簽章，複製到
-  「應用程式」之後請執行一次 `xattr -dr com.apple.quarantine /Applications/smurg.app`。
+  「應用程式」之後、第一次打開之前，請執行 `xattr -dr com.apple.quarantine /Applications/smurg.app`（在 macOS 27
+  上，警告還開著的那一份 app，執行這行指令沒有用：先在警告視窗按「完成」，不要按「丟到垃圾桶」，或從 `.dmg` 再複製一次）。
 - **只要 `smurg` 指令：** 解開 `smurg-<版本>-<target>.tar.gz`，把 `smurg` 放到你的 `PATH` 上。
 
 release 裡的 `SHA256SUMS` 列出每個檔案的檢查碼。

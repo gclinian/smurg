@@ -1,0 +1,30 @@
+# Redirects the static assets answer themselves, without the Worker.
+# The Traditional Chinese pages are under /zh-TW/, and addresses are case-sensitive.
+/zh-tw /zh-TW/ 301
+/zh-tw/privacy /zh-TW/privacy/ 301
+/zh-tw/privacy/ /zh-TW/privacy/ 301
+# Addresses of the site of smurg 0.7 and earlier, which other pages and old programs may still name.
+# The guides of 0.8 are in the repository. The old site answered each address with and without the last slash.
+/github https://github.com/gclinian/smurg 302
+/source https://github.com/gclinian/smurg 302
+/license/ https://github.com/gclinian/smurg/blob/main/LICENSE 302
+/license https://github.com/gclinian/smurg/blob/main/LICENSE 302
+/zh-TW/license/ https://github.com/gclinian/smurg/blob/main/LICENSE 302
+/zh-TW/license https://github.com/gclinian/smurg/blob/main/LICENSE 302
+/third-party-notices.txt /download/THIRD-PARTY-NOTICES.txt 302
+/docs/changelog/ https://github.com/gclinian/smurg/blob/main/CHANGELOG.md 302
+/docs/changelog https://github.com/gclinian/smurg/blob/main/CHANGELOG.md 302
+/zh-TW/docs/changelog/ https://github.com/gclinian/smurg/blob/main/CHANGELOG.md 302
+/zh-TW/docs/changelog https://github.com/gclinian/smurg/blob/main/CHANGELOG.md 302
+/docs/how-it-works/ https://github.com/gclinian/smurg/blob/main/docs/HOW-IT-WORKS.md 302
+/docs/how-it-works https://github.com/gclinian/smurg/blob/main/docs/HOW-IT-WORKS.md 302
+/zh-TW/docs/how-it-works/ https://github.com/gclinian/smurg/blob/main/docs/zh-TW/HOW-IT-WORKS.md 302
+/zh-TW/docs/how-it-works https://github.com/gclinian/smurg/blob/main/docs/zh-TW/HOW-IT-WORKS.md 302
+/docs/security-model/ https://github.com/gclinian/smurg/blob/main/docs/SECURITY-MODEL.md 302
+/docs/security-model https://github.com/gclinian/smurg/blob/main/docs/SECURITY-MODEL.md 302
+/zh-TW/docs/security-model/ https://github.com/gclinian/smurg/blob/main/docs/zh-TW/SECURITY-MODEL.md 302
+/zh-TW/docs/security-model https://github.com/gclinian/smurg/blob/main/docs/zh-TW/SECURITY-MODEL.md 302
+/docs https://github.com/gclinian/smurg#readme 302
+/docs/* https://github.com/gclinian/smurg#readme 302
+/zh-TW/docs https://github.com/gclinian/smurg/blob/main/README.zh-TW.md 302
+/zh-TW/docs/* https://github.com/gclinian/smurg/blob/main/README.zh-TW.md 302

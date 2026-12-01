@@ -1,0 +1,17 @@
+[package]
+name = "smurg-site"
+description = "smurg.ai: the generator of the site's pages and the rules of its download links"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
