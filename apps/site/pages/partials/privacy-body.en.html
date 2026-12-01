@@ -1,0 +1,75 @@
+<h1>Privacy policy</h1>
+<p class="lede">Last updated: December 1, 2026. This page says what personal data smurg's website and shared relays handle, why, and for how long. This page in <a href="/zh-TW/privacy/" hreflang="zh-Hant-TW" lang="zh-Hant-TW">繁體中文</a>.</p>
+
+<h2 id="who">Who runs smurg</h2>
+<p>smurg is an open-source project. Its maintainer (<a href="https://github.com/gclinian/smurg">gclinian/smurg on GitHub</a>; “I” on this page) runs the services below. For any question or request about your data, write to <strong>gclin@smurg.ai</strong>.</p>
+
+<h2 id="scope">What this policy covers</h2>
+<ul>
+<li>the website <strong>smurg.ai</strong>, and the downloads at <strong>downloads.smurg.ai</strong> (smurg 0.7 and earlier);</li>
+<li>the shared relay <strong>relay.smurg.ai</strong> (smurg 0.8 and later);</li>
+<li>the shared relay and web app <strong>app.smurg.ai</strong> (smurg 0.7 and earlier).</li>
+</ul>
+<p>It does not cover relays that other people run, or other services you use with smurg, such as Claude Code, Google or GitHub. They have their own policies.</p>
+
+<h2 id="google">Your Google account</h2>
+<p>You log in to the shared relays with Google. smurg asks Google only for basic sign-in information (<code>openid</code>, <code>email</code> and <code>profile</code>). It cannot read your Gmail, Drive, contacts or anything else in your Google account.</p>
+<ul>
+<li><strong>What is used:</strong> your Google account ID, name and email address. app.smurg.ai also uses the address of your profile picture, and uses your email address only as your display name when Google gives no name. relay.smurg.ai does not use the picture.</li>
+<li><strong>Why:</strong> to log you in, to show your teammates who you are, to know which account created a workspace, and to limit abuse.</li>
+<li><strong>Google's own tokens</strong> are used only to complete the login. The relays do not store them.</li>
+</ul>
+<p>I do not sell this data, and I do not use it for advertising or to train AI models. smurg's use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
+
+<h2 id="relay">What the relays can and cannot see</h2>
+<p>What smurg's computers and browsers send each other through a relay, such as terminal output, keystrokes, messages, tasks and files, is end-to-end encrypted. The relays pass it on and cannot read it. To do that, they necessarily see:</p>
+<ul>
+<li>the account behind each connection, and its IP address;</li>
+<li>workspace IDs and the technical IDs of connections or computers, and which of them are connected or exchange data;</li>
+<li>the size and time of the encrypted messages.</li>
+</ul>
+<p>The app.smurg.ai web app is itself delivered by that relay, so you also have to trust the code it sends to your browser. The <a href="https://github.com/gclinian/smurg/blob/v0.7.0/docs/SECURITY-MODEL.md">security model</a> for 0.7 says more. For 0.8 and later, see the <a href="https://github.com/gclinian/smurg/blob/main/docs/SECURITY-MODEL.md">security model on GitHub</a>.</p>
+
+<h2 id="stored">What the relays store, and for how long</h2>
+<ul>
+<li><strong>Workspace records:</strong> the workspace's ID, the account ID that created it, and when. app.smurg.ai also keeps technical connection details, such as whether the host is online. relay.smurg.ai also keeps how many workspaces an account has created, under a hash of the account ID. These records have no automatic end date. You can ask for yours to be deleted (see <a href="#choices">Your choices</a>).</li>
+<li><strong>A login that is waiting for you:</strong> its code and times, a hash of its secret, and the IP address that started it. app.smurg.ai also keeps an approximate location. After you allow the login, its record also holds the account information used for it. It is deleted when the login is collected, or else expires 10 minutes after it starts.</li>
+<li><strong>Counters against abuse:</strong> counts stored under hashes of IP addresses, accounts, or an account together with a workspace. They cover 10 minutes and then expire.</li>
+<li><strong>Open connections:</strong> technical information, such as the account ID and the computer's or connection's ID, kept to run the connection.</li>
+</ul>
+<p>The relays have no user database. Your login is a signed token that your computer or browser keeps. It holds your account ID and name; a relay.smurg.ai token also holds your email address, and an app.smurg.ai token can hold your picture's address. A token is valid for 30 days on relay.smurg.ai and 7 days on app.smurg.ai. The relays do not keep copies of these tokens, so <strong>logging out removes the token from that computer or browser but cannot cancel a copy made earlier</strong>. A copy stays valid until it expires.</p>
+<p>Request logs and traces in Cloudflare are turned off for both relays. The relays' code reports some technical errors. I could see those, and request details, only if I turned on Cloudflare's live or stored logs, for example to fix a problem.</p>
+
+<h2 id="browser">Cookies and data on your own devices</h2>
+<ul>
+<li><strong>smurg.ai</strong> sets no cookies and has no analytics or advertising.</li>
+<li><strong>relay.smurg.ai</strong> sets a login cookie (30 days) and a cookie used only during a Google login (10 minutes).</li>
+<li><strong>app.smurg.ai</strong> sets a login cookie (7 days), a cookie used only during a Google login (10 minutes) and, if you choose a language, a language cookie (1 year). Its web app also keeps data it needs in your browser, such as keys, pending invites, settings and file transfers. You can delete this in your browser's settings.</li>
+<li><strong>The smurg app and command</strong> keep their data on your computer: for example your login, keys, workspaces and messages (by default in <code>~/.smurg</code>). The desktop app's web view also keeps its settings in your system's app data folders.</li>
+</ul>
+
+<h2 id="sharing">Who else receives data</h2>
+<ul>
+<li><strong>Your teammates.</strong> People in a workspace you join, and their computers, get your account ID and name. With smurg 0.8 and later they also get your email address. With 0.7 and earlier they can get your profile picture. They can also see or use what you share, depending on the version and the access you give them. Copies on their computers are under their control, and I cannot delete them.</li>
+<li><strong>Cloudflare</strong> hosts the website, the downloads and the relays. It handles IP addresses and request data to deliver and protect them, may do so in several countries, and can show me statistics about traffic. Its network error reporting may also have your browser report connection problems to Cloudflare. See <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy policy</a>.</li>
+<li><strong>GitHub</strong> hosts the source code and the downloads of smurg 0.8 and later. A download link on smurg.ai sends your browser to GitHub, which then handles your IP address and request data to deliver the file. See <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>.</li>
+<li><strong>Google</strong> handles the login. See <a href="https://policies.google.com/privacy">Google's privacy policy</a>.</li>
+<li><strong>If you email me,</strong> Cloudflare forwards your message to my mailbox at Google (Gmail). I use it to answer you and to handle your request.</li>
+</ul>
+<p>I may also disclose data that I have when the law requires it.</p>
+
+<h2 id="choices">Your choices</h2>
+<ul>
+<li><strong>Ask:</strong> write to <strong>gclin@smurg.ai</strong> to see, get a copy of, correct or delete your data on the services above, or to ask me to stop using it. You may have other rights under the law where you live. I may need to check that the account is yours, so please say which Google account and, if you can, which workspace IDs it is about. If a workspace record is deleted, the workspace may stop working.</li>
+<li><strong>Disconnect smurg from Google:</strong> remove it in <a href="https://myaccount.google.com/connections">your Google Account's connections</a>. This does not cancel smurg logins that you already have, so log out of smurg as well.</li>
+<li><strong>Run your own relay,</strong> so that your connections do not go through mine. The <a href="https://github.com/gclinian/smurg">source code</a> is public.</li>
+</ul>
+
+<h2 id="security">Security</h2>
+<p>Connections to these services use HTTPS or secure WebSockets, and what your computers and browsers exchange through the relays is also end-to-end encrypted as described above. No system is perfectly secure, and smurg has not had an outside security audit. Please report security problems as <a href="https://github.com/gclinian/smurg/blob/main/SECURITY.md">SECURITY.md</a> says, or by email.</p>
+
+<h2 id="children">Children</h2>
+<p>smurg is a tool for software development and is not meant for children. If you think that a child has used these services, please email me.</p>
+
+<h2 id="changes">Changes</h2>
+<p>When this policy changes, I will update this page and the date at the top. If smurg starts to use Google account data in a new way, I will update this policy and ask for your consent before that use begins.</p>

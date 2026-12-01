@@ -19,7 +19,11 @@ pub const DOWNLOAD_PREFIX: &str = "/download/";
 
 /// The first version whose release files have the names below. Older releases named them
 /// differently, so a "newest release" below this is never used.
-pub const FIRST_VERSION: Version = Version { major: 0, minor: 8, patch: 0 };
+pub const FIRST_VERSION: Version = Version {
+    major: 0,
+    minor: 8,
+    patch: 0,
+};
 
 /// A released version `X.Y.Z`. Pre-releases are not versions here: GitHub's "latest" never names
 /// one, and the site never offers one.
@@ -38,8 +42,11 @@ impl Version {
     /// nothing before or after.
     pub fn parse(text: &str) -> Option<Self> {
         let mut parts = text.split('.');
-        let version =
-            Self { major: number(parts.next()?)?, minor: number(parts.next()?)?, patch: number(parts.next()?)? };
+        let version = Self {
+            major: number(parts.next()?)?,
+            minor: number(parts.next()?)?,
+            patch: number(parts.next()?)?,
+        };
         parts.next().is_none().then_some(version)
     }
 
@@ -102,23 +109,85 @@ const fn file(kind: Kind, name: &'static str, stem: &'static str, rest: &'static
         [b'-', b'l', b'i', b'n', b'u', b'x', ..] => ("linux", "x64"),
         _ => ("", ""),
     };
-    Download { name, kind, os, arch, stem, rest }
+    Download {
+        name,
+        kind,
+        os,
+        arch,
+        stem,
+        rest,
+    }
 }
 
 /// Every file of a release, in the order the download list shows them.
 pub const DOWNLOADS: [Download; 12] = [
-    file(Kind::Desktop, "smurg-desktop-darwin-arm64.dmg", "smurg-desktop-", "-darwin-arm64.dmg"),
-    file(Kind::Desktop, "smurg-desktop-darwin-x64.dmg", "smurg-desktop-", "-darwin-x64.dmg"),
-    file(Kind::Desktop, "smurg-desktop-linux-x64.deb", "smurg-desktop-", "-linux-x64.deb"),
-    file(Kind::Desktop, "smurg-desktop-linux-x64.AppImage", "smurg-desktop-", "-linux-x64.AppImage"),
-    file(Kind::Desktop, "smurg-desktop-linux-arm64.deb", "smurg-desktop-", "-linux-arm64.deb"),
-    file(Kind::Desktop, "smurg-desktop-linux-arm64.AppImage", "smurg-desktop-", "-linux-arm64.AppImage"),
-    file(Kind::Command, "smurg-darwin-arm64.tar.gz", "smurg-", "-darwin-arm64.tar.gz"),
-    file(Kind::Command, "smurg-darwin-x64.tar.gz", "smurg-", "-darwin-x64.tar.gz"),
-    file(Kind::Command, "smurg-linux-x64.tar.gz", "smurg-", "-linux-x64.tar.gz"),
-    file(Kind::Command, "smurg-linux-arm64.tar.gz", "smurg-", "-linux-arm64.tar.gz"),
+    file(
+        Kind::Desktop,
+        "smurg-desktop-darwin-arm64.dmg",
+        "smurg-desktop-",
+        "-darwin-arm64.dmg",
+    ),
+    file(
+        Kind::Desktop,
+        "smurg-desktop-darwin-x64.dmg",
+        "smurg-desktop-",
+        "-darwin-x64.dmg",
+    ),
+    file(
+        Kind::Desktop,
+        "smurg-desktop-linux-x64.deb",
+        "smurg-desktop-",
+        "-linux-x64.deb",
+    ),
+    file(
+        Kind::Desktop,
+        "smurg-desktop-linux-x64.AppImage",
+        "smurg-desktop-",
+        "-linux-x64.AppImage",
+    ),
+    file(
+        Kind::Desktop,
+        "smurg-desktop-linux-arm64.deb",
+        "smurg-desktop-",
+        "-linux-arm64.deb",
+    ),
+    file(
+        Kind::Desktop,
+        "smurg-desktop-linux-arm64.AppImage",
+        "smurg-desktop-",
+        "-linux-arm64.AppImage",
+    ),
+    file(
+        Kind::Command,
+        "smurg-darwin-arm64.tar.gz",
+        "smurg-",
+        "-darwin-arm64.tar.gz",
+    ),
+    file(
+        Kind::Command,
+        "smurg-darwin-x64.tar.gz",
+        "smurg-",
+        "-darwin-x64.tar.gz",
+    ),
+    file(
+        Kind::Command,
+        "smurg-linux-x64.tar.gz",
+        "smurg-",
+        "-linux-x64.tar.gz",
+    ),
+    file(
+        Kind::Command,
+        "smurg-linux-arm64.tar.gz",
+        "smurg-",
+        "-linux-arm64.tar.gz",
+    ),
     file(Kind::Text, "SHA256SUMS", "SHA256SUMS", ""),
-    file(Kind::Text, "THIRD-PARTY-NOTICES.txt", "THIRD-PARTY-NOTICES.txt", ""),
+    file(
+        Kind::Text,
+        "THIRD-PARTY-NOTICES.txt",
+        "THIRD-PARTY-NOTICES.txt",
+        "",
+    ),
 ];
 
 impl Download {
@@ -135,12 +204,19 @@ impl Download {
 
     /// The file's name in the release of `version`.
     pub fn release_name(&self, version: Version) -> String {
-        if self.rest.is_empty() { self.stem.to_owned() } else { format!("{}{version}{}", self.stem, self.rest) }
+        if self.rest.is_empty() {
+            self.stem.to_owned()
+        } else {
+            format!("{}{version}{}", self.stem, self.rest)
+        }
     }
 
     /// The address of this file in the release of `version`.
     pub fn release_url(&self, version: Version) -> String {
-        format!("{REPOSITORY}/releases/download/v{version}/{}", self.release_name(version))
+        format!(
+            "{REPOSITORY}/releases/download/v{version}/{}",
+            self.release_name(version)
+        )
     }
 }
 
@@ -149,7 +225,9 @@ impl Download {
 /// Anything else (another host, another repository, a pre-release tag, more path, a query) is `None`,
 /// and the caller then answers with the version it was built as.
 pub fn version_of_latest(location: &str) -> Option<Version> {
-    let tag = location.strip_prefix(REPOSITORY)?.strip_prefix("/releases/tag/v")?;
+    let tag = location
+        .strip_prefix(REPOSITORY)?
+        .strip_prefix("/releases/tag/v")?;
     Version::parse(tag).filter(|v| *v >= FIRST_VERSION)
 }
 
@@ -163,7 +241,11 @@ pub fn redirect_for(path: &str, version: Version) -> Option<String> {
 mod tests {
     use super::*;
 
-    const V: Version = Version { major: 0, minor: 8, patch: 2 };
+    const V: Version = Version {
+        major: 0,
+        minor: 8,
+        patch: 2,
+    };
 
     #[test]
     fn the_list_is_the_twelve_files_of_the_0_8_2_release() {
@@ -217,10 +299,20 @@ mod tests {
     fn a_download_path_redirects_to_the_file_of_that_release() {
         assert_eq!(
             redirect_for("/download/smurg-desktop-darwin-arm64.dmg", V).as_deref(),
-            Some("https://github.com/gclinian/smurg/releases/download/v0.8.2/smurg-desktop-0.8.2-darwin-arm64.dmg")
+            Some(
+                "https://github.com/gclinian/smurg/releases/download/v0.8.2/smurg-desktop-0.8.2-darwin-arm64.dmg"
+            )
         );
         assert_eq!(
-            redirect_for("/download/SHA256SUMS", Version { major: 1, minor: 20, patch: 3 }).as_deref(),
+            redirect_for(
+                "/download/SHA256SUMS",
+                Version {
+                    major: 1,
+                    minor: 20,
+                    patch: 3
+                }
+            )
+            .as_deref(),
             Some("https://github.com/gclinian/smurg/releases/download/v1.20.3/SHA256SUMS")
         );
     }
@@ -247,10 +339,32 @@ mod tests {
     #[test]
     fn a_version_is_three_plain_numbers() {
         assert_eq!(Version::parse("0.8.2"), Some(V));
-        assert_eq!(Version::parse("10.0.123456"), Some(Version { major: 10, minor: 0, patch: 123_456 }));
+        assert_eq!(
+            Version::parse("10.0.123456"),
+            Some(Version {
+                major: 10,
+                minor: 0,
+                patch: 123_456
+            })
+        );
         for bad in [
-            "", "0.8", "0.8.2.1", "0.8.2-rc.1", "v0.8.2", "0.08.2", "00.8.2", "0.8.+2", "0.8.-2", "0.8. 2", " 0.8.2",
-            "0.8.2\n", "0.8.1234567", "０.8.2", "0..2", "a.b.c", "0.8.2/../x",
+            "",
+            "0.8",
+            "0.8.2.1",
+            "0.8.2-rc.1",
+            "v0.8.2",
+            "0.08.2",
+            "00.8.2",
+            "0.8.+2",
+            "0.8.-2",
+            "0.8. 2",
+            " 0.8.2",
+            "0.8.2\n",
+            "0.8.1234567",
+            "０.8.2",
+            "0..2",
+            "a.b.c",
+            "0.8.2/../x",
         ] {
             assert_eq!(Version::parse(bad), None, "{bad:?}");
         }
@@ -260,17 +374,27 @@ mod tests {
 
     #[test]
     fn this_build_has_a_version_of_its_own() {
-        assert_eq!(Version::parse(env!("CARGO_PKG_VERSION")), Some(Version::of_this_build()));
+        assert_eq!(
+            Version::parse(env!("CARGO_PKG_VERSION")),
+            Some(Version::of_this_build())
+        );
         assert!(Version::of_this_build() >= FIRST_VERSION);
     }
 
     #[test]
     fn only_githubs_own_answer_names_the_newest_version() {
         let latest = |l| version_of_latest(l);
-        assert_eq!(latest("https://github.com/gclinian/smurg/releases/tag/v0.8.2"), Some(V));
+        assert_eq!(
+            latest("https://github.com/gclinian/smurg/releases/tag/v0.8.2"),
+            Some(V)
+        );
         assert_eq!(
             latest("https://github.com/gclinian/smurg/releases/tag/v0.9.0"),
-            Some(Version { major: 0, minor: 9, patch: 0 })
+            Some(Version {
+                major: 0,
+                minor: 9,
+                patch: 0
+            })
         );
         for bad in [
             // before the files had these names

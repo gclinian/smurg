@@ -1,0 +1,75 @@
+<h1>隱私權政策</h1>
+<p class="lede">最後更新：2026 年 12 月 1 日。這一頁說明 smurg 的網站和共用中繼站（relay）會處理哪些個人資料、用途是什麼，以及保存多久。<a href="/privacy/" hreflang="en" lang="en">English</a></p>
+
+<h2 id="who">誰負責營運</h2>
+<p>smurg 是開放原始碼專案。下列服務由維護者（<a href="https://github.com/gclinian/smurg">GitHub 上的 gclinian/smurg</a>，以下稱「我」）營運。對個人資料有任何問題或要求，請寄信到 <strong>gclin@smurg.ai</strong>。</p>
+
+<h2 id="scope">適用範圍</h2>
+<ul>
+<li>網站 <strong>smurg.ai</strong>，以及 <strong>downloads.smurg.ai</strong> 的下載服務（smurg 0.7 和更早的版本）；</li>
+<li>共用中繼站 <strong>relay.smurg.ai</strong>（smurg 0.8 以後的版本）；</li>
+<li>共用中繼站和網頁版 <strong>app.smurg.ai</strong>（smurg 0.7 以前的版本，含 0.7）。</li>
+</ul>
+<p>其他人架設的中繼站，以及搭配 smurg 使用的其他服務（例如 Claude Code、Google 或 GitHub），不適用這份政策，請參閱它們各自的政策。</p>
+
+<h2 id="google">你的 Google 帳號</h2>
+<p>共用中繼站使用 Google 帳號登入。smurg 只向 Google 要求基本登入資料（<code>openid</code>、<code>email</code> 和 <code>profile</code>），無法讀取你的 Gmail、雲端硬碟、聯絡人，或 Google 帳號裡的其他內容。</p>
+<ul>
+<li><strong>使用的資料：</strong>Google 帳號 ID、姓名和電子郵件地址。app.smurg.ai 還會使用個人資料相片的網址；電子郵件地址則只在 Google 沒有提供姓名時，當作顯示名稱。relay.smurg.ai 不使用相片。</li>
+<li><strong>用途：</strong>讓你登入、讓隊友知道你是誰、確認工作區是由哪個帳號建立，以及防止濫用。</li>
+<li><strong>Google 核發的權杖</strong>只用來完成登入，中繼站不會保存。</li>
+</ul>
+<p>我不會出售這些資料，也不會用於廣告或訓練 AI 模型。smurg 使用從 Google API 取得的資訊時，會遵守 <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API 服務使用者資料政策</a>，包括其中的「有限使用」（Limited Use）規定。</p>
+
+<h2 id="relay">中繼站看得到和看不到的資料</h2>
+<p>smurg 的電腦和瀏覽器透過中繼站互傳的內容，例如終端機輸出、輸入的文字、訊息、任務和檔案，都經過端對端加密。中繼站只負責轉送，無法讀取內容。為了轉送資料，中繼站必然會看到：</p>
+<ul>
+<li>每個連線使用的帳號和 IP 位址；</li>
+<li>工作區 ID、連線或電腦的技術識別碼，以及哪些連線或電腦在線上或互傳資料；</li>
+<li>加密訊息的大小和時間。</li>
+</ul>
+<p>app.smurg.ai 的網頁版程式也由該中繼站提供，所以你也必須信任它傳到瀏覽器的程式碼。0.7 版的詳細說明請見<a href="https://github.com/gclinian/smurg/blob/v0.7.0/docs/zh-TW/SECURITY-MODEL.md">安全模型</a>；0.8 以後的版本請見 <a href="https://github.com/gclinian/smurg/blob/main/docs/zh-TW/SECURITY-MODEL.md">GitHub 上的安全模型</a>。</p>
+
+<h2 id="stored">中繼站保存的資料和期限</h2>
+<ul>
+<li><strong>工作區紀錄：</strong>工作區 ID、建立者的帳號 ID 和建立時間。app.smurg.ai 還會保存連線的技術資料，例如主持人的電腦是否在線上。relay.smurg.ai 還會以帳號 ID 的雜湊值，記錄該帳號建立過幾個工作區。這些紀錄不會自動到期，你可以要求刪除自己的紀錄（請見<a href="#choices">你的選擇</a>）。</li>
+<li><strong>等待確認的登入：</strong>登入代碼、相關時間、登入密鑰的雜湊值，以及發起登入的 IP 位址；app.smurg.ai 還會保存大略位置。你允許登入後，這筆紀錄也會包含這次登入使用的帳號資料。程式取得登入結果後就會刪除紀錄；如果沒有取得，紀錄會在登入開始 10 分鐘後到期。</li>
+<li><strong>防止濫用的計數：</strong>以 IP 位址、帳號，或帳號加上工作區的雜湊值來計數。每次以 10 分鐘為一段，之後到期。</li>
+<li><strong>進行中的連線：</strong>維持連線所需的技術資料，例如帳號 ID，以及電腦或連線的識別碼。</li>
+</ul>
+<p>中繼站沒有使用者資料庫。登入資料是一個經過簽署的權杖，保存在你的電腦或瀏覽器裡，內容包含帳號 ID 和姓名；relay.smurg.ai 的權杖還有電子郵件地址，app.smurg.ai 的權杖可能還有相片網址。權杖的有效期限，在 relay.smurg.ai 是 30 天，在 app.smurg.ai 是 7 天。中繼站不會保留這些權杖，因此<strong>登出只會移除該電腦或瀏覽器裡的權杖，無法讓先前複製的權杖失效</strong>；複製的權杖到期前都仍然有效。</p>
+<p>兩個中繼站都沒有開啟 Cloudflare 的請求記錄和追蹤功能。中繼站的程式會回報部分技術錯誤；只有在我開啟 Cloudflare 的即時或保存記錄功能時（例如排除問題），我才看得到這些錯誤和請求資料。</p>
+
+<h2 id="browser">Cookie 和你裝置上的資料</h2>
+<ul>
+<li><strong>smurg.ai</strong> 不設定 cookie，也沒有流量分析工具或廣告。</li>
+<li><strong>relay.smurg.ai</strong> 會設定登入 cookie（30 天），以及只在 Google 登入過程中使用的 cookie（10 分鐘）。</li>
+<li><strong>app.smurg.ai</strong> 會設定登入 cookie（7 天），以及只在 Google 登入過程中使用的 cookie（10 分鐘）；如果你選擇語言，也會設定語言 cookie（1 年）。網頁版還會把需要的資料保存在瀏覽器裡，例如金鑰、待處理的邀請、設定和檔案傳輸資料。你可以在瀏覽器設定中刪除這些資料。</li>
+<li><strong>smurg 的應用程式和指令</strong>會把資料保存在你的電腦，例如登入資料、金鑰、工作區和訊息（預設在 <code>~/.smurg</code>）。桌面版的網頁元件也會把設定保存在系統的應用程式資料夾。</li>
+</ul>
+
+<h2 id="sharing">還有誰會收到資料</h2>
+<ul>
+<li><strong>你的隊友：</strong>同一個工作區的成員和他們的電腦，會收到你的帳號 ID 和姓名。使用 0.8 以後的版本時，還會收到你的電子郵件地址；使用 0.7 以前的版本（含 0.7）時，可能會收到你的個人資料相片。依版本和你給的權限，他們也能看到或使用你分享的內容。隊友電腦上的資料由他們自行管理，我無法刪除。</li>
+<li><strong>Cloudflare：</strong>網站、下載服務和中繼站都由 Cloudflare 代管。為了提供和保護這些服務，Cloudflare 會處理 IP 位址和請求資料，可能在多個國家進行，也可能提供流量統計給我。它的網路錯誤回報功能，可能會讓瀏覽器向 Cloudflare 回報連線問題。請見 <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare 隱私權政策</a>。</li>
+<li><strong>GitHub：</strong>原始碼和 smurg 0.8 以後版本的下載檔由 GitHub 代管。smurg.ai 上的下載連結會把瀏覽器帶到 GitHub，GitHub 為了提供檔案，會處理你的 IP 位址和請求資料。請見 <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub 隱私權聲明</a>。</li>
+<li><strong>Google：</strong>負責處理登入。請見 <a href="https://policies.google.com/privacy">Google 隱私權政策</a>。</li>
+<li><strong>寄信給我時：</strong>Cloudflare 會把信件轉寄到我在 Google 的信箱（Gmail）。我會用信件內容來回覆並處理你的要求。</li>
+</ul>
+<p>法律要求時，我也可能提供手上持有的資料。</p>
+
+<h2 id="choices">你的選擇</h2>
+<ul>
+<li><strong>提出要求：</strong>如果想查詢、取得副本、更正或刪除上述服務中的個人資料，或要求我停止使用，請寄信到 <strong>gclin@smurg.ai</strong>。依你所在地的法律，你可能還有其他權利。我可能需要確認帳號是你的，所以請告訴我是哪個 Google 帳號；如果知道，也請附上相關的工作區 ID。刪除工作區紀錄後，該工作區可能無法再使用。</li>
+<li><strong>取消 smurg 與 Google 的連結：</strong>你可以到 <a href="https://myaccount.google.com/connections">Google 帳戶的連結設定</a>移除 smurg。這不會讓已有的 smurg 登入失效，所以也請登出 smurg。</li>
+<li><strong>自行架設中繼站：</strong>這樣你的連線就不會經過我的中繼站。<a href="https://github.com/gclinian/smurg">原始碼</a>是公開的。</li>
+</ul>
+
+<h2 id="security">安全</h2>
+<p>這些服務的連線使用 HTTPS 或加密的 WebSocket。電腦和瀏覽器透過中繼站互傳的內容，也會依前述方式進行端對端加密。沒有任何系統絕對安全，smurg 也尚未經過外部安全稽核。如果發現安全問題，請依 <a href="https://github.com/gclinian/smurg/blob/main/SECURITY.md">SECURITY.md</a> 的說明回報，或寄信給我。</p>
+
+<h2 id="children">兒童</h2>
+<p>smurg 是軟體開發工具，並非為兒童設計。如果你認為有兒童使用這些服務，請寄信給我。</p>
+
+<h2 id="changes">政策變更</h2>
+<p>政策有變更時，我會更新這一頁和上方的日期。如果 smurg 要以新的方式使用 Google 帳號資料，我會先更新這份政策，並在開始使用前徵求你的同意。</p>
