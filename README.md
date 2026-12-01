@@ -41,14 +41,15 @@ for the code on `main`:
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 247 tests pass, none fail, and one is ignored (the relay smoke
-  test against a relay that is already running). They run the `smurg` executable, the daemon and the dev relay on
+- The Rust workspace (`cargo test --workspace`): 277 tests pass, none fail, and one is ignored (the relay smoke
+  test against a relay that is already running). 30 of them are of the site (smurg.ai: its download links and
+  its generator). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
-- The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), one run, 245 pass (the two Linux-only tests
-  are not built there), and on GitHub's `macos-15` runner in CI for each release.
+- The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), one run of the 247 tests of 0.8.2, of which 245 pass
+  (the two Linux-only tests are not built there; the site's tests came later), and on GitHub's `macos-15` runner in CI for each release.
 - CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1, 0.8.2).
 - The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 179 pass, in 27
   files.

@@ -37,13 +37,13 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 
 驗證過
 
-- Rust workspace（`cargo test --workspace`）：247 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
-  smoke test）。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
+- Rust workspace（`cargo test --workspace`）：277 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
+  smoke test）。其中 30 個是網站（smurg.ai：下載連結和頁面產生器）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
-- 同一批 Rust 測試在 macOS 上：在一台 Apple silicon 的 Mac（macOS 27）跑一次，245 個通過（兩個只在 Linux 上跑的
-  測試不會在那裡編譯），另外每次發行也在 GitHub 的 `macos-15` runner 上的 CI 跑過。
+- 同一批 Rust 測試在 macOS 上：在一台 Apple silicon 的 Mac（macOS 27）把 0.8.2 的 247 個測試跑一次，245 個通過（兩個只在
+  Linux 上跑的測試不會在那裡編譯；網站的測試是之後才加的），另外每次發行也在 GitHub 的 `macos-15` runner 上的 CI 跑過。
 - GitHub 上的 CI（`.github/workflows/ci.yml`）：每次發行（0.8.0、0.8.1、0.8.2）的那個 commit，五個工作全部通過。
 - 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：27 個檔案、179 個測試通過。
 - Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：29 個測試通過，clippy 沒有警告。沒有打開過視窗。
