@@ -10,9 +10,7 @@
 
 <section class="hero">
   <div class="wrap hero-text">
-    <p class="eyebrow">{{hero.eyebrow}}</p>
     <h1>{{hero.h1}}</h1>
-    <p class="lead">{{hero.lead}}</p>
     <div class="cta" id="get">
       <a class="btn btn-primary" data-for="any" href="#download">{{cta.any}}</a>
       <a class="btn btn-primary" data-for="darwin-arm64" href="/download/smurg-desktop-darwin-arm64.dmg" hidden>{{cta.mac}}</a>
@@ -35,120 +33,33 @@
     <div class="wrap wide">
     <figure class="shot hero-shot">
       <img src="{{shot.terminals}}" width="2480" height="1550" alt="{{shot.terminalsAlt}}" fetchpriority="high">
-      <figcaption>{{shot.caption}}</figcaption>
     </figure>
     </div>
   </div>
 </section>
 
 <section class="band" id="features">
-  <div class="wrap">
-    <h2 class="section-title">{{features.title}}</h2>
-    <p class="section-lead">{{features.lead}}</p>
-  </div>
-
-  <div class="wrap feature">
-    <div class="feature-text">
-      <div>
-        <p class="kicker">{{f.mail.kicker}}</p>
-        <h3>{{f.mail.h}}</h3>
-      </div>
-      <div>
-        <p>{{f.mail.p}}</p>
-        <ul class="facts">
-          <li>{{f.mail.a}}</li>
-          <li>{{f.mail.b}}</li>
-        </ul>
-      </div>
-    </div>
-    <figure class="shot"><img src="/shots/mail.webp" width="2256" height="1410" alt="{{f.mail.alt}}" loading="lazy"></figure>
-  </div>
-
-  <div class="wrap feature">
-    <div class="feature-text">
-      <div>
-        <p class="kicker">{{f.inbox.kicker}}</p>
-        <h3>{{f.inbox.h}}</h3>
-      </div>
-      <div>
-        <p>{{f.inbox.p}}</p>
-        <ul class="facts">
-          <li>{{f.inbox.a}}</li>
-          <li>{{f.inbox.b}}</li>
-        </ul>
-      </div>
-    </div>
-    <figure class="shot"><img src="/shots/inbox.webp" width="2256" height="1410" alt="{{f.inbox.alt}}" loading="lazy"></figure>
-  </div>
-
-  <div class="wrap feature">
-    <div class="feature-text">
-      <div>
-        <p class="kicker">{{f.task.kicker}}</p>
-        <h3>{{f.task.h}}</h3>
-      </div>
-      <div>
-        <p>{{f.task.p}}</p>
-        <ul class="facts">
-          <li>{{f.task.a}}</li>
-          <li>{{f.task.b}}</li>
-        </ul>
-      </div>
-    </div>
-    <figure class="shot"><img src="/shots/task.webp" width="2256" height="1410" alt="{{f.task.alt}}" loading="lazy"></figure>
-  </div>
-
-  <div class="wrap feature">
-    <div class="feature-text">
-      <div>
-        <p class="kicker">{{f.files.kicker}}</p>
-        <h3>{{f.files.h}}</h3>
-      </div>
-      <div>
-        <p>{{f.files.p}}</p>
-        <ul class="facts">
-          <li>{{f.files.a}}</li>
-          <li>{{f.files.b}}</li>
-        </ul>
-      </div>
-    </div>
-    <figure class="shot"><img src="/shots/editor.webp" width="2256" height="1410" alt="{{f.files.alt}}" loading="lazy"></figure>
+  <div class="wrap features">
+    <article class="feature">
+      <h2>{{f.mail.h}}</h2>
+      <img src="/shots/mail.webp" width="763" height="842" alt="{{f.mail.alt}}" loading="lazy">
+    </article>
+    <article class="feature">
+      <h2>{{f.inbox.h}}</h2>
+      <img src="/shots/inbox.webp" width="763" height="842" alt="{{f.inbox.alt}}" loading="lazy">
+    </article>
+    <article class="feature">
+      <h2>{{f.task.h}}</h2>
+      <img src="/shots/task.webp" width="763" height="842" alt="{{f.task.alt}}" loading="lazy">
+    </article>
+    <article class="feature">
+      <h2>{{f.files.h}}</h2>
+      <img src="/shots/editor.webp" width="1200" height="1320" alt="{{f.files.alt}}" loading="lazy">
+    </article>
   </div>
 </section>
 
-<section class="band band-sunk" id="trust">
-  <div class="wrap">
-    <h2 class="section-title">{{trust.title}}</h2>
-    <p class="section-lead">{{trust.lead}}</p>
-    <div class="cards">
-      <article class="card">
-        <h3>{{trust.real.h}}</h3>
-        <p>{{trust.real.p}}</p>
-      </article>
-      <article class="card">
-        <h3>{{trust.own.h}}</h3>
-        <p>{{trust.own.p}}</p>
-      </article>
-      <article class="card">
-        <h3>{{trust.relay.h}}</h3>
-        <p>{{trust.relay.p}}</p>
-      </article>
-    </div>
-
-    <div class="plainly">
-      <h3>{{plain.title}}</h3>
-      <ul>
-        <li>{{plain.runs}}</li>
-        <li>{{plain.watch}}</li>
-        <li>{{plain.mail}}</li>
-        <li>{{plain.young}}</li>
-      </ul>
-      <p><a href="{{link.security}}">{{plain.more}}</a></p>
-    </div>
-  </div>
-</section>
-
-<section class="band" id="download">
+<section class="band band-sunk" id="download">
   <div class="wrap">
     <h2 class="section-title">{{dl.title}}</h2>
     <p class="section-lead">{{dl.lead}}</p>
@@ -168,7 +79,6 @@
           <li>{{dl.mac.3}}</li>
         </ol>
         <p class="or">{{dl.mac.or}}</p>
-        <p class="os-note">{{dl.mac.note}}</p>
       </article>
 
       <article class="os" id="download-linux">
@@ -185,7 +95,6 @@
         <div class="cmd"><pre><code>sudo apt install ./smurg-desktop-*.deb</code></pre></div>
         <p class="or">{{dl.linux.appimage}}</p>
         <div class="cmd"><pre><code>chmod +x smurg-desktop-*.AppImage &amp;&amp; ./smurg-desktop-*.AppImage</code></pre></div>
-        <p class="os-note">{{dl.linux.note}}</p>
       </article>
     </div>
 
@@ -203,27 +112,6 @@
       </p>
       <p>{{dl.windows}}</p>
     </div>
-  </div>
-</section>
-
-<section class="band band-sunk" id="start">
-  <div class="wrap">
-    <h2 class="section-title">{{start.title}}</h2>
-    <ol class="start">
-      <li>
-        <h3>{{start.1.h}}</h3>
-        <p>{{start.1.p}}</p>
-      </li>
-      <li>
-        <h3>{{start.2.h}}</h3>
-        <p>{{start.2.p}}</p>
-      </li>
-      <li>
-        <h3>{{start.3.h}}</h3>
-        <p>{{start.3.p}}</p>
-      </li>
-    </ol>
-    <p class="start-more"><a href="{{link.how}}">{{start.more}}</a></p>
   </div>
 </section>
 

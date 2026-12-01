@@ -74,12 +74,25 @@ fn the_site_of_this_checkout_builds() {
     );
 
     // What the pages must say plainly, whatever else changes.
-    assert!(en.contains("There is no sandbox"));
     assert!(en.contains("not affiliated with Anthropic"));
     assert!(en.contains("There is no Windows version"));
-    assert!(
-        zh.contains("沒有沙箱") && zh.contains("與 Anthropic 沒有關係") && zh.contains("沒有 Windows 版")
-    );
+    assert!(zh.contains("與 Anthropic 沒有關係") && zh.contains("沒有 Windows 版"));
+    // The home page is short on purpose: the warnings are in the security model, which each page links.
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    for (page, doc, warning) in [
+        (&en, "SECURITY-MODEL.md", "There is no sandbox"),
+        (&zh, "zh-TW/SECURITY-MODEL.md", "沒有沙箱"),
+    ] {
+        assert!(page.contains(&format!("/docs/{doc}\"")), "no link to {doc}");
+        assert!(read(&docs, doc).contains(warning), "{doc}: {warning}");
+    }
+    // smurg is for agents, not for one agent: the titles and the main sentence name none.
+    for (page, word) in [(&en, "agents"), (&zh, "agent")] {
+        for (open, close) in [("<title>", "</title>"), ("<h1>", "</h1>")] {
+            let text = page.split(open).nth(1).unwrap().split(close).next().unwrap();
+            assert!(text.contains(word) && !text.contains("Claude"), "{open} {text}");
+        }
+    }
 
     // The privacy policy keeps its two addresses and what Google's review reads there.
     for (file, other) in [

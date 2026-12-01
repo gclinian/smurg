@@ -37,11 +37,14 @@ a Mac gets the Apple silicon file, with the Intel one beside it. Without scripts
 
 - **Words:** `strings/en.json` and `strings/zh-TW.json` have the same keys; a value is HTML. Change both. The
   two home pages are one template, so they always have the same parts in the same order.
+- **Keep the home page short:** one sentence, the download button, the app, four features (a heading and a picture
+  each) and the downloads. Do not add explanations or warnings to it: they belong in the documents. A test holds
+  that each home page links the security model and that it says there is no sandbox.
+- **Say agents, not one agent's name,** in the titles and the main sentence (a test holds this). Claude Code is
+  named where it is a fact a reader needs, such as what smurg runs today and what must be installed.
 - **Say only what is true.** Every sentence of the pages follows `README.md`, `docs/HOW-IT-WORKS.md` and
-  `docs/SECURITY-MODEL.md`. The pages say plainly that there is no sandbox, that every member can watch the
-  terminals, what was not tested, and that smurg is not affiliated with Anthropic; a test holds these lines.
-  When the status section of the README changes, read the pages again (the notes under the two download cards,
-  "Know this before you invite someone").
+  `docs/SECURITY-MODEL.md`. What was tested and what was not is in the README. The pages say that there is no
+  Windows version and that smurg is not affiliated with Anthropic; a test holds these two lines.
 - **The pages name no version.** What changed in a version is the changelog's job.
 - **Templates:** `{{name}}` is a value of the page (`title`, `prefix`, `other_path`, …; the list is in
   `crates/smurg-site/src/build.rs`) or else the string of that name; `{{>name}}` is the partial
@@ -76,8 +79,8 @@ They are **not pictures of the app's window**. The app's page is drawn by a brow
 two daemons started with `smurg daemon --ui-bridge <port>` and `smurg-relay-dev`, the built interface
 (`apps/desktop/ui`) opened at `?bridge=<port>&token=<owner token>` as the end-to-end tests do
 ([docs/DEVELOPMENT.md](../../docs/DEVELOPMENT.md#the-end-to-end-tests)), in Playwright's WebKit on a Mac (the
-engine nearest to the app's own web view, with a Mac's fonts). So they have no title bar, and the page's
-caption says what they are. The ones committed were made on 2026-12-01 from 0.8.2 on macOS 27.2 with Claude
+engine nearest to the app's own web view, with a Mac's fonts). So they have no title bar. The feature pictures
+show only the part their heading is about (`SHOTS` in the script). The screenshots committed were made on 2026-12-01 from 0.8.2 on macOS 27.2 with Claude
 Code 2.1.333. To make them again:
 
 - A machine's name: the one that joins takes `smurg join --machine-name` (the join form's "Name of this

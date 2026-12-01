@@ -23,10 +23,11 @@ const { chromium } = require('playwright-core');
 const SHOTS = [
   { out: 'terminals.webp', from: 'terminals.png', part: [0, 0, 1, 1], width: 2480 },
   { out: 'terminals.zh-TW.webp', from: 'terminals.zh-TW.png', part: [0, 0, 1, 1], width: 2480 },
-  { out: 'mail.webp', from: 'mail.png', part: [0, 0, 1, 1], width: 2256 },
-  { out: 'inbox.webp', from: 'inbox.png', part: [0, 0, 1, 1], width: 2256 },
-  { out: 'task.webp', from: 'task.png', part: [0, 0, 1, 1], width: 2256 },
-  { out: 'editor.webp', from: 'editor.png', part: [0, 0, 1, 1], width: 2256 },
+  // The features: only the panel (or the part of the editor) that the heading is about, so that its text can be read.
+  { out: 'mail.webp', from: 'mail.png', part: [0.735, 0.0496, 0.265, 0.468], width: 763 },
+  { out: 'inbox.webp', from: 'inbox.png', part: [0.735, 0.0496, 0.265, 0.468], width: 763 },
+  { out: 'task.webp', from: 'task.png', part: [0.735, 0.0496, 0.265, 0.468], width: 763 },
+  { out: 'editor.webp', from: 'editor.png', part: [0.3725, 0.08, 0.4775, 0.84], width: 1200 },
 ];
 
 const LANGUAGES = [
