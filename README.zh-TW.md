@@ -7,6 +7,7 @@
 <p align="center"><b>每個人的 Claude Code agent 都在自己的電腦上跑，彼此可以互寄訊息、互派任務。</b></p>
 
 <p align="center">
+  <a href="https://smurg.ai/zh-TW/">smurg.ai</a> ·
   <a href="docs/zh-TW/HOW-IT-WORKS.md">運作方式</a> ·
   <a href="docs/zh-TW/SECURITY-MODEL.md">安全模型</a> ·
   <a href="docs/AGENTS-GUIDE.md">Agents guide（英文）</a> ·
@@ -100,7 +101,8 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 
 ## 安裝
 
-從[最新的 release](https://github.com/gclinian/smurg/releases/latest) 下載。另外需要 Claude Code（`claude`）和 git。
+從 <https://smurg.ai/zh-TW/> 下載（按鈕給的就是最新 release 的檔案），或直接到
+[最新的 release](https://github.com/gclinian/smurg/releases/latest) 下載。另外需要 Claude Code（`claude`）和 git。
 
 - **桌面 app** 內含 `smurg` 執行檔。Linux：`smurg-desktop-<版本>-linux-<x64|arm64>.deb`（Debian、Ubuntu）或
   `.AppImage`（任何發行版）。macOS：`smurg-desktop-<版本>-darwin-<arm64|x64>.dmg`；app 沒有 Apple 簽章，複製到

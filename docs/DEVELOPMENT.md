@@ -43,6 +43,8 @@ The Rust workspace (`Cargo.toml`, `members = ["crates/*"]`):
 | `crates/smurg-daemon` | the daemon as a library: state, sessions (PTYs), hooks, mail, tasks, grants, inbox, peers, roster, worktrees, the local API, the WebSocket bridge |
 | `crates/smurg-files` | the file tree and the shared editor's documents (yrs), with a path guard; the daemon serves them as `files.*` and `doc.*` |
 | `crates/smurg-cli` | the `smurg` executable (daemon, people and agent commands, hook entry, the built-in guide in `skill/`) and `smurg-test-claude`, the stand-in for Claude Code used by tests |
+| `crates/smurg-site` | <https://smurg.ai>: the list of a release's files with the site's addresses for them, and `smurg-site build`, the generator of the pages (from `apps/site/`) |
+| `crates/smurg-site-worker` | the site as a Cloudflare Worker (workers-rs): static pages, and `/download/<name>` redirected to the newest release |
 
 The rest:
 
@@ -51,6 +53,7 @@ The rest:
 | `apps/desktop/ui` | the interface: React, Vite, TypeScript, xterm.js, Monaco with Yjs (`@smurg/desktop-ui`) |
 | `apps/desktop/e2e` | the end-to-end tests of the interface against two or three real daemons (`@smurg/desktop-e2e`, playwright-core driving the system Chrome) |
 | `apps/desktop/src-tauri` | the Tauri 2 shell (`smurg-desktop`), its own Cargo workspace with its own `Cargo.lock` |
+| `apps/site` | the site's pages: templates, the words of both languages, pictures ([its README](../apps/site/README.md)) |
 | `docs/design/v0.8.0` | the design |
 | `scripts/env.sh`, `scripts/bootstrap-tools.sh` | the repo-local Node and pnpm setup |
 
@@ -210,9 +213,10 @@ checkout (`.xdg/`), not in `~/.cache`. Outside `tauri build`, `build.rs` writes 
 that only says what it is), which the shell refuses, so `cargo build` and `cargo test` in `src-tauri` work on a fresh
 checkout.
 
-## The Worker under wrangler
+## The Workers under wrangler
 
-The Worker is built by `worker-build` (it runs from `crates/smurg-relay-worker/wrangler.toml`) and run by wrangler,
+There are two: the relay (below) and the site (`crates/smurg-site-worker`, see [apps/site/README.md](../apps/site/README.md)
+for running it). Each is built by `worker-build` (it runs from the crate's `wrangler.toml`) and run by wrangler,
 which is a root dev dependency (`wrangler@4.142.0`).
 
 1. Install `worker-build` into a folder inside the checkout, not globally. Its version should match the `worker`

@@ -382,6 +382,13 @@ impl Context<'_> {
                 return;
             };
             let name = after[..end].trim();
+            // A name is a word. Anything else between the braces means that this mark's own end is missing
+            // and a later mark's end was found.
+            let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+            if !name.trim_start_matches('>').trim().chars().all(word) || name.is_empty() {
+                problems.push(format!("{at}: a mark {{{{ is not closed"));
+                return;
+            }
             rest = &after[end + 2..];
             if let Some(partial) = name.strip_prefix('>') {
                 let partial = partial.trim();

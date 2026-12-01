@@ -1,0 +1,431 @@
+//! The generator: the site of this checkout builds, and a small made-up site shows each thing the
+//! build refuses.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::path::Path;
+
+use smurg_site::build::{LANGUAGES, Options, build};
+use smurg_site::downloads::{DOWNLOADS, Version};
+
+const V: Version = Version {
+    major: 0,
+    minor: 8,
+    patch: 2,
+};
+
+fn read(dir: &Path, file: &str) -> String {
+    fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"))
+}
+
+#[test]
+fn the_site_of_this_checkout_builds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("dist");
+    let options = Options {
+        out: out.clone(),
+        ..Options::of_this_checkout()
+    };
+    let report = build(&options).unwrap_or_else(|problems| panic!("{}", problems.join("\n")));
+
+    for file in [
+        "index.html",
+        "zh-TW/index.html",
+        "privacy/index.html",
+        "zh-TW/privacy/index.html",
+        "404.html",
+        "zh-TW/404.html",
+        "sitemap.xml",
+        "robots.txt",
+        "_headers",
+        "_redirects",
+        "style.css",
+        "site.js",
+        "favicon.ico",
+        "favicon.svg",
+        "apple-touch-icon.png",
+        "og.png",
+        "zh-TW/og.png",
+    ] {
+        assert!(report.files.iter().any(|f| f == file), "{file} is missing");
+    }
+
+    // Each home page offers every file of a release, in its own language.
+    let en = read(&out, "index.html");
+    let zh = read(&out, "zh-TW/index.html");
+    for d in DOWNLOADS {
+        assert!(en.contains(&format!("href=\"{}\"", d.path())), "{}", d.name);
+        assert!(zh.contains(&format!("href=\"{}\"", d.path())), "{}", d.name);
+    }
+    assert!(en.contains("<html lang=\"en\">") && zh.contains("<html lang=\"zh-Hant-TW\">"));
+    assert!(en.contains("<link rel=\"canonical\" href=\"https://smurg.ai/\">"));
+    assert!(zh.contains("<link rel=\"canonical\" href=\"https://smurg.ai/zh-TW/\">"));
+    assert!(en.contains("hreflang=\"x-default\" href=\"https://smurg.ai/\""));
+    // The two pages are one template: the same elements in the same order.
+    let shape = |html: &str| -> Vec<String> {
+        html.split('<')
+            .skip(1)
+            .filter_map(|t| t.split([' ', '>', '\n']).next().map(str::to_owned))
+            .collect()
+    };
+    assert_eq!(
+        shape(&en.replace("<q>", "").replace("</q>", "")),
+        shape(&zh.replace("<q>", "").replace("</q>", ""))
+    );
+
+    // What the pages must say plainly, whatever else changes.
+    assert!(en.contains("There is no sandbox"));
+    assert!(en.contains("not affiliated with Anthropic"));
+    assert!(en.contains("There is no Windows version"));
+    assert!(
+        zh.contains("沒有沙箱") && zh.contains("與 Anthropic 沒有關係") && zh.contains("沒有 Windows 版")
+    );
+
+    // The privacy policy keeps its two addresses and what Google's review reads there.
+    for (file, other) in [
+        ("privacy/index.html", "/zh-TW/privacy/"),
+        ("zh-TW/privacy/index.html", "/privacy/"),
+    ] {
+        let page = read(&out, file);
+        for id in [
+            "who", "scope", "google", "relay", "stored", "browser", "sharing", "choices", "security",
+            "changes",
+        ] {
+            assert!(page.contains(&format!("<h2 id=\"{id}\">")), "{file}: #{id}");
+        }
+        assert!(
+            page.contains("https://developers.google.com/terms/api-services-user-data-policy"),
+            "{file}"
+        );
+        assert!(
+            page.contains("relay.smurg.ai") && page.contains("github.com"),
+            "{file}"
+        );
+        assert!(
+            page.contains(&format!("href=\"{other}\"")),
+            "{file} links its other language"
+        );
+    }
+
+    // The 404 pages are not for search results, and the sitemap lists the four pages that are.
+    assert!(read(&out, "404.html").contains("<meta name=\"robots\" content=\"noindex\">"));
+    let sitemap = read(&out, "sitemap.xml");
+    assert_eq!(sitemap.matches("<loc>").count(), 4);
+    assert!(sitemap.contains("<loc>https://smurg.ai/zh-TW/privacy/</loc>") && !sitemap.contains("404"));
+
+    // No page carries the version: the download links follow the newest release by themselves.
+    assert!(
+        !en.contains(&Version::of_this_build().to_string()),
+        "the home page names a version"
+    );
+}
+
+/// A site of one page, `home`, that builds: each test below breaks one thing in it.
+struct Site {
+    dir: tempfile::TempDir,
+}
+
+impl Site {
+    fn new() -> Self {
+        let site = Self {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        let downloads: String = DOWNLOADS
+            .iter()
+            .map(|d| format!("<a href=\"{}\">{}</a>\n", d.path(), d.name))
+            .collect();
+        let home = format!(
+            "<!doctype html>\n<html lang=\"{{{{html_lang}}}}\">\n<head><title>{{{{title}}}}</title>\n\
+             <meta name=\"description\" content=\"{{{{description}}}}\">\n{{{{head_links}}}}\n\
+             <link rel=\"stylesheet\" href=\"/style.css\"></head>\n<body>\n{{{{>hello}}}}\n\
+             <h1 id=\"top\">{{{{hello}}}}</h1>\n<a href=\"{{{{other_path}}}}\">other</a> <a href=\"#top\">top</a>\n\
+             <a href=\"{{{{prefix}}}}/privacy/#who\">privacy</a>\n{downloads}</body>\n</html>\n"
+        );
+        site.write("pages/home.html", &home);
+        site.write(
+            "pages/privacy.html",
+            "<html><body><h2 id=\"who\">{{privacy.title}} {{description}}</h2></body></html>",
+        );
+        site.write(
+            "pages/404.html",
+            "<html><head>{{head_links}}</head><body>{{title}} {{description}}</body></html>",
+        );
+        site.write(
+            "pages/partials/hello.html",
+            "<p>any language, version {{version}}</p>",
+        );
+        site.write("pages/partials/hello.zh-TW.html", "<p>這個語言自己的</p>");
+        for (code, hello) in [("en", "Hello"), ("zh-TW", "你好")] {
+            site.write(
+                &format!("strings/{code}.json"),
+                &format!(
+                    "{{\"home.title\":\"t\",\"home.description\":\"d\",\"privacy.title\":\"p\",\
+                     \"privacy.description\":\"d\",\"404.title\":\"n\",\"404.description\":\"d\",\"hello\":\"{hello}\"}}"
+                ),
+            );
+        }
+        site.write("public/style.css", "body{}");
+        site.write("public/_redirects", "/old /\n/docs/* https://example.com/\n");
+        site
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let path = self.dir.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn edit(&self, file: &str, from: &str, to: &str) {
+        let text = read(self.dir.path(), file);
+        assert!(text.contains(from), "{file} has no {from:?}");
+        self.write(file, &text.replacen(from, to, 1));
+    }
+
+    fn out(&self) -> std::path::PathBuf {
+        self.dir.path().join("dist")
+    }
+
+    fn build(&self) -> Result<Vec<String>, Vec<String>> {
+        let options = Options {
+            site: self.dir.path().to_owned(),
+            out: self.out(),
+            version: V,
+        };
+        build(&options).map(|report| report.files)
+    }
+
+    /// The build fails with exactly one problem, which has `words` in it; nothing is written.
+    fn refuses(&self, words: &str) {
+        let problems = self.build().expect_err("the build should refuse");
+        assert!(
+            problems.iter().any(|p| p.contains(words)),
+            "no problem says {words:?}: {problems:#?}"
+        );
+        assert!(!self.out().exists(), "a refused build wrote files");
+    }
+}
+
+#[test]
+fn a_small_site_builds_in_every_language() {
+    let site = Site::new();
+    let files = site
+        .build()
+        .unwrap_or_else(|problems| panic!("{}", problems.join("\n")));
+    assert_eq!(
+        files,
+        [
+            "404.html",
+            "_redirects",
+            "index.html",
+            "privacy/index.html",
+            "sitemap.xml",
+            "style.css",
+            "zh-TW/404.html",
+            "zh-TW/index.html",
+            "zh-TW/privacy/index.html",
+        ]
+    );
+    let en = read(&site.out(), "index.html");
+    let zh = read(&site.out(), "zh-TW/index.html");
+    // A language's own partial wins over the common one; values and strings are put in.
+    assert!(en.contains("<p>any language, version 0.8.2</p>") && en.contains("<h1 id=\"top\">Hello</h1>"));
+    assert!(zh.contains("<p>這個語言自己的</p>") && zh.contains("<h1 id=\"top\">你好</h1>"));
+    assert!(en.contains("<a href=\"/zh-TW/\">other</a>") && zh.contains("<a href=\"/\">other</a>"));
+    assert!(en.contains("href=\"/privacy/#who\"") && zh.contains("href=\"/zh-TW/privacy/#who\""));
+    // The 404 page stands for any address, so "itself in the other language" is the other home page.
+    assert_eq!(LANGUAGES.len(), 2);
+    assert!(read(&site.out(), "zh-TW/404.html").contains("noindex"));
+}
+
+#[test]
+fn a_rebuild_removes_what_is_no_longer_part_of_the_site() {
+    let site = Site::new();
+    site.build().unwrap();
+    fs::write(site.out().join("left-over.html"), "old").unwrap();
+    site.build().unwrap();
+    assert!(!site.out().join("left-over.html").exists());
+}
+
+#[test]
+fn only_a_directory_named_dist_is_emptied() {
+    let site = Site::new();
+    let keep = site.dir.path().join("keep");
+    fs::create_dir_all(&keep).unwrap();
+    fs::write(keep.join("mine.txt"), "mine").unwrap();
+    let options = Options {
+        site: site.dir.path().to_owned(),
+        out: keep.clone(),
+        version: V,
+    };
+    let problems = build(&options).expect_err("the build should refuse");
+    assert!(problems[0].contains("must be named dist"), "{problems:?}");
+    assert_eq!(fs::read_to_string(keep.join("mine.txt")).unwrap(), "mine");
+}
+
+#[test]
+fn the_languages_must_have_the_same_strings() {
+    let site = Site::new();
+    site.edit(
+        "strings/zh-TW.json",
+        "\"hello\":\"你好\"",
+        "\"hello\":\"你好\",\"extra\":\"多的\"",
+    );
+    site.refuses("strings/en.json has no \"extra\"");
+
+    let site = Site::new();
+    site.edit("strings/zh-TW.json", ",\"hello\":\"你好\"", "");
+    site.refuses("strings/zh-TW.json has no \"hello\"");
+
+    let site = Site::new();
+    site.edit("strings/en.json", "\"hello\":\"Hello\"", "\"hello\":\" \"");
+    site.refuses("\"hello\" is empty");
+
+    let site = Site::new();
+    site.write("strings/en.json", "{ not json");
+    site.refuses("strings/en.json");
+}
+
+#[test]
+fn a_mark_must_name_something_and_a_string_must_be_used() {
+    let site = Site::new();
+    site.edit("pages/home.html", "{{hello}}", "{{helo}}");
+    site.refuses("nothing is named \"helo\"");
+
+    let site = Site::new();
+    site.edit("pages/home.html", "{{>hello}}", "{{>goodbye}}");
+    site.refuses("there is no partial \"goodbye\"");
+
+    let site = Site::new();
+    site.edit(
+        "pages/home.html",
+        "<h1 id=\"top\">{{hello}}</h1>",
+        "<h1 id=\"top\">hi</h1>",
+    );
+    site.refuses("the string \"hello\" is used by no page");
+
+    let site = Site::new();
+    site.edit("pages/home.html", "{{hello}}", "{{hello");
+    site.refuses("is not closed");
+
+    let site = Site::new();
+    site.write("pages/partials/hello.html", "{{>hello}}");
+    site.write("pages/partials/hello.zh-TW.html", "{{>hello}}");
+    site.refuses("includes itself");
+}
+
+#[test]
+fn a_title_is_plain_text_because_it_is_also_an_attribute() {
+    let site = Site::new();
+    site.edit(
+        "strings/en.json",
+        "\"home.title\":\"t\"",
+        "\"home.title\":\"a <b>\"",
+    );
+    site.refuses("\"home.title\" must be plain text");
+}
+
+#[test]
+fn a_link_must_lead_somewhere() {
+    let site = Site::new();
+    site.edit("pages/home.html", "href=\"/style.css\"", "href=\"/styles.css\"");
+    site.refuses("the link \"/styles.css\" leads to no file");
+
+    let site = Site::new();
+    site.edit("pages/home.html", "href=\"#top\"", "href=\"#bottom\"");
+    site.refuses("names a part that index.html does not have");
+
+    let site = Site::new();
+    site.edit("pages/home.html", "/privacy/#who", "/privacy/#whom");
+    site.refuses("names a part that privacy/index.html does not have");
+
+    let site = Site::new();
+    site.edit("pages/home.html", "href=\"#top\"", "href=\"http://example.com/\"");
+    site.refuses("is neither https nor a path from the root");
+
+    // A path that `_redirects` answers is not a dead link; an https address is not checked.
+    let site = Site::new();
+    site.edit("pages/home.html", "href=\"#top\"", "href=\"/old\"");
+    site.build().unwrap();
+    let site = Site::new();
+    site.edit("pages/home.html", "href=\"#top\"", "href=\"/docs/any/thing/\"");
+    site.build().unwrap();
+    let site = Site::new();
+    site.edit(
+        "pages/home.html",
+        "href=\"#top\"",
+        "href=\"https://example.com/x#y\"",
+    );
+    site.build().unwrap();
+}
+
+#[test]
+fn a_download_link_must_be_a_file_of_a_release_and_the_home_page_links_them_all() {
+    let site = Site::new();
+    site.edit(
+        "pages/home.html",
+        "/download/SHA256SUMS\"",
+        "/download/SHA256SUM\"",
+    );
+    let problems = site.build().expect_err("the build should refuse");
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("/download/SHA256SUM is not a file of a release")),
+        "{problems:#?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("index.html: no link to /download/SHA256SUMS")),
+        "{problems:#?}"
+    );
+}
+
+#[test]
+fn what_the_content_security_policy_would_block_is_refused() {
+    let site = Site::new();
+    site.edit("pages/home.html", "<body>", "<body><script>alert(1)</script>");
+    site.refuses("an inline script");
+
+    let site = Site::new();
+    site.edit(
+        "pages/home.html",
+        "<body>",
+        "<body><script src=\"https://example.com/x.js\"></script>",
+    );
+    site.refuses("an inline script");
+
+    let site = Site::new();
+    site.edit("pages/home.html", "<body>", "<body><p style=\"color:red\">x</p>");
+    site.refuses("an inline style");
+
+    let site = Site::new();
+    site.edit("pages/home.html", "<body>", "<body><p onclick=\"x()\">x</p>");
+    site.refuses("the attribute onclick");
+
+    // A script of the site's own and a data block are fine.
+    let site = Site::new();
+    site.write("public/site.js", "");
+    site.edit(
+        "pages/home.html",
+        "<body>",
+        "<body><script src=\"/site.js\" defer></script><script type=\"application/ld+json\">{}</script>",
+    );
+    site.build()
+        .unwrap_or_else(|problems| panic!("{}", problems.join("\n")));
+}
+
+#[test]
+fn public_holds_only_plain_files_and_no_page_replaces_one() {
+    let site = Site::new();
+    site.write("public/.secret", "x");
+    site.refuses("hidden files and links are not published");
+
+    let site = Site::new();
+    site.write("public/index.html", "mine");
+    site.refuses("index.html: the page would replace a file of public/");
+
+    let site = Site::new();
+    site.write("public/sitemap.xml", "mine");
+    site.refuses("sitemap.xml: the sitemap would replace a file of public/");
+}

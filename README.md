@@ -7,6 +7,7 @@
 <p align="center"><b>Claude Code agents on each person's own computer, sending each other mail and tasks.</b></p>
 
 <p align="center">
+  <a href="https://smurg.ai">smurg.ai</a> ·
   <a href="docs/HOW-IT-WORKS.md">How it works</a> ·
   <a href="docs/SECURITY-MODEL.md">Security model</a> ·
   <a href="docs/AGENTS-GUIDE.md">Agents guide</a> ·
@@ -125,8 +126,9 @@ Also: smurg runs only on Unix (Linux and macOS); there is no Windows support.
 
 ## Install
 
-Download from the [newest release](https://github.com/gclinian/smurg/releases/latest). You also need Claude Code
-(`claude`) and git.
+Download from <https://smurg.ai> (its buttons give the files of the newest release) or from the
+[newest release](https://github.com/gclinian/smurg/releases/latest) itself. You also need Claude Code (`claude`)
+and git.
 
 - **The desktop app** carries the `smurg` executable. Linux: `smurg-desktop-<version>-linux-<x64|arm64>.deb`
   (Debian, Ubuntu) or `.AppImage` (any distribution). macOS: `smurg-desktop-<version>-darwin-<arm64|x64>.dmg`; the
