@@ -241,6 +241,8 @@ pub fn sessions(list: &[SessionInfo]) {
                     l(&s.name),
                     s.id.to_string(),
                     match s.kind {
+                        // A Claude Code its person started and that registered itself.
+                        smurg_proto::types::SessionKind::Claude if s.external => "claude (registered)".into(),
                         smurg_proto::types::SessionKind::Claude => "claude".into(),
                         smurg_proto::types::SessionKind::Shell => "shell".into(),
                     },

@@ -95,9 +95,13 @@ pub struct Pty {
     term: Mutex<Term>,
     out: broadcast::Sender<Arc<Chunk>>,
     input: Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    /// `None` for a registered session ([`Pty::detached`]): there is no terminal.
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     pid: Option<u32>,
     exited: Arc<AtomicBool>,
+    /// A registered session only: fires the exit receiver once ([`Pty::end_detached`]).
+    detached_exit: Mutex<Option<oneshot::Sender<ExitInfo>>>,
+    detached: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -162,9 +166,11 @@ impl Pty {
             }),
             out,
             input: Mutex::new(Some(in_tx)),
-            master: Mutex::new(master),
+            master: Mutex::new(Some(master)),
             pid,
             exited: exited.clone(),
+            detached_exit: Mutex::new(None),
+            detached: false,
         });
 
         // Reader thread: PTY bytes to the coalescer.
@@ -238,6 +244,69 @@ impl Pty {
             })?;
 
         Ok((pty, exit_rx))
+    }
+
+    /// The stand-in for the terminal of a registered session: a Claude Code that its person started,
+    /// with process id `pid`. There is no terminal: nothing is read, written or drawn, `resize` fails,
+    /// and [`Pty::close`] sends no signal (the process is not the daemon's): it only ends the session
+    /// here, which fires the receiver. [`Pty::end_detached`] does the same when the process is gone.
+    pub fn detached(pid: u32) -> (Arc<Pty>, oneshot::Receiver<ExitInfo>) {
+        let (out, _) = broadcast::channel(1);
+        let (exit_tx, exit_rx) = oneshot::channel();
+        let pty = Arc::new(Pty {
+            term: Mutex::new(Term {
+                parser: vt100::Parser::new(nz(5), nz(20), 0),
+                tail: VecDeque::new(),
+                tail_start: 0,
+                next: 0,
+                last_output: Instant::now(),
+                queries: crate::termq::Scanner::default(),
+            }),
+            out,
+            input: Mutex::new(None),
+            master: Mutex::new(None),
+            pid: Some(pid),
+            exited: Arc::new(AtomicBool::new(false)),
+            detached_exit: Mutex::new(Some(exit_tx)),
+            detached: true,
+        });
+        (pty, exit_rx)
+    }
+
+    /// True for the stand-in of a registered session ([`Pty::detached`]).
+    pub fn is_detached(&self) -> bool {
+        self.detached
+    }
+
+    /// Ends a registered session here (its process is left alone). Does nothing for a real terminal
+    /// or a second time.
+    pub fn end_detached(&self) {
+        if !self.detached {
+            return;
+        }
+        if let Some(tx) = lock(&self.detached_exit).take() {
+            self.exited.store(true, Ordering::SeqCst);
+            let _ = tx.send(ExitInfo {
+                code: 0,
+                signal: None,
+            });
+        }
+    }
+
+    /// True while the process of a registered session exists (`kill(pid, 0)`; a process of another
+    /// user that took the number counts as gone). Always true for a real terminal.
+    pub fn detached_process_lives(&self) -> bool {
+        if !self.detached {
+            return true;
+        }
+        let Some(pid) = self
+            .pid
+            .and_then(|p| i32::try_from(p).ok())
+            .and_then(Pid::from_raw)
+        else {
+            return false;
+        };
+        rustix::process::test_kill_process(pid).is_ok()
     }
 
     fn commit(&self, data: &[u8]) {
@@ -349,7 +418,11 @@ impl Pty {
     /// Sets the terminal size.
     pub fn resize(&self, cols: u16, rows: u16) -> std::io::Result<()> {
         let (cols, rows) = clamp_size(cols, rows);
-        lock(&self.master)
+        let master = lock(&self.master);
+        let Some(master) = master.as_ref() else {
+            return Err(std::io::Error::other("this session has no terminal here"));
+        };
+        master
             .resize(PtySize {
                 rows,
                 cols,
@@ -374,7 +447,13 @@ impl Pty {
     /// Ends the program: `SIGHUP` to the process group the daemon spawned (the program is a session
     /// leader, so its group id is its pid), then `SIGTERM` after 2 s and `SIGKILL` after 5 s while it
     /// still runs. Never signals after the program was reaped.
+    ///
+    /// A registered session is only ended here; its process gets no signal.
     pub fn close(self: &Arc<Self>) {
+        if self.detached {
+            self.end_detached();
+            return;
+        }
         if !self.signal(Signal::HUP) {
             return;
         }
@@ -390,7 +469,7 @@ impl Pty {
     }
 
     fn signal(&self, sig: Signal) -> bool {
-        if self.has_exited() {
+        if self.detached || self.has_exited() {
             return false;
         }
         let Some(pid) = self

@@ -7,11 +7,12 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const SMURG: &str = env!("CARGO_BIN_EXE_smurg");
-const MARKERS: [&str; 4] = [
+const MARKERS: [&str; 5] = [
     "SMURG_SESSION",
     "SMURG_SESSION_TOKEN",
     "SMURG_SOCKET",
     "CLAUDECODE",
+    "CLAUDE_PID",
 ];
 
 /// `smurg` with a state directory that has an owner token but no daemon, and none of the markers.
@@ -128,7 +129,7 @@ fn body_files_inside_a_session() {
         .output()
         .unwrap();
     assert!(
-        stderr(&o).contains("runs inside a smurg session"),
+        stderr(&o).contains("runs inside a session smurg started"),
         "{}",
         stderr(&o)
     );

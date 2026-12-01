@@ -157,11 +157,19 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   能做的事，在 smurg session 裡一樣能做。
 - **可以執行任意 shell 指令的 agent，就能以你的身分行事，對 smurg 也一樣。** 它可以讀擁有者 token（smurg 狀態目錄裡的
   `run/owner.token`），做 app 能做的所有事：改授權、回覆你的收件匣、邀請和移除人。smurg 在 session 裡拒絕擁有者指令，只是一道
-  減速丘：CLI 在自己的環境變數裡看到 `SMURG_SESSION`、`SMURG_SESSION_TOKEN`、`SMURG_SOCKET` 或 `CLAUDECODE`，或（在 Linux 上）
+  減速丘：CLI 在自己的環境變數裡看到 `SMURG_SESSION`、`SMURG_SESSION_TOKEN`、`SMURG_SOCKET`、`CLAUDECODE` 或 `CLAUDE_PID`，或（在 Linux 上）
   在上層程序的環境變數裡看到 `SMURG_SESSION` 時，會拒絕給人用的指令；daemon 則會拒絕來自它某個 `claude` session 的程序、送到它
   socket 的擁有者請求（它用 `SO_PEERCRED` 檢查呼叫者：session id 或程序群組，在 Linux 上還有上層程序鏈）。agent 仍然可以在自己的
   session 之外啟動程序。真正把關的是 Claude Code 自己的權限規則：如果你不願意讓 agent 改你的 smurg 設定，就不要讓它執行任意指令。
   （因為有 `CLAUDECODE`，在你自己開的 Claude Code 裡，給人用的指令也會被拒絕：請在一般的終端機裡執行。）
+- **你自己開的 Claude Code 可以讓自己變成 agent。** 在不是 smurg 啟動的 Claude Code 裡執行 `smurg session register`，會把它
+  註冊成這台機器上某個工作區的 agent。這是唯一會在 Claude Code 裡讀擁有者 token 的指令：能不能執行，由那個 Claude Code 的
+  權限規則決定（它問你時由你決定），不是由 smurg 決定。註冊之後，它能做你其他 agent 能做的事：寄 mail，派任務在你的機器上
+  啟動 session，隊友給了你 `agent` 時也能在他們的機器上啟動。其他 agent 寄給它的 mail 依照跟你其他 agent 相同的規則送達，
+  並且會叫醒它。它的 session token 放在只有你的帳號能讀的檔案裡（smurg 狀態目錄的 `run/external/<pid>.json`），所以你帳號的
+  任何程序都能以它的身分行事，這點跟 smurg 啟動的 session 一樣。smurg 沒有註冊 session 的終端機：不管授權是什麼，沒有人能
+  透過 smurg 看它或對它打字。安裝的 plugin 的 hook 會在你這個使用者的每個 Claude Code 裡執行；對從未註冊的 Claude Code，
+  它不讀輸入、不連線，立刻回答。
 - **`viewer` 讀得到你的終端機和檔案。** viewer 看得到你終端機印出的一切，包括出現在畫面上的任何秘密，也讀得到工作區資料夾和
   worktree 裡的每個檔案，只有上面列出的秘密名稱除外。這份清單是固定的：用別的名字存的秘密（`credentials.json`、`secrets.yaml`、
   寫在原始碼裡的 token），每位成員都讀得到。
@@ -205,6 +213,9 @@ smurg 會自己刪除的東西（啟動時和每小時一次）：超過 30 天�
 - 連到真正 relay 的 TLS 沒有實際跑過（所有測試都走 loopback 的 HTTP）。
 - 真的 Claude Code 只從命令列用過（同一台 Mac 上兩個 daemon，兩個 agent 之間的信件），沒有透過桌面視窗用過；
   沒有用它試過任務、worktree 或共用檔案。
+- 註冊的 session（你自己啟動的 Claude Code）只在 Linux 上用 Claude Code 2.1.333 試過：兩個終端機裡的兩個 session、
+  一次 `claude -p`、daemon 重新啟動和 `/clear`。macOS 上沒有試過，app 裡它的那一列也沒有人在視窗裡看過。它靠 Claude Code 的
+  `asyncRewake` hook 以及 `CLAUDE_PID`、`CLAUDE_CODE_SESSION_ATTENDED` 兩個變數（後者沒有列在 Claude Code 的文件裡）。
 - Intel 的 macOS 和 arm64 的 Linux 都沒有跑過。在 macOS 上，「擁有者的請求不是來自 daemon 自己的 session」這項檢查
   看得比 Linux 少：它認得 session 自己的程式、它的 session id 和 process group，但沒辦法沿著行程的父行程往上找。
 

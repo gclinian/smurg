@@ -60,6 +60,13 @@ impl Drop for Conn {
     }
 }
 
+/// The answer to the owner's auth on an op that is about the caller's own session.
+fn session_only(op: &str) -> ApiError {
+    ApiError::bad(format!(
+        "{op} is called by a session about itself (inside a session smurg started, or a Claude Code that registered itself)"
+    ))
+}
+
 fn ok<T: Serialize>(v: &T) -> ApiResult<serde_json::Value> {
     serde_json::to_value(v).map_err(|e| ApiError::internal(e.to_string()))
 }
@@ -168,7 +175,30 @@ impl Daemon {
         {
             return Some(respond(id, Err(e)));
         }
+        // A registered session has no terminal whose output shows that it lives: its `smurg` commands
+        // and hooks do. A command (not a hook) means that it is in a turn.
+        if let Caller::Session(s) = &caller
+            && s.pty.is_detached()
+        {
+            crate::lock(&s.meta).last_active = std::time::Instant::now();
+            if !matches!(op, Op::Hook(_) | Op::SessionWait(_) | Op::SessionLeave(_)) {
+                self.set_status(s, SessionStatus::Working);
+            }
+        }
         match op {
+            Op::SessionWait(_) => {
+                let Caller::Session(s) = caller else {
+                    return Some(respond(id, Err(session_only("session.wait"))));
+                };
+                let d = self.clone();
+                let out = conn.out.clone();
+                let closed = conn.closed.clone();
+                tokio::spawn(async move {
+                    let unread = d.session_wait(&s, closed).await;
+                    let _ = out.send(respond(id, ok(&SessionWaitResult { unread }))).await;
+                });
+                None
+            }
             Op::MailCheck(p) if p.wait => {
                 let d = self.clone();
                 let out = conn.out.clone();
@@ -698,6 +728,32 @@ impl Daemon {
                 s.pty.close();
                 empty()
             }
+            Op::SessionRegister(p) => ok(&self.register_external(p).await?),
+            Op::SessionMe(_) => {
+                let Caller::Session(s) = caller else {
+                    return Err(session_only("session.me"));
+                };
+                let info = s.info();
+                ok(&SessionMeResult {
+                    address: self.address_text(&s.workspace, &info.name),
+                    session: info,
+                    workspace: s.workspace,
+                    hooks: crate::lock(&s.meta).last_hook.is_some(),
+                })
+            }
+            Op::SessionLeave(_) => {
+                let Caller::Session(s) = caller else {
+                    return Err(session_only("session.leave"));
+                };
+                if !s.pty.is_detached() {
+                    return Err(ApiError::forbidden(
+                        "smurg started this session: it ends when its program exits; only a Claude Code that registered itself leaves",
+                    ));
+                }
+                s.pty.end_detached();
+                empty()
+            }
+            Op::SessionWait(_) => Err(ApiError::internal("session.wait is answered in dispatch")),
             Op::Agents(p) => {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 ok(&self.agents(ws)?)

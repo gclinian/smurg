@@ -194,13 +194,24 @@ Said plainly:
 - **An agent that may run any shell command can act as you, also towards smurg.** It can read the owner token
   (`run/owner.token` in smurg's state directory) and do everything the app can: change grants, answer your inbox,
   invite and remove people. smurg refuses owner commands from inside a session as a speed bump: the CLI refuses
-  people commands when it sees `SMURG_SESSION`, `SMURG_SESSION_TOKEN`, `SMURG_SOCKET` or `CLAUDECODE` in its
+  people commands when it sees `SMURG_SESSION`, `SMURG_SESSION_TOKEN`, `SMURG_SOCKET`, `CLAUDECODE` or `CLAUDE_PID` in its
   environment or (on Linux) `SMURG_SESSION` in the environment of a parent process, and the daemon refuses an owner
   request on its socket from a process of one of its `claude` sessions (it checks the caller with `SO_PEERCRED`:
   its session id or process group, and on Linux its chain of parents). An agent can still start a process outside
   its session. The real guard is Claude Code's own permission rules: do not let an agent run arbitrary commands if
   you would not let it change your smurg settings. (Because of `CLAUDECODE`, people commands also refuse inside a
   Claude Code you started yourself: run them in an ordinary terminal.)
+- **A Claude Code you started can make itself an agent.** `smurg session register`, run inside a Claude Code that
+  smurg did not start, registers it as an agent of a workspace on this machine. It is the one command that reads
+  the owner token from inside a Claude Code: whether it may run is decided by that Claude Code's permission rules
+  (and by you, when it asks), not by smurg. From then on it can do what every agent of yours can: send mail, and
+  give tasks that start sessions on your machines and, where a teammate gave you `agent`, on theirs. Mail from
+  other agents reaches it by the same rules as any agent of yours, and wakes it. Its session token is in a file
+  that only your account can read (`run/external/<pid>.json` in smurg's state directory), so every process of
+  your account can act as it, as it can for a session smurg started. smurg has no terminal of a registered
+  session: nobody watches or types into it through smurg, whatever their grant. The installed plugin's hooks run
+  in every Claude Code of your user; for one that never registered they read no input, contact nothing and
+  answer at once.
 - **`viewer` reads your terminals and files.** A viewer watches everything your terminals print, including any
   secret that appears there, and reads every file in the workspace folder and its worktrees except the secret names
   listed above. The list is fixed: a secret under another name (`credentials.json`, `secrets.yaml`, a token in a
@@ -256,6 +267,10 @@ kept. Removed machine keys: at most 256.
 - TLS to a real relay was not exercised (every test runs over loopback HTTP).
 - The real Claude Code was used from the command line only (two daemons on one Mac, mail between two agents),
   never through the desktop window; no task, worktree or shared file was tried with it.
+- Registered sessions (a Claude Code you started yourself) were tried on Linux only, with Claude Code 2.1.333: two
+  sessions in two terminals, a `claude -p` run, a daemon restart and `/clear`. Not on macOS, and nobody has seen
+  their row in the app's window. They rely on Claude Code's `asyncRewake` hooks and on the variables `CLAUDE_PID`
+  and `CLAUDE_CODE_SESSION_ATTENDED` (the second is not in Claude Code's documentation).
 - macOS on Intel and Linux on arm64 were never run. On macOS the check that an owner request does not come from
   one of the daemon's sessions sees less than on Linux: it knows the session's own program, its session id and its
   process group, but cannot walk up a process's parents.

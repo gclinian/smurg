@@ -76,7 +76,7 @@ async function stopProcess(p: Started, graceMs = 10_000): Promise<void> {
 function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith('SMURG_') || key === 'CLAUDECODE' || key.startsWith('CLAUDE_CODE_') || value === undefined) continue;
+    if (key.startsWith('SMURG_') || key === 'CLAUDECODE' || key === 'CLAUDE_PID' || key.startsWith('CLAUDE_CODE_') || value === undefined) continue;
     env[key] = value;
   }
   env['PATH'] = `${join(REPO, 'target', 'debug')}:${process.env['PATH'] ?? '/usr/bin:/bin'}`;

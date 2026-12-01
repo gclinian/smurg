@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 
 const SMURG: &str = env!("CARGO_BIN_EXE_smurg");
 const FAKE: &str = env!("CARGO_BIN_EXE_smurg-test-claude");
-const MARKERS: [&str; 4] = [
+const MARKERS: [&str; 5] = [
     "SMURG_SESSION",
     "SMURG_SESSION_TOKEN",
     "SMURG_SOCKET",
     "CLAUDECODE",
+    "CLAUDE_PID",
 ];
 
 fn cli(home: &Path, args: &[&str]) -> std::process::Output {

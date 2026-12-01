@@ -162,6 +162,11 @@ function SessionNode({ session, selected }: { session: SessionInfo; selected: bo
         <StatusGlyph status={session.status} />
         <span className="tree-session-name">{session.name}</span>
         {session.kind === 'shell' ? <span className="tree-kind">{t('session.kindShellShort')}</span> : null}
+        {session.external ? (
+          <span className="tree-kind" title={t('session.kindOwnHint')}>
+            {t('session.kindOwnShort')}
+          </span>
+        ) : null}
         <span className="tree-session-folder">{session.folder}</span>
       </button>
       <IconButton icon="split" className="tree-beside" label={t('sidebar.openBeside', { name: session.name })} onClick={() => open(true)} tabIndex={-1} />

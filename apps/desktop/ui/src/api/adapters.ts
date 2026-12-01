@@ -74,6 +74,8 @@ export function roleOn(members: readonly MemberView[], thisMachine: MachineId | 
 }
 
 export function canType(members: readonly MemberView[], thisMachine: MachineId | null, session: SessionInfo): boolean {
+  // A Claude Code its person started and registered: smurg has no terminal of it to type into.
+  if (session.external) return false;
   return session.status !== 'exited' && roleOn(members, thisMachine, session.machine) === 'agent';
 }
 

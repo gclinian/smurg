@@ -114,6 +114,7 @@ impl Env {
             .env_remove("SMURG_SESSION_TOKEN")
             .env_remove("SMURG_SOCKET")
             .env_remove("CLAUDECODE")
+            .env_remove("CLAUDE_PID")
             .output()
             .await
             .unwrap()
@@ -1624,6 +1625,7 @@ fn hook_fast_path_fails_open() {
             .env_remove("SMURG_SESSION_TOKEN")
             .env_remove("SMURG_SOCKET")
             .env_remove("CLAUDECODE")
+            .env_remove("CLAUDE_PID")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped());
         for (k, v) in envs {
@@ -1677,6 +1679,7 @@ fn cli_exit_codes() {
             .env_remove("SMURG_SESSION_TOKEN")
             .env_remove("SMURG_SOCKET")
             .env_remove("CLAUDECODE")
+            .env_remove("CLAUDE_PID")
             .output()
             .unwrap()
     };
@@ -2794,4 +2797,502 @@ async fn the_title_reaches_claude_as_one_name_argument() {
         !out.contains("[prompt]"),
         "the title was taken as a prompt: {out}"
     );
+}
+
+// ---- Registered sessions: a Claude Code its person started, which `smurg session register` makes an
+// ---- agent. The stand-in here is a `sleep` process (its pid is `CLAUDE_PID`) and the `smurg` commands
+// ---- and hooks a Claude Code would run for it.
+
+/// A stand-in for a Claude Code that a person started: a process, and the environment Claude Code
+/// gives its tool commands and hooks.
+struct OwnClaude {
+    child: std::process::Child,
+}
+
+impl OwnClaude {
+    fn start() -> Self {
+        OwnClaude {
+            child: std::process::Command::new("sleep").arg("600").spawn().unwrap(),
+        }
+    }
+
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn command(&self, e: &Env, args: &[&str]) -> tokio::process::Command {
+        let mut c = tokio::process::Command::new(SMURG);
+        c.args(args)
+            .current_dir(&e.proj)
+            .env("SMURG_HOME", &e.home)
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_PID", self.pid().to_string())
+            .env_remove("SMURG_SESSION")
+            .env_remove("SMURG_SESSION_TOKEN")
+            .env_remove("SMURG_SOCKET")
+            .env_remove("SMURG_WORKSPACE")
+            .env_remove("CLAUDE_CODE_SESSION_ATTENDED")
+            .kill_on_drop(true);
+        c
+    }
+
+    /// A `smurg` command as that Claude Code's Bash tool runs it.
+    async fn cli(&self, e: &Env, args: &[&str]) -> Output {
+        self.command(e, args).output().await.unwrap()
+    }
+
+    /// A hook of the plugin (`smurg hook <event>`) with its input.
+    async fn hook(&self, e: &Env, event: &str, input: serde_json::Value) -> serde_json::Value {
+        let mut c = self.command(e, &["hook", event]);
+        c.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        // A hook with no session to speak for answers at once and may be gone before its input is written.
+        let _ = stdin.write_all(input.to_string().as_bytes()).await;
+        drop(stdin);
+        let out = child.wait_with_output().await.unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    /// The `asyncRewake` hook, left running.
+    fn waiter(&self, e: &Env) -> tokio::process::Child {
+        self.command(e, &["hook", "wait"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    async fn register(&self, e: &Env, name: &str) -> SessionInfo {
+        let out = self.cli(e, &["session", "register", "--name", name]).await;
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains(&format!("registered as {MACHINE}/{name}")),
+            "{text}"
+        );
+        e.d.local_sessions(&e.ws)
+            .into_iter()
+            .find(|s| s.name == name && s.status != SessionStatus::Exited)
+            .unwrap()
+    }
+}
+
+impl Drop for OwnClaude {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A session smurg started (the stand-in for Claude Code), idle, and its session token.
+async fn start_with_token(e: &Env, name: &str) -> (SessionInfo, String) {
+    let s = e.start(name, Some("run: echo TOKEN=$SMURG_SESSION_TOKEN")).await;
+    e.wait_output(&s.id, "[idle]").await;
+    let token = e
+        .output(&s.id)
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("TOKEN=").map(str::to_string))
+        .unwrap();
+    (s, token)
+}
+
+fn err_of(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn out_of(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// The exit code of a waiter that ends within `secs`, and what it wrote on stderr.
+async fn waiter_ends(mut w: tokio::process::Child, secs: u64) -> (Option<i32>, String) {
+    let mut err = w.stderr.take().unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(secs), w.wait())
+        .await
+        .expect("the waiter did not end")
+        .unwrap();
+    let mut text = String::new();
+    tokio::io::AsyncReadExt::read_to_string(&mut err, &mut text)
+        .await
+        .unwrap();
+    (status.code(), text)
+}
+
+/// A Claude Code that its person started registers itself, is an agent with its own address, is
+/// refused the people commands, has no terminal for smurg to show, and leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claude_code_registers_itself_and_leaves() {
+    let e = env().await;
+    let c = OwnClaude::start();
+    let link = e.home.join(format!("run/external/{}.json", c.pid()));
+
+    // not an agent yet: the agent commands say how to become one, the hooks answer at once
+    let o = c.cli(&e, &["agents"]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err_of(&o).contains("smurg session register"), "{}", err_of(&o));
+    assert_eq!(
+        c.hook(&e, "Stop", serde_json::json!({})).await,
+        serde_json::json!({})
+    );
+    let (code, said) = waiter_ends(c.waiter(&e), 5).await;
+    assert_eq!((code, said.as_str()), (Some(0), ""));
+    // and a person's terminal cannot register anything
+    let o = e.cli(&["session", "register"]).await;
+    assert!(err_of(&o).contains("CLAUDE_PID"), "{}", err_of(&o));
+
+    let s = c.register(&e, "own").await;
+    assert!(s.external);
+    assert_eq!(s.kind, SessionKind::Claude);
+    assert_eq!(s.status, SessionStatus::Working);
+    assert_eq!(s.folder, "proj");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&link).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(link.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    // it is in the list of agents, and of sessions
+    let o = c.cli(&e, &["agents"]).await;
+    assert!(
+        out_of(&o).contains(&Env::addr("own")),
+        "{}{}",
+        out_of(&o),
+        err_of(&o)
+    );
+    let o = e.cli(&["session", "list"]).await;
+    assert!(out_of(&o).contains("claude (registered)"), "{}", out_of(&o));
+    let o = c.cli(&e, &["session", "me"]).await;
+    assert!(
+        out_of(&o).contains(&format!("address: {}", Env::addr("own"))),
+        "{}",
+        out_of(&o)
+    );
+    assert!(out_of(&o).contains("hooks: not seen yet"), "{}", out_of(&o));
+
+    // again: the same session; another name: refused
+    let o = c.cli(&e, &["session", "register"]).await;
+    assert!(
+        out_of(&o).contains("already registered as"),
+        "{}{}",
+        out_of(&o),
+        err_of(&o)
+    );
+    let o = c.cli(&e, &["session", "register", "--name", "other"]).await;
+    assert!(err_of(&o).starts_with("error: conflict: "), "{}", err_of(&o));
+    assert_eq!(
+        e.d.local_sessions(&e.ws)
+            .iter()
+            .filter(|x| x.status != SessionStatus::Exited)
+            .count(),
+        1
+    );
+    // a name that is taken
+    let c2 = OwnClaude::start();
+    let o = c2.cli(&e, &["session", "register", "--name", "own"]).await;
+    assert!(err_of(&o).starts_with("error: conflict: "), "{}", err_of(&o));
+    // without a name it gets the next automatic one
+    let o = c2.cli(&e, &["session", "register"]).await;
+    assert!(
+        out_of(&o).contains(&format!("registered as {}", Env::addr("claude-1"))),
+        "{}",
+        out_of(&o)
+    );
+
+    // the people commands are refused for it like for any agent
+    for args in [vec!["inbox"], vec!["session", "list"], vec!["plugin", "path"]] {
+        let o = c.cli(&e, &args).await;
+        assert!(
+            err_of(&o).starts_with("error: owner_only: "),
+            "{args:?}: {}",
+            err_of(&o)
+        );
+    }
+    // smurg has no terminal of it
+    for err in [
+        e.api(SessionAttachParams {
+            workspace: None,
+            machine: None,
+            session: s.id,
+            have_offset: None,
+        })
+        .await
+        .map(|_| ())
+        .unwrap_err(),
+        e.api(SessionInputParams {
+            workspace: None,
+            machine: None,
+            session: s.id,
+            data: Base64Bytes::new(b"x".to_vec()),
+        })
+        .await
+        .map(|_| ())
+        .unwrap_err(),
+        e.api(SessionResizeParams {
+            session: s.id,
+            cols: 100,
+            rows: 30,
+        })
+        .await
+        .map(|_| ())
+        .unwrap_err(),
+    ] {
+        assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+        assert!(err.message.contains("no terminal"), "{err:?}");
+    }
+
+    // a hook reaches the daemon now
+    assert_eq!(
+        c.hook(&e, "Stop", serde_json::json!({"hook_event_name": "Stop"}))
+            .await,
+        serde_json::json!({})
+    );
+    e.wait_status(&s.id, SessionStatus::Idle).await;
+    let o = c.cli(&e, &["session", "me"]).await;
+    assert!(out_of(&o).contains("hooks: seen"), "{}", out_of(&o));
+    // a command means a turn
+    e.wait_status(&s.id, SessionStatus::Working).await;
+
+    let o = c.cli(&e, &["session", "leave"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    e.wait_status(&s.id, SessionStatus::Exited).await;
+    wait_for("the link file to go", 5, || !link.exists()).await;
+    let o = c.cli(&e, &["agents"]).await;
+    assert!(err_of(&o).contains("smurg session register"), "{}", err_of(&o));
+    // a session smurg started cannot leave
+    let (own, token) = start_with_token(&e, "started").await;
+    let err = Client::connect(&e.home.join("run/daemon.sock"))
+        .await
+        .call(
+            SessionLeaveParams {},
+            Auth::Session {
+                session: own.id,
+                token,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Forbidden);
+}
+
+/// Two registered sessions exchange a question and its reply. An idle one is told by its `asyncRewake`
+/// hook (exit code 2 and the fixed note); one in a turn is told in the answer to its `Stop` hook.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn registered_sessions_are_woken_by_their_hooks() {
+    let timings = Timings {
+        recheck: Duration::from_millis(200),
+        ..Timings::default()
+    };
+    let e = env_with(false, timings, None).await;
+    let (a, b) = (OwnClaude::start(), OwnClaude::start());
+    let sa = a.register(&e, "a").await;
+    let sb = b.register(&e, "b").await;
+    let stop = serde_json::json!({"hook_event_name": "Stop", "stop_hook_active": false});
+
+    // b ends its turn: idle, and its hook waits
+    assert_eq!(b.hook(&e, "Stop", stop.clone()).await, serde_json::json!({}));
+    e.wait_status(&sb.id, SessionStatus::Idle).await;
+    // in a run nobody attends (`claude -p`) the hook does not wait: the run could not end
+    let unattended = b
+        .command(&e, &["hook", "wait"])
+        .env("CLAUDE_CODE_SESSION_ATTENDED", "0")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (code, said) = waiter_ends(unattended, 5).await;
+    assert_eq!((code, said.as_str()), (Some(0), ""));
+    let first = b.waiter(&e);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // a newer hook of the same session takes over: the older one ends and says nothing
+    let second = b.waiter(&e);
+    let (code, said) = waiter_ends(first, 5).await;
+    assert_eq!((code, said.as_str()), (Some(0), ""));
+
+    // a asks b
+    let o = a
+        .cli(
+            &e,
+            &[
+                "send",
+                "--to",
+                &Env::addr("b"),
+                "--kind",
+                "question",
+                "--subject",
+                "port",
+                "--body",
+                "which port?",
+            ],
+        )
+        .await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    let (code, said) = waiter_ends(second, 10).await;
+    assert_eq!(code, Some(2));
+    assert_eq!(said.trim(), "You have 1 smurg message(s). Run: smurg check");
+
+    // b reads it and replies; a is still in its turn, so it is told when the turn ends
+    let o = b.cli(&e, &["check"]).await;
+    let text = out_of(&o);
+    assert!(text.contains("| which port?"), "{text}");
+    assert!(text.contains(&format!("From: {}", Env::addr("a"))), "{text}");
+    let id = text
+        .lines()
+        .find_map(|l| l.strip_prefix("Id: "))
+        .unwrap()
+        .to_string();
+    let hold = a.waiter(&e);
+    let o = b.cli(&e, &["reply", "--id", &id, "--body", "8080"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    assert_eq!(e.info(&sa.id).status, SessionStatus::Working);
+    let told = a.hook(&e, "Stop", stop.clone()).await;
+    assert_eq!(
+        told["hookSpecificOutput"]["additionalContext"],
+        "You have 1 smurg message(s). Run: smurg check"
+    );
+    let o = a.cli(&e, &["check"]).await;
+    assert!(out_of(&o).contains("| 8080"), "{}", out_of(&o));
+    // the mail was announced in the Stop answer and read: a's waiting hook was never needed
+    let mut hold = hold;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), hold.wait())
+            .await
+            .is_err(),
+        "a's hook fired for mail a was already told about"
+    );
+    drop(hold);
+
+    // mail for a session with no hook waiting stays unread; a hook that starts later is answered
+    assert_eq!(a.hook(&e, "Stop", stop.clone()).await, serde_json::json!({}));
+    e.wait_status(&sa.id, SessionStatus::Idle).await;
+    let o = b
+        .cli(
+            &e,
+            &[
+                "send",
+                "--to",
+                &Env::addr("a"),
+                "--subject",
+                "fyi",
+                "--body",
+                "done",
+            ],
+        )
+        .await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let (code, said) = waiter_ends(a.waiter(&e), 10).await;
+    assert_eq!(code, Some(2), "{said}");
+    // told once: the next hook waits
+    let mut again = a.waiter(&e);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), again.wait())
+            .await
+            .is_err()
+    );
+}
+
+/// A registered session ends when its Claude Code process ends; closing it (or stopping the daemon)
+/// only takes it off the list and never signals the process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_registered_session_ends_with_its_process_and_is_never_signalled() {
+    let timings = Timings {
+        recheck: Duration::from_millis(200),
+        ..Timings::default()
+    };
+    let e = env_with(false, timings, None).await;
+    let mut gone = OwnClaude::start();
+    let s = gone.register(&e, "gone").await;
+    let link = e.home.join(format!("run/external/{}.json", gone.pid()));
+    let waiting = gone.waiter(&e);
+    gone.child.kill().unwrap();
+    gone.child.wait().unwrap();
+    e.wait_status(&s.id, SessionStatus::Exited).await;
+    wait_for("the link file to go", 5, || !link.exists()).await;
+    let (code, said) = waiter_ends(waiting, 5).await;
+    assert_eq!((code, said.as_str()), (Some(0), ""));
+
+    let mut kept = OwnClaude::start();
+    let s = kept.register(&e, "kept").await;
+    let o = e.cli(&["session", "close", "kept"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    e.wait_status(&s.id, SessionStatus::Exited).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        kept.child.try_wait().unwrap().is_none(),
+        "the process was signalled"
+    );
+    // it may register again
+    let s = kept.register(&e, "kept").await;
+    e.d.close_sessions();
+    e.wait_status(&s.id, SessionStatus::Exited).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        kept.child.try_wait().unwrap().is_none(),
+        "the process was signalled"
+    );
+}
+
+/// The plugin is written to two places with one content: the folder for the sessions smurg starts and
+/// a marketplace for a person's own Claude Code. In a session smurg started its `wait` hook ends at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_plugin_for_a_persons_own_claude_code() {
+    let e = env().await;
+    let market = e.home.join("marketplace");
+    let m: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(market.join(".claude-plugin/marketplace.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(m["name"], "smurg");
+    assert_eq!(m["plugins"][0]["source"], "./smurg");
+    let plugin = market.join("smurg");
+    for f in [
+        ".claude-plugin/plugin.json",
+        "skills/smurg/SKILL.md",
+        "hooks/hooks.json",
+    ] {
+        assert_eq!(
+            std::fs::read(plugin.join(f)).unwrap(),
+            std::fs::read(e.home.join("plugin").join(f)).unwrap(),
+            "{f}"
+        );
+    }
+    let hooks: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(plugin.join("hooks/hooks.json")).unwrap()).unwrap();
+    let stop = hooks["hooks"]["Stop"][0]["hooks"].as_array().unwrap();
+    assert_eq!(stop[0]["command"], SMURG);
+    assert_eq!(stop[0]["args"], serde_json::json!(["hook", "Stop"]));
+    assert_eq!(stop[1]["args"], serde_json::json!(["hook", "wait"]));
+    assert_eq!(stop[1]["asyncRewake"], true);
+    // `smurg plugin path` writes and names the same folder
+    let o = e.cli(&["plugin", "path"]).await;
+    assert_eq!(out_of(&o).trim(), plugin.to_str().unwrap());
+
+    // in a session smurg started the `wait` hook ends at once and says nothing: the note is typed there
+    let (s, token) = start_with_token(&e, "s").await;
+    e.wait_status(&s.id, SessionStatus::Idle).await;
+    let o = tokio::process::Command::new(SMURG)
+        .args(["hook", "wait"])
+        .env("SMURG_HOME", &e.home)
+        .env("SMURG_SOCKET", e.home.join("run/daemon.sock"))
+        .env("SMURG_SESSION", s.id.to_string())
+        .env("SMURG_SESSION_TOKEN", &token)
+        .env("CLAUDECODE", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0));
+    assert!(o.stderr.is_empty() && o.stdout.is_empty());
 }

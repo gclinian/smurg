@@ -12,11 +12,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// The variables that mark a session (smurg's) or a Claude Code process.
-const MARKERS: [&str; 4] = [
+const MARKERS: [&str; 5] = [
     "SMURG_SESSION",
     "SMURG_SESSION_TOKEN",
     "SMURG_SOCKET",
     "CLAUDECODE",
+    "CLAUDE_PID",
 ];
 
 /// How far up the process tree to look at most.

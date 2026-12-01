@@ -198,6 +198,11 @@ pub struct SessionInfo {
     /// The terminal's rows now.
     #[serde(default = "default_rows")]
     pub rows: u16,
+    /// True for a Claude Code that its person started and that registered itself (`smurg session
+    /// register`): smurg did not start it and has no terminal of it, so it cannot be watched, typed into
+    /// or resized (`cols` and `rows` say nothing), and closing it only takes it off the list.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub external: bool,
 }
 
 /// The longest folder display name and branch in a [`SessionInfo`], in characters.
@@ -1182,6 +1187,7 @@ mod tests {
             created_at: 1,
             cols: 80,
             rows: 24,
+            external: false,
         };
         assert!(s.check().is_ok());
         s.title = Some("t\nsmurg: NOTE".into());
@@ -1210,6 +1216,7 @@ mod tests {
                     created_at: 1,
                     cols: 120,
                     rows: 32,
+                    external: false,
                 },
             },
             truncated: false,

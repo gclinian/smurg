@@ -166,9 +166,12 @@ enum Cmd {
     Skills(SkillsCmd),
     /// The Claude Code hook entry (used by the smurg plugin).
     Hook {
-        /// The hook event.
+        /// The hook event, or `wait` (the background hook that wakes a registered session).
         event: String,
     },
+    /// The smurg plugin for a Claude Code you started yourself (not one smurg started).
+    #[command(subcommand)]
+    Plugin(PluginCmd),
     /// Print the version.
     Version,
 }
@@ -260,11 +263,34 @@ enum SessionCmd {
     },
     /// The sessions of this machine.
     List,
-    /// End a session.
+    /// End a session. A Claude Code that registered itself is only taken off the list.
     Close {
         /// The session (name or id).
         session: String,
     },
+    /// Inside a Claude Code you started yourself: make it an agent of the workspace.
+    Register {
+        /// The session name, the last part of its address (claude-1 … when left out).
+        #[arg(long)]
+        name: Option<String>,
+        /// The title.
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Inside a session: its address, workspace and status.
+    Me,
+    /// Inside a Claude Code that registered itself: stop being an agent.
+    Leave,
+}
+
+#[derive(Subcommand)]
+enum PluginCmd {
+    /// Install the plugin in Claude Code for your user (`claude plugin install smurg@smurg`).
+    Install,
+    /// Remove it again.
+    Uninstall,
+    /// Print the plugin's folder, for one session: claude --plugin-dir "$(smurg plugin path)".
+    Path,
 }
 
 #[derive(Subcommand)]
@@ -481,7 +507,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     // The hook fast path: before any argument parsing.
     if args.get(1).map(String::as_str) == Some("hook") {
-        std::process::exit(hook::run(args.get(2).map(String::as_str)));
+        std::process::exit(hook::run(args.get(2..).unwrap_or_default()));
     }
     let cli = match Cli::try_parse() {
         Ok(c) => c,
@@ -536,15 +562,191 @@ fn print_json<T: Serialize>(v: &T) -> Result<(), CliError> {
 }
 
 fn need_session(what: &str) -> Result<(), CliError> {
-    if client::session_env().is_none() {
+    if client::session_env().is_some() {
+        return Ok(());
+    }
+    let message = if client::claude_pid().is_some() {
+        format!(
+            "`smurg {what}` is for an agent, and this Claude Code is not one yet: run `smurg session register` first (`smurg skills get smurg` says when)"
+        )
+    } else {
+        format!(
+            "`smurg {what}` runs inside a session smurg started, or inside a Claude Code that registered itself (`smurg session register`)"
+        )
+    };
+    Err(CliError::new(ErrorCode::BadRequest, message))
+}
+
+/// `smurg session register`.
+fn session_register(
+    ws: Option<WorkspaceId>,
+    name: Option<String>,
+    title: Option<String>,
+    json: bool,
+) -> Result<(), CliError> {
+    if client::started_session().is_some() {
         return Err(CliError::new(
-            ErrorCode::BadRequest,
-            format!(
-                "`smurg {what}` runs inside a smurg session (SMURG_SESSION and SMURG_SESSION_TOKEN are not set)"
-            ),
+            ErrorCode::Conflict,
+            "smurg started this session: it is an agent already",
         ));
     }
+    let Some(claude_pid) = client::claude_pid() else {
+        return Err(CliError::new(
+            ErrorCode::BadRequest,
+            "`smurg session register` is run by a Claude Code about itself (CLAUDE_PID is not set here): ask the Claude Code you want in the workspace to run it",
+        ));
+    };
+    // Registered already: the daemon refuses the owner's auth from a registered session's processes,
+    // so ask as that session.
+    if let Some(link) = client::registered_session()
+        && let Ok(mut c) = Client::connect_with(Auth::Session {
+            session: link.session,
+            token: link.token,
+        })
+        && let Ok(me) = c.call(SessionMeParams {})
+    {
+        if name.as_ref().is_some_and(|n| n != &me.session.name) || ws.is_some_and(|w| w != me.workspace) {
+            return Err(CliError::new(
+                ErrorCode::Conflict,
+                format!(
+                    "this Claude Code is registered already as {}: run `smurg session leave` first",
+                    render::l(&me.address)
+                ),
+            ));
+        }
+        if json {
+            return print_json(&SessionRegisterResult {
+                session: me.session,
+                workspace: me.workspace,
+                address: me.address,
+                created: false,
+            });
+        }
+        say!("already registered as {}", render::l(&me.address));
+        return Ok(());
+    }
+    let cwd = std::env::current_dir()?;
+    let r = Client::connect_with(client::owner_auth_for_register()?)?.call(SessionRegisterParams {
+        workspace: ws,
+        cwd: cwd.to_string_lossy().into_owned(),
+        name,
+        title,
+        claude_pid,
+    })?;
+    if json {
+        return print_json(&r);
+    }
+    say!(
+        "registered as {} (workspace {})",
+        render::l(&r.address),
+        r.workspace
+    );
+    say!(
+        "You are an agent of this workspace now, until this Claude Code ends or you run `smurg session leave`."
+    );
+    say!("Run `smurg skills get smurg` for the commands if you have not read it in this conversation.");
     Ok(())
+}
+
+/// `smurg plugin …`: the plugin for a person's own Claude Code.
+fn plugin_cmd(cmd: PluginCmd, json: bool) -> Result<(), CliError> {
+    if inside::in_session() {
+        return Err(inside::owner_only());
+    }
+    let paths = smurg_daemon::StatePaths::new(client::state_dir()?);
+    let exe = std::env::current_exe()?;
+    let write = || {
+        smurg_daemon::util::private_dir(&paths.root)?;
+        smurg_daemon::plugin::write_marketplace(&paths, &exe.to_string_lossy(), SKILL_STUB)
+    };
+    let market = paths.marketplace();
+    let plugin = format!("smurg@{}", smurg_daemon::plugin::MARKETPLACE_NAME);
+    let claude = std::env::var("SMURG_CLAUDE_BIN").unwrap_or_else(|_| "claude".to_string());
+    let run = |args: &[&str]| -> Result<bool, CliError> {
+        let out = std::process::Command::new(&claude)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| {
+                CliError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "cannot run Claude Code ({claude:?}): {e}. Install it, or set SMURG_CLAUDE_BIN to its full path"
+                    ),
+                )
+            })?;
+        if !json {
+            for text in [&out.stdout, &out.stderr] {
+                for line in String::from_utf8_lossy(text)
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                {
+                    say!("  claude: {}", sanitize::show_line(line));
+                }
+            }
+        }
+        Ok(out.status.success())
+    };
+    let failed =
+        |what: &str| CliError::new(ErrorCode::Internal, format!("`claude {what}` failed (see above)"));
+    match cmd {
+        PluginCmd::Path => {
+            write()?;
+            let dir = paths.marketplace_plugin();
+            if json {
+                print_json(&serde_json::json!({ "path": dir }))
+            } else {
+                say!("{}", dir.display());
+                Ok(())
+            }
+        }
+        PluginCmd::Install => {
+            write()?;
+            let market = market.to_string_lossy().into_owned();
+            // A marketplace of that name from an earlier install may point at another state folder.
+            let _ = std::process::Command::new(&claude)
+                .args([
+                    "plugin",
+                    "marketplace",
+                    "remove",
+                    smurg_daemon::plugin::MARKETPLACE_NAME,
+                ])
+                .stdin(std::process::Stdio::null())
+                .output();
+            if !run(&["plugin", "marketplace", "add", &market])? {
+                return Err(failed("plugin marketplace add"));
+            }
+            if !run(&["plugin", "install", &plugin, "--scope", "user"])? {
+                return Err(failed("plugin install"));
+            }
+            if json {
+                return print_json(&serde_json::json!({ "installed": plugin, "marketplace": market }));
+            }
+            say!("installed {plugin} for your user (from {market})");
+            say!(
+                "A Claude Code you start from now on has the smurg skill and hooks. To make one an agent of a"
+            );
+            say!(
+                "workspace, ask it to join smurg (it runs `smurg session register`). Sessions that never register"
+            );
+            say!("are not touched: the hooks answer at once for them.");
+            Ok(())
+        }
+        PluginCmd::Uninstall => {
+            let a = run(&["plugin", "uninstall", &plugin])?;
+            let b = run(&[
+                "plugin",
+                "marketplace",
+                "remove",
+                smurg_daemon::plugin::MARKETPLACE_NAME,
+            ])?;
+            if json {
+                return print_json(&serde_json::json!({ "uninstalled": a, "marketplace_removed": b }));
+            }
+            say!("removed {plugin}");
+            Ok(())
+        }
+    }
 }
 
 /// Adds the retry hint to an error whose outcome is unknown.
@@ -608,7 +810,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
     match cli.cmd {
         Cmd::Hook { event } => {
             // Reached only when `hook` is not the first argument (for example after --json).
-            std::process::exit(hook::run(Some(&event)));
+            std::process::exit(hook::run(&[event]));
         }
         Cmd::Version => {
             if json {
@@ -968,6 +1170,40 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 return print_json(&r);
             }
             render::sessions(&r.sessions);
+            Ok(())
+        }
+        Cmd::Plugin(cmd) => plugin_cmd(cmd, json),
+        Cmd::Session(SessionCmd::Register { name, title }) => session_register(ws, name, title, json),
+        Cmd::Session(SessionCmd::Me) => {
+            need_session("session me")?;
+            let r = Client::connect()?.call(SessionMeParams {})?;
+            if json {
+                return print_json(&r);
+            }
+            say!("address: {}", render::l(&r.address));
+            say!("workspace: {}", r.workspace);
+            say!("status: {}", render::status(r.session.status));
+            if r.session.external {
+                say!(
+                    "started by: your user (registered; smurg has no terminal of it). hooks: {}",
+                    if r.hooks {
+                        "seen"
+                    } else {
+                        "not seen yet (without the smurg plugin's hooks you are not woken for mail)"
+                    }
+                );
+            } else {
+                say!("started by: smurg");
+            }
+            Ok(())
+        }
+        Cmd::Session(SessionCmd::Leave) => {
+            need_session("session leave")?;
+            Client::connect()?.call(SessionLeaveParams {})?;
+            if json {
+                return print_json(&Empty {});
+            }
+            say!("left: this Claude Code is no longer an agent of the workspace");
             Ok(())
         }
         Cmd::Session(SessionCmd::Close { session }) => {

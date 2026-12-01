@@ -14,6 +14,10 @@
 //!   was not a tool start, and after `stuck_idle` (120 s) when it was; `waiting` falls back to `idle`
 //!   after `stuck_idle` too (Esc and a dismissed dialog run no hook);
 //! - a session `starting` for longer than `starting_inbox` (10 s) becomes an inbox item.
+//!
+//! A registered session (a Claude Code its person started, `session.register`) has no terminal: its
+//! note is the answer to its `session.wait` ([`tell_registered`]), the time since its last hook or
+//! `smurg` command stands in for the terminal's silence, and it ends when its process is gone.
 
 use crate::sessions::{Draft, Session, Woken};
 use crate::{Daemon, lock};
@@ -41,11 +45,28 @@ fn tick(d: &Arc<Daemon>) {
         if s.kind != SessionKind::Claude || s.pty.has_exited() {
             continue;
         }
-        let (status, last_hook, started, has_item) = {
+        // A registered session ends when its Claude Code process is gone.
+        let registered = s.pty.is_detached();
+        if registered && !s.pty.detached_process_lives() {
+            s.pty.end_detached();
+            continue;
+        }
+        let (status, last_hook, started, has_item, last_active) = {
             let m = lock(&s.meta);
-            (m.info.status, m.last_hook, m.started, m.status_item.is_some())
+            (
+                m.info.status,
+                m.last_hook,
+                m.started,
+                m.status_item.is_some(),
+                m.last_active,
+            )
         };
-        let silent = s.pty.last_output().elapsed();
+        // It has no terminal to be silent: the time since its last hook or `smurg` command stands in.
+        let silent = if registered {
+            last_active.elapsed()
+        } else {
+            s.pty.last_output().elapsed()
+        };
         match status {
             SessionStatus::Starting if !has_item && started.elapsed() >= t.starting_inbox => {
                 d.note_slow_start(&s);
@@ -95,7 +116,43 @@ fn due(
     })
 }
 
+/// The wake of a registered session (a Claude Code its person started): there is no terminal to type
+/// the note into, so the `session.wait` its `asyncRewake` hook holds open is answered with the number
+/// of unread messages, and the hook wakes Claude Code with the fixed note. Without such a call (the
+/// plugin's hooks are not installed, or the hook ran out of time) the mail waits for the session's
+/// next `Stop` or `smurg check`.
+fn tell_registered(d: &Arc<Daemon>, s: &Arc<Session>) {
+    let quiet = d.cfg.timings.typing_quiet;
+    let grace = d.cfg.timings.stop_grace;
+    let st = d.state();
+    let Some(ws) = st.workspaces.get(&s.workspace) else {
+        return;
+    };
+    let unread: Vec<MailId> = ws.unread(&s.id).iter().map(|m| m.mail.id).collect();
+    if unread.is_empty() {
+        return;
+    }
+    let mut m = lock(&s.meta);
+    if blocked(&m, quiet) || !due(&m.woken_for, &unread, grace) {
+        return;
+    }
+    let Some(tx) = m.waker.take() else {
+        return;
+    };
+    let n = u32::try_from(unread.len()).unwrap_or(u32::MAX);
+    // A caller that went away was told nothing: the mail stays due for the next one.
+    if tx.send(n).is_ok() {
+        for id in &unread {
+            m.woken_for.insert(*id, Woken::Note);
+        }
+    }
+}
+
 fn note_if_due(d: &Arc<Daemon>, s: &Arc<Session>) {
+    if s.pty.is_detached() {
+        tell_registered(d, s);
+        return;
+    }
     let quiet = d.cfg.timings.typing_quiet;
     let grace = d.cfg.timings.stop_grace;
     let n = {
@@ -193,6 +250,7 @@ mod tests {
                 created_at: 0,
                 cols: 80,
                 rows: 24,
+                external: false,
             },
             last_hook: Some(HookEvent::Stop),
             started: Instant::now(),
@@ -203,6 +261,8 @@ mod tests {
             status_item: None,
             draft: Draft::None,
             enter_last: false,
+            last_active: Instant::now(),
+            waker: None,
         };
         let q = Duration::from_secs(3);
         assert!(!blocked(&m, q));

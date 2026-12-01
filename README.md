@@ -41,13 +41,17 @@ for the code on `main`:
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 277 tests pass, none fail, and one is ignored (the relay smoke
+- The Rust workspace (`cargo test --workspace`): 282 tests pass, none fail, and one is ignored (the relay smoke
   test against a relay that is already running). 30 of them are of the site (smurg.ai: its download links and
   its generator). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
+- A Claude Code that its person started, as an agent with no app and no window (new after 0.8.2): with the real
+  Claude Code 2.1.333 on Linux, in two terminals (tmux), two sessions registered themselves from a plain request,
+  one asked the other a question and each idle one was woken by the plugin's hook; also a daemon restart,
+  `/clear`, closing a Claude Code, and a `claude -p` run. Not tried on macOS.
 - The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), one run of the 247 tests of 0.8.2, of which 245 pass
   (the two Linux-only tests are not built there; the site's tests came later), and on GitHub's `macos-15` runner in CI for each release.
 - CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1, 0.8.2).
@@ -223,7 +227,8 @@ Unix socket path is limited to about 100 bytes.
    ```
 
 7. Inside a session, the agent uses the agent commands. The skill teaches them; you normally just ask Claude
-   ("ask the agent on bo-box which port the API uses"). They work only inside a session that smurg started:
+   ("ask the agent on bo-box which port the API uses"). They work inside a session that smurg started, and in a
+   Claude Code you started yourself once it has registered (below):
 
    ```sh
    smurg agents
@@ -233,6 +238,18 @@ Unix socket path is limited to about 100 bytes.
    smurg task start --to <machine> --spec-file spec.md --title "Run the tests" --worktree new:tests
    smurg task done --id t_… --outcome succeeded --body-file result.md
    ```
+
+   Your own Claude Code, in your own terminal, can be an agent too, with no app and no window of smurg. Install
+   the plugin once per computer, start Claude Code as always in the workspace folder and ask it to join:
+
+   ```sh
+   smurg plugin install                     # once: the skill and hooks, for your user's Claude Code
+   claude                                   # then say: join the smurg workspace as api
+   ```
+
+   It runs `smurg session register --name api` and is `<machine>/api` until you close it. smurg cannot show its
+   terminal; mail wakes it through the plugin's hooks. See
+   [docs/AGENTS-GUIDE.md](docs/AGENTS-GUIDE.md#your-own-claude-code-as-an-agent-without-the-app).
 
 8. Mail from a member without a grant waits in the receiving owner's inbox. On that machine:
 
@@ -293,7 +310,9 @@ apps/
 ```
 
 The daemon starts each session in a pseudo-terminal and gives it a plugin directory with the smurg skill and
-Claude Code hooks. The hooks tell the daemon the session's status. Machines talk to each other over Noise channels
+Claude Code hooks. The hooks tell the daemon the session's status. A Claude Code you started yourself joins with
+`smurg session register`; the daemon has no terminal of it, and the same plugin's hooks tell its status and wake
+it for mail. Machines talk to each other over Noise channels
 carried by the relay. The app and the `smurg` command talk to the daemon over a Unix socket. The design is in
 [docs/design/v0.8.0/DESIGN.md](docs/design/v0.8.0/DESIGN.md).
 
@@ -345,7 +364,10 @@ For people
 | `smurg inbox answer <ITEM> allow\|always\|deny\|dismiss` | Answer an item: `allow`, `always`, `deny` (held mail and tasks, machine joins) or `dismiss` |
 | `smurg session start [--kind claude\|shell] [--name <N>] [--worktree <W>] [--title <T>] [--prompt-file <FILE>]` | Start a session (`claude` by default; names are `claude-1` … when left out; the title is `claude --name`) |
 | `smurg session list` | The sessions of this machine |
-| `smurg session close <SESSION>` | End a session |
+| `smurg session close <SESSION>` | End a session (a Claude Code that registered itself is only taken off the list) |
+| `smurg plugin install` | Install the smurg plugin in Claude Code for your user (`claude plugin install smurg@smurg`), for a Claude Code you start yourself |
+| `smurg plugin uninstall` | Remove it again |
+| `smurg plugin path` | Print the plugin's folder, for one session: `claude --plugin-dir "$(smurg plugin path)"` |
 | `smurg attach <SESSION> [--machine <MACHINE>] [--allow-clipboard]` | Watch and type into a session's terminal (Ctrl-] detaches). `--machine`: a session of another machine, its output filtered (no clipboard, title or device control sequences reach your terminal). `--allow-clipboard`: let a session of this machine set your clipboard (OSC 52) |
 | `smurg worktree create <NAME>` | Create a worktree (branch `smurg/<NAME>`) |
 | `smurg worktree list` | The workspace folder and its worktrees |
@@ -354,7 +376,7 @@ For people
 | `smurg files read <PATH> [--machine <MACHINE>] [--worktree <NAME>]` | Print a file of the workspace, here or on another machine |
 | `smurg version` | Print the version |
 
-For agents (inside a session started by smurg)
+For agents (inside a session smurg started, or a Claude Code that registered itself)
 
 | Command | What it does |
 |---|---|
@@ -368,7 +390,10 @@ For agents (inside a session started by smurg)
 | `smurg task done --id <ID> --outcome succeeded\|failed (--body <B> \| --body-file <FILE>)` | Finish the task you work on |
 | `smurg skills get <NAME> [--reference <FILE>]` | Print a guide built into the executable (`smurg`) |
 | `smurg skills list` | The guides |
-| `smurg hook <EVENT>` | The Claude Code hook entry (used by the smurg plugin) |
+| `smurg hook <EVENT>` | The Claude Code hook entry (used by the smurg plugin); `smurg hook wait` is the background hook that wakes a registered session |
+| `smurg session register [--name <NAME>] [--title <TITLE>]` | Inside a Claude Code you started yourself: make it an agent of the workspace |
+| `smurg session me` | The session's address, workspace and status |
+| `smurg session leave` | A registered session stops being an agent |
 
 Errors are one line `error: <code>: <message>` on stderr with exit code 1; usage errors exit 2; "daemon not
 running" exits 3.
