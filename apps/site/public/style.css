@@ -257,7 +257,7 @@ pre {
 /* The picture stands half on the page and half on the band under it. */
 .hero-stage {
   margin-top: 26px;
-  padding-bottom: 56px;
+  padding-bottom: 40px;
   background: linear-gradient(to bottom, var(--bg) 0, var(--bg) 45%, var(--bg-sunk) 45%);
   border-bottom: 1px solid var(--line);
 }
@@ -328,6 +328,13 @@ html:lang(zh-Hant) h1 {
 }
 
 
+.shot figcaption {
+  margin-top: 14px;
+  color: var(--text-3);
+  font-size: 14px;
+  text-align: center;
+}
+
 /* sections */
 
 .band {
@@ -372,22 +379,17 @@ html:lang(zh-Hant) h3 {
   letter-spacing: 0;
 }
 
-/* a feature: words beside a picture of the app */
+/* a feature: its words in two columns, then the whole picture of the app */
 
 .feature {
+  margin-top: 96px;
+}
+
+.feature-text {
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
-  align-items: center;
-  gap: 56px;
-  margin-top: 88px;
-}
-
-.feature.flip .feature-text {
-  order: 2;
-}
-
-.feature.flip {
-  grid-template-columns: minmax(0, 8fr) minmax(0, 5fr);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 48px;
+  margin-bottom: 32px;
 }
 
 .kicker {
@@ -411,8 +413,7 @@ html:lang(zh-Hant) .feature h3 {
   letter-spacing: 0;
 }
 
-.feature-text > p:not(.kicker) {
-  margin-top: 14px;
+.feature-text p:not(.kicker) {
   color: var(--text-2);
 }
 
@@ -444,15 +445,14 @@ html:lang(zh-Hant) .facts li::before {
 }
 
 @media (max-width: 900px) {
-  .feature,
-  .feature.flip {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 28px;
+  .feature {
     margin-top: 64px;
   }
 
-  .feature.flip .feature-text {
-    order: 0;
+  .feature-text {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    margin-bottom: 24px;
   }
 }
 

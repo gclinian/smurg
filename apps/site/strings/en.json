@@ -35,7 +35,8 @@
   "note.windows": "smurg runs on macOS and Linux. There is no Windows version.",
   "note.mobile": "smurg is a desktop app for macOS and Linux. Open this page on your computer to download it.",
   "shot.terminals": "/shots/terminals.webp",
-  "shot.terminalsAlt": "The smurg window. On the left, two people with their computers and sessions. In the middle, two terminals side by side: your own Claude Code session and a teammate’s session that you are watching.",
+  "shot.terminalsAlt": "smurg with two people in one workspace. On the left, Ann and Bo with their computers and sessions. In the middle, Ann’s own Claude Code session, which is writing tests. On the right, Bo’s session, which Ann is watching.",
+  "shot.caption": "The app itself, with real Claude Code sessions of two people in a made-up project.",
 
   "features.title": "A team of people, each with agents of their own",
   "features.lead": "Your Claude Code sessions stay yours: your computer, your login, your terminal. smurg puts them in one place with your teammates’ and lets the agents talk.",
@@ -52,7 +53,7 @@
   "f.inbox.p": "Mail and tasks from a teammate’s agent wait in your inbox until you allow them: once, always for that person, or not at all. Whoever you trust more goes straight through.",
   "f.inbox.a": "An agent reads what arrives as mail from another agent, never as your words.",
   "f.inbox.b": "The inbox also tells you when a session waits for you in its terminal.",
-  "f.inbox.alt": "The inbox with a question from a teammate’s agent that waits to be allowed.",
+  "f.inbox.alt": "Bo’s inbox with a question from Ann’s agent that waits for him, and the buttons Allow once, Always allow and Deny.",
 
   "f.task.kicker": "Tasks",
   "f.task.h": "Hand work to another computer",
@@ -66,7 +67,7 @@
   "f.files.p": "Each computer shows its workspace folder and its git worktrees as a file tree. Open a teammate’s file in the shared editor and several people edit it at once, each with a cursor of their own.",
   "f.files.a": "Reading needs no more than being a member; editing needs that person’s grant.",
   "f.files.b": "Files with the usual names of secrets, such as <code>.env</code> and key files, are never shown to teammates.",
-  "f.files.alt": "The shared editor with a file from a teammate’s computer, and the file tree of that computer beside it.",
+  "f.files.alt": "The shared editor with a file from Bo’s computer open on Ann’s, the file tree and worktrees of that computer beside it, and both people’s cursors in the file.",
 
   "trust.title": "Nothing in between",
   "trust.lead": "smurg adds a way for people and agents to reach each other. It does not put itself between you and Claude Code, or between your team and its data.",

@@ -34,7 +34,8 @@
   <div class="hero-stage">
     <div class="wrap wide">
     <figure class="shot hero-shot">
-      <img src="{{shot.terminals}}" width="2880" height="1800" alt="{{shot.terminalsAlt}}" fetchpriority="high">
+      <img src="{{shot.terminals}}" width="2480" height="1550" alt="{{shot.terminalsAlt}}" fetchpriority="high">
+      <figcaption>{{shot.caption}}</figcaption>
     </figure>
     </div>
   </div>
@@ -48,54 +49,70 @@
 
   <div class="wrap feature">
     <div class="feature-text">
-      <p class="kicker">{{f.mail.kicker}}</p>
-      <h3>{{f.mail.h}}</h3>
-      <p>{{f.mail.p}}</p>
-      <ul class="facts">
-        <li>{{f.mail.a}}</li>
-        <li>{{f.mail.b}}</li>
-      </ul>
+      <div>
+        <p class="kicker">{{f.mail.kicker}}</p>
+        <h3>{{f.mail.h}}</h3>
+      </div>
+      <div>
+        <p>{{f.mail.p}}</p>
+        <ul class="facts">
+          <li>{{f.mail.a}}</li>
+          <li>{{f.mail.b}}</li>
+        </ul>
+      </div>
     </div>
-    <figure class="shot"><img src="/shots/mail.webp" width="2880" height="1800" alt="{{f.mail.alt}}" loading="lazy"></figure>
-  </div>
-
-  <div class="wrap feature flip">
-    <div class="feature-text">
-      <p class="kicker">{{f.inbox.kicker}}</p>
-      <h3>{{f.inbox.h}}</h3>
-      <p>{{f.inbox.p}}</p>
-      <ul class="facts">
-        <li>{{f.inbox.a}}</li>
-        <li>{{f.inbox.b}}</li>
-      </ul>
-    </div>
-    <figure class="shot"><img src="/shots/inbox.webp" width="2880" height="1800" alt="{{f.inbox.alt}}" loading="lazy"></figure>
+    <figure class="shot"><img src="/shots/mail.webp" width="2256" height="1410" alt="{{f.mail.alt}}" loading="lazy"></figure>
   </div>
 
   <div class="wrap feature">
     <div class="feature-text">
-      <p class="kicker">{{f.task.kicker}}</p>
-      <h3>{{f.task.h}}</h3>
-      <p>{{f.task.p}}</p>
-      <ul class="facts">
-        <li>{{f.task.a}}</li>
-        <li>{{f.task.b}}</li>
-      </ul>
+      <div>
+        <p class="kicker">{{f.inbox.kicker}}</p>
+        <h3>{{f.inbox.h}}</h3>
+      </div>
+      <div>
+        <p>{{f.inbox.p}}</p>
+        <ul class="facts">
+          <li>{{f.inbox.a}}</li>
+          <li>{{f.inbox.b}}</li>
+        </ul>
+      </div>
     </div>
-    <figure class="shot"><img src="/shots/task.webp" width="2880" height="1800" alt="{{f.task.alt}}" loading="lazy"></figure>
+    <figure class="shot"><img src="/shots/inbox.webp" width="2256" height="1410" alt="{{f.inbox.alt}}" loading="lazy"></figure>
   </div>
 
-  <div class="wrap feature flip">
+  <div class="wrap feature">
     <div class="feature-text">
-      <p class="kicker">{{f.files.kicker}}</p>
-      <h3>{{f.files.h}}</h3>
-      <p>{{f.files.p}}</p>
-      <ul class="facts">
-        <li>{{f.files.a}}</li>
-        <li>{{f.files.b}}</li>
-      </ul>
+      <div>
+        <p class="kicker">{{f.task.kicker}}</p>
+        <h3>{{f.task.h}}</h3>
+      </div>
+      <div>
+        <p>{{f.task.p}}</p>
+        <ul class="facts">
+          <li>{{f.task.a}}</li>
+          <li>{{f.task.b}}</li>
+        </ul>
+      </div>
     </div>
-    <figure class="shot"><img src="/shots/editor.webp" width="2880" height="1800" alt="{{f.files.alt}}" loading="lazy"></figure>
+    <figure class="shot"><img src="/shots/task.webp" width="2256" height="1410" alt="{{f.task.alt}}" loading="lazy"></figure>
+  </div>
+
+  <div class="wrap feature">
+    <div class="feature-text">
+      <div>
+        <p class="kicker">{{f.files.kicker}}</p>
+        <h3>{{f.files.h}}</h3>
+      </div>
+      <div>
+        <p>{{f.files.p}}</p>
+        <ul class="facts">
+          <li>{{f.files.a}}</li>
+          <li>{{f.files.b}}</li>
+        </ul>
+      </div>
+    </div>
+    <figure class="shot"><img src="/shots/editor.webp" width="2256" height="1410" alt="{{f.files.alt}}" loading="lazy"></figure>
   </div>
 </section>
 

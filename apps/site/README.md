@@ -67,9 +67,28 @@ headless and offline) draws, and you commit the results:
 - `public/shots/*.webp`, the pictures of the app, cut from the screenshots in `shots/` as its `SHOTS` table
   says. When a picture's size changes, change the `width` and `height` of its `<img>` in `pages/home.html`.
 
-The screenshots in `shots/` are of the real app with the real Claude Code, staged: two members (Ann and Bo) with
-made-up addresses and machine names, a small made-up project. Nothing private may be in a pixel of them: no
-real name, address, host name, home folder or Claude account.
+The screenshots in `shots/` (2880 x 1800: 1440 x 900 at twice the density, dark, English, and one in Traditional
+Chinese) show the real interface with real Claude Code sessions, staged: two members (Ann and Bo) with made-up
+addresses, the machine names `ann-laptop` and `bo-desktop`, and a small made-up project (`storefront`). Nothing
+private may be in a pixel of them: no real name, address, host name, home folder, or Claude account or plan.
+
+They are **not pictures of the app's window**. The app's page is drawn by a browser engine without a screen:
+two daemons started with `smurg daemon --ui-bridge <port>` and `smurg-relay-dev`, the built interface
+(`apps/desktop/ui`) opened at `?bridge=<port>&token=<owner token>` as the end-to-end tests do
+([docs/DEVELOPMENT.md](../../docs/DEVELOPMENT.md#the-end-to-end-tests)), in Playwright's WebKit on a Mac (the
+engine nearest to the app's own web view, with a Mac's fonts). So they have no title bar, and the page's
+caption says what they are. The ones committed were made on 2026-12-01 from 0.8.2 on macOS 27.2 with Claude
+Code 2.1.333. To make them again:
+
+- A machine's name: the one that joins takes `smurg join --machine-name` (the join form's "Name of this
+  computer"); the one that creates the workspace takes `{"machine_name": "…"}` in `$SMURG_HOME/config.json`,
+  written before the daemon's first start. Otherwise both use the host name, and the footer of a person's own
+  page shows the daemon's name.
+- Give Claude Code a project folder whose path shows nothing (its banner prints the working directory and the
+  plan), and tell task workers to finish with `--body`, not `--body-file` (a scratch path would be on screen).
+- smurg keeps ended sessions in the sidebar: use fresh state folders for a clean picture.
+- Read every picture at full size before keeping it, and search the page's text for the names that must not be
+  there.
 
 ## Checks
 

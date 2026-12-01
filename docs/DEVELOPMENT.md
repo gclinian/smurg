@@ -282,7 +282,9 @@ decision (recorded in the script's `REVIEWED` set), not a workaround.
 1. **Never signal a process you did not start.** Only the daemon's own recorded children get signals; in tests and
    scripts, stop what you started by its handle or pid, never by name or pattern.
 2. **No real credentials, no real `claude`.** Tests use `smurg-test-claude` and the dev relay's dev login. Never run
-   a test, an experiment or a demo against a real Claude account or a real relay account.
+   a test, an experiment or a demo against a real Claude account or a real relay account. The exceptions are the
+   maintainer's own, on the maintainer's computers with the maintainer's own Claude Code login: the tests with
+   the real Claude Code that the README lists, and the pictures of the site ([apps/site/README.md](../apps/site/README.md)).
 3. **Nothing global.** No global installs, no writes outside the checkout and temporary folders (tests use short
    temporary folders and remove them; cargo keeps its usual download cache). pnpm's store and cache are in `.tools/`, wrangler's state in `.xdg/` and `.wrangler/`. Every
    dependency is pinned to an exact version (`.npmrc` `save-exact`, `=` versions in `Cargo.toml`).

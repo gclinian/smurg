@@ -23,10 +23,10 @@ const { chromium } = require('playwright-core');
 const SHOTS = [
   { out: 'terminals.webp', from: 'terminals.png', part: [0, 0, 1, 1], width: 2480 },
   { out: 'terminals.zh-TW.webp', from: 'terminals.zh-TW.png', part: [0, 0, 1, 1], width: 2480 },
-  { out: 'mail.webp', from: 'mail.png', part: [0, 0, 1, 1], width: 1600 },
-  { out: 'inbox.webp', from: 'inbox.png', part: [0, 0, 1, 1], width: 1600 },
-  { out: 'task.webp', from: 'task.png', part: [0, 0, 1, 1], width: 1600 },
-  { out: 'editor.webp', from: 'editor.png', part: [0, 0, 1, 1], width: 1600 },
+  { out: 'mail.webp', from: 'mail.png', part: [0, 0, 1, 1], width: 2256 },
+  { out: 'inbox.webp', from: 'inbox.png', part: [0, 0, 1, 1], width: 2256 },
+  { out: 'task.webp', from: 'task.png', part: [0, 0, 1, 1], width: 2256 },
+  { out: 'editor.webp', from: 'editor.png', part: [0, 0, 1, 1], width: 2256 },
 ];
 
 const LANGUAGES = [
@@ -118,7 +118,7 @@ for (const shot of SHOTS) {
       const pen = canvas.getContext('2d');
       pen.imageSmoothingQuality = 'high';
       pen.drawImage(image, Math.round(image.naturalWidth * left), Math.round(image.naturalHeight * top), sw, sh, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise((done) => canvas.toBlob(done, 'image/webp', 0.9));
+      const blob = await new Promise((done) => canvas.toBlob(done, 'image/webp', 0.86));
       const bytes = new Uint8Array(await blob.arrayBuffer());
       let text = '';
       for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));

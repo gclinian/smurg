@@ -35,7 +35,8 @@
   "note.windows": "smurg 只支援 macOS 和 Linux，沒有 Windows 版。",
   "note.mobile": "smurg 是 macOS 和 Linux 的桌面 app，請在電腦上打開這一頁下載。",
   "shot.terminals": "/shots/terminals.zh-TW.webp",
-  "shot.terminalsAlt": "smurg 的視窗。左邊列出兩個人和他們的電腦、session；中間並排兩個終端機：你自己的 Claude Code session，和你正在觀看的隊友的 session。",
+  "shot.terminalsAlt": "smurg 的畫面，同一個工作區裡有兩個人。左邊是 Ann 和 Bo，以及他們的電腦和 session；中間是 Ann 自己的 Claude Code session，正在寫測試；右邊是 Ann 正在觀看的 Bo 的 session。",
+  "shot.caption": "這是 app 本身的畫面：兩個人各自的 Claude Code session，專案內容是虛構的。",
 
   "features.title": "一個團隊，每個人都有自己的 agent",
   "features.lead": "你的 Claude Code session 還是你的：你的電腦、你的登入、你的終端機。smurg 把它們和隊友的放在同一個地方，並且讓 agent 彼此說得上話。",
@@ -52,7 +53,7 @@
   "f.inbox.p": "隊友的 agent 寄來的郵件和任務，會先在你的收件匣等你允許：只這一次、以後都允許這個人，或是拒絕。你比較信任的人，可以設定成直接放行。",
   "f.inbox.a": "送到 agent 手上的是「另一個 agent 的來信」，不會被當成你說的話。",
   "f.inbox.b": "有 session 在終端機裡等你的時候，收件匣也會告訴你。",
-  "f.inbox.alt": "收件匣裡有一則隊友的 agent 提出的問題，正在等待允許。",
+  "f.inbox.alt": "Bo 的收件匣：Ann 的 agent 提出的問題正在等他決定，下面有「允許這次」「一律允許」「拒絕」三個按鈕。",
 
   "f.task.kicker": "任務",
   "f.task.h": "把工作交給另一台電腦",
@@ -66,7 +67,7 @@
   "f.files.p": "每台電腦都會把工作區資料夾和它的 git worktree 列成檔案樹。用共用編輯器打開隊友的檔案，好幾個人可以同時編輯，各有各的游標。",
   "f.files.a": "只要是成員就能讀；要編輯，得先有那台電腦主人的授權。",
   "f.files.b": "檔名是常見機密名稱的檔案（例如 <code>.env</code> 和金鑰檔），隊友永遠看不到。",
-  "f.files.alt": "共用編輯器裡開著隊友電腦上的一個檔案，旁邊是那台電腦的檔案樹。",
+  "f.files.alt": "共用編輯器：Ann 的畫面上開著 Bo 電腦裡的一個檔案，旁邊是那台電腦的檔案樹和 worktree，檔案裡看得到兩個人的游標。",
 
   "trust.title": "中間不多放一層",
   "trust.lead": "smurg 只是讓人和 agent 彼此聯絡得上。它不擋在你和 Claude Code 之間，也不擋在團隊和自己的資料之間。",
