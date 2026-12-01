@@ -85,8 +85,8 @@ Code 2.1.333. To make them again:
 
 - A machine's name: the one that joins takes `smurg join --machine-name` (the join form's "Name of this
   computer"); the one that creates the workspace takes `{"machine_name": "…"}` in `$SMURG_HOME/config.json`,
-  written before the daemon's first start. Otherwise both use the host name, and the footer of a person's own
-  page shows the daemon's name.
+  written before the daemon's first start. Otherwise both use the host name, and it would be in the pictures:
+  the footer of a person's own page shows this machine's name in the workspace.
 - Give Claude Code a project folder whose path shows nothing (its banner prints the working directory and the
   plan), and tell task workers to finish with `--body`, not `--body-file` (a scratch path would be on screen).
 - smurg keeps ended sessions in the sidebar: use fresh state folders for a clean picture.
