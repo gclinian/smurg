@@ -90,7 +90,9 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 - 0.8.2 發行的安裝檔本身沒有在視窗裡看過：最後幾輪視窗測試用的是在測試者的 Mac 上建置的版本（用的 macOS SDK 比發行版
   新，標題列在那裡看起來不一樣）。
 - 桌面視窗只在一台 Mac 上用過。Linux 上沒有人看過（測試機沒有螢幕），淺色外觀也沒試過，也沒有人用輸入法實際在裡面打過字。
-  用瀏覽器下載的 app 會被 macOS 怎麼處理（Gatekeeper；這個 app 沒有 Apple 簽章）也沒看過：測試時是用 `curl` 下載或自行建置的。
+  用瀏覽器下載的 app 會被 macOS 怎麼處理（Gatekeeper；這個 app 沒有 Apple 簽章），警告的內容沒有人讀到：在 macOS 27.2 上，
+  替發佈的 0.8.2 手動加上瀏覽器下載的隔離標記之後，它被擋下並跳出警告，但當時螢幕鎖著，沒有人能讀或回應；另一份在第一次啟動
+  之前就移除標記的副本則正常啟動。Apple 自己的做法（在「系統設定」按「強制打開」）沒有試過。
 - 共用 relay 只試過登入，而且只用一個帳號：沒有讓兩台機器的工作區透過它運作，所以 Cloudflare Durable Object 的休眠
   （hibernation）和經過 TLS 的 room 都沒有實際跑過。其他人的 Google 登入也沒試過。
 - 從來沒有用過兩台真的電腦：所有兩位成員的測試，都是兩邊跑在同一台電腦上，透過同一台電腦上的 relay。網路、睡眠和
@@ -106,7 +108,8 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 
 - **桌面 app** 內含 `smurg` 執行檔。Linux：`smurg-desktop-<版本>-linux-<x64|arm64>.deb`（Debian、Ubuntu）或
   `.AppImage`（任何發行版）。macOS：`smurg-desktop-<版本>-darwin-<arm64|x64>.dmg`；app 沒有 Apple 簽章，複製到
-  「應用程式」之後請執行一次 `xattr -dr com.apple.quarantine /Applications/smurg.app`。
+  「應用程式」之後、第一次打開之前，請執行 `xattr -dr com.apple.quarantine /Applications/smurg.app`（在 macOS 27
+  上，警告還開著的那一份 app，執行這行指令沒有用：先關掉警告，或從 `.dmg` 再複製一次）。
 - **只要 `smurg` 指令：** 解開 `smurg-<版本>-<target>.tar.gz`，把 `smurg` 放到你的 `PATH` 上。
 
 release 裡的 `SHA256SUMS` 列出每個檔案的檢查碼。

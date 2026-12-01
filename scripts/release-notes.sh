@@ -51,7 +51,8 @@ smurg runs on Linux and macOS (no Windows). You also need Claude Code (\`claude\
 | macOS, Apple silicon | [smurg-desktop-$version-darwin-arm64.dmg]($base/smurg-desktop-$version-darwin-arm64.dmg) |
 | macOS, Intel | [smurg-desktop-$version-darwin-x64.dmg]($base/smurg-desktop-$version-darwin-x64.dmg) |
 
-The macOS app has no Apple signature (an ad hoc one only). After copying it to Applications, run once:
+The macOS app has no Apple signature (an ad hoc one only). After copying it to Applications, and before
+you open it for the first time, run:
 \`xattr -dr com.apple.quarantine /Applications/smurg.app\`
 
 **Only the \`smurg\` command** (no window): unpack \`smurg-$version-<target>.tar.gz\` and put \`smurg\` on your
