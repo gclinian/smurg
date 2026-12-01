@@ -2083,6 +2083,7 @@ async fn files_and_shared_documents_across_machines() {
         .env_remove("SMURG_SESSION_TOKEN")
         .env_remove("SMURG_SOCKET")
         .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_PID")
         .output()
         .await
         .unwrap();
@@ -2095,6 +2096,7 @@ async fn files_and_shared_documents_across_machines() {
         .env_remove("SMURG_SESSION_TOKEN")
         .env_remove("SMURG_SOCKET")
         .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_PID")
         .output()
         .await
         .unwrap();
@@ -3159,6 +3161,7 @@ async fn bad_remote_session_entries_are_dropped() {
         created_at: 1,
         cols: 80,
         rows: 24,
+        external: false,
     };
     let list = vec![
         info(

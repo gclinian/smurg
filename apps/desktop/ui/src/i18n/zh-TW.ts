@@ -88,6 +88,7 @@ export const zhTW: Record<Key, string> = {
   'terminal.inputFailed': '剛才輸入的內容沒有送出：{message}',
   'terminal.gone': '清單裡已經沒有這個 session。',
   'terminal.ended': '這個 session 已經結束。最後的畫面會留在這裡，直到你關閉窗格。',
+  'terminal.ownTerminal': '這個 Claude Code 是 {member} 在自己的終端機啟動、再加入工作區的。smurg 沒有它的終端機，無法顯示也無法輸入。它和其他 agent 一樣收發 smurg 郵件。',
   'terminal.trustHint': 'Claude Code 正在啟動。如果它詢問是否信任這個資料夾，請在終端機裡回答。',
 
   'session.new': '新的 session',
@@ -96,6 +97,9 @@ export const zhTW: Record<Key, string> = {
   'session.kindClaude': 'Claude Code',
   'session.kindShell': 'Shell',
   'session.kindShellShort': 'sh',
+  'session.kindOwn': '自己的終端機',
+  'session.kindOwnShort': '自開',
+  'session.kindOwnHint': '由本人在自己的終端機啟動的 Claude Code。它已加入工作區；smurg 無法顯示它的終端機。',
   'session.kindClaudeHint': '在終端機裡執行 claude 指令。隊友可以觀看，它也能收發 smurg 郵件。',
   'session.kindShellHint': '你的登入 shell，用來建置、跑測試或操作 git。',
   'session.machine': '電腦',

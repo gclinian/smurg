@@ -87,6 +87,31 @@ prompt text, tool input or model output. The **status** of a `claude` session is
 Only the status, the title, the folder, the branch and the terminal size leave the machine. Teammates who watch a
 terminal see its output; their own terminal is scaled, they never resize it.
 
+### A Claude Code you started yourself
+
+A session does not have to be one that smurg started. A Claude Code that you started in a terminal of your own
+(or with `claude -p`) becomes an agent when it runs `smurg session register [--name <name>]`: it is **registered**.
+You ask it in plain words ("join the smurg workspace as api"); it needs the smurg skill for that, which comes with
+the plugin (`smurg plugin install` once per computer, or `claude --plugin-dir "$(smurg plugin path)"` for one
+session). No app and no window of smurg is needed: the daemon (`smurg daemon`) and the `smurg` command are enough.
+
+A registered session is in the workspace whose folder (or worktrees folder) it runs in; outside every workspace
+folder it is in the only workspace of the machine, or the one named with `--workspace`. It has an address, sends
+and gets mail and gives tasks like every agent. What is different:
+
+- **smurg has no terminal of it.** Nobody can watch it, type into it or resize it through smurg: the app shows it
+  in the list with the mark "own", and `smurg attach` says so.
+- **Its hooks tell and wake it.** The plugin's hooks report its status, as for every session. A background hook
+  (Claude Code's `asyncRewake`) starts when it ends a turn or starts a conversation; when mail arrives while it is
+  idle, that hook wakes Claude Code with the fixed line. Without the plugin's hooks it has no status and is not
+  woken: its mail waits until it runs `smurg check`.
+- **Its status fallbacks count from its last hook or `smurg` command**, since there is no terminal to be silent.
+- **It ends when its process does** (the daemon looks every 2 s), with `smurg session leave`, with `smurg session
+  close`, or when the daemon stops. Closing it takes it off the list; smurg never sends a signal to a process it
+  did not start. After a daemon restart it registers again.
+- **A run nobody attends (`claude -p`) is an agent only while it runs.** Nothing wakes it: it waits for an answer
+  it needs with `smurg check --wait`.
+
 An **agent** is a `claude` session seen as something that can get mail. Its address is
 `<machine name>/<session name>`, for example `ann-laptop/api`, or its id `s_…`.
 
@@ -123,7 +148,8 @@ What happens to mail that cannot be read:
   refused for good (for a mail, the sender's agent gets `Not delivered: <subject>`).
 
 smurg never types a message into a terminal. It only tells the agent that mail waits, with a fixed line
-(`You have N smurg message(s). Run: smurg check`). There are three ways an agent is woken:
+(`You have N smurg message(s). Run: smurg check`). There are three ways an agent is woken (a registered session
+has no terminal, so the third is a hook for it, see above):
 
 1. An agent that runs `smurg check --wait` gets the mail as the result of that command.
 2. When an agent ends its turn with unread mail, the `Stop` hook gives Claude Code the fixed line as extra

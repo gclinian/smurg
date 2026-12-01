@@ -312,6 +312,43 @@ Room socket
 - Caps: at most 32 live sessions per workspace on a machine. A `claude` session's title is passed as one
   argument, `--name=<title>`.
 
+### 7a. Registered sessions (added after 0.8.2)
+
+The owner asked (2026-12-01) that Claude Code sessions can talk to each other without a window, with only the
+command and the skill. A **registered session** is a Claude Code that its person started (a terminal of their own,
+or `claude -p`) and that made itself an agent.
+
+- **Registering.** `smurg session register [--name] [--title]`, run by that Claude Code, calls `session.register`
+  with the owner token, its working directory and `CLAUDE_PID` (Claude Code sets it for its tool commands and
+  hooks). The workspace is the one asked for, else the one whose folder or worktrees folder holds the working
+  directory, else the only one. The daemon makes a session record with `external: true`, kind `claude`, status
+  `working`, and writes the link file `run/external/<pid>.json` (mode 0600: session id, token, workspace). A second
+  call from the same process is that session again; another name is `conflict`.
+- **Acting as it.** `smurg` and `smurg hook` take the session from `SMURG_SESSION`/`SMURG_SESSION_TOKEN` when smurg
+  started the session, else from the link file of `CLAUDE_PID`. Everything after that is the session auth of
+  section 9: the same ops, the same refusals.
+- **No terminal.** The session has a stand-in for its PTY: attach, input and resize answer `conflict`; `close`
+  ends the session here and sends no signal. `SessionInfo.external` tells the app, which shows no terminal.
+- **Status.** The same hook machine. The time since its last hook or `smurg` command stands in for the terminal's
+  silence in the fallbacks; a `smurg` command (not a hook) sets `working`.
+- **Wake.** (a) `check --wait` and (b) the `Stop` answer are unchanged. (c) There is no terminal to type the note
+  into: the plugin has `smurg hook wait` as an `asyncRewake` hook on `Stop` and `SessionStart`. It calls
+  `session.wait`, which the wake engine answers with the number of unread messages when the session is idle and
+  has mail it was not told about, under the same rules as the typed note; the hook then prints the fixed note on
+  stderr and exits with 2, which wakes Claude Code. A newer `session.wait` of a session replaces the older (which
+  gets 0 and says nothing). In a run nobody attends (`CLAUDE_CODE_SESSION_ATTENDED=0`, `claude -p`) the hook ends
+  at once: such a run does not end while an `asyncRewake` hook runs.
+- **End.** The wake engine tests the process every `recheck` (`kill(pid, 0)`); the session also ends with
+  `session.leave`, `session.close`, and the daemon's stop (the link files are removed at start and at stop).
+- **The plugin.** One plugin, written to two places with the same content: `plugin/` (`--plugin-dir`, for the
+  sessions smurg starts) and `marketplace/smurg/` under a marketplace file (`smurg plugin install` runs `claude
+  plugin marketplace add` and `claude plugin install smurg@smurg`). Same name and content, because Claude Code
+  registers the hooks of only one of two enabled plugins of one name: a session smurg started on a machine with
+  the plugin installed runs each hook once, whichever copy is picked. The hooks answer at once, without reading
+  their input, for a Claude Code that is neither.
+- **Not done.** A task cannot be given to a registered session's own process (a task always starts a new
+  session); a registered session is not kept across a daemon restart; nothing registers a session by itself.
+
 ## 8. Mail and tasks
 
 Addresses

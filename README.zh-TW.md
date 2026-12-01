@@ -37,7 +37,7 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 
 驗證過
 
-- Rust workspace（`cargo test --workspace`）：277 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
+- Rust workspace（`cargo test --workspace`）：282 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
   smoke test）。其中 30 個是網站（smurg.ai：下載連結和頁面產生器）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
@@ -45,6 +45,9 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 - 同一批 Rust 測試在 macOS 上：在一台 Apple silicon 的 Mac（macOS 27）把 0.8.2 的 247 個測試跑一次，245 個通過（兩個只在
   Linux 上跑的測試不會在那裡編譯；網站的測試是之後才加的），另外每次發行也在 GitHub 的 `macos-15` runner 上的 CI 跑過。
 - GitHub 上的 CI（`.github/workflows/ci.yml`）：每次發行（0.8.0、0.8.1、0.8.2）的那個 commit，五個工作全部通過。
+- 你自己啟動的 Claude Code 當 agent，不用 app、不用視窗（0.8.2 之後新增）：在 Linux 上用真的 Claude Code 2.1.333，
+  兩個終端機（tmux）裡的兩個 session 聽到白話請求後自己註冊，一個問另一個問題，閒置的那個由 plugin 的 hook 叫醒；
+  也試了 daemon 重新啟動、`/clear`、關掉 Claude Code，以及一次 `claude -p`。macOS 上沒有試過。
 - 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：27 個檔案、181 個測試通過。
 - Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：29 個測試通過，clippy 沒有警告。沒有打開過視窗。
 - 端對端（`pnpm check:e2e`，見 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#the-end-to-end-tests)）：11 個情境，對象是
@@ -190,7 +193,8 @@ release 裡的 `SHA256SUMS` 列出每個檔案的檢查碼。
    ```
 
 7. 在 session 裡，agent 用的是 agent 指令。skill 會教它；平常你只要跟 Claude 說「去問 bo-box 上的 agent，API
-   用哪個 port」就好。這些指令只能在 smurg 啟動的 session 裡使用：
+   用哪個 port」就好。這些指令可以在 smurg 啟動的 session 裡使用，也可以在你自己啟動、而且已經註冊的 Claude Code
+   裡使用（見下方）：
 
    ```sh
    smurg agents
@@ -200,6 +204,18 @@ release 裡的 `SHA256SUMS` 列出每個檔案的檢查碼。
    smurg task start --to <machine> --spec-file spec.md --title "Run the tests" --worktree new:tests
    smurg task done --id t_… --outcome succeeded --body-file result.md
    ```
+
+   你自己在終端機裡開的 Claude Code 也可以當 agent，不需要 app，也不需要 smurg 的任何視窗。每台電腦裝一次 plugin，
+   照平常的方式在工作區資料夾裡啟動 Claude Code，然後請它加入：
+
+   ```sh
+   smurg plugin install                     # 一次就好：把 skill 和 hook 裝進你這個使用者的 Claude Code
+   claude                                   # 然後說：用 api 這個名字加入 smurg 工作區
+   ```
+
+   它會執行 `smurg session register --name api`，在你關掉它之前都是 `<machine>/api`。smurg 沒辦法顯示它的終端機；
+   有 mail 時由 plugin 的 hook 叫醒它。見
+   [docs/AGENTS-GUIDE.md](docs/AGENTS-GUIDE.md#your-own-claude-code-as-an-agent-without-the-app)（英文）。
 
 8. 沒有授權的成員寄來的 mail，會先放在收件那台電腦主人的收件匣裡。在那台機器上：
 
@@ -256,7 +272,8 @@ apps/
 ```
 
 daemon 把每個 session 開在一個虛擬終端機（PTY）裡，並給它一個 plugin 目錄，裡面有 smurg 的 skill 和 Claude Code
-的 hook。hook 會把 session 的狀態告訴 daemon。機器之間透過 relay 轉送的 Noise 通道溝通。app 和 `smurg` 指令則透過
+的 hook。hook 會把 session 的狀態告訴 daemon。你自己啟動的 Claude Code 用 `smurg session register` 加入；daemon 沒有它的
+終端機，同一個 plugin 的 hook 會回報它的狀態，並在有 mail 時叫醒它。機器之間透過 relay 轉送的 Noise 通道溝通。app 和 `smurg` 指令則透過
 Unix socket 跟 daemon 溝通。設計文件在 [docs/design/v0.8.0/DESIGN.md](docs/design/v0.8.0/DESIGN.md)（英文）。
 
 ## 信任模型（摘要）
@@ -304,7 +321,10 @@ Unix socket 跟 daemon 溝通。設計文件在 [docs/design/v0.8.0/DESIGN.md](d
 | `smurg inbox answer <ITEM> allow\|always\|deny\|dismiss` | 回覆收件匣裡的一個項目：`allow`、`always`、`deny`（被擋下的 mail 和任務、機器加入）或 `dismiss` |
 | `smurg session start [--kind claude\|shell] [--name <N>] [--worktree <W>] [--title <T>] [--prompt-file <FILE>]` | 開一個 session（預設是 `claude`；沒給名稱就叫 `claude-1` …；標題就是 `claude --name`） |
 | `smurg session list` | 這台機器的 session |
-| `smurg session close <SESSION>` | 結束一個 session |
+| `smurg session close <SESSION>` | 結束一個 session（自己註冊的 Claude Code 只會從清單拿掉） |
+| `smurg plugin install` | 把 smurg plugin 裝進你這個使用者的 Claude Code（`claude plugin install smurg@smurg`），給你自己啟動的 Claude Code 用 |
+| `smurg plugin uninstall` | 把它移除 |
+| `smurg plugin path` | 印出 plugin 的資料夾，只給單一 session 用：`claude --plugin-dir "$(smurg plugin path)"` |
 | `smurg attach <SESSION> [--machine <MACHINE>] [--allow-clipboard]` | 看某個 session 的終端機並在裡面打字（Ctrl-] 離開）。`--machine`：另一台機器上的 session，它的輸出會經過過濾（剪貼簿、標題和裝置控制序列都不會傳到你的終端機）。`--allow-clipboard`：讓這台機器上的 session 設定你的剪貼簿（OSC 52） |
 | `smurg worktree create <NAME>` | 建立 worktree（分支 `smurg/<NAME>`） |
 | `smurg worktree list` | 工作區資料夾和它的 worktree |
@@ -313,7 +333,7 @@ Unix socket 跟 daemon 溝通。設計文件在 [docs/design/v0.8.0/DESIGN.md](d
 | `smurg files read <PATH> [--machine <MACHINE>] [--worktree <NAME>]` | 印出工作區裡的一個檔案，本機或另一台機器上的都行 |
 | `smurg version` | 印出版本 |
 
-給 agent 用的（在 smurg 啟動的 session 裡）
+給 agent 用的（在 smurg 啟動的 session 裡，或自己註冊的 Claude Code 裡）
 
 | 指令 | 用途 |
 |---|---|
@@ -327,7 +347,10 @@ Unix socket 跟 daemon 溝通。設計文件在 [docs/design/v0.8.0/DESIGN.md](d
 | `smurg task done --id <ID> --outcome succeeded\|failed (--body <B> \| --body-file <FILE>)` | 完成你正在做的任務 |
 | `smurg skills get <NAME> [--reference <FILE>]` | 印出執行檔內建的指南（`smurg`） |
 | `smurg skills list` | 列出指南 |
-| `smurg hook <EVENT>` | Claude Code 的 hook 入口（給 smurg plugin 用） |
+| `smurg hook <EVENT>` | Claude Code 的 hook 入口（給 smurg plugin 用）；`smurg hook wait` 是叫醒註冊 session 的背景 hook |
+| `smurg session register [--name <NAME>] [--title <TITLE>]` | 在你自己啟動的 Claude Code 裡：讓它成為工作區的 agent |
+| `smurg session me` | 這個 session 的地址、工作區和狀態 |
+| `smurg session leave` | 註冊的 session 不再當 agent |
 
 錯誤訊息是 stderr 上的一行 `error: <code>: <message>`，結束碼為 1；用法錯誤是 2；「daemon 沒在跑」是 3。
 

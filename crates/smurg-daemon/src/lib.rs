@@ -28,7 +28,7 @@ mod mail;
 pub mod net;
 mod peercred;
 mod peers;
-mod plugin;
+pub mod plugin;
 mod room;
 mod serve;
 mod server;
@@ -176,6 +176,7 @@ impl DaemonHandle {
             t.abort();
         }
         let _ = std::fs::remove_file(self.daemon.paths.socket());
+        let _ = clear_external(&self.daemon.paths);
         self.daemon.flush_files().await;
         self.daemon.persist.flush().await;
         lock(&self.daemon.lock_file).take();
@@ -234,6 +235,8 @@ impl Daemon {
             lock_file: Mutex::new(Some(lock_file)),
         });
         plugin::write_plugin(&daemon).await?;
+        // No registered session outlives its daemon: the link files of an earlier one name nothing.
+        clear_external(&paths)?;
         daemon.after_load(was_live).await;
 
         let mut tasks = Vec::new();
@@ -572,6 +575,17 @@ impl Daemon {
             s.pty.close();
         }
     }
+}
+
+/// Empties `run/external/` (mode 0700): the link files of registered sessions.
+fn clear_external(paths: &StatePaths) -> std::io::Result<()> {
+    let dir = paths.external();
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    util::private_dir(&dir)
 }
 
 /// Which file of a workspace to write.

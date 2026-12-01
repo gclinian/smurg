@@ -279,6 +279,8 @@ export function TerminalPane({
 
   const name = session ? addressOf(members, session) : pane.session;
   const exited = session?.status === 'exited';
+  /** A Claude Code its person started and registered: there is no terminal of it to show. */
+  const own = session?.external === true;
   return (
     <section
       className={cx('pane', focused && count > 1 && 'pane-focused')}
@@ -309,15 +311,16 @@ export function TerminalPane({
           </span>
         )}
         {session?.kind === 'shell' && <Badge>{t('session.kindShell')}</Badge>}
-        {!writable && session && !exited && machineOnline && (
+        {own && <Badge>{t('session.kindOwn')}</Badge>}
+        {!writable && session && !own && !exited && machineOnline && (
           <span className="pane-readonly" title={t('terminal.readOnlyHint', { member: owner?.member.name ?? '' })}>
             <Icon name="eye" size={12} />
             {t('terminal.watchOnly')}
           </span>
         )}
-        {!local && <span className="pane-scale">{t('terminal.scaled', { percent: Math.round(scale * 100) })}</span>}
+        {!local && !own && <span className="pane-scale">{t('terminal.scaled', { percent: Math.round(scale * 100) })}</span>}
         <span className="pane-actions">
-          {local && session && !exited && (
+          {local && session && !own && !exited && (
             <Button
               variant="ghost"
               size="sm"
@@ -342,7 +345,12 @@ export function TerminalPane({
           <div className="term-host" ref={hostRef} />
         </div>
         {!connected && <div className="pane-overlay">{t('terminal.reconnecting')}</div>}
-        {problem && connected && machineOnline && !exited && (
+        {own && connected && !exited && (
+          <div className="pane-overlay" role="status">
+            {t('terminal.ownTerminal', { member: owner?.member.name ?? '' })}
+          </div>
+        )}
+        {problem && !own && connected && machineOnline && !exited && (
           <div className="pane-overlay pane-overlay-error" role="status">
             {t('terminal.attachFailed', { message: problem })}
           </div>
@@ -374,6 +382,7 @@ function PaneFoot(props: { session: SessionInfo | null; writable: boolean; local
       </p>
     );
   if (local && session.status === 'starting') return <p className="pane-foot pane-foot-attn">{t('terminal.trustHint')}</p>;
+  if (session.external) return null;
   if (!writable)
     return (
       <p className="pane-foot">

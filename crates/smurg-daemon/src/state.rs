@@ -1002,6 +1002,7 @@ mod tests {
                 created_at: 1,
                 cols: 80,
                 rows: 24,
+                external: false,
             },
             cwd: d.to_path_buf(),
             task: None,

@@ -147,9 +147,26 @@ impl StatePaths {
     pub fn credentials(&self) -> PathBuf {
         self.root.join("credentials.json")
     }
-    /// `plugin/`.
+    /// `plugin/`: the plugin directory of the sessions smurg starts (`claude --plugin-dir`).
     pub fn plugin(&self) -> PathBuf {
         self.root.join("plugin")
+    }
+    /// `marketplace/`: a Claude Code plugin marketplace of one plugin, for a person's own Claude Code
+    /// (`smurg plugin install`).
+    pub fn marketplace(&self) -> PathBuf {
+        self.root.join("marketplace")
+    }
+    /// `marketplace/smurg/`: that plugin.
+    pub fn marketplace_plugin(&self) -> PathBuf {
+        self.marketplace().join("smurg")
+    }
+    /// `run/external/`: the link files of the registered sessions.
+    pub fn external(&self) -> PathBuf {
+        self.run().join(smurg_proto::local::EXTERNAL_DIR_NAME)
+    }
+    /// `run/external/<pid>.json`: the link file of the Claude Code with this process id.
+    pub fn external_link(&self, claude_pid: u32) -> PathBuf {
+        self.external().join(format!("{claude_pid}.json"))
     }
     /// `workspaces/`.
     pub fn workspaces(&self) -> PathBuf {

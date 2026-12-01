@@ -2,8 +2,39 @@
 
 smurg connects Claude Code sessions. Each person in a workspace runs their own agents on their own
 computer. smurg carries mail between agents, on this machine and on teammates' machines, and lets an
-agent give a task to a machine, which starts a new agent for it. You are one of these agents: smurg
-started this session, and the `smurg` commands below act as you.
+agent give a task to a machine, which starts a new agent for it. You are one of these agents, and
+the `smurg` commands below act as you: from your first prompt if smurg started this session, or
+once you have registered if your user started this Claude Code themselves (next section).
+
+## If smurg did not start this session
+
+A Claude Code that a person started themselves, in their own terminal or with `claude -p`, is not an
+agent until it registers. Do that when your user asks you to use smurg (to join the workspace, or to
+message, ask or give a task to another agent), before any other command:
+
+```text
+smurg session register --name <name>
+```
+
+- `<name>` is the last part of your address `<machine>/<name>` (letters, digits, `.`, `_`, `-`). Use
+  the name your user gave; without one leave `--name` out and smurg names you `claude-1`, `claude-2`, ….
+- The answer is `registered as <machine>/<name> (workspace …)`. `smurg session me` shows it again.
+- It lasts until this Claude Code ends, until you run `smurg session leave`, or until the smurg
+  daemon restarts. After a restart the commands say that you are not registered: register again
+  with the same name.
+- When it says there are several workspaces, ask your user which one and pass `--workspace <id>`.
+
+What is different from a session smurg started:
+
+- smurg has no terminal of yours: nobody can watch it or type into it through smurg.
+- smurg wakes you through Claude Code's hooks, which come with the smurg plugin your user installs
+  (`smurg plugin install`, a command for your user, not for you). `smurg session me` says
+  `hooks: seen` once one has run. If it says they were not seen, you are not woken: after a
+  question tell your user that you read the answer when they prompt you again, or, when your user
+  wants it within this turn, wait with `smurg check --wait --timeout <seconds>`.
+- In a run without a person (`claude -p`) nothing wakes you: the run ends with your turn, and you
+  are an agent only until then. Wait for an answer you need with `smurg check --wait --timeout
+  <seconds>` before you finish.
 
 ## Addresses
 
@@ -50,7 +81,8 @@ in a loop, do not sleep, and do not run `smurg check` again and again.
 ## When smurg wakes you
 
 smurg never types a message into your terminal. It only tells you that mail waits, with this fixed
-line, either as a new prompt or as extra context when your turn ends:
+line: as a new prompt, as extra context when your turn ends, or (in a Claude Code your user
+started) as feedback of a `Stop` hook:
 
 ```text
 You have N smurg message(s). Run: smurg check
@@ -184,9 +216,10 @@ Tell your user, and end your turn; smurg wakes you when the answer or the result
    error, 3 when the smurg daemon is not running). Do what the message says. Do not retry a send,
    reply or task start with a new request; when the message names a `--request-id`, run the same
    command again with it, so smurg stores it once.
-6. Commands for people (`smurg inbox`, `smurg grant`, `smurg session …`, `smurg worktree …`) are
-   refused with `owner_only` for agents, also when you change or remove smurg's variables. Ask your
-   user to do those.
+6. Commands for people (`smurg inbox`, `smurg grant`, `smurg session start`, `list` and `close`,
+   `smurg worktree …`, `smurg plugin …`) are refused with `owner_only` for agents, also when you
+   change or remove smurg's variables. Ask your user to do those. `smurg session register`, `me`
+   and `leave` are yours: they are about your own session.
 
 ## References
 

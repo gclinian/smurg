@@ -432,8 +432,18 @@ ops! {
     SessionInput = "session.input", Owner, SessionInputParams => Empty;
     /// Set a terminal's size (this machine's sessions only).
     SessionResize = "session.resize", Owner, SessionResizeParams => Empty;
-    /// End a session (this machine's sessions only).
+    /// End a session (this machine's sessions only). A registered session is only taken off the list.
     SessionClose = "session.close", Owner, SessionCloseParams => Empty;
+    /// Register a Claude Code that smurg did not start as an agent of a workspace (`smurg session
+    /// register`, run inside that Claude Code).
+    SessionRegister = "session.register", Owner, SessionRegisterParams => SessionRegisterResult;
+    /// The session of the caller (`smurg session me`; a session's auth only).
+    SessionMe = "session.me", Any, SessionMeParams => SessionMeResult;
+    /// Take the caller's registered session off the list (`smurg session leave`; a session's auth only).
+    SessionLeave = "session.leave", Any, SessionLeaveParams => Empty;
+    /// Wait until the caller's registered session is idle and has mail it was not told about (the
+    /// `asyncRewake` hook of a registered session; a session's auth only).
+    SessionWait = "session.wait", Any, SessionWaitParams => SessionWaitResult;
     /// Every agent the caller may see (`smurg agents`).
     Agents = "agents", Any, AgentsParams => AgentsResult;
     /// Send mail (`smurg send`).
@@ -1220,6 +1230,100 @@ pub struct SessionCloseParams {
     /// The session.
     pub session: SessionId,
 }
+
+/// `session.register`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionRegisterParams {
+    /// The workspace. Left out: the one whose folder (or worktrees folder) holds `cwd`, else the only one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The working directory of that Claude Code (absolute).
+    pub cwd: String,
+    /// The session name (`claude-1` … when left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The process id of that Claude Code (`CLAUDE_PID`). The session ends when the process does.
+    pub claude_pid: u32,
+}
+
+/// `session.register` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionRegisterResult {
+    /// The session.
+    pub session: SessionInfo,
+    /// The workspace it is in.
+    pub workspace: WorkspaceId,
+    /// Its address (`<machine>/<session>`).
+    pub address: String,
+    /// False when this Claude Code was registered already and this is that session.
+    pub created: bool,
+}
+
+/// `session.me`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionMeParams {}
+
+/// `session.me` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionMeResult {
+    /// The session.
+    pub session: SessionInfo,
+    /// The workspace it is in.
+    pub workspace: WorkspaceId,
+    /// Its address (`<machine>/<session>`).
+    pub address: String,
+    /// True when a hook of this session has reached the daemon: the hooks are in place (status and,
+    /// for a registered session, the wake).
+    pub hooks: bool,
+}
+
+/// `session.leave`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionLeaveParams {}
+
+/// `session.wait`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionWaitParams {}
+
+/// `session.wait` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionWaitResult {
+    /// How many unread messages the session is to be told about. 0: a newer `session.wait` of the
+    /// same session took over, or the session ended; the caller says nothing.
+    pub unread: u32,
+}
+
+/// The file in `run/external/` that links a Claude Code process to its registered session: the
+/// daemon writes it at `session.register` and removes it when the session ends; `smurg` inside that
+/// Claude Code (its tool commands and its hooks) reads it to know its session.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalLink {
+    /// The session.
+    pub session: SessionId,
+    /// The session token.
+    pub token: String,
+    /// The workspace.
+    pub workspace: WorkspaceId,
+}
+
+impl fmt::Debug for ExternalLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ExternalLink({}, <redacted>)", self.session)
+    }
+}
+
+/// The directory of [`ExternalLink`] files under `run/`.
+pub const EXTERNAL_DIR_NAME: &str = "external";
 
 /// `agents`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2113,6 +2217,10 @@ mod tests {
             "session.input",
             "session.resize",
             "session.close",
+            "session.register",
+            "session.me",
+            "session.leave",
+            "session.wait",
             "agents",
             "mail.send",
             "mail.check",
@@ -2156,6 +2264,10 @@ mod tests {
         assert_eq!(
             agent_ops,
             [
+                // about the caller's own session only
+                "session.me",
+                "session.leave",
+                "session.wait",
                 "agents",
                 "mail.send",
                 "mail.check",
@@ -2168,6 +2280,8 @@ mod tests {
                 "hook"
             ]
         );
+        // Registering is the owner's: a session cannot make another one.
+        assert_eq!(<SessionRegisterParams as LocalOp>::AUTH, OpAuth::Owner);
         assert_eq!(<SessionStartParams as LocalOp>::OP, "session.start");
     }
 
@@ -2183,6 +2297,9 @@ mod tests {
             "agents",
             "task.list",
             "mail.check",
+            "session.me",
+            "session.leave",
+            "session.wait",
         ] {
             let line = format!(r#"{{"id":1,"op":"{name}","params":{{}},"auth":{{"owner":"x"}}}}"#);
             let req = Request::from_line(&line).unwrap();

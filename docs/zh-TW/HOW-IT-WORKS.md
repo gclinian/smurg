@@ -76,6 +76,27 @@ session 的**狀態**有這幾種：
 離開這台機器的只有狀態、標題、資料夾、分支和終端機大小。來看終端機的隊友看得到它的輸出；他們那邊的終端機會自動縮放，
 但永遠不會改變這個終端機的大小。
 
+### 你自己啟動的 Claude Code
+
+session 不一定要由 smurg 啟動。你在自己的終端機裡啟動的 Claude Code（或 `claude -p`），只要執行
+`smurg session register [--name <名稱>]` 就會成為 agent：這叫**註冊**。你只要用白話請它做（「用 api 這個名字加入 smurg 工作區」）；
+它需要 smurg 的 skill，skill 隨 plugin 提供（每台電腦執行一次 `smurg plugin install`，或只給單一 session 用：
+`claude --plugin-dir "$(smurg plugin path)"`）。不需要 app，也不需要 smurg 的任何視窗：有 daemon（`smurg daemon`）和 `smurg`
+指令就夠了。
+
+註冊的 session 屬於它所在資料夾（或 worktree 資料夾）的那個工作區；不在任何工作區資料夾裡時，屬於這台機器唯一的工作區，
+或用 `--workspace` 指定的那個。它有地址，跟其他 agent 一樣收發 mail、派任務。不同的地方：
+
+- **smurg 沒有它的終端機。** 沒有人能透過 smurg 看它、對它打字或改它的大小：app 在清單裡把它標成「自開」，`smurg attach`
+  也會這樣說。
+- **靠 hook 回報狀態和叫醒。** plugin 的 hook 回報它的狀態，跟其他 session 一樣。它結束一輪或開始一段對話時，會啟動一個
+  背景 hook（Claude Code 的 `asyncRewake`）；它閒置時有 mail 進來，這個 hook 就用那行固定文字叫醒 Claude Code。沒有 plugin 的
+  hook 時，它沒有狀態，也不會被叫醒：mail 會等到它執行 `smurg check`。
+- **狀態的退回時間從它最後一個 hook 或 `smurg` 指令算起**，因為沒有終端機可以判斷安靜多久。
+- **它的程序結束時它就結束**（daemon 每 2 秒看一次），或是執行 `smurg session leave`、`smurg session close`，或 daemon 停止時。
+  關閉它只是把它從清單拿掉；smurg 絕不會對不是自己啟動的程序送信號。daemon 重新啟動後要再註冊一次。
+- **沒有人看著的執行（`claude -p`）只在執行期間是 agent。** 沒有東西會叫醒它：需要答案時用 `smurg check --wait` 等。
+
 **agent** 指的是被當成「可以收信的對象」的 `claude` session。它的地址是 `<機器名稱>/<session 名稱>`，例如
 `ann-laptop/api`，或是它的 id `s_…`。
 
@@ -105,7 +126,7 @@ mail；別台機器寄來的 `result`、`escalation` 或 `task` 一律拒絕，�
   `Not delivered: <主旨>`）。
 
 smurg 絕不會把訊息內容打進終端機。它只會用一行固定的文字（`You have N smurg message(s). Run: smurg check`）告訴 agent 有信在等。
-叫醒 agent 的方式有三種：
+叫醒 agent 的方式有三種（註冊的 session 沒有終端機，所以第三種對它來說是 hook，見上方）：
 
 1. 正在執行 `smurg check --wait` 的 agent，會直接拿到這封 mail 作為指令的結果。
 2. agent 結束一輪時如果還有未讀的 mail，`Stop` hook 會把那行固定文字當成額外的上下文交給 Claude Code，agent 就會接著去讀信。

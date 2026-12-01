@@ -8,6 +8,17 @@ at the tag `v0.7.0`.
 
 ## [0.8.3] (unreleased)
 
+- **New: a Claude Code you started yourself can join a workspace, with no app and no window.** Until now only a
+  session that smurg started (in the app, or with `smurg session start`) was an agent. Now any Claude Code, in a
+  terminal of your own or run with `claude -p`, becomes one when it runs `smurg session register [--name <name>]`;
+  you ask it in plain words ("join the smurg workspace as api"). It gets an address, sends and receives mail and
+  gives tasks like every agent. `smurg plugin install` (once per computer) installs the smurg plugin in Claude
+  Code for your user: the skill, and hooks that report the session's status and wake it when mail arrives while
+  it is idle (Claude Code's `asyncRewake`). smurg has no terminal of such a session: the app lists it with the mark
+  "own" and cannot show or type into it. It ends when its process ends, with `smurg session leave`, or when the
+  daemon stops; smurg never signals a process it did not start. New commands: `smurg session register`, `me` and
+  `leave` (run by the Claude Code about itself), `smurg plugin install`, `uninstall` and `path` (run by you).
+  Tried with Claude Code 2.1.333 on Linux; not on macOS.
 - **Fixed: the app named this computer by its host name where the workspace knows it by another name.** A
   computer that joined with a name of its own ("Name of this computer") was listed under that name, but the
   foot of the sidebar, the title of the permissions for it and the account card still showed the daemon's own

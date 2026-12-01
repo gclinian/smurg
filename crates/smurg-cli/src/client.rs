@@ -3,7 +3,7 @@
 
 use smurg_proto::ErrorCode;
 use smurg_proto::ids::SessionId;
-use smurg_proto::local::{Auth, LocalOp, Request, RequestId, ServerMessage};
+use smurg_proto::local::{Auth, ExternalLink, LocalOp, Request, RequestId, ServerMessage};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -50,13 +50,63 @@ impl From<std::io::Error> for CliError {
     }
 }
 
-/// The session this process runs in, from `SMURG_SESSION` and `SMURG_SESSION_TOKEN`.
-pub fn session_env() -> Option<(SessionId, String)> {
+/// The session smurg started that this process runs in, from `SMURG_SESSION` and
+/// `SMURG_SESSION_TOKEN`.
+pub fn started_session() -> Option<(SessionId, String)> {
     let s = std::env::var("SMURG_SESSION").ok().filter(|v| !v.is_empty())?;
     let t = std::env::var("SMURG_SESSION_TOKEN")
         .ok()
         .filter(|v| !v.is_empty())?;
     Some((s.parse().ok()?, t))
+}
+
+/// The process id of the Claude Code this process runs in: `CLAUDE_PID`, which Claude Code sets for
+/// its tool commands and its hooks.
+pub fn claude_pid() -> Option<u32> {
+    std::env::var("CLAUDE_PID")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|p| *p > 1)
+}
+
+/// The most bytes of a link file read.
+const MAX_LINK: u64 = 4096;
+
+/// The registered session of the Claude Code this process runs in (`smurg session register`): the
+/// link file `run/external/<CLAUDE_PID>.json` that the daemon wrote. `None` in a session smurg
+/// started, outside Claude Code, and in a Claude Code that is not registered.
+pub fn registered_session() -> Option<ExternalLink> {
+    use std::io::Read;
+    let pid = claude_pid()?;
+    let path = smurg_daemon::StatePaths::new(state_dir().ok()?).external_link(pid);
+    let mut buf = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_LINK)
+        .read_to_end(&mut buf)
+        .ok()?;
+    serde_json::from_slice(&buf).ok()
+}
+
+/// The session this process acts as: the one smurg started it in, else the registered session of its
+/// Claude Code.
+pub fn session_env() -> Option<(SessionId, String)> {
+    started_session().or_else(|| registered_session().map(|l| (l.session, l.token)))
+}
+
+/// The owner's auth, read without asking where this process runs. Only `smurg session register`
+/// uses it: that command is run by a Claude Code that is not an agent yet, and Claude Code's own
+/// permission rules decide whether it may run.
+pub fn owner_auth_for_register() -> Result<Auth, CliError> {
+    let path = smurg_daemon::StatePaths::new(state_dir()?).owner_token();
+    match std::fs::read_to_string(&path) {
+        Ok(t) => Ok(Auth::Owner {
+            owner: t.trim().to_string(),
+        }),
+        Err(_) => Err(CliError::not_running()),
+    }
 }
 
 /// The state directory (`$SMURG_HOME` or `~/.smurg/node`).
@@ -76,13 +126,20 @@ pub fn socket_path() -> Result<PathBuf, CliError> {
 /// lists), else the owner token from `run/owner.token`.
 ///
 /// Inside a session without its session variables (an agent that unset them, or a Claude Code that
-/// smurg did not start) the owner token is never read: `owner_only` (see [`crate::inside`]: a speed
-/// bump, not a boundary; the daemon checks the auth itself).
+/// smurg did not start and that is not registered) the owner token is never read: `owner_only` (see
+/// [`crate::inside`]: a speed bump, not a boundary; the daemon checks the auth itself).
 pub fn auth() -> Result<Auth, CliError> {
     if let Some((session, token)) = session_env() {
         return Ok(Auth::Session { session, token });
     }
     if crate::inside::in_session() {
+        // A Claude Code that smurg did not start and that has not registered: say how it becomes an agent.
+        if claude_pid().is_some() && std::env::var_os("SMURG_SESSION").is_none() {
+            return Err(CliError::new(
+                ErrorCode::OwnerOnly,
+                "this Claude Code is not an agent of a smurg workspace yet: for an agent's commands (agents, send, check, reply, task) run `smurg session register` first; every other command is for the person, not for an agent",
+            ));
+        }
         return Err(crate::inside::owner_only());
     }
     let path = smurg_daemon::StatePaths::new(state_dir()?).owner_token();

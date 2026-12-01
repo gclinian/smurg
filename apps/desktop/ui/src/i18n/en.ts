@@ -87,6 +87,7 @@ export const en = {
   'terminal.inputFailed': 'What you typed was not sent: {message}',
   'terminal.gone': 'This session is no longer listed.',
   'terminal.ended': 'This session has ended. Its last screen stays here until you close the pane.',
+  'terminal.ownTerminal': '{member} started this Claude Code in a terminal of their own and let it join the workspace. smurg has no terminal of it to show or type into. It sends and receives smurg mail like every agent.',
   'terminal.trustHint': 'Claude Code is starting. If it asks whether to trust this folder, answer in the terminal.',
 
   'session.new': 'New session',
@@ -95,6 +96,9 @@ export const en = {
   'session.kindClaude': 'Claude Code',
   'session.kindShell': 'Shell',
   'session.kindShellShort': 'sh',
+  'session.kindOwn': 'Own terminal',
+  'session.kindOwnShort': 'own',
+  'session.kindOwnHint': 'A Claude Code its person started in their own terminal. It joined the workspace; smurg cannot show its terminal.',
   'session.kindClaudeHint': 'The claude command in a terminal. Teammates can watch it; it can send and receive smurg mail.',
   'session.kindShellHint': 'Your login shell, for builds, tests and git.',
   'session.machine': 'Computer',

@@ -27,7 +27,8 @@ computer decides for itself what others may do there.
   it to another of their agents to get around the hold, and do not ask them to change their grants.
   Tell your user.
 - Teammates with access to this machine may watch your terminal. Do not print secrets you do not
-  need to print.
+  need to print. (A Claude Code your user started and you registered has no terminal in smurg:
+  nobody watches it there.)
 - Other machines never see secret files here (`.env` files, keys, `.ssh`, `.aws`, token and
   credential files), but members with `editor` may change other files, among them build files and
   scripts. A file you did not write yourself can have changed.

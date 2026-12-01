@@ -6,14 +6,16 @@ use crate::pty::{AttachData, Chunk, ExitInfo, Pty, SpawnSpec};
 use crate::state::{SessionRec, Ws};
 use crate::{Daemon, Save, lock, util, worktree};
 use smurg_proto::ids::{InboxItemId, MailId, SessionId, TaskId, WorkspaceId};
-use smurg_proto::local::{HookEvent, HookParams, HookResult, wake_note};
+use smurg_proto::local::{
+    ExternalLink, HookEvent, HookParams, HookResult, SessionRegisterParams, SessionRegisterResult, wake_note,
+};
 use smurg_proto::types::{
     Address, MAX_LINE_CHARS, SessionInfo, SessionKind, SessionStatus, clean_line, validate_name,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{Notify, broadcast, oneshot, watch};
 
 /// How a session was told about a mail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +64,12 @@ pub(crate) struct Meta {
     pub draft: Draft,
     /// The last key a person pressed was Enter.
     pub enter_last: bool,
+    /// A registered session only: when it last ran a hook or a `smurg` command. It stands in for the
+    /// terminal's silence in the status fallbacks.
+    pub last_active: Instant,
+    /// A registered session only: the `session.wait` that tells it about mail while it is idle. A newer
+    /// one replaces it (the older gets 0).
+    pub waker: Option<oneshot::Sender<u32>>,
 }
 
 /// What a person typed into a session that may still be in its prompt (section 7).
@@ -245,36 +253,7 @@ impl Daemon {
         let id = SessionId::from_random_bytes(util::random8()?);
         let token = util::random_hex(32)?;
 
-        // Name: unique among this machine's sessions; automatic names are never reused.
-        let name = {
-            let st = self.state();
-            let all: Vec<&SessionRec> = st.workspaces.values().flat_map(|w| w.sessions.iter()).collect();
-            match &req.name {
-                Some(n) => {
-                    if all
-                        .iter()
-                        .any(|r| &r.info.name == n && r.info.status != SessionStatus::Exited)
-                    {
-                        return Err(ApiError::conflict(format!(
-                            "a session named {n:?} already runs on this machine"
-                        )));
-                    }
-                    n.clone()
-                }
-                None => {
-                    let prefix = match req.kind {
-                        SessionKind::Claude => "claude-",
-                        SessionKind::Shell => "shell-",
-                    };
-                    let max = all
-                        .iter()
-                        .filter_map(|r| r.info.name.strip_prefix(prefix)?.parse::<u64>().ok())
-                        .max()
-                        .unwrap_or(0);
-                    format!("{prefix}{}", max + 1)
-                }
-            }
-        };
+        let name = self.pick_name(req.kind, req.name.as_deref())?;
 
         let env = self.session_env(&id, &token, &req.ws);
         let (program, args) = match req.kind {
@@ -342,6 +321,7 @@ impl Daemon {
             created_at: util::now_ms(),
             cols: 0,
             rows: 0,
+            external: false,
         };
         let (cols, rows) = pty.size();
         let info = SessionInfo { cols, rows, ..info };
@@ -362,6 +342,8 @@ impl Daemon {
                 status_item: None,
                 draft: Draft::None,
                 enter_last: false,
+                last_active: Instant::now(),
+                waker: None,
             }),
             mail_notify: Notify::new(),
         });
@@ -394,6 +376,299 @@ impl Daemon {
             me.on_exit(&s, info).await;
         });
         Ok(session)
+    }
+
+    /// A session name: unique among this machine's sessions; automatic names are never reused.
+    fn pick_name(&self, kind: SessionKind, wanted: Option<&str>) -> ApiResult<String> {
+        let st = self.state();
+        let all: Vec<&SessionRec> = st.workspaces.values().flat_map(|w| w.sessions.iter()).collect();
+        match wanted {
+            Some(n) => {
+                if all
+                    .iter()
+                    .any(|r| r.info.name == n && r.info.status != SessionStatus::Exited)
+                {
+                    return Err(ApiError::conflict(format!(
+                        "a session named {n:?} already runs on this machine"
+                    )));
+                }
+                Ok(n.to_string())
+            }
+            None => {
+                let prefix = match kind {
+                    SessionKind::Claude => "claude-",
+                    SessionKind::Shell => "shell-",
+                };
+                let max = all
+                    .iter()
+                    .filter_map(|r| r.info.name.strip_prefix(prefix)?.parse::<u64>().ok())
+                    .max()
+                    .unwrap_or(0);
+                Ok(format!("{prefix}{}", max + 1))
+            }
+        }
+    }
+
+    /// The workspace a registering Claude Code belongs to and the folder name shown for it: the
+    /// workspace asked for; else the one whose folder or worktrees folder holds `cwd` (the deepest
+    /// folder wins); else the only workspace of this machine.
+    fn place_of(
+        &self,
+        wanted: Option<WorkspaceId>,
+        cwd: &std::path::Path,
+    ) -> ApiResult<(WorkspaceId, String)> {
+        let st = self.state();
+        // (workspace, folder, the name shown) of every workspace that holds `cwd`.
+        let mut holding: Vec<(WorkspaceId, usize, String)> = Vec::new();
+        for (id, ws) in &st.workspaces {
+            let folder = std::fs::canonicalize(&ws.meta.folder).unwrap_or_else(|_| ws.meta.folder.clone());
+            if cwd.starts_with(&folder) {
+                holding.push((*id, folder.components().count(), ws.folder_name()));
+                continue;
+            }
+            let trees = worktree::worktrees_dir(&folder);
+            if let Ok(rest) = cwd.strip_prefix(&trees)
+                && let Some(first) = rest.components().next()
+            {
+                let name = first.as_os_str().to_string_lossy().into_owned();
+                holding.push((*id, trees.components().count() + 1, name));
+            }
+        }
+        let outside = || {
+            let n = cwd
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "folder".to_string());
+            match clean_line("the folder", &n, smurg_proto::types::MAX_FOLDER_CHARS) {
+                Ok(()) => n,
+                Err(_) => "folder".to_string(),
+            }
+        };
+        match wanted {
+            Some(w) => {
+                if !st.workspaces.contains_key(&w) {
+                    return Err(ApiError::not_found("no such workspace"));
+                }
+                let shown = holding
+                    .iter()
+                    .find(|(id, _, _)| *id == w)
+                    .map(|(_, _, n)| n.clone())
+                    .unwrap_or_else(outside);
+                Ok((w, shown))
+            }
+            None => {
+                if let Some((id, _, n)) = holding.iter().max_by_key(|(_, depth, _)| *depth) {
+                    return Ok((*id, n.clone()));
+                }
+                let mut ids = st.workspaces.keys();
+                match (ids.next(), ids.next()) {
+                    (Some(id), None) => Ok((*id, outside())),
+                    (None, _) => Err(ApiError::not_found(
+                        "this machine has no workspace: its person creates or joins one first (`smurg workspace create <folder>`)",
+                    )),
+                    _ => Err(ApiError::bad(format!(
+                        "{} is in no workspace folder of this machine, and there are several workspaces: pass --workspace <id> ({})",
+                        cwd.display(),
+                        st.workspaces
+                            .iter()
+                            .map(|(id, w)| format!("{id} {:?}", w.meta.name))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))),
+                }
+            }
+        }
+    }
+
+    /// `session.register`: a Claude Code that its person started becomes an agent of a workspace. smurg
+    /// has no terminal of it: it is told about mail through its hooks (the `Stop` answer and
+    /// `session.wait`), its status comes from its hooks, and it ends when its process does
+    /// ([`crate::wake`]) or leaves. The link file in `run/external/` lets `smurg` inside that Claude
+    /// Code find the session.
+    pub(crate) async fn register_external(
+        self: &Arc<Self>,
+        p: SessionRegisterParams,
+    ) -> ApiResult<SessionRegisterResult> {
+        if let Some(n) = &p.name {
+            validate_name(n).map_err(|_| {
+                ApiError::bad(format!(
+                    "{n:?} is not a valid session name (1 to 64 of A-Z a-z 0-9 . _ -)"
+                ))
+            })?;
+        }
+        if let Some(t) = &p.title {
+            clean_line("the title", t, MAX_LINE_CHARS)?;
+        }
+        if p.claude_pid <= 1 {
+            return Err(ApiError::bad("not the process id of a Claude Code"));
+        }
+        let cwd = std::fs::canonicalize(&p.cwd)
+            .ok()
+            .filter(|c| c.is_dir())
+            .ok_or_else(|| ApiError::bad(format!("the folder {:?} does not exist", p.cwd)))?;
+
+        // This Claude Code is registered already: the same session again.
+        let same = self
+            .all_sessions()
+            .into_iter()
+            .find(|s| s.pty.is_detached() && !s.pty.has_exited() && s.pty.pid() == Some(p.claude_pid));
+        if let Some(s) = same {
+            let info = s.info();
+            if p.name.as_ref().is_some_and(|n| n != &info.name)
+                || p.workspace.is_some_and(|w| w != s.workspace)
+            {
+                return Err(ApiError::conflict(format!(
+                    "this Claude Code is registered already as {:?}: run `smurg session leave` first",
+                    info.name
+                )));
+            }
+            return Ok(SessionRegisterResult {
+                address: self.address_text(&s.workspace, &info.name),
+                session: info,
+                workspace: s.workspace,
+                created: false,
+            });
+        }
+
+        let (pty, exit_rx) = Pty::detached(p.claude_pid);
+        if !pty.detached_process_lives() {
+            return Err(ApiError::bad(format!(
+                "no process {} of this user runs: `smurg session register` is run inside a Claude Code",
+                p.claude_pid
+            )));
+        }
+        let (ws_id, display) = self.place_of(p.workspace, &cwd)?;
+        {
+            let live = self
+                .all_sessions()
+                .iter()
+                .filter(|s| s.workspace == ws_id && !s.pty.has_exited())
+                .count();
+            if live >= MAX_LIVE_SESSIONS {
+                return Err(ApiError::conflict(format!(
+                    "{live} sessions run in this workspace on this machine (at most {MAX_LIVE_SESSIONS}): close some first"
+                )));
+            }
+        }
+        let branch = worktree::current_branch(&cwd).await;
+        let id = SessionId::from_random_bytes(util::random8()?);
+        let token = util::random_hex(32)?;
+        let name = self.pick_name(SessionKind::Claude, p.name.as_deref())?;
+        let info = SessionInfo {
+            id,
+            name: name.clone(),
+            machine: self.machine_id,
+            kind: SessionKind::Claude,
+            // It registers from a tool call: it is in a turn.
+            status: SessionStatus::Working,
+            title: p.title.clone(),
+            folder: display,
+            branch,
+            created_at: util::now_ms(),
+            cols: 80,
+            rows: 24,
+            external: true,
+        };
+        let link = ExternalLink {
+            session: id,
+            token: token.clone(),
+            workspace: ws_id,
+        };
+        let mut bytes = serde_json::to_vec(&link).map_err(|e| ApiError::internal(e.to_string()))?;
+        bytes.push(b'\n');
+        self.persist
+            .write_now(self.paths.external_link(p.claude_pid), bytes)
+            .await
+            .map_err(|e| ApiError::internal(format!("cannot write the session's link file: {e}")))?;
+        let session = Arc::new(Session {
+            id,
+            workspace: ws_id,
+            token,
+            kind: SessionKind::Claude,
+            pty,
+            meta: Mutex::new(Meta {
+                info: info.clone(),
+                last_hook: None,
+                started: Instant::now(),
+                last_input: None,
+                woken_for: BTreeMap::new(),
+                waiters: 0,
+                noting: false,
+                status_item: None,
+                draft: Draft::None,
+                enter_last: false,
+                last_active: Instant::now(),
+                waker: None,
+            }),
+            mail_notify: Notify::new(),
+        });
+        let registered = {
+            let mut st = self.state();
+            match st.workspaces.get_mut(&ws_id) {
+                Some(ws) => {
+                    lock(&self.sessions).insert(id, session.clone());
+                    ws.sessions.push(SessionRec {
+                        info: info.clone(),
+                        cwd,
+                        task: None,
+                    });
+                    ws.trim_sessions();
+                    self.save(ws, Save::Sessions);
+                    self.publish_sessions(ws);
+                    true
+                }
+                None => false,
+            }
+        };
+        if !registered {
+            let _ = std::fs::remove_file(self.paths.external_link(p.claude_pid));
+            return Err(ApiError::not_found("no such workspace"));
+        }
+        let me = self.clone();
+        let s = session.clone();
+        tokio::spawn(async move {
+            let info = exit_rx.await.unwrap_or(ExitInfo {
+                code: 0,
+                signal: None,
+            });
+            me.on_exit(&s, info).await;
+        });
+        Ok(SessionRegisterResult {
+            address: self.address_text(&ws_id, &name),
+            session: info,
+            workspace: ws_id,
+            created: true,
+        })
+    }
+
+    /// `<machine>/<session>` of a local session, as text.
+    pub(crate) fn address_text(&self, ws: &WorkspaceId, name: &str) -> String {
+        format!("{}/{name}", self.name_in_ws(ws))
+    }
+
+    /// `session.wait`: answers with the number of unread messages once the wake engine finds this
+    /// registered session idle with mail it was not told about; with 0 when a newer `session.wait` of
+    /// the session took over, the session ended or the caller went away. A session with a terminal
+    /// gets 0 at once (the note is typed there).
+    pub(crate) async fn session_wait(&self, s: &Arc<Session>, mut closed: watch::Receiver<bool>) -> u32 {
+        if !s.pty.is_detached() || s.pty.has_exited() {
+            return 0;
+        }
+        let (tx, rx) = oneshot::channel();
+        if let Some(old) = lock(&s.meta).waker.replace(tx) {
+            let _ = old.send(0);
+        }
+        self.poke_wake();
+        tokio::select! {
+            r = rx => r.unwrap_or(0),
+            _ = async {
+                while !*closed.borrow() {
+                    if closed.changed().await.is_err() {
+                        break;
+                    }
+                }
+            } => 0,
+        }
     }
 
     /// The `PATH` of every session: the folder of this `smurg` first (so that `smurg` inside a session is this
@@ -434,6 +709,13 @@ impl Daemon {
 
     async fn on_exit(self: &Arc<Self>, s: &Arc<Session>, _info: ExitInfo) {
         s.pty.close_input();
+        if s.pty.is_detached() {
+            if let Some(pid) = s.pty.pid() {
+                let _ = std::fs::remove_file(self.paths.external_link(pid));
+            }
+            // A `session.wait` of it ends with 0.
+            lock(&s.meta).waker.take();
+        }
         {
             let mut st = self.state();
             lock(&s.meta).info.status = SessionStatus::Exited;
@@ -529,6 +811,7 @@ impl Daemon {
         {
             let mut m = lock(&s.meta);
             m.last_hook = Some(p.event);
+            m.last_active = Instant::now();
             if p.event == HookEvent::UserPromptSubmit {
                 m.draft = Draft::None;
             }
@@ -586,6 +869,9 @@ impl Daemon {
         if s.pty.has_exited() {
             return Err(ApiError::conflict("the session has exited"));
         }
+        if s.pty.is_detached() {
+            return Err(no_terminal());
+        }
         {
             let mut m = lock(&s.meta);
             m.last_input = Some(Instant::now());
@@ -626,12 +912,18 @@ impl Daemon {
         let s = self
             .session(session)
             .ok_or_else(|| ApiError::not_found("no such session on this machine"))?;
+        if s.pty.is_detached() {
+            return Err(no_terminal());
+        }
         let (data, rx) = s.pty.attach(have_offset);
         Ok((s.info(), data, rx))
     }
 
     /// Sets a terminal's size and announces it (the `sessions` event carries `cols` and `rows`).
     pub(crate) fn resize_session(&self, s: &Session, cols: u16, rows: u16) -> ApiResult<()> {
+        if s.pty.is_detached() {
+            return Err(no_terminal());
+        }
         s.pty.resize(cols, rows)?;
         let (cols, rows) = s.pty.size();
         let mut st = self.state();
@@ -666,6 +958,13 @@ impl Daemon {
         live.or_else(|| ws.sessions.iter().rev().find(|r| r.info.name == name))
             .map(|r| r.info.id)
     }
+}
+
+/// The answer to watching, typing into or resizing a registered session.
+fn no_terminal() -> ApiError {
+    ApiError::conflict(
+        "this Claude Code was started by its person in a terminal of their own: smurg has no terminal of it to show, type into or resize",
+    )
 }
 
 fn update_record(ws: &mut Ws, s: &Session) {

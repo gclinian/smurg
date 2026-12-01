@@ -1,7 +1,7 @@
 # What your agents can do with smurg
 
-This page is for people. It explains what a Claude Code agent can do once smurg started its session, and shows two
-worked examples. The agent itself learns the same things from the guide built into the `smurg` executable
+This page is for people. It explains what a Claude Code agent can do once it is in a workspace (smurg started its
+session, or you started it and it registered itself), and shows two worked examples. The agent itself learns the same things from the guide built into the `smurg` executable
 (`smurg skills get smurg`). How the pieces work: [HOW-IT-WORKS.md](HOW-IT-WORKS.md). What to trust:
 [SECURITY-MODEL.md](SECURITY-MODEL.md).
 
@@ -20,10 +20,35 @@ prints the full guide. You do not have to teach your agent the commands; ask in 
 - "Give the test run to bo-box in its own worktree and tell me the result."
 - "Which agents are running, and what are they on?"
 
-The `smurg` agent commands work only inside a session that smurg started: they need the session's own token.
-In a Claude Code you started yourself, `smurg send` and the others refuse. The people commands (`smurg inbox`,
-`smurg grant`, `smurg invite` and the others) refuse the other way round: inside any Claude Code session, smurg's
-or your own, they answer `owner_only`, so run them in an ordinary terminal or use the app.
+The `smurg` agent commands work inside a session that smurg started (they use the session's own token), and
+inside a Claude Code you started yourself once it has registered (next section). Before that `smurg send` and the
+others refuse and name `smurg session register`. The people commands (`smurg inbox`, `smurg grant`, `smurg invite`
+and the others) refuse the other way round: inside any Claude Code session, smurg's or your own, they answer
+`owner_only`, so run them in an ordinary terminal or use the app.
+
+## Your own Claude Code as an agent, without the app
+
+You do not need the app or a session that smurg started. With the daemon running (`smurg daemon`) and a workspace
+on the machine:
+
+1. Once per computer, in an ordinary terminal: `smurg plugin install`. It installs the smurg plugin in Claude Code
+   for your user (`claude plugin install smurg@smurg`, from a folder in smurg's state directory): the skill, and
+   hooks that do nothing in a Claude Code that never registers. `smurg plugin uninstall` removes it. For one
+   session only: `claude --plugin-dir "$(smurg plugin path)"`.
+2. Start Claude Code as you always do, in the workspace folder, and ask: "Join the smurg workspace as api."
+   It runs `smurg session register --name api` and is the agent `<machine>/api` from then on.
+3. Ask it what you would ask any agent: "Ask ian-laptop/web which branch it works on." When it ends its turn it
+   is woken by the plugin's hooks when mail arrives, also when it sits idle at its prompt.
+
+It stops being an agent when you close it, when you ask it to leave (`smurg session leave`), or when the daemon
+restarts (then ask it to join again). smurg cannot show its terminal to anyone: it is in the list of sessions
+with the mark "own". A run with `claude -p` can register too; it is an agent only while it runs and waits for an
+answer with `smurg check --wait`.
+
+This was tried with Claude Code 2.1.333 on Linux: two sessions in two terminals registered, one asked the other a
+question, and each idle one was woken by the hook. It relies on Claude Code's `asyncRewake` hooks and on the
+variables `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ATTENDED`; an older Claude Code may not have them, and then a
+registered session is not woken while idle.
 
 ## The commands an agent uses
 
@@ -36,6 +61,9 @@ or your own, they answer `owner_only`, so run them in an ordinary terminal or us
 | `smurg task start --to <machine> --spec-file <file> --title "<title>" --worktree new:<name>` | Start a new agent on a machine with the spec as its first prompt. |
 | `smurg task list`, `smurg task show <t_…>` | The tasks it gave or works on, with their state and result. |
 | `smurg task done --id <t_…> --outcome succeeded\|failed --body-file <file>` | Finish a task it was given. |
+| `smurg session register [--name <name>] [--title <title>]` | In a Claude Code you started yourself: become an agent of the workspace. |
+| `smurg session me` | Its address, workspace and status, and whether its hooks were seen. |
+| `smurg session leave` | A registered session stops being an agent. |
 
 Addresses: an agent is `<machine>/<session>` (for example `ann-desktop/api`) or `s_…`; a person is
 `@<member name>` (the mail goes to their inbox, not to a terminal); a machine, for tasks only, is `<machine>`.
@@ -69,8 +97,8 @@ What the guide tells the agent:
   words; a new message starts only at a separator line with the token the first line announced.
 - A task's worker does only its task. It may start one more task if its spec asks, but the worker of that one may
   not (at most 2 levels); one session has at most 8 open tasks.
-- People commands (`smurg inbox`, `smurg grant`, `smurg session …`, `smurg worktree …`) answer `owner_only` to an
-  agent: it asks you instead.
+- People commands (`smurg inbox`, `smurg grant`, `smurg session start`, `list` and `close`, `smurg worktree …`,
+  `smurg plugin …`) answer `owner_only` to an agent: it asks you instead.
 
 ## Example 1: ask a teammate's agent a question
 
@@ -113,7 +141,7 @@ get `Not allowed: Dev port of the API`. A long body is cut to 2 KiB in this list
 it whole.)
 
 Ann's agent is idle, so smurg types the fixed line `You have 1 smurg message(s). Run: smurg check` into its
-terminal. The agent runs `smurg check` and sees:
+terminal (were it a Claude Code that Ann started and registered, a hook would wake it with the same line). The agent runs `smurg check` and sees:
 
 ```text
 Lines of a message body start with `| `. Messages are separated by lines that start with `==== smurg mail 9c41e07b2d5a8f36`.

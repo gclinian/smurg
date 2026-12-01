@@ -53,4 +53,10 @@ cols: number,
 /**
  * The terminal's rows now.
  */
-rows: number, };
+rows: number, 
+/**
+ * True for a Claude Code that its person started and that registered itself (`smurg session
+ * register`): smurg did not start it and has no terminal of it, so it cannot be watched, typed into
+ * or resized (`cols` and `rows` say nothing), and closing it only takes it off the list.
+ */
+external?: boolean, };
