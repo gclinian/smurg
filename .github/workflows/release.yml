@@ -138,7 +138,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev patchelf file xdg-utils
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev patchelf file xdg-utils musl-tools
 
       - name: Toolchain (rust-toolchain.toml)
         run: |
@@ -172,6 +172,18 @@ jobs:
           # staged where the bundler takes it from (apps/desktop/src-tauri/scripts/stage-smurg.sh).
           cd apps/desktop/ui
           pnpm tauri build --ci --bundles "$BUNDLES"
+
+      - name: The command as a static program (the .tar.gz of Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          # The smurg that the desktop packages carry is linked to this runner's glibc, like the app itself. The
+          # .tar.gz is for any Linux, a server above all: it carries a static build (musl), which needs no library
+          # of the computer it runs on. musl-tools gives the C compiler that `ring` is built with.
+          triple="$(uname -m)-unknown-linux-musl"
+          rustup target add "$triple"
+          export "CC_$(printf '%s' "$triple" | tr - _)=musl-gcc"
+          cargo build --release --locked -p smurg-cli --target "$triple"
 
       - name: Collect and check the files of this target
         run: scripts/release-collect.sh "$VERSION" "$TARGET" release-files

@@ -4,10 +4,13 @@
 #   scripts/release-collect.sh X.Y.Z <target> <out dir>      target: linux-x64 | linux-arm64 | darwin-arm64 | darwin-x64
 # Files written to <out dir>:
 #   smurg-X.Y.Z-<target>.tar.gz            smurg-X.Y.Z-<target>/{smurg, LICENSE, NOTICE, THIRD-PARTY-NOTICES.txt}
+#                                          Linux: a static `smurg` (musl), built beside the desktop app's, so it
+#                                          runs on any Linux of that processor; macOS: the same `smurg` as the app's
 #   smurg-desktop-X.Y.Z-<target>.deb       Linux: the desktop app; installs /usr/bin/smurg-desktop and /usr/bin/smurg
 #   smurg-desktop-X.Y.Z-<target>.AppImage  Linux: the desktop app as one file, `smurg` inside
 #   smurg-desktop-X.Y.Z-<target>.dmg       macOS: smurg.app (ad hoc signature), `smurg` inside
 # Checks (each failure names itself and exits 1): the executable is built for this target and says the version;
+# the Linux .tar.gz's executable is static;
 # each package really contains `smurg`, and that copy says the version too; exactly one package of each kind exists.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -20,10 +23,10 @@ if [ -z "$version" ] || [ -z "$out" ]; then
   exit 2
 fi
 case "$target" in
-  linux-x64) os=Linux arch_words='x86-64' ;;
-  linux-arm64) os=Linux arch_words='aarch64' ;;
-  darwin-arm64) os=Darwin arch_words='arm64' ;;
-  darwin-x64) os=Darwin arch_words='x86_64' ;;
+  linux-x64) os=Linux arch_words='x86-64' static=x86_64-unknown-linux-musl ;;
+  linux-arm64) os=Linux arch_words='aarch64' static=aarch64-unknown-linux-musl ;;
+  darwin-arm64) os=Darwin arch_words='arm64' static= ;;
+  darwin-x64) os=Darwin arch_words='x86_64' static= ;;
   *)
     echo "release-collect: unknown target \"$target\"" >&2
     exit 2
@@ -71,9 +74,27 @@ out="$(cd "$out" && pwd -P)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+# The executable of the .tar.gz: on Linux the static build (it needs no library of the computer it runs on, so one
+# file serves every distribution; the one linked to this runner's glibc warns or fails on an older glibc).
+cli="$bin"
+if [ -n "$static" ]; then
+  cli="target/$static/release/smurg"
+  [ -x "$cli" ] || fail "$cli is missing (cargo build --release -p smurg-cli --target $static)"
+  kind="$(file -b "$cli")"
+  case "$kind" in
+    *"$arch_words"*) ;;
+    *) fail "$cli is not a $target executable: $kind" ;;
+  esac
+  case "$kind" in
+    *"statically linked"* | *"static-pie linked"*) ;;
+    *) fail "$cli is not a static executable: $kind" ;;
+  esac
+  says_version "$cli" "$cli"
+fi
+
 name="smurg-$version-$target"
 mkdir "$work/$name"
-cp "$bin" LICENSE NOTICE THIRD-PARTY-NOTICES.txt "$work/$name/"
+cp "$cli" LICENSE NOTICE THIRD-PARTY-NOTICES.txt "$work/$name/"
 chmod 755 "$work/$name/smurg"
 tar -C "$work" -czf "$out/$name.tar.gz" "$name"
 

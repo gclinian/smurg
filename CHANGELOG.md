@@ -6,8 +6,20 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
-## [0.8.3] (unreleased)
+## [0.8.3] - 2026-12-03
 
+- **New: one line installs the `smurg` command on macOS and Linux.** `curl -fsSL https://smurg.ai/install.sh | sh`
+  downloads the newest release's command for your computer, checks it against the release's `SHA256SUMS`, runs
+  its `version`, and puts it in `~/.local/bin` (no sudo, no shell profile is edited; `SMURG_INSTALL_DIR` and
+  `SMURG_VERSION` choose another folder or version). It installs only the command: for a server with no screen,
+  or beside the app. The script is `scripts/install.sh`; smurg.ai serves it after the site's next deploy. Tried
+  on macOS 27 (Apple silicon) and in clean Ubuntu 20.04, 22.04, Debian 12, Rocky Linux 9 and Alpine containers
+  (x86-64); not on an Intel Mac or on 64-bit ARM Linux.
+- **Fixed: the Linux command of the `.tar.gz` needed a new glibc.** The 0.8.2 one was linked to the glibc of the
+  build machine (2.39): on Ubuntu 22.04, Debian 12 and RHEL 9 every run printed a warning about `GLIBC_2.39`, and
+  on Ubuntu 20.04 or Alpine it did not start. The `.tar.gz` now carries a static program (built for
+  `*-unknown-linux-musl`) that needs no library of the computer it runs on. The `smurg` inside the `.deb` and the
+  `.AppImage` is unchanged: it is linked like the desktop app beside it.
 - **New: a Claude Code you started yourself can join a workspace, with no app and no window.** Until now only a
   session that smurg started (in the app, or with `smurg session start`) was an agent. Now any Claude Code, in a
   terminal of your own or run with `claude -p`, becomes one when it runs `smurg session register [--name <name>]`;

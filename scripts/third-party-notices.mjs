@@ -21,6 +21,10 @@ const COMMAND = "node scripts/third-party-notices.mjs";
 const RUST_ROOTS = ["smurg-cli", "smurg-relay-worker"];
 const SHELL_MANIFEST = "apps/desktop/src-tauri/Cargo.toml";
 const UI_PACKAGE = "@smurg/desktop-ui";
+// What a build links in besides crates. The `smurg` of the Linux .tar.gz is a static program (the target
+// *-unknown-linux-musl): it carries musl libc, the copy that the Rust toolchain ships, and MIT asks that musl's
+// notice travels with it. The text is musl's own COPYRIGHT file (https://git.musl-libc.org/cgit/musl/plain/COPYRIGHT).
+const MUSL_COPYRIGHT = "scripts/notices/musl-COPYRIGHT.txt";
 
 // Permissive (and, for MPL-2.0, file-level copyleft) SPDX ids. For these a crate without a license file is listed
 // with its expression only: the standard text is well known.
@@ -413,6 +417,17 @@ function generate() {
   lines.push("");
   for (const p of reviewed) lines.push(`  ${label(p)}: ${p.license}`);
   if (!reviewed.length) lines.push("  (none)");
+  lines.push("");
+  lines.push(rule);
+  lines.push("Built in besides the packages above");
+  lines.push(rule);
+  lines.push("");
+  lines.push("Every Rust program carries the Rust standard library (https://github.com/rust-lang/rust, MIT OR Apache-2.0).");
+  lines.push("");
+  lines.push("The `smurg` executable of the Linux .tar.gz files is a static program: it also carries musl libc");
+  lines.push("(https://musl.libc.org), the copy that the Rust toolchain ships. musl's notice:");
+  lines.push("");
+  lines.push(normalize(readFileSync(join(ROOT, MUSL_COPYRIGHT), "utf8")));
   lines.push("");
 
   const content = lines.join("\n");

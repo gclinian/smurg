@@ -29,23 +29,24 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
 
 ## 目前狀態
 
-**0.8.2 版。** 0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。它還很新。
+**0.8.3 版。** 0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。它還很新。
 0.8.1 是第一個有人實際操作過桌面視窗的版本。那次測試找到 18 個問題；0.8.2 修了其中 15 個，以及後來兩輪視窗測試找到的問題
 （[CHANGELOG.md](CHANGELOG.md)，英文）。如果你裝的是 0.8.0 或 0.8.1，請換成 0.8.2：0.8.1 的 app 裡，需要確認的按鈕按了沒反應
-（結束 session、撤銷邀請、移除成員）。共用的 relay `https://relay.smurg.ai` 已經在運作。
+（結束 session、撤銷邀請、移除成員）。0.8.3 新增：你自己啟動的 Claude Code 也能當 agent、一行指令安裝 `smurg`、
+以及任何發行版都能跑的 Linux 指令。共用的 relay `https://relay.smurg.ai` 已經在運作。
 以下是 `main` 上的程式驗證過和沒驗證過的部分：
 
 驗證過
 
-- Rust workspace（`cargo test --workspace`）：282 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
-  smoke test）。其中 30 個是網站（smurg.ai：下載連結和頁面產生器）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
+- Rust workspace（`cargo test --workspace`）：286 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
+  smoke test）。其中 34 個是網站（smurg.ai：下載連結、頁面產生器和指令的安裝腳本）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
 - 同一批 Rust 測試在 macOS 上：在一台 Apple silicon 的 Mac（macOS 27）把 0.8.2 的 247 個測試跑一次，245 個通過（兩個只在
   Linux 上跑的測試不會在那裡編譯；網站的測試是之後才加的），另外每次發行也在 GitHub 的 `macos-15` runner 上的 CI 跑過。
 - GitHub 上的 CI（`.github/workflows/ci.yml`）：每次發行（0.8.0、0.8.1、0.8.2）的那個 commit，五個工作全部通過。
-- 你自己啟動的 Claude Code 當 agent，不用 app、不用視窗（0.8.2 之後新增）：在 Linux 上用真的 Claude Code 2.1.333，
+- 你自己啟動的 Claude Code 當 agent，不用 app、不用視窗（0.8.3 新增）：在 Linux 上用真的 Claude Code 2.1.333，
   兩個終端機（tmux）裡的兩個 session 聽到白話請求後自己註冊，一個問另一個問題，閒置的那個由 plugin 的 hook 叫醒；
   也試了 daemon 重新啟動、`/clear`、關掉 Claude Code，以及一次 `claude -p`。macOS 上沒有試過。
 - 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：27 個檔案、181 個測試通過。
@@ -114,7 +115,19 @@ smurg 是給用 Claude Code 工作的小團隊用的工作區。
   `.AppImage`（任何發行版）。macOS：`smurg-desktop-<版本>-darwin-<arm64|x64>.dmg`；app 沒有 Apple 簽章，複製到
   「應用程式」之後、第一次打開之前，請執行 `xattr -dr com.apple.quarantine /Applications/smurg.app`（在 macOS 27
   上，警告還開著的那一份 app，執行這行指令沒有用：先在警告視窗按「完成」，不要按「丟到垃圾桶」，或從 `.dmg` 再複製一次）。
-- **只要 `smurg` 指令：** 解開 `smurg-<版本>-<target>.tar.gz`，把 `smurg` 放到你的 `PATH` 上。
+- **只要 `smurg` 指令**（例如沒有螢幕的伺服器），macOS 和 Linux 都只要一行：
+
+  ```sh
+  curl -fsSL https://smurg.ai/install.sh | sh
+  ```
+
+  它會下載最新版裡適合這台電腦的 `smurg`，和該版的 `SHA256SUMS` 比對，再放進 `~/.local/bin`（不用 sudo；
+  `SMURG_INSTALL_DIR` 可以指定別的資料夾，`SMURG_VERSION` 可以指定別的版本）。腳本在
+  [scripts/install.sh](scripts/install.sh)。也可以自己解開 `smurg-<版本>-<target>.tar.gz`，把 `smurg` 放到你的
+  `PATH` 上。從 0.8.3 起，Linux 的指令是靜態連結的程式：x86-64 和 64 位元 ARM 的任何 Linux 都能跑，不管用哪個
+  libc（0.8.2 的要 glibc 2.39 才不會出現警告）。
+  在伺服器上接著做：讓 `smurg daemon` 一直跑著（例如放在 `tmux` 裡），執行 `smurg login`（它會印出一個網址和
+  一組代碼，在任何裝置的瀏覽器上確認即可），再執行 `smurg join <連結> <資料夾>`。
 
 release 裡的 `SHA256SUMS` 列出每個檔案的檢查碼。
 

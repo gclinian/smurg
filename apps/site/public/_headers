@@ -12,6 +12,12 @@
   Cross-Origin-Resource-Policy: same-origin
   Strict-Transport-Security: max-age=31536000
 
+# The installer of the command (scripts/install.sh; `curl -fsSL https://smurg.ai/install.sh | sh`): text, so a
+# browser shows it instead of saving it, and never an old copy for long.
+/install.sh
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=300
+
 # The pictures of the app: their names never change their content, but a new release may replace them.
 /shots/*
   Cache-Control: public, max-age=86400
