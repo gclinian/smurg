@@ -6,6 +6,13 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.8.4] (unreleased)
+
+- **Fixed: the app stayed on its welcome page when a workspace was made in a terminal.** With the app open and no
+  workspace yet, `smurg workspace create` or `smurg join` in a terminal made the workspace, but the window kept
+  showing "Welcome to smurg" until it was opened again: nothing told it. It now asks the daemon every few
+  seconds while it has no workspace, and loads the new one.
+
 ## [0.8.3] - 2026-12-03
 
 - **New: one line installs the `smurg` command on macOS and Linux.** `curl -fsSL https://smurg.ai/install.sh | sh`

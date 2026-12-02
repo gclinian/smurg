@@ -86,6 +86,21 @@ describe('state on screen follows the daemon', () => {
     await waitFor(() => expect(relay()).toBe('Online'));
   });
 
+  it('leaves the welcome page when a workspace was made outside the window', async () => {
+    const mock = new MockTransport({ empty: true });
+    const { renderApp } = await withApp(mock);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    renderApp(<App />);
+    expect(screen.getByRole('heading', { name: 'Welcome to smurg' })).toBeTruthy();
+    // `smurg workspace create` in a terminal: no event says so.
+    mock.workspaces = [{ ...WORKSPACE }];
+    await act(async () => {
+      vi.advanceTimersByTime(3_000);
+    });
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Welcome to smurg' })).toBeNull());
+    expect(document.querySelector('.ws-relay')).toBeTruthy();
+  });
+
   it('asks a newly reachable machine for its sessions again, and says in words why it cannot', async () => {
     const mock = new MockTransport();
     const { renderApp, services } = await withApp(mock);

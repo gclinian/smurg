@@ -473,12 +473,15 @@ export const STATUS_POLL_MS = { offline: 3_000, online: 30_000 } as const;
 /**
  * Whether this computer reaches the relay (the sidebar's Online/Offline) is in `status`, and no event says when it
  * changes: a new workspace is still connecting when its first `status` is read. Ask again, often while it says
- * Offline, now and then while it says Online.
+ * Offline, now and then while it says Online. Without a workspace, ask often too: one made outside this window
+ * (`smurg workspace create` or `smurg join` in a terminal) is in no event either, and the window would stay on
+ * its welcome page (seen while staging the site's recording, 0.8.3).
  */
 export function useStatusWatch(): void {
   const { model } = useApp();
   const connected = useStore(model.connection, (c) => c.state === 'connected');
   const workspaceId = useStore(model.workspaceId);
   const online = useStore(model.status, (s) => s?.workspaces.find((w) => w.id === workspaceId)?.online ?? null);
-  useInterval(() => void model.refreshStatus(), connected && online !== null ? (online ? STATUS_POLL_MS.online : STATUS_POLL_MS.offline) : null);
+  const often = online === false || workspaceId === null;
+  useInterval(() => void model.refreshStatus(), connected && (online !== null || workspaceId === null) ? (often ? STATUS_POLL_MS.offline : STATUS_POLL_MS.online) : null);
 }
