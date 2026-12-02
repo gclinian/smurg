@@ -90,7 +90,7 @@ CI (`.github/workflows/ci.yml`) has four jobs: `rust`, the Rust checks on `ubunt
 on `ubuntu-24.04` with the runner's Google Chrome (it also checks that `THIRD-PARTY-NOTICES.txt` is up to date).
 A release is built by a second workflow, `.github/workflows/release.yml`, from a tag ([RELEASING.md](RELEASING.md)).
 
-What was and was not verified is listed in one place: the [README](../README.md#status), Status.
+What was and was not verified is listed in one place: [STATUS.md](STATUS.md).
 
 ## How the tests work
 
@@ -177,7 +177,7 @@ answered by `smurg check` and `smurg reply` (`crates/smurg-cli/src/bin/test_clau
 
 ## Running things by hand
 
-The walkthrough in the [README](../README.md#try-it-from-source) runs a dev relay and two daemons on one computer.
+The walkthrough in [TRY-FROM-SOURCE.md](TRY-FROM-SOURCE.md) runs a dev relay and two daemons on one computer.
 Useful variables:
 
 | Variable | Used by | Meaning |

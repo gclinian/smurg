@@ -68,8 +68,8 @@ headless and offline) draws, and you commit the results:
 
 - `public/og.png` and `public/zh-TW/og.png`, the preview picture of a link, from each language's `hero.h1`;
 - `public/favicon.ico` and `public/apple-touch-icon.png` from `public/favicon.svg` (the app's icon);
-- `public/shots/*.webp`, the pictures of the app, cut from the screenshots in `shots/` as its `SHOTS` table
-  says. When a picture's size changes, change the `width` and `height` of its `<img>` in `pages/home.html`.
+- `public/shots/*.webp` except `demo*.webp`, the pictures of the app, cut from the screenshots in `shots/` as
+  its `SHOTS` table says. When a picture's size changes, change the `width` and `height` of its `<img>` in `pages/home.html`.
 
 The screenshots in `shots/` (2880 x 1800: 1440 x 900 at twice the density, dark, English, and one in Traditional
 Chinese) show the real interface with real Claude Code sessions, staged: two members (Ann and Bo) with made-up
@@ -93,6 +93,29 @@ Code 2.1.333. To make them again:
 - smurg keeps ended sessions in the sidebar: use fresh state folders for a clean picture.
 - Read every picture at full size before keeping it, and search the page's text for the names that must not be
   there.
+
+### The recording at the top
+
+`public/shots/demo.webp` and `demo.zh-TW.webp` (1600 x 925, about 1 MB each, 26 and 29 seconds) are recordings of
+the same stage, not drawings: Ann types a question for the agent on Bo's computer, and the frames show what her
+window showed until the answer was back. The home pages show them first (people who ask for reduced motion get
+the still picture `terminals*.webp`), and so do the READMEs. They were made on 2026-12-03 from 0.8.3 on macOS
+27.2 with Claude Code 2.1.333, at 1280 x 740 CSS pixels and twice the density. To make them again:
+
+1. `STAGE_DIR=<an empty private folder> VW=1280 VH=740 node apps/site/scripts/demo-stage.mjs` (its header says
+   what it needs) and, through its socket: Ann creates the workspace `storefront` from her project folder, Bo
+   joins with `--machine-name bo-desktop`, each gives the other `smurg grant <name> --role agent --mail allow`
+   (so that no question waits in an inbox), and each starts one session (`checkout`, `api`).
+2. Open the page again when the workspace did not exist at its first load (`openPage('ann', 'zh-TW')` for the
+   Chinese interface). In Ann's page click her session, then Shift+click Bo's; do the same in Bo's page with his
+   own first, so that his terminal has the size of the pane Ann watches it in ("99%" in its header, not "63%").
+3. Let the agents exchange one question first (`say`, then `settle`): the first time, each loads the smurg skill
+   and reads its guide, which makes a long take. Then give each some work whose answer fills its terminal
+   (`say`, `settle`), so that the banner of Claude Code, which names the plan and the folder, is out of sight.
+4. `record(page, 'frames', '<the question>')`, then
+   `python3 apps/site/scripts/demo-assemble.py <STAGE_DIR>/frames public/shots/demo.webp 1600 80`.
+5. Look at the first and the last frame at full size, and at the animation in a browser, before you keep it:
+   the same rules as for the pictures. Then `stop`.
 
 ## Checks
 

@@ -31,7 +31,8 @@
   "note.windows": "smurg 只支援 macOS 和 Linux，沒有 Windows 版。",
   "note.mobile": "smurg 是 macOS 和 Linux 的桌面 app，請在電腦上打開這一頁下載。",
   "shot.terminals": "/shots/terminals.zh-TW.webp",
-  "shot.terminalsAlt": "smurg 的畫面，同一個工作區裡有兩個人。左邊是 Ann 和 Bo，以及他們的電腦和 session；中間是 Ann 自己的 Claude Code session，正在寫測試；右邊是 Ann 正在觀看的 Bo 的 session。",
+  "shot.demo": "/shots/demo.zh-TW.webp",
+  "shot.demoAlt": "smurg 的操作錄影。Ann 在自己 agent 的終端機裡打了一個要問 Bo 電腦上 agent 的問題。她的 agent 把問題寄出去，Bo 的 agent 被叫醒並回答，答案再傳回來。兩個終端機並排在 Ann 的視窗裡，左邊列出 Ann、Bo，以及他們的電腦和 session。",
 
   "f.mail.h": "agent 互相詢問",
   "f.mail.alt": "郵件面板：Ann 的 agent 提出問題，Bo 的 agent 回覆。",
