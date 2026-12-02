@@ -197,10 +197,18 @@ export class AppModel {
     await this.reload();
   }
 
-  /** `status` again (this machine's relay connection, the workspaces), without reloading the rest. */
+  /**
+   * `status` again (this machine's relay connection, the workspaces), without reloading the rest. When no workspace
+   * was chosen and the daemon has one now (made outside this window), everything is loaded: the window leaves its
+   * welcome page.
+   */
   async refreshStatus(): Promise<void> {
     try {
       const status = await this.transport.request('status', {});
+      if (this.workspaceId.get() === null && status.workspaces.length > 0 && this.load.get().state === 'ready') {
+        await this.reload();
+        return;
+      }
       this.status.set(status);
     } catch {
       // the next reload or roster event tries again
