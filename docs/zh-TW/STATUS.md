@@ -1,0 +1,83 @@
+# 目前狀態：驗證過和沒驗證過的部分
+
+這裡說的是 0.8.3 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
+版本。那次測試找到 18 個問題；0.8.2 修了其中 15 個，以及後來兩輪視窗測試找到的問題（[CHANGELOG.md](../../CHANGELOG.md)，
+英文）。如果你裝的是 0.8.0 或 0.8.1，請換成新版：0.8.1 的 app 裡，需要確認的按鈕按了沒反應（結束 session、撤銷邀請、
+移除成員）。
+
+驗證過
+
+- Rust workspace（`cargo test --workspace`）：286 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
+  smoke test）。其中 34 個是網站（smurg.ai：下載連結、頁面產生器和指令的安裝腳本）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
+  `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
+  產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
+  其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
+- 一行指令安裝（`scripts/install.sh`，0.8.3 新增）：對著 0.8.2 的 release 實際跑過，在 Linux（dash 和 bash）、
+  Apple silicon 的 macOS 27.2，以及從本機提供的網站用管線接進 `sh`；另有四個測試對著本機的假 release 跑它
+  （檢查碼不符、版本不對、腳本只下載到一半等等）。
+- `.tar.gz` 裡靜態連結的 Linux 指令（0.8.3 新增）：在容器裡編出來的版本通過指令、daemon 和協定的 Rust 測試；
+  release workflow 預演時為 x86-64 編出來的那一份，在乾淨的 Ubuntu 20.04、Rocky Linux 9 和 Alpine 容器裡都能
+  啟動 daemon，`smurg login` 也從 Alpine 連上了共用的 relay。64 位元 ARM 的那一份只由 workflow 編譯和檢查過
+  （是靜態的，版本也對）。
+- 同一批 Rust 測試在 macOS 上：在一台 Apple silicon 的 Mac（macOS 27）把 0.8.2 的 247 個測試跑一次，245 個通過（兩個只在
+  Linux 上跑的測試不會在那裡編譯；網站的測試是之後才加的），另外每次發行也在 GitHub 的 `macos-15` runner 上的 CI 跑過。
+- GitHub 上的 CI（`.github/workflows/ci.yml`）：每次發行（0.8.0、0.8.1、0.8.2）的那個 commit，五個工作全部通過。
+- 你自己啟動的 Claude Code 當 agent，不用 app、不用視窗（0.8.3 新增）：在 Linux 上用真的 Claude Code 2.1.333，
+  兩個終端機（tmux）裡的兩個 session 聽到白話請求後自己註冊，一個問另一個問題，閒置的那個由 plugin 的 hook 叫醒；
+  也試了 daemon 重新啟動、`/clear`、關掉 Claude Code，以及一次 `claude -p`。macOS 上沒有試過。
+- 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：27 個檔案、181 個測試通過。
+- Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：29 個測試通過，clippy 沒有警告。沒有打開過視窗。
+- 端對端（`pnpm check:e2e`，見 [docs/DEVELOPMENT.md](../DEVELOPMENT.md#the-end-to-end-tests)）：11 個情境，對象是
+  一個開發用 relay 和真的 daemon（先兩個，後來三個，都用 Claude Code 替身），以及在無頭（headless）系統 Chrome 裡跑的
+  建置後介面，每個 daemon 一個頁面。全部通過：
+  1. 初次設定：新的 daemon 顯示歡迎畫面；建立工作區、邀請、加入之後，兩個頁面顯示同樣的成員和機器，都在線上；
+  2. Claude session：從對話框開啟，打一個提示就跑一輪；B 先唯讀觀看，拿到 agent 權限後就能打字；
+  3. mail：B 的 agent 問 A 的 agent；A 在收件匣允許一次；A 的 agent 回覆；兩邊的 mail 面板都看得到這串對話；
+  4. 任務：B 的 agent 派給 A 的機器一個在新 worktree 裡做的任務；A 從收件匣執行；結果出現在 B 的 tasks 面板；
+  5. 程式碼模式：B 以 viewer 身分讀 A 的檔案；有 editor 權限後兩人一起打字、看得到彼此，磁碟上的檔案是合併後的內容；
+     直接在磁碟上的修改兩邊都收到；
+  6. A 的 daemon 停掉：B 顯示 A 離線，它的終端機和編輯器變唯讀；重新啟動後恢復，並說明被結束的 session；
+  7. 既有成員的第二台電腦：加入表單會等擁有者核准；擁有者在收件匣看到是誰、哪台電腦和它的金鑰，然後允許；不會用掉
+     邀請的次數；
+  8. 程式碼模式：editor 可以改一般檔案，但不能改工具設定（`.claude/settings.json`）；頁面會說明原因；
+  9. 被擋下的 mail：沒有 agent 權限的成員最多只能有 16 封信在等；第 17 封會被拒絕，B 的頁面會說明原因；
+  10. 損壞的狀態檔：A 的 daemon 重新啟動後，A 的頁面列出它已被移到一旁、什麼都沒刪除，工作區照常運作；
+  11. 強化：每個頁面都在 `Object.prototype` 凍結的狀態下執行，而且沒有任何頁面出現腳本錯誤。
+- Linux x64 的發行版建置，做法和 release workflow 相同：`.deb` 和 `.AppImage` 裡各有一個會回報自己版本的 `smurg`。
+  沒有實際安裝這些套件，也沒有啟動裡面的 app。
+- macOS（Apple silicon）的發行版建置：帶 ad hoc 簽章的 `smurg.app` 和 `.dmg`。這個 app 透過 ssh 用暫存的狀態資料夾
+  啟動過一次：它持續執行、啟動了自己內含的 `smurg` daemon，`smurg status` 也有回應。沒有人看到它的視窗。
+
+- 真的 Claude Code（2.1.332）在那台 Mac 上，兩個 daemon 加開發用 relay，從命令列操作（在 tmux 裡用 `smurg attach`）：
+  session 回答了打進去的提示；一位成員的 Claude 依要求用 skill 找到另一位成員的 agent 並送出問題；問題先停在對方
+  的收件匣，等對方允許；對方的 agent 被叫醒、先問了自己的使用者、再回覆；第一個 agent 被叫醒並拿到回覆。兩個喚醒的修正
+  都各自看過「0.8.0 會失敗、修正後成功」。
+- 用 Finder 的方式（LaunchServices，`PATH=/usr/bin:/bin:/usr/sbin:/sbin`）在那台 Mac 上啟動桌面 app：0.8.0 啟動的
+  daemon 找不到 `claude`；修正後 daemon 拿到登入 shell 的 `PATH`，並成功開了 Claude session。
+- 桌面視窗：在另一台 Mac（macOS 26.5、Apple M3）上，由另一個 Claude Code session 用滑鼠和鍵盤實際操作，以 Finder 的方式
+  啟動，搭配真的 Claude Code（2.1.332），共三輪。第一輪是發行的 0.8.1：13 個情境（終端機裡的 Claude session 和 shell
+  session、編輯器、邀請第二位成員、兩位成員的 agent 之間的問答、在對方機器的新 worktree 裡執行的任務、以檢視權限讀取和以
+  編輯權限修改隊友的檔案、兩種語言、關閉再重開 app）全部可用，並找到 18 個問題。第二輪是含第一批修正的版本。第三輪是在那台
+  Mac 上用 0.8.2 最後的程式碼建置的版本，那個 session 也自己修正到找不到壞掉的地方為止：13 個情境再跑一次、六個確認對話框、
+  對話框關閉後／重啟後／切換畫面後／點了介面之後的鍵盤、右鍵、窄窗格裡 62 欄的 Claude、問閒置 agent 問題時的收件匣項目和
+  通知、取消登入，以及開著注音輸入法時的 Esc 和 Ctrl 按鍵（用系統按鍵事件送出，不是實體鍵盤）。不是每一項都在最後一個
+  建置上重測過；那一輪的幾個建置之間只差一個樣式數值和一條鍵盤規則。
+- Cloudflare 上的共用 relay（`https://relay.smurg.ai`，以 0.8.1 部署）：從 `smurg` 指令用 Google 登入，以及在瀏覽器已經登入
+  relay 的情況下，從 app 的「登入」按鈕登入。
+
+沒驗證過
+
+- 0.8.2 發行的安裝檔本身沒有在視窗裡看過：最後幾輪視窗測試用的是在測試者的 Mac 上建置的版本（用的 macOS SDK 比發行版
+  新，標題列在那裡看起來不一樣）。
+- 桌面視窗只在一台 Mac 上用過。Linux 上沒有人看過（測試機沒有螢幕），淺色外觀也沒試過，也沒有人用輸入法實際在裡面打過字。
+  這個 app 沒有 Apple 簽章，所以用瀏覽器下載後，macOS（Gatekeeper）會擋下它。在中文的 macOS 26.5.1 上，用 Chrome 下載
+  發佈的 0.8.2（Apple 晶片版），再用 Finder 複製到測試資料夾，打開時出現「未打開「smurg」」的警告，按鈕是「完成」和
+  「丟到垃圾桶」，後者是醒目的那一個。在 macOS 27.2 上，手動加上隔離標記、又在第一次啟動之前移除的副本則正常啟動。
+  Apple 自己的做法（在「系統設定」按「強制打開」）沒有試過。
+- 共用 relay 只試過登入，而且只用一個帳號：沒有讓兩台機器的工作區透過它運作，所以 Cloudflare Durable Object 的休眠
+  （hibernation）和經過 TLS 的 room 都沒有實際跑過。其他人的 Google 登入也沒試過。
+- 從來沒有用過兩台真的電腦：所有兩位成員的測試，都是兩邊跑在同一台電腦上，透過同一台電腦上的 relay。網路、睡眠和
+  重新連線都沒試過。
+- Intel 的 macOS 和 arm64 的 Linux 都沒有跑過：它們的發行版是在 GitHub 的 runner 上建置的。
+
+另外：smurg 只能在 Unix（Linux 和 macOS）上跑，不支援 Windows。

@@ -32,7 +32,10 @@
   <div class="hero-stage">
     <div class="wrap wide">
     <figure class="shot hero-shot">
-      <img src="{{shot.terminals}}" width="2480" height="1550" alt="{{shot.terminalsAlt}}" fetchpriority="high">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="{{shot.terminals}}" width="2480" height="1550">
+        <img src="{{shot.demo}}" width="1600" height="925" alt="{{shot.demoAlt}}" fetchpriority="high">
+      </picture>
     </figure>
     </div>
   </div>

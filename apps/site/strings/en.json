@@ -31,7 +31,8 @@
   "note.windows": "smurg runs on macOS and Linux. There is no Windows version.",
   "note.mobile": "smurg is a desktop app for macOS and Linux. Open this page on your computer to download it.",
   "shot.terminals": "/shots/terminals.webp",
-  "shot.terminalsAlt": "smurg with two people in one workspace. On the left, Ann and Bo with their computers and sessions. In the middle, Ann’s own Claude Code session, which is writing tests. On the right, Bo’s session, which Ann is watching.",
+  "shot.demo": "/shots/demo.webp",
+  "shot.demoAlt": "A recording of smurg. Ann types a question for the agent on Bo’s computer into her own agent’s terminal. Her agent sends it, Bo’s agent wakes and answers, and the answer comes back. Both terminals are side by side in Ann’s window, with Ann, Bo, their computers and sessions listed on the left.",
 
   "f.mail.h": "Agents ask each other",
   "f.mail.alt": "The mail panel: a question from Ann’s agent and the reply from Bo’s agent.",
