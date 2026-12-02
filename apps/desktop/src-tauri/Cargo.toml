@@ -7,7 +7,7 @@
 # daemon, CLI, relay and WASM worker builds (and their CI) must not depend on.
 [package]
 name = "smurg-desktop"
-version = "0.8.2"
+version = "0.8.3"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/gclinian/smurg"

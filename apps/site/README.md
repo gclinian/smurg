@@ -58,7 +58,8 @@ a Mac gets the Apple silicon file, with the Intel one beside it. Without scripts
   of the login reads `https://smurg.ai/privacy/`: keep both addresses, change both languages together, and move
   the date at the top. Change the policy **before** the site or a relay starts handling data in a new way.
 - **Addresses of the 0.7 site** that other pages may still name (`/docs/…`, `/license/`, `/github`) are answered
-  by `public/_redirects`, without the Worker. `/install.sh` (the 0.7 installer) is gone on purpose.
+  by `public/_redirects`, without the Worker. `/install.sh` is the installer of the 0.8 command: the generator
+  copies `scripts/install.sh` there, and `public/_headers` serves it as text.
 
 ## Pictures
 

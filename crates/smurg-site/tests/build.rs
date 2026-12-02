@@ -46,6 +46,7 @@ fn the_site_of_this_checkout_builds() {
         "apple-touch-icon.png",
         "og.png",
         "zh-TW/og.png",
+        "install.sh",
     ] {
         assert!(report.files.iter().any(|f| f == file), "{file} is missing");
     }
@@ -58,6 +59,15 @@ fn the_site_of_this_checkout_builds() {
         assert!(zh.contains(&format!("href=\"{}\"", d.path())), "{}", d.name);
     }
     assert!(en.contains("<html lang=\"en\">") && zh.contains("<html lang=\"zh-Hant-TW\">"));
+
+    // The installer is the file of scripts/, and both home pages give the one line that runs it.
+    assert_eq!(
+        read(&out, "install.sh"),
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install.sh")).unwrap()
+    );
+    for page in [&en, &zh] {
+        assert!(page.contains("<code>curl -fsSL https://smurg.ai/install.sh | sh</code>"));
+    }
     assert!(en.contains("<link rel=\"canonical\" href=\"https://smurg.ai/\">"));
     assert!(zh.contains("<link rel=\"canonical\" href=\"https://smurg.ai/zh-TW/\">"));
     assert!(en.contains("hreflang=\"x-default\" href=\"https://smurg.ai/\""));
@@ -203,6 +213,7 @@ impl Site {
             site: self.dir.path().to_owned(),
             out: self.out(),
             version: V,
+            installer: None,
         };
         build(&options).map(|report| report.files)
     }
@@ -269,6 +280,7 @@ fn only_a_directory_named_dist_is_emptied() {
         site: site.dir.path().to_owned(),
         out: keep.clone(),
         version: V,
+        installer: None,
     };
     let problems = build(&options).expect_err("the build should refuse");
     assert!(problems[0].contains("must be named dist"), "{problems:?}");

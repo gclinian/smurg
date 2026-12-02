@@ -32,23 +32,24 @@ A small relay connects the computers. It passes encrypted bytes between them and
 
 ## Status
 
-**Version 0.8.2.** 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept compatible. It is young.
+**Version 0.8.3.** 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept compatible. It is young.
 0.8.1 was the first version whose desktop window somebody used. That test found 18 problems; 0.8.2 fixes 15 of
 them, and what two more rounds in the window found ([CHANGELOG.md](CHANGELOG.md)). If you have 0.8.0 or 0.8.1,
 replace it: in 0.8.1 the app's buttons that ask for a confirmation do nothing (ending a session, revoking an
-invite, removing someone). The shared relay `https://relay.smurg.ai` is running. What was and was not verified,
+invite, removing someone). 0.8.3 adds a Claude Code of your own as an agent, the one-line install of the command
+and a Linux command that runs on any distribution. The shared relay `https://relay.smurg.ai` is running. What was and was not verified,
 for the code on `main`:
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 282 tests pass, none fail, and one is ignored (the relay smoke
-  test against a relay that is already running). 30 of them are of the site (smurg.ai: its download links and
-  its generator). They run the `smurg` executable, the daemon and the dev relay on
+- The Rust workspace (`cargo test --workspace`): 286 tests pass, none fail, and one is ignored (the relay smoke
+  test against a relay that is already running). 34 of them are of the site (smurg.ai: its download links, its
+  generator and the installer of the command). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
-- A Claude Code that its person started, as an agent with no app and no window (new after 0.8.2): with the real
+- A Claude Code that its person started, as an agent with no app and no window (new in 0.8.3): with the real
   Claude Code 2.1.333 on Linux, in two terminals (tmux), two sessions registered themselves from a plain request,
   one asked the other a question and each idle one was woken by the plugin's hook; also a daemon restart,
   `/clear`, closing a Claude Code, and a `claude -p` run. Not tried on macOS.
@@ -143,7 +144,19 @@ and git.
   app has no Apple signature, so after copying it to Applications, and before you open it for the first time, run
   `xattr -dr com.apple.quarantine /Applications/smurg.app` (on macOS 27 the command did not help a copy whose
   warning was still open: choose Done in the warning, not Move to Trash, or copy the app from the `.dmg` again).
-- **Only the `smurg` command:** unpack `smurg-<version>-<target>.tar.gz` and put `smurg` on your `PATH`.
+- **Only the `smurg` command** (a server with no screen, for example), on macOS or Linux in one line:
+
+  ```sh
+  curl -fsSL https://smurg.ai/install.sh | sh
+  ```
+
+  It downloads the newest release's `smurg` for your computer, checks it against the release's `SHA256SUMS` and
+  puts it in `~/.local/bin` (no sudo; `SMURG_INSTALL_DIR` names another folder, `SMURG_VERSION` another version).
+  The script is [scripts/install.sh](scripts/install.sh). Or unpack `smurg-<version>-<target>.tar.gz` yourself
+  and put `smurg` on your `PATH`. From 0.8.3 the Linux command is a static program: it runs on any Linux for
+  x86-64 or 64-bit ARM, whatever its libc (the 0.8.2 one needed glibc 2.39 to run without a warning).
+  Then, on a server: keep `smurg daemon` running (in `tmux`, for example), run `smurg login` (it prints an
+  address and a code that you confirm in a browser on any device), and `smurg join <link> <folder>`.
 
 `SHA256SUMS` in the release lists the checksum of every file.
 

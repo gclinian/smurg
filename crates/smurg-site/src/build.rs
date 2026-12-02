@@ -99,16 +99,21 @@ pub struct Options {
     pub out: PathBuf,
     /// The version the pages name as the one this site was built from.
     pub version: Version,
+    /// The installer of the command (`scripts/install.sh`), published as `/install.sh`; `None`
+    /// publishes none.
+    pub installer: Option<PathBuf>,
 }
 
 impl Options {
     /// The site of this checkout: `apps/site` next to `crates/`, written into `apps/site/dist`.
     pub fn of_this_checkout() -> Self {
-        let site = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/site");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let site = root.join("apps/site");
         Self {
             out: site.join("dist"),
             site,
             version: Version::of_this_build(),
+            installer: Some(root.join("scripts/install.sh")),
         }
     }
 }
@@ -131,6 +136,19 @@ pub fn build(options: &Options) -> Result<Report, Vec<String>> {
 
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     copy_public(&options.site.join("public"), &mut files, &mut problems);
+    if let Some(installer) = &options.installer {
+        match fs::read(installer) {
+            Ok(bytes) => {
+                check_installer(installer, &bytes, &mut problems);
+                if files.insert(INSTALLER.to_owned(), bytes).is_some() {
+                    problems.push(format!(
+                        "{INSTALLER}: the installer would replace a file of public/"
+                    ));
+                }
+            }
+            Err(e) => problems.push(format!("{}: {e}", installer.display())),
+        }
+    }
 
     let mut used = BTreeSet::new();
     for page in PAGES {
@@ -445,6 +463,24 @@ fn sitemap() -> String {
     }
     xml.push_str("</urlset>\n");
     xml
+}
+
+/// The name of the installer on the site: `curl -fsSL https://smurg.ai/install.sh | sh`.
+pub const INSTALLER: &str = "install.sh";
+
+/// The installer is piped into `sh` as it arrives: a copy that the network cut short must run
+/// nothing, so the file is functions and settings only, and its last line starts everything.
+fn check_installer(path: &Path, bytes: &[u8], problems: &mut Vec<String>) {
+    let text = String::from_utf8_lossy(bytes);
+    if !text.starts_with("#!/bin/sh\n") {
+        problems.push(format!("{}: the first line must be #!/bin/sh", path.display()));
+    }
+    if !text.ends_with("\nmain \"$@\"\n") {
+        problems.push(format!(
+            "{}: the last line must be `main \"$@\"`, and nothing may run before it",
+            path.display()
+        ));
+    }
 }
 
 fn copy_public(dir: &Path, files: &mut BTreeMap<String, Vec<u8>>, problems: &mut Vec<String>) {
