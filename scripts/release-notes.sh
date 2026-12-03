@@ -55,8 +55,14 @@ The macOS app has no Apple signature (an ad hoc one only). After copying it to A
 you open it for the first time, run:
 \`xattr -dr com.apple.quarantine /Applications/smurg.app\`
 
-**Only the \`smurg\` command** (no window): unpack \`smurg-$version-<target>.tar.gz\` and put \`smurg\` on your
-\`PATH\`, for example:
+**Only the \`smurg\` command** (no window), on macOS or Linux: one line puts this version in \`~/.local/bin\`,
+after checking it against \`SHA256SUMS\`:
+
+\`\`\`sh
+curl -fsSL https://smurg.ai/install.sh | SMURG_VERSION=$version sh
+\`\`\`
+
+Or unpack \`smurg-$version-<target>.tar.gz\` yourself and put \`smurg\` on your \`PATH\`, for example:
 
 \`\`\`sh
 curl -fsSLO $base/smurg-$version-linux-x64.tar.gz

@@ -18,17 +18,20 @@ Verified
   Claude Code 2.1.333 on Linux, in two terminals (tmux), two sessions registered themselves from a plain request,
   one asked the other a question and each idle one was woken by the plugin's hook; also a daemon restart,
   `/clear`, closing a Claude Code, and a `claude -p` run. Not tried on macOS.
-- The one-line install (`scripts/install.sh`, new in 0.8.3): run for real against the 0.8.2 release on Linux
-  (dash and bash), on macOS 27.2 with Apple silicon, and piped from the site served locally; four tests run it
-  against a local stand-in for the releases (a wrong checksum, another version, a copy cut short, and so on).
+- The one-line install (`scripts/install.sh`, new in 0.8.3): with the published 0.8.3, it installed the command
+  in clean Ubuntu 20.04, Ubuntu 22.04, Debian 12, Rocky Linux 9 and Alpine containers (x86-64), where the daemon
+  then started and stopped, and on macOS 27.2 with Apple silicon; the line as the site gives it
+  (`curl -fsSL https://smurg.ai/install.sh | sh`) was run in a Debian 12 container and on that Mac after the
+  site's deploy. Four tests run it against a local stand-in for the releases (a wrong checksum, another version,
+  a copy cut short, and so on). Not tried on an Intel Mac or on 64-bit ARM Linux.
 - The static Linux command of the `.tar.gz` (new in 0.8.3): a build made in a container passes the Rust tests of
   the command, the daemon and the protocol; the one a dry run of the release workflow built for x86-64 starts its
   daemon in clean Ubuntu 20.04, Rocky Linux 9 and Alpine containers, and `smurg login` reached the shared relay
   from Alpine. The 64-bit ARM one was built and checked by the workflow only (it is static and says its version).
 - The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), one run of the 247 tests of 0.8.2, of which 245 pass
   (the two Linux-only tests are not built there; the site's tests came later), and on GitHub's `macos-15` runner in CI for each release.
-- CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1, 0.8.2).
-- The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 181 pass, in 27
+- CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1, 0.8.2, 0.8.3).
+- The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 182 pass, in 27
   files.
 - The Tauri shell (`cargo test` in `apps/desktop/src-tauri`): 29 tests pass, and clippy is clean. No window was
   opened.
