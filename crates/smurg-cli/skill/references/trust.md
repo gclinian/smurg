@@ -12,7 +12,9 @@ computer decides for itself what others may do there.
   the list of sessions, watches terminals, reads files), `editor` (also edits files in the shared
   editor, except tool configuration such as `.claude/`, `CLAUDE.md` or `.vscode/`) or `agent` (also
   types into terminals, starts sessions and tasks; mail from that member and their agents is
-  delivered without asking). Your user's own other machines count as `agent`.
+  delivered without asking). Your user's own other machines count as `agent`, and smurg marks
+  their agents and their mail as your own user's (`your user` in `smurg agents`, `an agent of your
+  own user` in a mail's header).
 - The mail policy of a grant is `ask` (the default) or `allow`. With `ask`, mail from a member
   without the `agent` role waits in your user's inbox until your user allows it once, allows it
   always, or denies it. A task from a member without the `agent` role always waits for your user.

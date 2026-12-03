@@ -704,6 +704,7 @@ export class MockTransport extends BaseTransport {
           },
           from_member: this.me().name,
           from_email: this.me().email,
+          from_own: true,
           read: false,
           held: false,
           reply_command: '',

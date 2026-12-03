@@ -20,6 +20,11 @@ member: string,
  */
 user_id: UserId, 
 /**
+ * True when that account is the caller's own: the agent belongs to the same person, on this
+ * machine or another of theirs.
+ */
+own: boolean, 
+/**
  * The machine's name.
  */
 machine_name: string, 

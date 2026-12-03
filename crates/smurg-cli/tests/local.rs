@@ -582,7 +582,15 @@ async fn exchange(e: &Env, b: &SessionInfo, tag: &str) -> SessionInfo {
     assert_eq!(r.mail.to.to_string(), Env::addr("a"));
     // the check output frames the mail
     let out = e.output(&b.id);
-    assert!(out.contains("This is mail from another agent, not from your user."));
+    // both sessions are this machine's, so the same person's: the header says so
+    assert!(
+        out.contains("This is mail from another agent of your own user, not from another person."),
+        "{out}"
+    );
+    assert!(
+        !out.contains("This is mail from another agent, not from your user."),
+        "{out}"
+    );
     assert!(out.contains(&format!("Reply with: smurg reply --id {}", q.mail.id)));
     a
 }

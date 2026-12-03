@@ -19,6 +19,11 @@ from_member: string,
  */
 from_email: string, 
 /**
+ * True when the sender's account is the account of this machine: the mail comes from the same
+ * person's agent or computer (this one or another of theirs), not from another member.
+ */
+from_own: boolean, 
+/**
  * Read by the recipient agent.
  */
 read: boolean, 

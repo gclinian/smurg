@@ -156,6 +156,7 @@ const view = (mail: MailView['mail'], from_member: string, extra: Partial<MailVi
   mail,
   from_member,
   from_email: EMAILS[from_member] ?? '',
+  from_own: from_member === ME.name,
   read: true,
   held: false,
   reply_command: `smurg reply --id ${mail.id} --body-file <file>`,

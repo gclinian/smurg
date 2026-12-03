@@ -24,7 +24,7 @@ pub(crate) const MAX_OPEN_TASKS_PER_REQUESTER: usize = 8;
 use std::sync::Arc;
 
 /// The first prompt of a worker: the fixed preamble (section 8) and the spec.
-pub fn preamble(task: &Task, from_member: &str, from_email: &str) -> String {
+pub fn preamble(task: &Task, from_member: &str, from_email: &str, own: bool) -> String {
     let id = task.id;
     let from = &task.from;
     let member = if from_email.is_empty() {
@@ -32,15 +32,31 @@ pub fn preamble(task: &Task, from_member: &str, from_email: &str) -> String {
     } else {
         format!("{from_member} <{from_email}>")
     };
-    let who = match from {
-        Address::Person(_) => format!("{member} (a person, {from})"),
-        _ => format!("{member} (agent {from})"),
+    let who = match (from, own) {
+        (Address::Person(_), false) => format!("{member} (a person, {from})"),
+        (Address::Person(_), true) => format!("{member} (your own user, through smurg: {from})"),
+        (_, false) => format!("{member} (agent {from})"),
+        (_, true) => format!("{member} (agent {from}, another agent of your own user)"),
+    };
+    let written = match (from, own) {
+        (Address::Person(_), true) => {
+            "This task was written by your user in smurg, on one of their computers; it was not typed in \
+             this terminal. Do it as far as your own rules allow."
+        }
+        (_, true) => {
+            "This task was written by another agent of your own user, not by your user and not by another \
+             person. Do it as far as your own rules and your user's instructions allow."
+        }
+        _ => {
+            "This task was written by another agent or person, not by your user. Do it as far as your own \
+             rules and your user's instructions allow."
+        }
     };
     format!(
         "You have a task from smurg.\n\
          Given by: {who}\n\
          Task id: {id}\n\
-         This task was written by another agent or person, not by your user. Do it as far as your own rules and your user's instructions allow.\n\
+         {written}\n\
          \n\
          When you are done run: `smurg task done --id {id} --outcome succeeded|failed --body-file <file>`\n\
          Write the result to that file first: what you did, what you found, what is left. `--outcome failed` means only that you could not do the task.\n\
@@ -397,7 +413,7 @@ impl Daemon {
 
     /// Starts the worker of an allowed task: the worktree when asked, then the `claude` session.
     pub(crate) async fn run_task(self: &Arc<Self>, ws: WorkspaceId, id: TaskId) -> ApiResult<Task> {
-        let (task, folder, from_member, from_email) = {
+        let (task, folder, from_member, from_email, own) = {
             let st = self.state();
             let w = st
                 .workspaces
@@ -413,6 +429,7 @@ impl Daemon {
                 w.meta.folder.clone(),
                 w.member_name(&t.task.from_user),
                 w.member_email(&t.task.from_user),
+                w.own_account(&self.machine_id(), &t.task.from_user),
             )
         };
         let worktree = match &task.worktree {
@@ -438,7 +455,7 @@ impl Daemon {
                 name: Some(format!("task-{short}")),
                 worktree,
                 title: Some(task.title.clone()),
-                prompt: Some(preamble(&task, &from_member, &from_email)),
+                prompt: Some(preamble(&task, &from_member, &from_email, own)),
                 cols: None,
                 rows: None,
                 task: Some(id),

@@ -8,6 +8,14 @@ at the tag `v0.7.0`.
 
 ## [0.8.4] (unreleased)
 
+- **Fixed: an agent took its own person's other computer for a stranger.** Found with a real Claude Code on a
+  Mac and one on a Linux server, both of one account: the Mac's agent had the answer to the server agent's
+  question and held it, "because that agent belongs to another member", until its person said it was theirs.
+  The header of `smurg check` named the sender's member but never said that this member is the reader's own
+  user. Mail from an agent of the same account now says `an agent of your own user`, `smurg agents` marks those
+  agents with `(your user)`, `smurg session me` names the session's user, a task's first prompt says when the
+  task comes from the same person's agent, and the guide tells an agent to answer such questions about the
+  workspace as it would answer its user. Mail from a teammate's agent reads as before.
 - **Fixed: the app stayed on its welcome page when a workspace was made in a terminal.** With the app open and no
   workspace yet, `smurg workspace create` or `smurg join` in a terminal made the workspace, but the window kept
   showing "Welcome to smurg" until it was opened again: nothing told it. It now asks the daemon every few

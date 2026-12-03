@@ -403,7 +403,7 @@ export class AppModel {
   async replyMail(id: MailId, body: string): Promise<void> {
     const { mail } = await this.transport.request('mail.reply', { id, body });
     const account = this.status.get()?.account;
-    this.mail.set((all) => upsert(all, { mail, from_member: account?.name ?? '', from_email: account?.email ?? '', read: false, held: false, reply_command: '' }, (m) => m.mail.id === mail.id));
+    this.mail.set((all) => upsert(all, { mail, from_member: account?.name ?? '', from_email: account?.email ?? '', from_own: true, read: false, held: false, reply_command: '' }, (m) => m.mail.id === mail.id));
   }
 }
 

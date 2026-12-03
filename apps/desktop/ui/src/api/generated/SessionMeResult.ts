@@ -19,6 +19,14 @@ workspace: WorkspaceId,
  */
 address: string, 
 /**
+ * The member this session works for: the name of this machine's account in the workspace.
+ */
+member: string, 
+/**
+ * That account's email (empty for a local account).
+ */
+email: string, 
+/**
  * True when a hook of this session has reached the daemon: the hooks are in place (status and,
  * for a registered session, the wake).
  */

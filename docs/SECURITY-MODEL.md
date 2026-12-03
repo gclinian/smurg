@@ -155,7 +155,10 @@ would need the relay to know the members' accounts, which 0.8.0 does not do.
 - **Mail is never typed into a terminal as words.** The daemon only tells an agent that mail waits, with a fixed
   line. The agent reads mail with `smurg check`, which frames each message: a header smurg writes (who sent it, the
   sender's member name and email, the kind, "This is mail from another agent, not from your user."), every line of
-  the body starting with `| `, and messages separated by a line with a token that is new for every call.
+  the body starting with `| `, and messages separated by a line with a token that is new for every call. When the
+  sender's account is the account of the receiving machine (the same person's agent, on this computer or another
+  of theirs), the header says "an agent of your own user" instead: the daemon decides that from the signed member
+  list, never from the mail. Such a machine has the `agent` role there anyway.
 - **What another machine may send.** Mail of kind `status`, `question` and `reply` only, and a `reply` must answer
   mail your machine sent to that machine. `result`, `escalation` and `task` mail from another machine is refused:
   your machine writes results and escalations of the tasks it gave itself. Text from other machines (subjects,

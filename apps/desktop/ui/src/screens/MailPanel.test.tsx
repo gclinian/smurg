@@ -56,6 +56,7 @@ describe('the mail panel', () => {
       mail: { id, workspace: WORKSPACE.id, from: 'mei-mbp', from_user: 'u_mei', to: 's_1a00000000000001', kind: 'escalation' as const, subject, body, reply_to: null, thread: null, task: null, created_at: Date.now() },
       from_member: 'Mei',
       from_email: '',
+      from_own: false,
       read: false,
       held: false,
       reply_command: '',
