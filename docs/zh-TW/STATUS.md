@@ -12,20 +12,22 @@
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
-- 一行指令安裝（`scripts/install.sh`，0.8.3 新增）：對著 0.8.2 的 release 實際跑過，在 Linux（dash 和 bash）、
-  Apple silicon 的 macOS 27.2，以及從本機提供的網站用管線接進 `sh`；另有四個測試對著本機的假 release 跑它
-  （檢查碼不符、版本不對、腳本只下載到一半等等）。
+- 一行指令安裝（`scripts/install.sh`，0.8.3 新增）：對著已發佈的 0.8.3，在乾淨的 Ubuntu 20.04、Ubuntu 22.04、
+  Debian 12、Rocky Linux 9 和 Alpine 容器（x86-64）裡裝好指令，daemon 接著能啟動和停止；Apple silicon 的
+  macOS 27.2 上也裝好了。網站部署之後，網站上寫的那一行（`curl -fsSL https://smurg.ai/install.sh | sh`）在
+  Debian 12 容器和那台 Mac 上各跑過一次。另有四個測試對著本機的假 release 跑它（檢查碼不符、版本不對、
+  腳本只下載到一半等等）。Intel Mac 和 64 位元 ARM 的 Linux 上沒有試過。
 - `.tar.gz` 裡靜態連結的 Linux 指令（0.8.3 新增）：在容器裡編出來的版本通過指令、daemon 和協定的 Rust 測試；
   release workflow 預演時為 x86-64 編出來的那一份，在乾淨的 Ubuntu 20.04、Rocky Linux 9 和 Alpine 容器裡都能
   啟動 daemon，`smurg login` 也從 Alpine 連上了共用的 relay。64 位元 ARM 的那一份只由 workflow 編譯和檢查過
   （是靜態的，版本也對）。
 - 同一批 Rust 測試在 macOS 上：在一台 Apple silicon 的 Mac（macOS 27）把 0.8.2 的 247 個測試跑一次，245 個通過（兩個只在
   Linux 上跑的測試不會在那裡編譯；網站的測試是之後才加的），另外每次發行也在 GitHub 的 `macos-15` runner 上的 CI 跑過。
-- GitHub 上的 CI（`.github/workflows/ci.yml`）：每次發行（0.8.0、0.8.1、0.8.2）的那個 commit，五個工作全部通過。
+- GitHub 上的 CI（`.github/workflows/ci.yml`）：每次發行（0.8.0、0.8.1、0.8.2、0.8.3）的那個 commit，五個工作全部通過。
 - 你自己啟動的 Claude Code 當 agent，不用 app、不用視窗（0.8.3 新增）：在 Linux 上用真的 Claude Code 2.1.333，
   兩個終端機（tmux）裡的兩個 session 聽到白話請求後自己註冊，一個問另一個問題，閒置的那個由 plugin 的 hook 叫醒；
   也試了 daemon 重新啟動、`/clear`、關掉 Claude Code，以及一次 `claude -p`。macOS 上沒有試過。
-- 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：27 個檔案、181 個測試通過。
+- 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：27 個檔案、182 個測試通過。
 - Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：29 個測試通過，clippy 沒有警告。沒有打開過視窗。
 - 端對端（`pnpm check:e2e`，見 [docs/DEVELOPMENT.md](../DEVELOPMENT.md#the-end-to-end-tests)）：11 個情境，對象是
   一個開發用 relay 和真的 daemon（先兩個，後來三個，都用 Claude Code 替身），以及在無頭（headless）系統 Chrome 裡跑的

@@ -73,6 +73,11 @@ One time, on the maintainer's computer:
    pnpm exec wrangler login
    ```
 
+   On a computer without a browser, an API token does the same and does not run out: make one in the Cloudflare
+   dashboard from the template "Edit Cloudflare Workers" (this account, the zone `smurg.ai`), keep it in a file
+   that only you can read and that is outside the checkout, and give it to wrangler as `CLOUDFLARE_API_TOKEN`
+   for the one command: `CLOUDFLARE_API_TOKEN="$(cat <the file>)" pnpm exec wrangler deploy`.
+
 2. Install `worker-build` inside the checkout (its version matches the `worker` crate):
 
    ```sh
