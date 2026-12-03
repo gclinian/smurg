@@ -410,6 +410,10 @@ pub struct MailView {
     /// name, so two members with similar names are told apart.
     #[serde(default)]
     pub from_email: String,
+    /// True when the sender's account is the account of this machine: the mail comes from the same
+    /// person's agent or computer (this one or another of theirs), not from another member.
+    #[serde(default)]
+    pub from_own: bool,
     /// Read by the recipient agent.
     pub read: bool,
     /// Waiting in the owner's inbox for a grant decision: on this machine for mail it received, on
@@ -800,6 +804,10 @@ pub struct AgentInfo {
     pub member: String,
     /// The member's account.
     pub user_id: UserId,
+    /// True when that account is the caller's own: the agent belongs to the same person, on this
+    /// machine or another of theirs.
+    #[serde(default)]
+    pub own: bool,
     /// The machine's name.
     pub machine_name: String,
     /// Online (a channel to the machine is up, or it is this machine).

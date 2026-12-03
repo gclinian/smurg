@@ -403,7 +403,7 @@ impl Daemon {
             outbox: None,
             mail,
         };
-        let view = w.mail_view(&rec);
+        let view = w.mail_view(&rec, &self.machine_id());
         w.mail.push(rec);
         self.save_mail(w, &key);
         if let Some(item) = inbox_item {
@@ -483,7 +483,7 @@ impl Daemon {
                     }),
                     mail: mail.clone(),
                 };
-                let view = w.mail_view(&rec);
+                let view = w.mail_view(&rec, &self.machine_id());
                 w.mail.push(rec);
                 self.save_mail(w, &key);
                 self.publish(Event::Mail(MailEvent {
@@ -666,7 +666,7 @@ impl Daemon {
                     r.read_by_agent();
                 }
                 let r = r.clone();
-                views.push(w.mail_view(&r));
+                views.push(w.mail_view(&r, &self.machine_id()));
             }
         }
         if !peek {
@@ -858,7 +858,7 @@ impl Daemon {
             self.publish(Event::Mail(MailEvent {
                 workspace: w.meta.id,
                 session: r.sender,
-                mail: w.mail_view(r),
+                mail: w.mail_view(r, &self.machine_id()),
             }));
         }
     }
@@ -919,7 +919,10 @@ impl Daemon {
             .collect();
         recs.sort_by_key(|r| r.seq);
         Ok(MailListResult {
-            messages: recs.into_iter().map(|r| w.mail_view(r)).collect(),
+            messages: recs
+                .into_iter()
+                .map(|r| w.mail_view(r, &self.machine_id()))
+                .collect(),
         })
     }
 

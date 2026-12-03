@@ -1279,6 +1279,12 @@ pub struct SessionMeResult {
     pub workspace: WorkspaceId,
     /// Its address (`<machine>/<session>`).
     pub address: String,
+    /// The member this session works for: the name of this machine's account in the workspace.
+    #[serde(default)]
+    pub member: String,
+    /// That account's email (empty for a local account).
+    #[serde(default)]
+    pub email: String,
     /// True when a hook of this session has reached the daemon: the hooks are in place (status and,
     /// for a registered session, the wake).
     pub hooks: bool,

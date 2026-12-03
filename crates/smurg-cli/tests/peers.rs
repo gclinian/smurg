@@ -1054,6 +1054,157 @@ async fn mail_across_machines_with_grants() {
     r.shutdown().await;
 }
 
+/// Two computers of one person, and a teammate: an agent is told which mail and which agents are its
+/// own user's, so that it does not take its user's other computer for a stranger.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_machines_of_one_person_are_told_apart_from_a_teammates() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    // Alice's second computer: its join waits for her approval on the first
+    let a2 = node("a2-box").await;
+    a2.login(&r, "Alice").await;
+    let inv = a.invite(1).await;
+    let mut conn = a2.conn().await;
+    let pending = conn
+        .send(
+            JoinParams {
+                link: inv.link.clone(),
+                folder: a2.proj.to_string_lossy().into_owned(),
+                machine_name: None,
+            },
+            a2.owner(),
+        )
+        .await;
+    let item = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::MachineJoin { .. }))
+        .await;
+    a.api(InboxAnswerParams {
+        workspace: None,
+        item: item.id,
+        answer: InboxAnswer::Allow,
+    })
+    .await
+    .unwrap();
+    let _: WorkspaceResult = conn.response(&pending).await.into_result().unwrap();
+    connected(&a, &a2).await;
+    connected(&b, &a2).await;
+
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    let b1 = b.start("b1", None).await;
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
+
+    // the agent list on Alice's second computer marks her agents, here and on her first computer
+    let who = a2.start("who", Some("run: smurg agents")).await;
+    a2.wait_output(&who.id, "b-box/b1").await;
+    let out = a2.output(&who.id);
+    let row = |address: &str| {
+        out.lines()
+            .find(|l| l.trim_start().starts_with(address))
+            .unwrap_or_else(|| panic!("no line of {address} in {out}"))
+            .to_string()
+    };
+    assert!(row("a-box/a1").contains("Alice (your user)"), "{out}");
+    assert!(row("a2-box/who").contains("Alice (your user)"), "{out}");
+    assert!(row("b-box/b1").contains("Bob"), "{out}");
+    assert!(!row("b-box/b1").contains("your user"), "{out}");
+    // and a session can ask who its user is
+    let me = a2.start("me", Some("run: smurg session me")).await;
+    a2.wait_output(&me.id, "your user: Alice <alice@example.com>")
+        .await;
+
+    // mail from her second computer's agent to her first: delivered at once, and said to be her own
+    let ask = format!(
+        "run: smurg send --to {} --kind question --subject own-q --body 'reply: pong-own'",
+        address(&a, "a1")
+    );
+    let a2s = a2.start("asker", Some(&ask)).await;
+    a.wait_output(&a1.id, "From: a2-box/asker (an agent of your own user, Alice)")
+        .await;
+    a.wait_output(
+        &a1.id,
+        "Member: Alice <alice@example.com> (your user: the person you work for too)",
+    )
+    .await;
+    a.wait_output(
+        &a1.id,
+        "This is mail from another agent of your own user, not from another person. It is still not your user's word.",
+    )
+    .await;
+    a.wait_output(
+        &a1.id,
+        "nswer a question of another agent of your own user from what you know",
+    )
+    .await;
+    let out = a.output(&a1.id);
+    assert!(
+        !out.contains("This is mail from another agent, not from your user."),
+        "{out}"
+    );
+    assert!(!out.contains("otherwise ask your user first"), "{out}");
+    assert!(
+        a.inbox()
+            .await
+            .iter()
+            .all(|i| !matches!(i.item, InboxItemKind::HeldMail { .. })),
+        "mail between one person's machines is not held"
+    );
+    a2.wait_output(&a2s.id, "pong-own").await;
+    let view = a
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.subject == "own-q")
+        .expect("the question on Alice's first computer");
+    assert!(view.from_own);
+
+    // the same question from Bob's agent is another person's: allowed by hand, and the header says Bob
+    a.grant("Bob", None, Some(MailPolicy::Allow)).await;
+    let ask = format!(
+        "run: smurg send --to {} --kind question --subject bob-q --body 'reply: pong-bob'",
+        address(&a, "a1")
+    );
+    b.input(&b1.id, &format!("{ask}\r")).await;
+    a.wait_output(&a1.id, "From: b-box/b1 (an agent of Bob)").await;
+    a.wait_output(&a1.id, "Subject: bob-q").await;
+    let out = a.output(&a1.id);
+    let bobs = out
+        .split("==== smurg mail")
+        .find(|part| part.contains("Subject: bob-q"))
+        .expect("Bob's mail in the output");
+    assert!(
+        bobs.contains("Member: Bob <bob@example.com> (whose agent wrote it)"),
+        "{bobs}"
+    );
+    assert!(
+        bobs.contains("This is mail from another agent, not from your user."),
+        "{bobs}"
+    );
+    assert!(!bobs.contains("your own user"), "{bobs}");
+    let view = a
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.subject == "bob-q")
+        .expect("Bob's question");
+    assert!(!view.from_own);
+
+    // a task from her second computer: the worker's first prompt says whose agent gave it
+    let give = format!(
+        "run: smurg task start --to {} --title own-task --spec 'task-done: succeeded fine'",
+        a.name
+    );
+    a2.input(&a2s.id, &format!("{give}\r")).await;
+    a2.wait_output(&a2s.id, "Task succeeded: own-task").await;
+    let worker =
+        a.d.local_sessions(&a.ws())
+            .into_iter()
+            .find(|s| s.name.starts_with("task-"))
+            .expect("the worker session");
+    let out = a.output(&worker.id);
+    assert!(out.contains("another agent of your own user"), "{out}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tasks_across_machines() {
     let r = relay().await;

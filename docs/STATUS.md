@@ -102,8 +102,15 @@ Not verified
 - Through the shared relay only logins were tried, with one account: no workspace with two machines ran through
   it, so Cloudflare Durable Object hibernation and the room over TLS were not exercised. Nobody else's Google
   login was tried.
-- Two real computers were never used: every test with two members ran both on one computer, through a relay on
-  the same computer. Networks, sleep and reconnecting were not tried.
+- Two real computers were used once, and not through the shared relay: on 2026-12-03 the released 0.8.3 ran on
+  a Linux server (a Claude Code its person started, registered as an agent) and on a Mac with Apple silicon (a
+  session smurg started), both of one account, through the dev relay on the server, which the Mac reached over
+  an ssh tunnel. The Mac joined with the owner's approval; each agent asked the other a question and the idle
+  one was woken; the server's agent gave the Mac a task in a new worktree and got its result; a file of the Mac
+  was read from the server; both daemons were restarted and met again. It found that an agent took its
+  person's other computer for another member and held its answer (fixed after 0.8.3; both questions were then
+  repeated with a build of the fix and new agents, and were answered with nobody stepping in). Two people with
+  an account each on two computers, sleep and changing networks were not tried.
 - macOS on Intel was never run, and neither was Linux on arm64: their release builds come from GitHub's runners.
 
 Also: smurg runs only on Unix (Linux and macOS); there is no Windows support.

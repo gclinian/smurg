@@ -78,8 +78,12 @@
   Apple 自己的做法（在「系統設定」按「強制打開」）沒有試過。
 - 共用 relay 只試過登入，而且只用一個帳號：沒有讓兩台機器的工作區透過它運作，所以 Cloudflare Durable Object 的休眠
   （hibernation）和經過 TLS 的 room 都沒有實際跑過。其他人的 Google 登入也沒試過。
-- 從來沒有用過兩台真的電腦：所有兩位成員的測試，都是兩邊跑在同一台電腦上，透過同一台電腦上的 relay。網路、睡眠和
-  重新連線都沒試過。
+- 兩台真的電腦只用過一次，而且不是透過共用的 relay：2026-12-03，已發佈的 0.8.3 跑在一台 Linux 伺服器（使用者自己啟動、
+  註冊成 agent 的 Claude Code）和一台 Apple silicon 的 Mac（smurg 啟動的 session）上，兩台是同一個帳號，透過伺服器上的
+  開發用 relay，Mac 經由 ssh 通道連過去。Mac 經擁有者核准後加入；兩邊的 agent 各問了對方一個問題，閒置的那個被叫醒；
+  伺服器的 agent 派了一個任務到 Mac 的新 worktree 並收到結果；從伺服器讀了 Mac 上的檔案；兩邊的 daemon 重新啟動後
+  重新連上。這次測試發現 agent 會把自己使用者的另一台電腦當成別的成員，把答案扣住（0.8.3 之後已修正；之後用修正版和
+  全新的 agent 重問同樣兩個問題，沒有人介入就得到回答）。兩個人各一個帳號、各一台電腦的情況，以及睡眠、換網路，都沒試過。
 - Intel 的 macOS 和 arm64 的 Linux 都沒有跑過：它們的發行版是在 GitHub 的 runner 上建置的。
 
 另外：smurg 只能在 Unix（Linux 和 macOS）上跑，不支援 Windows。

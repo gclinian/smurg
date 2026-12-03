@@ -1181,6 +1181,17 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 return print_json(&r);
             }
             say!("address: {}", render::l(&r.address));
+            if !r.member.is_empty() {
+                let email = if r.email.is_empty() {
+                    String::new()
+                } else {
+                    format!(" <{}>", render::l(&r.email))
+                };
+                say!(
+                    "your user: {}{email} (in this workspace; `smurg agents` marks their other agents with \"your user\")",
+                    render::l(&r.member)
+                );
+            }
             say!("workspace: {}", r.workspace);
             say!("status: {}", render::status(r.session.status));
             if r.session.external {

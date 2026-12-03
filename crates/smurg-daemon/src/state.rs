@@ -318,6 +318,12 @@ impl Ws {
         self.roster.machine(machine).map(|m| m.user_id.clone())
     }
 
+    /// True when `user` is the account of the machine `me`: the same person, whichever of their
+    /// machines. Without a roster entry for this machine (a local account) it is the local account.
+    pub fn own_account(&self, me: &MachineId, user: &UserId) -> bool {
+        &self.my_user(me).unwrap_or_else(crate::local_user) == user
+    }
+
     /// The member name of an account, or the account id when it is not a member.
     pub fn member_name(&self, user: &UserId) -> String {
         self.roster
@@ -334,11 +340,12 @@ impl Ws {
             .unwrap_or_default()
     }
 
-    /// The local API view of a mail.
-    pub fn mail_view(&self, r: &MailRec) -> MailView {
+    /// The local API view of a mail, on the machine `me`.
+    pub fn mail_view(&self, r: &MailRec, me: &MachineId) -> MailView {
         MailView {
             from_member: self.member_name(&r.mail.from_user),
             from_email: self.member_email(&r.mail.from_user),
+            from_own: self.own_account(me, &r.mail.from_user),
             read: r.read,
             held: r.held || r.outbox.as_ref().is_some_and(|o| !o.held.is_empty()),
             reply_command: format!("smurg reply --id {} --body-file <file>", r.mail.id),

@@ -734,8 +734,20 @@ impl Daemon {
                     return Err(session_only("session.me"));
                 };
                 let info = s.info();
+                let (member, email) = {
+                    let st = self.state();
+                    st.workspaces
+                        .get(&s.workspace)
+                        .map(|w| {
+                            let me = w.my_user(&self.machine_id()).unwrap_or_else(crate::local_user);
+                            (w.member_name(&me), w.member_email(&me))
+                        })
+                        .unwrap_or_default()
+                };
                 ok(&SessionMeResult {
                     address: self.address_text(&s.workspace, &info.name),
+                    member,
+                    email,
                     session: info,
                     workspace: s.workspace,
                     hooks: crate::lock(&s.meta).last_hook.is_some(),
@@ -907,6 +919,7 @@ impl Daemon {
                 address: self.agent_address(w, &r.info.name),
                 member: member.clone(),
                 user_id: me.clone(),
+                own: true,
                 machine_name: self.name_in(w),
                 online: true,
                 session: r.info.clone(),
@@ -927,6 +940,7 @@ impl Daemon {
                         session: s.name.clone(),
                     },
                     member: w.member_name(&m.user_id),
+                    own: m.user_id == me,
                     user_id: m.user_id.clone(),
                     machine_name: m.name.clone(),
                     online: true,
