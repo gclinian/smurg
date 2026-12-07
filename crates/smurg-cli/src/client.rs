@@ -159,6 +159,18 @@ pub fn run_dir() -> Result<PathBuf, CliError> {
     Ok(smurg_daemon::StatePaths::new(state_dir()?).run())
 }
 
+/// The state directory of the daemon this process talks to: the parent of [`run_dir`] when
+/// `$SMURG_SOCKET` is set (in every session, which gets no `SMURG_HOME`), else [`state_dir`]. Local-only
+/// commands that write into the state directory (`smurg plugin`) use it.
+pub fn daemon_state_dir() -> Result<PathBuf, CliError> {
+    if std::env::var_os("SMURG_SOCKET").is_some_and(|v| !v.is_empty())
+        && let Some(root) = run_dir()?.parent()
+    {
+        return Ok(root.to_path_buf());
+    }
+    state_dir()
+}
+
 /// A random request id (`cli-<hex>`). Mail and task ids are derived from it, so a retry of the same
 /// command must pass the same id with `--request-id`.
 pub fn new_request_id() -> String {

@@ -3478,31 +3478,63 @@ async fn owner_chain_across_own_machines() {
     let out = worker_standing(&a2, "hop").await;
     assert!(out.contains("people commands: no"), "{out}");
 
-    // A forged chain from Bob's account, and a spec without the field from Alice's own account.
+    // A chain that began with Bob, Bob's machine's owner, sent from Bob's machine over the wire: it
+    // carries `owner_chain: true`, which Alice's machine takes only from Alice's own account.
     a2.grant("Bob", Some(Role::Agent), None).await;
-    let bob = b.api(StatusParams {}).await.unwrap().account.unwrap().user_id;
-    let alice = a.api(StatusParams {}).await.unwrap().account.unwrap().user_id;
-    for (user, from, title, owner_chain) in [
-        (bob, "b-box/b1", "forged", true),
-        (alice, "a-box/a9", "old", false),
-    ] {
-        let spec = TaskSpec {
-            id: smurg_proto::ids::TaskId::derive("peer-test", title),
-            workspace: a2.ws(),
-            from: from.parse().unwrap(),
-            from_user: user,
-            title: title.into(),
+    // (A request id of its own: the task id is derived from it.)
+    let start = Request::new(
+        RequestId::Str("forged-chain".into()),
+        TaskStartParams {
+            workspace: None,
+            to: "a2-box".parse().unwrap(),
             spec: "run: smurg session me\nhold: 30".into(),
+            title: Some("forged".into()),
             worktree: WorktreeSpec::Current,
-            created_at: 1,
-            depth: 1,
-            owner_chain,
-        };
-        let up = a2.d.incoming_task(a2.ws(), spec).await.unwrap();
-        assert_eq!(up.state, TaskState::Running, "{title}: {up:?}");
-        let out = worker_standing(&a2, title).await;
-        assert!(out.contains("people commands: no"), "{title}: {out}");
-    }
+        },
+        b.owner(),
+    );
+    let mut c = b.conn().await;
+    c.w.write_all(start.to_line().unwrap().as_bytes()).await.unwrap();
+    let forged: TaskOneResult = c
+        .response(&RequestId::Str("forged-chain".into()))
+        .await
+        .into_result()
+        .unwrap();
+    let forged = forged.task;
+    let out = worker_standing(&a2, "forged").await;
+    assert!(out.contains("people commands: no"), "{out}");
+    let rec = |n: &Node| -> serde_json::Value {
+        let file = n
+            .home
+            .join(format!("workspaces/{}/tasks/{}.json", n.ws(), forged.id));
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+    };
+    assert_eq!(rec(&b)["owner_chain"], true, "Bob's machine sent an owner chain");
+    assert_ne!(rec(&a2)["owner_chain"], true, "Alice's machine did not take it");
+
+    // A spec from Alice's own account as a 0.8.3 machine encodes it: MessagePack without the key.
+    let alice = a.api(StatusParams {}).await.unwrap().account.unwrap().user_id;
+    let mut old = serde_json::to_value(TaskSpec {
+        id: smurg_proto::ids::TaskId::derive("peer-test", "old"),
+        workspace: a2.ws(),
+        from: "a-box/a9".parse().unwrap(),
+        from_user: alice,
+        title: "old".into(),
+        spec: "run: smurg session me\nhold: 30".into(),
+        worktree: WorktreeSpec::Current,
+        created_at: 1,
+        depth: 1,
+        owner_chain: true,
+    })
+    .unwrap();
+    old.as_object_mut().unwrap().remove("owner_chain").unwrap();
+    let wire = rmp_serde::to_vec_named(&old).unwrap();
+    let spec: TaskSpec = rmp_serde::from_slice(&wire).unwrap();
+    assert!(!spec.owner_chain);
+    let up = a2.d.incoming_task(a2.ws(), spec).await.unwrap();
+    assert_eq!(up.state, TaskState::Running, "{up:?}");
+    let out = worker_standing(&a2, "old").await;
+    assert!(out.contains("people commands: no"), "{out}");
     drop((a, b, a2));
     r.shutdown().await;
 }

@@ -3615,6 +3615,78 @@ async fn a_task_from_another_member_runs_as_member() {
     );
 }
 
+/// `smurg plugin` inside a session works on the state folder of the daemon the session belongs to
+/// (sessions get no `SMURG_HOME`), and `plugin install` is refused in a process of a session that
+/// works for another member, also with its session variables unset (the daemon's process check).
+/// Every command here runs with a made-up `HOME` and a stand-in `claude`, so a wrong path never
+/// reaches the real state folder or the real `claude`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plugin_commands_inside_a_session_use_the_daemons_state() {
+    let e = env().await;
+    let ann = admit_ann(&e).await;
+    let fake_home = e.root.join("fakehome");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let calls = e.root.join("claude-calls");
+    let stand_in = e.root.join("claude-stand-in");
+    std::fs::write(
+        &stand_in,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stand_in, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let vars = format!(
+        "HOME={} SMURG_CLAUDE_BIN={}",
+        fake_home.display(),
+        stand_in.display()
+    );
+    let plugin = e.home.join("marketplace/smurg");
+
+    // An owner session: `path` names the daemon's folder, `install` installs from there.
+    let o = e
+        .start(
+            "o",
+            Some(&format!(
+                "run: env {vars} smurg plugin path\nrun: env {vars} smurg plugin install; echo install-done"
+            )),
+        )
+        .await;
+    e.wait_output(&o.id, "install-done").await;
+    let out = e.output(&o.id);
+    assert!(out.contains(plugin.to_str().unwrap()), "{out}");
+    assert!(!out.contains("error:"), "{out}");
+    let called = std::fs::read_to_string(&calls).unwrap_or_default();
+    assert!(
+        called.contains(&format!(
+            "plugin marketplace add {}",
+            e.home.join("marketplace").display()
+        )) && called.contains("plugin install smurg@"),
+        "{called}"
+    );
+
+    // Ann's task session: refused with and without its session variables; `claude` is not run.
+    std::fs::remove_file(&calls).unwrap();
+    let a = task_from_ann(
+        &e,
+        &ann,
+        "plugin",
+        &format!(
+            "run: env {vars} smurg plugin install; echo one-done\n\
+             run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN {vars} smurg plugin uninstall; echo two-done\n\
+             hold: 30"
+        ),
+    )
+    .await;
+    e.wait_output(&a.id, "two-done").await;
+    let out = e.output(&a.id);
+    assert!(
+        out.contains("error: owner_only: `plugin install` is for the machine's owner"),
+        "{out}"
+    );
+    assert_eq!(out.matches("error: owner_only:").count(), 2, "{out}");
+    assert!(!calls.exists(), "claude was run");
+    assert!(!fake_home.join(".smurg").exists());
+}
+
 /// A session's token used from a process of a session that works for another member is refused
 /// (`unauthorized`): a registered Claude Code's (its link file, found by `CLAUDE_PID`) and a started
 /// owner session's.

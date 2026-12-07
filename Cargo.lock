@@ -1858,6 +1858,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "portable-pty",
+ "rmp-serde",
  "rustix",
  "serde",
  "serde_json",

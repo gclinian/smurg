@@ -650,18 +650,25 @@ fn session_register(
 /// `smurg plugin …`: the plugin for a person's own Claude Code.
 fn plugin_cmd(cmd: PluginCmd, json: bool) -> Result<(), CliError> {
     // The standing check of the people commands (section 3 rule 5): a session that works for another
-    // member may not change the plugin. `path` only reads.
-    if !matches!(cmd, PluginCmd::Path) && client::session_env().is_some() {
-        match Client::connect() {
-            Ok(mut c) => c.require_owner_standing(match cmd {
+    // member may not change the plugin. `path` only reads. When the daemon runs, one owner-token round
+    // trip follows also without a session, so that the daemon's process check refuses a process of a
+    // `member` session that dropped its session variables (no daemon op guards these commands).
+    if !matches!(cmd, PluginCmd::Path) {
+        let checked = Client::connect().and_then(|mut c| {
+            c.require_owner_standing(match cmd {
                 PluginCmd::Install => "plugin install",
                 _ => "plugin uninstall",
-            })?,
+            })?;
+            c.call(StatusParams {}).map(|_| ())
+        });
+        match checked {
+            Ok(()) => {}
             Err(e) if e.code == ErrorCode::DaemonNotRunning => {}
             Err(e) => return Err(e),
         }
     }
-    let paths = smurg_daemon::StatePaths::new(client::state_dir()?);
+    // Inside a session the state directory is the one of the daemon the session belongs to.
+    let paths = smurg_daemon::StatePaths::new(client::daemon_state_dir()?);
     let exe = std::env::current_exe()?;
     let write = || {
         smurg_daemon::util::private_dir(&paths.root)?;
