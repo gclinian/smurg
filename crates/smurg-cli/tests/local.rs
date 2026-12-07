@@ -1384,13 +1384,10 @@ fn mail_from_ann(e: &Env, user: &UserId, rid: &str, body: &str) -> Mail {
     }
 }
 
-/// Ann as a member of the workspace, with the `agent` role: a task from a viewer still waits in the
-/// inbox (until tasks follow the mail setting).
+/// Ann as a member of the workspace with the machine's default grant: her mail and tasks are delivered.
 async fn admit_ann(e: &Env) -> UserId {
     let (user, member, machine) = ann();
     e.d.admit_member(&e.ws, member, Some(machine)).unwrap();
-    let o = e.cli(&["grant", "Ann", "--role", "agent"]).await;
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     user
 }
 
@@ -1431,7 +1428,9 @@ async fn held_mail_from_another_member() {
     let b = e.start("b", None).await;
     e.wait_status(&b.id, SessionStatus::Idle).await;
 
-    // Ann has the default grant (viewer, mail: ask): her mail is held
+    // Ann's grant asks first (viewer, mail: ask): her mail is held
+    let o = e.cli(&["grant", "Ann", "--mail", "ask"]).await;
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let held =
         e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "1", "reply: hello-ann"))
             .unwrap();
@@ -1530,9 +1529,10 @@ async fn held_mail_from_another_member() {
         .unwrap();
     assert_eq!(g.mail, MailPolicy::Allow);
 
-    // a held task from Ann (viewer) waits even with mail: allow; deny refuses it
-    let spec = TaskSpec {
-        id: smurg_proto::ids::TaskId::derive("ann-session", "t1"),
+    // the mail setting governs tasks: with mail: allow a task from Ann (viewer) runs; with ask it is
+    // held, and deny refuses it
+    let ann_task = |rid: &str| TaskSpec {
+        id: smurg_proto::ids::TaskId::derive("ann-session", rid),
         workspace: e.ws,
         from: "ann-pc/claude-1".parse().unwrap(),
         from_user: user.clone(),
@@ -1543,7 +1543,11 @@ async fn held_mail_from_another_member() {
         depth: 1,
         owner_chain: false,
     };
-    let up = e.d.incoming_task(e.ws, spec).await.unwrap();
+    let up = e.d.incoming_task(e.ws, ann_task("t0")).await.unwrap();
+    assert_eq!(up.state, TaskState::Running, "{up:?}");
+    let o = e.cli(&["grant", "Ann", "--mail", "ask"]).await;
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let up = e.d.incoming_task(e.ws, ann_task("t1")).await.unwrap();
     assert_eq!(up.state, TaskState::Held);
     let item = e.api(InboxListParams::default()).await.unwrap().items[0].clone();
     assert!(matches!(item.item, InboxItemKind::HeldTask { .. }));
@@ -2496,6 +2500,7 @@ async fn damaged_files_are_reported_never_silent() {
         member: "Ann".into(),
         role: Some(Role::Agent),
         mail: None,
+        reset: false,
     })
     .await
     .unwrap();
@@ -2535,7 +2540,7 @@ async fn damaged_files_are_reported_never_silent() {
     let ann = m.members.iter().find(|x| x.name == "Ann").unwrap();
     assert_eq!(
         ann.grant,
-        Some(Grant::default()),
+        Some(Grant::CLOSED),
         "a damaged grants file fails closed"
     );
     let names: Vec<String> = std::fs::read_dir(&dir)
@@ -2574,6 +2579,8 @@ async fn inbox_previews_caps_and_clean_text() {
     let e = env().await;
     let (user, member, machine) = ann();
     e.d.admit_member(&e.ws, member, Some(machine)).unwrap();
+    let o = e.cli(&["grant", "Ann", "--mail", "ask"]).await;
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let b = e.start("b", None).await;
     e.wait_status(&b.id, SessionStatus::Idle).await;
     let big = "x".repeat(100 * 1024);
@@ -3477,6 +3484,7 @@ async fn the_owners_own_claude_code_runs_people_commands() {
         vec!["inbox"],
         vec!["session", "list"],
         vec!["grant", "Ann", "--mail", "ask"],
+        vec!["grant", "--default", "--mail", "ask"],
     ] {
         let o = c.cli(&e, &args).await;
         assert!(o.status.success(), "registered {args:?}: {}", err_of(&o));
@@ -3825,4 +3833,275 @@ async fn mail_from_a_member_session_is_not_your_own() {
     );
     let sub = e.tasks().await.into_iter().find(|t| t.title == "sub").unwrap();
     assert_eq!(sub.state, TaskState::Done);
+}
+
+impl Env {
+    /// Stops the daemon, runs `between` (on the state folder), and starts the daemon again.
+    async fn restart_with(&mut self, between: impl FnOnce(&Path)) {
+        self.d.close_sessions();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline
+            && self
+                .d
+                .local_sessions(&self.ws)
+                .iter()
+                .any(|s| s.status != SessionStatus::Exited)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if let Some(h) = self.handle.take() {
+            h.shutdown().await;
+        }
+        between(&self.home);
+        let h = Daemon::start(config(&self.home, Timings::default(), None))
+            .await
+            .unwrap();
+        self.d = h.daemon().clone();
+        self.handle = Some(h);
+    }
+}
+
+/// A task from Ann to this machine (as Ann's machine offers it); its state.
+async fn ann_task_state(e: &Env, user: &UserId, rid: &str) -> TaskState {
+    let spec = TaskSpec {
+        id: smurg_proto::ids::TaskId::derive("ann-session", rid),
+        workspace: e.ws,
+        from: "ann-pc/claude-1".parse().unwrap(),
+        from_user: user.clone(),
+        title: format!("ann {rid}"),
+        spec: "hold: 30".into(),
+        worktree: WorktreeSpec::Current,
+        created_at: 1,
+        depth: 1,
+        owner_chain: false,
+    };
+    e.d.incoming_task(e.ws, spec).await.unwrap().state
+}
+
+/// What `config.json` says about the machine's default grant.
+fn config_default(home: &Path) -> Option<Grant> {
+    let v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.join("config.json")).unwrap()).unwrap();
+    v.get("grant_default")
+        .map(|g| serde_json::from_value(g.clone()).unwrap())
+}
+
+/// Section 3 rule 2: the machine's default grant (built in: viewer, mail: allow) lets mail and tasks
+/// from a member without a grant of their own through; `grant --default --mail ask` holds both;
+/// partial grants fill from the effective grant; `--reset` follows the default again; `always` on a
+/// held task opens the member's mail setting and runs it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn default_grant() {
+    let mut e = env().await;
+    let user = admit_ann(&e).await;
+    let b = e.start("b", None).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+
+    // built in: Ann's mail is delivered and wakes B; her task to this machine runs
+    assert!(
+        !e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "d1", "reply: hi"))
+            .unwrap(),
+        "delivered"
+    );
+    e.wait_output(&b.id, "You have").await;
+    assert_eq!(ann_task_state(&e, &user, "d1").await, TaskState::Running);
+    assert!(
+        e.d.local_sessions(&e.ws)
+            .iter()
+            .any(|s| s.name.starts_with("task-")),
+        "a session started for the task"
+    );
+    let o = e.cli(&["members"]).await;
+    let out = out_of(&o);
+    assert!(
+        out.starts_with("default for members without a grant of their own: viewer, mail allow"),
+        "{out}"
+    );
+    assert!(out.contains("viewer, mail allow (default)"), "{out}");
+    let st = e.api(StatusParams {}).await.unwrap();
+    assert_eq!(
+        (st.default_grant, st.auto_register),
+        (Grant::MEMBER_DEFAULT, true)
+    );
+
+    // a partial grant takes the other field from the effective grant (mail: allow)
+    let o = e.cli(&["grant", "Ann", "--role", "editor"]).await;
+    assert!(
+        out_of(&o).contains("now has role editor and mail allow on this machine"),
+        "{}{}",
+        out_of(&o),
+        err_of(&o)
+    );
+    let grants = e.ws_dir().join("grants.json");
+    wait_for("the stored grant", 10, || {
+        std::fs::read(&grants)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .is_some_and(|v| v[user.to_string()] == serde_json::json!({"role": "editor", "mail": "allow"}))
+    })
+    .await;
+    let m = e.api(MembersParams::default()).await.unwrap();
+    let ann = m.members.iter().find(|x| x.name == "Ann").unwrap();
+    assert!(!ann.grant_is_default);
+    assert!(!out_of(&e.cli(&["members"]).await).contains("(default)"));
+
+    // --reset: Ann follows the default again; --reset with --role is a usage error
+    let o = e.cli(&["grant", "Ann", "--reset"]).await;
+    assert!(
+        out_of(&o).contains("follows this machine's default again (role viewer, mail allow)"),
+        "{}{}",
+        out_of(&o),
+        err_of(&o)
+    );
+    let o = e.cli(&["grant", "Ann", "--reset", "--role", "viewer"]).await;
+    assert_eq!(o.status.code(), Some(2), "{}", err_of(&o));
+    let m = e.api(MembersParams::default()).await.unwrap();
+    assert!(
+        m.members
+            .iter()
+            .find(|x| x.name == "Ann")
+            .unwrap()
+            .grant_is_default
+    );
+
+    // the default can be closed with one command (and is never agent)
+    let o = e.cli(&["grant", "--default", "--role", "agent"]).await;
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        err_of(&o).contains("error: bad_request: the default cannot be agent"),
+        "{}",
+        err_of(&o)
+    );
+    let o = e.cli(&["grant", "--default", "--mail", "ask"]).await;
+    assert!(
+        out_of(&o).contains(
+            "members without a grant of their own now have role viewer and mail ask on this machine (every workspace)"
+        ),
+        "{}{}",
+        out_of(&o),
+        err_of(&o)
+    );
+    assert_eq!(config_default(&e.home), Some(Grant::CLOSED));
+    let o = e.cli(&["grant", "--default"]).await;
+    assert!(out_of(&o).contains("role viewer and mail ask"), "{}", out_of(&o));
+    let o = e.cli(&["settings"]).await;
+    assert!(
+        out_of(&o).contains("default grant: viewer, mail ask"),
+        "{}",
+        out_of(&o)
+    );
+    assert!(out_of(&o).contains("auto-register: on"), "{}", out_of(&o));
+    let o = e.cli(&["status"]).await;
+    assert!(
+        out_of(&o).contains("default grant: viewer, mail ask"),
+        "{}",
+        out_of(&o)
+    );
+    assert!(
+        e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "d2", "held"))
+            .unwrap(),
+        "held"
+    );
+    assert_eq!(ann_task_state(&e, &user, "d2").await, TaskState::Held);
+    assert!(out_of(&e.cli(&["members"]).await).contains("viewer, mail ask (default)"));
+
+    // always on the held task: Ann gets mail: allow (keeping her role), and the task runs
+    let items = e.api(InboxListParams::default()).await.unwrap().items;
+    let item = items
+        .iter()
+        .find(|i| matches!(i.item, InboxItemKind::HeldTask { .. }))
+        .unwrap();
+    let o = e.cli(&["inbox"]).await;
+    assert!(
+        out_of(&o).contains(&format!(
+            "answer: smurg inbox answer {} allow|always|deny",
+            item.id
+        )),
+        "{}",
+        out_of(&o)
+    );
+    let o = e.cli(&["inbox", "answer", &item.id.to_string(), "always"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    wait_for("the task runs", 10, || {
+        futures_block(e.tasks())
+            .iter()
+            .any(|t| t.title == "ann d2" && t.state == TaskState::Running)
+    })
+    .await;
+    let m = e.api(MembersParams::default()).await.unwrap();
+    let ann = m.members.iter().find(|x| x.name == "Ann").unwrap();
+    assert_eq!(
+        (ann.grant, ann.grant_is_default),
+        (Some(Grant::MEMBER_DEFAULT), false)
+    );
+    assert_eq!(ann_task_state(&e, &user, "d3").await, TaskState::Running);
+
+    // a grant stored with mail: ask (as smurg 0.8.3 wrote it) keeps holding under an open default
+    let o = e.cli(&["grant", "--default", "--mail", "allow"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    let ws_dir = e.ws_dir();
+    let u = user.to_string();
+    e.restart_with(|_| {
+        std::fs::write(
+            ws_dir.join("grants.json"),
+            format!(r#"{{"{u}": {{"role": "viewer", "mail": "ask"}}}}"#),
+        )
+        .unwrap();
+    })
+    .await;
+    assert_eq!(config_default(&e.home), Some(Grant::MEMBER_DEFAULT));
+    let b = e.start("b", None).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    assert!(
+        e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "d4", "held"))
+            .unwrap()
+    );
+    assert_eq!(ann_task_state(&e, &user, "d4").await, TaskState::Held);
+}
+
+/// Section 11: a damaged `grants.json` closes the machine's default grant (viewer, mail: ask), written
+/// to `config.json`, so it stays closed after a restart; `grant --default --mail allow` opens it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn damaged_grants_close_the_machine_default() {
+    let mut e = env().await;
+    let user = admit_ann(&e).await;
+    let ws_dir = e.ws_dir();
+    e.restart_with(|_| std::fs::write(ws_dir.join("grants.json"), b"{broken").unwrap())
+        .await;
+    let b = e.start("b", None).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    assert_eq!(config_default(&e.home), Some(Grant::CLOSED));
+    let st = e.api(StatusParams {}).await.unwrap();
+    assert_eq!(st.default_grant, Grant::CLOSED);
+    assert!(
+        st.workspaces[0]
+            .problems
+            .iter()
+            .any(|p| p.contains("smurg grant --default --mail allow")),
+        "{:?}",
+        st.workspaces[0].problems
+    );
+    assert!(
+        e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "g1", "held"))
+            .unwrap(),
+        "held"
+    );
+    // still closed after a restart (the set-aside file reads as missing now)
+    e.restart_with(|_| {}).await;
+    assert_eq!(config_default(&e.home), Some(Grant::CLOSED));
+    let b = e.start("b", None).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    assert!(
+        e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "g2", "held"))
+            .unwrap(),
+        "held after a restart"
+    );
+    let o = e.cli(&["grant", "--default", "--mail", "allow"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    assert_eq!(config_default(&e.home), Some(Grant::MEMBER_DEFAULT));
+    assert!(
+        !e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "g3", "delivered"))
+            .unwrap(),
+        "delivered once opened"
+    );
 }

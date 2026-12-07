@@ -916,7 +916,7 @@ impl Daemon {
         let grant = if own {
             smurg_proto::types::Grant::OWN_MACHINE
         } else {
-            w.grants.get(&user).copied().unwrap_or_default()
+            self.grant_of(w, &user)
         };
         Some(Hello::new(
             w.signed.clone(),

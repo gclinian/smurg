@@ -638,6 +638,8 @@ impl Daemon {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 ok(&self.grant_set(ws, p)?)
             }
+            Op::GrantDefault(p) => ok(&self.grant_default(p)?),
+            Op::SettingsSet(p) => ok(&self.settings_set(p)?),
             Op::InboxList(p) => {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 ok(&self.inbox_list(ws)?)
@@ -914,6 +916,7 @@ impl Daemon {
         // One lock at a time: a guard held in a struct literal would deadlock `workspace_infos`.
         let account = self.state().credentials.as_ref().map(|c| c.account.clone());
         let workspaces = self.workspace_infos();
+        let settings = self.settings();
         StatusResult {
             version: env!("CARGO_PKG_VERSION").to_string(),
             protocol: smurg_proto::PROTOCOL,
@@ -923,6 +926,8 @@ impl Daemon {
             workspaces,
             pid: std::process::id(),
             api: LOCAL_API,
+            default_grant: settings.grant_default,
+            auto_register: settings.auto_register,
         }
     }
 
@@ -1082,6 +1087,7 @@ impl Daemon {
             sessions: Vec::new(),
             invites: Vec::new(),
             problems: Vec::new(),
+            grants_damaged: false,
         };
         let info = ws.info(false);
         self.state().workspaces.insert(id, ws);

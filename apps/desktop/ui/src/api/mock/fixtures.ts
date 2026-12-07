@@ -54,6 +54,7 @@ export function members(): MemberView[] {
       role: 'owner',
       you: true,
       grant: null,
+      grant_is_default: false,
       machines: [
         { machine_id: M.ianLaptop, name: 'ian-laptop', online: true, this_machine: true, grants_for_you: null },
         {
@@ -72,6 +73,7 @@ export function members(): MemberView[] {
       role: 'member',
       you: false,
       grant: { role: 'editor', mail: 'allow' },
+      grant_is_default: false,
       machines: [
         {
           machine_id: M.mei,
@@ -89,6 +91,7 @@ export function members(): MemberView[] {
       role: 'member',
       you: false,
       grant: viewerAsk,
+      grant_is_default: false,
       machines: [
         {
           machine_id: M.ravi,
@@ -106,6 +109,7 @@ export function members(): MemberView[] {
       role: 'member',
       you: false,
       grant: viewerAsk,
+      grant_is_default: false,
       machines: [{ machine_id: M.sofia, name: 'sofia-air', online: false, this_machine: false, grants_for_you: null }],
     },
   ];

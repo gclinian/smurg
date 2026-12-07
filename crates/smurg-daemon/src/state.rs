@@ -9,7 +9,8 @@
 //! Loading never makes a workspace vanish silently: a damaged essential file (`workspace.json`,
 //! `workspace.key`, `roster.bin`) makes the workspace `damaged` (listed in `status`, every op on it
 //! refused); any other damaged file is set aside as `<name>.damaged-<time>` and reported in the
-//! workspace's `problems`. A damaged `grants.json` fails closed: every member has the default grant.
+//! workspace's `problems`. A damaged `grants.json` fails closed: the machine's default grant becomes
+//! viewer, mail: ask.
 
 use crate::config::StatePaths;
 use serde::{Deserialize, Serialize};
@@ -300,6 +301,9 @@ pub struct Ws {
     pub invites: Vec<InviteRecord>,
     /// Problems found at load or since (not stored): shown in `status`.
     pub problems: Vec<String>,
+    /// `grants.json` was damaged at load and set aside (not stored): the daemon then closes the
+    /// machine's default grant.
+    pub grants_damaged: bool,
 }
 
 /// The most exited sessions kept in `sessions.json`.
@@ -877,8 +881,12 @@ pub fn load_workspace(dir: &Path) -> std::io::Result<LoadedWs> {
     let grants: BTreeMap<UserId, Grant> = read_or_set_aside(
         &dir.join("grants.json"),
         &mut problems,
-        "every member has the default grant (viewer, mail: ask) until you set it again",
+        "every member is viewer with mail: ask on this machine until you open it again \
+         (smurg grant --default --mail allow); the grants you had set for single members are in the \
+         set-aside file and are not applied, so after opening it, set again those that should ask \
+         (smurg grant <member> --mail ask)",
     );
+    let grants_damaged = !problems.is_empty();
     let inbox: Vec<StoredItem> =
         read_or_set_aside(&dir.join("inbox.json"), &mut problems, "the inbox starts empty");
     let mut sessions: Vec<SessionRec> = read_or_set_aside(
@@ -921,6 +929,7 @@ pub fn load_workspace(dir: &Path) -> std::io::Result<LoadedWs> {
             sessions,
             invites,
             problems,
+            grants_damaged,
         }),
         was_live,
     ))
@@ -935,7 +944,7 @@ pub struct Credentials {
     pub session_token: String,
 }
 
-/// `config.json`.
+/// `config.json`. Unknown fields are ignored, so an older smurg reads a newer file.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NodeConfig {
     /// This machine's name.
@@ -944,6 +953,13 @@ pub struct NodeConfig {
     /// The relay origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<String>,
+    /// The machine's default grant for members without a grant of their own, in every workspace;
+    /// `None` is [`Grant::MEMBER_DEFAULT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_default: Option<Grant>,
+    /// A Claude Code opened in a workspace folder becomes an agent by itself; `None` is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_register: Option<bool>,
 }
 
 /// Reads `config.json` (blocking).
@@ -1066,6 +1082,7 @@ mod tests {
             panic!("damaged")
         };
         assert!(ws.grants.is_empty(), "default grants");
+        assert!(ws.grants_damaged, "the load reports the machine default closed");
         assert_eq!(ws.problems.len(), 3, "{:?}", ws.problems);
         assert!(
             ws.problems

@@ -33,6 +33,10 @@ you: boolean,
  */
 machines: Array<MachineView>, 
 /**
- * The grant this machine gives them; `None` for yourself.
+ * The grant this machine gives them (their own, or the machine's default); `None` for yourself.
  */
-grant?: Grant | null, };
+grant?: Grant | null, 
+/**
+ * True when they have no grant of their own on this machine: `grant` is the machine's default.
+ */
+grant_is_default: boolean, };

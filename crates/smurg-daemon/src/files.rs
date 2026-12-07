@@ -547,7 +547,7 @@ impl Daemon {
             return Some(Role::Agent);
         }
         w.roster.member(user)?;
-        Some(w.grants.get(user).copied().unwrap_or_default().role)
+        Some(self.grant_of(w, user).role)
     }
 
     // --- remote documents this machine's connections have open ----------------------------------------

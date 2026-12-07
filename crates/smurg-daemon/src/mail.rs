@@ -274,7 +274,7 @@ impl Daemon {
                 "the sender is not a member of this workspace",
             ));
         }
-        Ok(Some(ws.grants.get(from_user).copied().unwrap_or_default()))
+        Ok(Some(self.grant_of(ws, from_user)))
     }
 
     /// Refuses a new held item from `user` beyond the per-member caps ([`MAX_HELD_ITEMS`],

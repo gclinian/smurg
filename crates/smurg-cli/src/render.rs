@@ -6,9 +6,9 @@
 //! which never panics on a closed output.
 
 use crate::sanitize::{prefixed_body, show_line};
-use smurg_proto::local::{MailCheckResult, MailSendResult, MembersResult, WorkspaceInfo};
+use smurg_proto::local::{MailCheckResult, MailSendResult, MembersResult, SettingsResult, WorkspaceInfo};
 use smurg_proto::types::{
-    Address, AgentInfo, InboxItem, InboxItemKind, MailKind, MailPolicy, MailView, Role, SessionInfo,
+    Address, AgentInfo, Grant, InboxItem, InboxItemKind, MailKind, MailPolicy, MailView, Role, SessionInfo,
     SessionStatus, Task, TaskState, WorktreeInfo,
 };
 use std::fmt::Write as _;
@@ -41,6 +41,20 @@ pub fn policy(p: MailPolicy) -> &'static str {
         MailPolicy::Ask => "ask",
         MailPolicy::Allow => "allow",
     }
+}
+
+/// A grant as one phrase: `<role>, mail <ask|allow>`.
+pub fn grant(g: Grant) -> String {
+    format!("{}, mail {}", role(g.role), policy(g.mail))
+}
+
+/// `smurg settings`.
+pub fn settings(r: &SettingsResult) {
+    say!("default grant: {}", grant(r.default_grant));
+    say!(
+        "auto-register: {} (a Claude Code opened in a workspace folder becomes an agent by itself)",
+        if r.auto_register { "on" } else { "off" }
+    );
 }
 
 pub fn status(s: SessionStatus) -> &'static str {
@@ -135,6 +149,10 @@ pub fn workspaces(list: &[WorkspaceInfo]) {
 }
 
 pub fn members(r: &MembersResult) {
+    say!(
+        "default for members without a grant of their own: {}",
+        grant(r.default_grant)
+    );
     member_table(r);
     removed_machines(r);
 }
@@ -166,7 +184,8 @@ fn member_table(r: &MembersResult) {
                         .collect::<Vec<_>>()
                         .join(", "),
                     match &m.grant {
-                        Some(g) => format!("{}, mail {}", role(g.role), policy(g.mail)),
+                        Some(g) if m.grant_is_default => format!("{} (default)", grant(*g)),
+                        Some(g) => grant(*g),
                         None => "-".into(),
                     },
                 ]
@@ -382,7 +401,7 @@ pub fn inbox_item(i: &InboxItem) {
             body(&mail.body, P),
         ),
         InboxItemKind::HeldTask { task, from_member } => say!(
-            "{id}  held task from {} ({}): {}\n{}\n    answer: smurg inbox answer {id} allow|deny",
+            "{id}  held task from {} ({}): {}\n{}\n    answer: smurg inbox answer {id} allow|always|deny",
             l(from_member),
             d(&task.from),
             l(&task.title),

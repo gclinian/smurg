@@ -72,6 +72,10 @@ pub struct Daemon {
     /// The Claude Code process ids a `session.register` is working on: a second register of the same
     /// Claude Code waits until the first is done, then finds its session.
     registering: Mutex<std::collections::HashSet<u32>>,
+    /// The machine's settings from `config.json`.
+    settings: Mutex<Settings>,
+    /// Held while `config.json` is read, changed and written again.
+    config_lock: Mutex<()>,
     events: broadcast::Sender<Event>,
     persist: persist::Persister,
     shutdown: watch::Sender<bool>,
@@ -84,6 +88,15 @@ pub struct Daemon {
     /// `run/daemon.lock`, locked for the daemon's life (one daemon per state directory).
     /// Released by [`DaemonHandle::shutdown`] (tasks may hold the daemon a little longer).
     lock_file: Mutex<Option<std::fs::File>>,
+}
+
+/// The machine's settings (`config.json`), in effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Settings {
+    /// The grant of every member without a grant of their own, in every workspace.
+    pub grant_default: smurg_proto::types::Grant,
+    /// A Claude Code opened in a workspace folder becomes an agent by itself.
+    pub auto_register: bool,
 }
 
 /// The daemon's in-memory state.
@@ -228,6 +241,8 @@ impl Daemon {
             sessions: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             registering: Mutex::new(std::collections::HashSet::new()),
+            settings: Mutex::new(loaded.settings),
+            config_lock: Mutex::new(()),
             events,
             persist,
             shutdown,
@@ -299,6 +314,34 @@ impl Daemon {
 
     pub(crate) fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
+    }
+
+    /// The machine's settings now.
+    pub(crate) fn settings(&self) -> Settings {
+        *lock(&self.settings)
+    }
+
+    /// The grant a member has on this machine in a workspace: their own, else the machine's default
+    /// (section 3 rule 2). Not for this machine's own account (see [`smurg_proto::types::Grant::OWN_MACHINE`]).
+    pub(crate) fn grant_of(&self, w: &Ws, u: &UserId) -> smurg_proto::types::Grant {
+        w.grants
+            .get(u)
+            .copied()
+            .unwrap_or_else(|| self.settings().grant_default)
+    }
+
+    /// Changes `config.json` (read, change, write atomically, under a lock) and then the settings in
+    /// effect.
+    pub(crate) fn write_config(&self, f: impl FnOnce(&mut NodeConfig)) -> ApiResult<Settings> {
+        let _g = lock(&self.config_lock);
+        let mut cfg = state::load_node_config(&self.paths.config())
+            .map_err(|e| ApiError::internal(format!("config.json: {e}")))?;
+        f(&mut cfg);
+        util::write_atomic(&self.paths.config(), &json_bytes(&cfg))
+            .map_err(|e| ApiError::internal(format!("config.json: {e}")))?;
+        let s = settings_of(&cfg);
+        *lock(&self.settings) = s;
+        Ok(s)
     }
 
     pub(crate) fn session(&self, id: &SessionId) -> Option<Arc<Session>> {
@@ -639,8 +682,19 @@ pub(crate) fn local_user() -> UserId {
     UserId::new("local").expect("\"local\" is a valid user id")
 }
 
+/// The settings a `config.json` says.
+fn settings_of(cfg: &NodeConfig) -> Settings {
+    Settings {
+        grant_default: cfg
+            .grant_default
+            .unwrap_or(smurg_proto::types::Grant::MEMBER_DEFAULT),
+        auto_register: cfg.auto_register.unwrap_or(true),
+    }
+}
+
 struct Loaded {
     relay: Option<String>,
+    settings: Settings,
     keypair: StaticKeypair,
     machine_name: String,
     credentials: Option<Credentials>,
@@ -713,7 +767,19 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
             }
         }
     }
+    // A damaged grants.json fails closed for good: the set-aside file reads as missing after a
+    // restart, so the closed default is written to config.json until the owner opens it again.
+    if workspaces.values().any(|w| w.grants_damaged)
+        && cfg.grant_default != Some(smurg_proto::types::Grant::CLOSED)
+    {
+        cfg.grant_default = Some(smurg_proto::types::Grant::CLOSED);
+        util::write_atomic(&paths.config(), &json_bytes(&cfg))?;
+        eprintln!(
+            "smurg daemon: a grants.json was damaged: the machine's default grant is now viewer, mail: ask"
+        );
+    }
     Ok(Loaded {
+        settings: settings_of(&cfg),
         relay: cfg.relay.clone(),
         keypair,
         machine_name,

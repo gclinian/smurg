@@ -424,7 +424,7 @@ export class MockTransport extends BaseTransport {
 
   /** The `members` answer, as the daemon gives it (also after `member.remove`, `machine.remove` and `machine.forgive`). */
   private membersResult(): MembersResult {
-    return { roster_version: this.rosterVersion, members: structuredClone(this.roster), removed_machines: structuredClone(this.removedKeys), invites_revoked: null };
+    return { roster_version: this.rosterVersion, members: structuredClone(this.roster), removed_machines: structuredClone(this.removedKeys), invites_revoked: null, default_grant: { role: 'viewer', mail: 'allow' } };
   }
 
   /** As the daemon: a removed machine key is remembered with its name, its member and when. */

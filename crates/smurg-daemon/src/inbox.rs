@@ -5,10 +5,11 @@ use crate::state::{MailRec, StoredKind};
 use crate::{Daemon, Save};
 use smurg_proto::ids::{SessionId, UserId, WorkspaceId};
 use smurg_proto::local::{
-    GrantSetParams, GrantSetResult, InboxAnswerParams, InboxListResult, InboxShowParams, InboxShowResult,
-    MachineView, MemberView, MembersResult, RemovedMachineView,
+    GrantDefaultParams, GrantDefaultResult, GrantSetParams, GrantSetResult, InboxAnswerParams,
+    InboxListResult, InboxShowParams, InboxShowResult, MachineView, MemberView, MembersResult,
+    RemovedMachineView, SettingsResult, SettingsSetParams,
 };
-use smurg_proto::types::{GrantView, InboxAnswer, MailPolicy};
+use smurg_proto::types::{Grant, GrantView, InboxAnswer, MailPolicy, Role};
 use std::sync::Arc;
 
 enum After {
@@ -60,6 +61,8 @@ impl Daemon {
         p: InboxAnswerParams,
     ) -> ApiResult<()> {
         let mut allowed = None;
+        // The member whose grant `always` opened: their machines are told afterwards.
+        let mut opened = None;
         let after = {
             let mut st = self.state();
             let w = st
@@ -92,9 +95,8 @@ impl Daemon {
                     if p.answer == InboxAnswer::Always
                         && let Some(u) = from_user
                     {
-                        let g = w.grants.entry(u).or_default();
-                        g.mail = MailPolicy::Allow;
-                        self.save(w, Save::Grants);
+                        self.allow_mail_of(w, &u);
+                        opened = Some(u);
                     }
                     self.save_mail(w, k);
                     if exited {
@@ -112,12 +114,14 @@ impl Daemon {
                     }
                 }
                 (StoredKind::HeldTask { task }, InboxAnswer::Allow) => After::RunTask(*task),
-                (StoredKind::HeldTask { .. }, InboxAnswer::Always) => {
-                    return Err(ApiError::bad(
-                        "always is for held mail; a task from a member without the agent role always asks. \
-                         To let this member's tasks run without asking, give them the agent role \
-                         (smurg grant <member> --role agent), then allow this one",
-                    ));
+                (StoredKind::HeldTask { task }, InboxAnswer::Always) => {
+                    // `always` sets `mail: allow` for the requester's member (keeping the role): the mail
+                    // setting governs tasks too.
+                    if let Some(u) = w.task_get(task).map(|r| r.task.from_user.clone()) {
+                        self.allow_mail_of(w, &u);
+                        opened = Some(u);
+                    }
+                    After::RunTask(*task)
                 }
                 (StoredKind::HeldTask { task }, InboxAnswer::Deny) => After::RefuseTask(*task),
                 (StoredKind::MachineJoin { .. }, InboxAnswer::Allow) => After::Join(item.clone(), true),
@@ -156,6 +160,9 @@ impl Daemon {
             self.publish_inbox(w);
             after
         };
+        if let Some(u) = opened {
+            self.tell_grants(&ws, &u);
+        }
         if let Some(r) = allowed {
             self.notify_sender(&ws, &r, crate::mail::NOTICE_ALLOWED);
         }
@@ -205,44 +212,126 @@ impl Daemon {
         Ok(m.user_id.clone())
     }
 
-    /// `grant.set`.
-    pub(crate) fn grant_set(&self, ws: WorkspaceId, p: GrantSetParams) -> ApiResult<GrantSetResult> {
-        let mut st = self.state();
-        let w = st
-            .workspaces
-            .get_mut(&ws)
-            .ok_or_else(|| ApiError::not_found("no such workspace"))?;
-        let user = self.find_member(w, &p.member)?;
-        if Some(&user) == w.my_user(&self.machine_id).as_ref() {
-            return Err(ApiError::bad(
-                "that is you: your own machines always have the agent role",
-            ));
-        }
-        let g = w.grants.entry(user.clone()).or_default();
-        if let Some(r) = p.role {
-            g.role = r;
-        }
-        if let Some(m) = p.mail {
-            g.mail = m;
-        }
-        let grant = *g;
+    /// Sets `mail: allow` for a member (`always`), keeping the role; a member without a grant of their
+    /// own gets one from their effective grant. The caller then calls [`Daemon::tell_grants`].
+    fn allow_mail_of(&self, w: &mut crate::state::Ws, u: &UserId) {
+        let cur = self.grant_of(w, u);
+        let g = w.grants.entry(u.clone()).or_insert(cur);
+        g.mail = MailPolicy::Allow;
         self.save(w, Save::Grants);
-        let theirs: Vec<smurg_proto::ids::MachineId> =
-            w.roster.machines_of(&user).map(|m| m.machine_id).collect();
-        drop(st);
-        // Tell the member's machines what they may do here now.
+    }
+
+    /// Tells a member's machines the grant they have here now (`Grants`), and the app the new roster
+    /// view. Call it without the state lock.
+    fn tell_grants(&self, ws: &WorkspaceId, user: &UserId) {
+        let (grant, theirs) = {
+            let st = self.state();
+            let Some(w) = st.workspaces.get(ws) else {
+                return;
+            };
+            let theirs: Vec<smurg_proto::ids::MachineId> =
+                w.roster.machines_of(user).map(|m| m.machine_id).collect();
+            (self.grant_of(w, user), theirs)
+        };
         let ev = smurg_proto::peer::PeerMsg::Ev(smurg_proto::peer::PeerEvent::Grants(GrantView {
             machine: self.machine_id(),
             grant,
             own: false,
         }));
-        for h in self.peer_handles(&ws) {
+        for h in self.peer_handles(ws) {
             if theirs.contains(&h.machine) && h.out.try_send(ev.clone()).is_err() {
                 h.mark_dirty(crate::peers::Dirty::Grants);
             }
         }
-        self.publish_roster(&ws);
+        self.publish_roster(ws);
+    }
+
+    /// `grant.set`: the given fields, the others from the member's effective grant at this moment; or
+    /// `reset`, which removes the member's own grant (they follow the machine's default again).
+    pub(crate) fn grant_set(&self, ws: WorkspaceId, p: GrantSetParams) -> ApiResult<GrantSetResult> {
+        if p.reset && (p.role.is_some() || p.mail.is_some()) {
+            return Err(ApiError::bad(
+                "reset removes the member's grant: leave out role and mail",
+            ));
+        }
+        let (user, grant) = {
+            let mut st = self.state();
+            let w = st
+                .workspaces
+                .get_mut(&ws)
+                .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+            let user = self.find_member(w, &p.member)?;
+            if Some(&user) == w.my_user(&self.machine_id).as_ref() {
+                return Err(ApiError::bad(
+                    "that is you: your own machines always have the agent role",
+                ));
+            }
+            if p.reset {
+                w.grants.remove(&user);
+            } else {
+                let cur = self.grant_of(w, &user);
+                let g = w.grants.entry(user.clone()).or_insert(cur);
+                if let Some(r) = p.role {
+                    g.role = r;
+                }
+                if let Some(m) = p.mail {
+                    g.mail = m;
+                }
+            }
+            self.save(w, Save::Grants);
+            let grant = self.grant_of(w, &user);
+            (user, grant)
+        };
+        // Tell the member's machines what they may do here now.
+        self.tell_grants(&ws, &user);
         Ok(GrantSetResult { user_id: user, grant })
+    }
+
+    /// `grant.default`: the machine's default grant for members without a grant of their own, in every
+    /// workspace (stored in `config.json`). It is never `agent`. Every peer is told its grant again.
+    pub(crate) fn grant_default(&self, p: GrantDefaultParams) -> ApiResult<GrantDefaultResult> {
+        if p.role == Some(Role::Agent) {
+            return Err(ApiError::bad(
+                "the default cannot be agent: typing into your terminals needs a grant per member \
+                 (smurg grant <member> --role agent)",
+            ));
+        }
+        if p.role.is_none() && p.mail.is_none() {
+            return Ok(GrantDefaultResult {
+                grant: self.settings().grant_default,
+            });
+        }
+        let s = self.write_config(|cfg| {
+            let mut g = cfg.grant_default.unwrap_or(Grant::MEMBER_DEFAULT);
+            if let Some(r) = p.role {
+                g.role = r;
+            }
+            if let Some(m) = p.mail {
+                g.mail = m;
+            }
+            cfg.grant_default = Some(g);
+        })?;
+        for ws in self.workspace_ids() {
+            for h in self.peer_handles(&ws) {
+                h.mark_dirty(crate::peers::Dirty::Grants);
+            }
+            self.publish_roster(&ws);
+        }
+        Ok(GrantDefaultResult {
+            grant: s.grant_default,
+        })
+    }
+
+    /// `settings.set`: changes the given settings (in `config.json`) and answers them all.
+    pub(crate) fn settings_set(&self, p: SettingsSetParams) -> ApiResult<SettingsResult> {
+        let s = match p.auto_register {
+            Some(on) => self.write_config(|cfg| cfg.auto_register = Some(on))?,
+            None => self.settings(),
+        };
+        Ok(SettingsResult {
+            default_grant: s.grant_default,
+            auto_register: s.auto_register,
+        })
     }
 
     fn members_of(&self, w: &crate::state::Ws) -> Vec<MemberView> {
@@ -278,7 +367,8 @@ impl Daemon {
                             }
                         })
                         .collect(),
-                    grant: (!you).then(|| w.grants.get(&m.user_id).copied().unwrap_or_default()),
+                    grant: (!you).then(|| self.grant_of(w, &m.user_id)),
+                    grant_is_default: !you && !w.grants.contains_key(&m.user_id),
                 }
             })
             .collect()
@@ -310,6 +400,7 @@ impl Daemon {
             members: self.members_of(w),
             removed_machines,
             invites_revoked: None,
+            default_grant: self.settings().grant_default,
         })
     }
 }

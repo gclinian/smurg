@@ -653,8 +653,8 @@ pub enum Role {
     Viewer,
     /// Also edit files in the shared editor.
     Editor,
-    /// Also type into terminals, start sessions and tasks, create and remove worktrees; mail from this
-    /// member and their agents is delivered without asking.
+    /// Also type into terminals, start sessions and worktrees by direct request; mail and tasks from
+    /// this member and their agents are delivered without asking.
     Agent,
 }
 
@@ -713,7 +713,7 @@ impl Role {
     }
 }
 
-/// `mail: ask|allow` of a grant.
+/// The mail setting of a grant: it governs mail and tasks alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -721,7 +721,7 @@ pub enum MailPolicy {
     /// Mail and tasks from a member without the `agent` role wait in the owner's inbox.
     #[default]
     Ask,
-    /// Ordinary mail goes through; tasks still ask unless the role is `agent`.
+    /// Mail is delivered and wakes the agent; tasks run.
     Allow,
 }
 
@@ -736,7 +736,8 @@ pub enum Delivery {
     Hold,
 }
 
-/// A grant: per machine, per other member. The default is `viewer` with `mail: ask`.
+/// A grant: per machine, per other member. A member without one has the machine's default grant (built
+/// in: `viewer` with `mail: allow`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Grant {
@@ -753,6 +754,19 @@ impl Grant {
         mail: MailPolicy::Allow,
     };
 
+    /// The built-in default grant of a machine for members without a grant of their own: `viewer`
+    /// with `mail: allow`.
+    pub const MEMBER_DEFAULT: Grant = Grant {
+        role: Role::Viewer,
+        mail: MailPolicy::Allow,
+    };
+
+    /// The machine's default grant while its `grants.json` was damaged: `viewer` with `mail: ask`.
+    pub const CLOSED: Grant = Grant {
+        role: Role::Viewer,
+        mail: MailPolicy::Ask,
+    };
+
     /// True when the grant has the capability.
     pub fn allows(&self, cap: Capability) -> bool {
         self.role.allows(cap)
@@ -767,13 +781,9 @@ impl Grant {
         }
     }
 
-    /// The rule for an incoming task: only the `agent` role starts one without asking.
+    /// The rule for an incoming task: the same as for mail.
     pub fn task_delivery(&self) -> Delivery {
-        if self.role == Role::Agent {
-            Delivery::Deliver
-        } else {
-            Delivery::Hold
-        }
+        self.mail_delivery()
     }
 }
 
@@ -834,8 +844,7 @@ pub struct AgentInfo {
 pub enum InboxAnswer {
     /// Allow this one (held mail or task).
     Allow,
-    /// Allow and set `mail: allow` for the sender's member (held mail). For a held task it allows this
-    /// one only: tasks from a member without the `agent` role always ask.
+    /// For held mail or a held task: sets `mail: allow` for that member, then delivers it.
     Always,
     /// Refuse (held mail is dropped and its sender told, a held task becomes `refused`, a machine join
     /// is refused).
@@ -860,7 +869,7 @@ pub enum InboxItemKind {
         /// The sender's member name.
         from_member: String,
     },
-    /// A task from a member without the `agent` role, waiting for allow/deny.
+    /// A task from a member whose grant asks first.
     HeldTask {
         /// The task.
         task: TaskSpec,
@@ -1118,8 +1127,23 @@ mod tests {
             mail: MailPolicy::Allow,
         };
         assert_eq!(allow.mail_delivery(), Delivery::Deliver);
-        assert_eq!(allow.task_delivery(), Delivery::Hold);
+        assert_eq!(allow.task_delivery(), Delivery::Deliver);
+        let ask = Grant {
+            role: Role::Viewer,
+            mail: MailPolicy::Ask,
+        };
+        assert_eq!(ask.task_delivery(), Delivery::Hold);
+        for role in [Role::Viewer, Role::Editor, Role::Agent] {
+            for mail in [MailPolicy::Ask, MailPolicy::Allow] {
+                let g = Grant { role, mail };
+                assert_eq!(g.task_delivery(), g.mail_delivery(), "{g:?}");
+            }
+        }
         assert_eq!(Grant::OWN_MACHINE.task_delivery(), Delivery::Deliver);
+        assert_eq!(Grant::MEMBER_DEFAULT.mail_delivery(), Delivery::Deliver);
+        assert_eq!(Grant::MEMBER_DEFAULT.task_delivery(), Delivery::Deliver);
+        assert_eq!(Grant::CLOSED.mail_delivery(), Delivery::Hold);
+        assert_eq!(Grant::CLOSED.task_delivery(), Delivery::Hold);
         assert_eq!(
             serde_json::to_string(&g).unwrap(),
             r#"{"role":"viewer","mail":"ask"}"#

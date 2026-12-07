@@ -97,7 +97,7 @@ impl Daemon {
         let grant = if Some(&user) == w.my_user(&self.machine_id()).as_ref() {
             Grant::OWN_MACHINE
         } else if w.roster.member(&user).is_some() {
-            w.grants.get(&user).copied().unwrap_or_default()
+            self.grant_of(w, &user)
         } else {
             return Err(forbidden("your account is not a member of this workspace"));
         };

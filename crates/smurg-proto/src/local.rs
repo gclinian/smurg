@@ -45,6 +45,11 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// The serde default of a machine's default grant: [`Grant::MEMBER_DEFAULT`].
+fn member_default() -> Grant {
+    Grant::MEMBER_DEFAULT
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Envelope
 
@@ -423,6 +428,11 @@ ops! {
     Members = "members", Owner, MembersParams => MembersResult;
     /// Set the grant of a member on this machine.
     GrantSet = "grant.set", Owner, GrantSetParams => GrantSetResult;
+    /// Set the machine's default grant: what members without a grant of their own may do here, in every
+    /// workspace.
+    GrantDefault = "grant.default", Owner, GrantDefaultParams => GrantDefaultResult;
+    /// Change the machine's settings; answers them all.
+    SettingsSet = "settings.set", Owner, SettingsSetParams => SettingsResult;
     /// The inbox.
     InboxList = "inbox.list", Owner, InboxListParams => InboxListResult;
     /// Answer an inbox item.
@@ -584,9 +594,12 @@ pub struct MemberView {
     pub you: bool,
     /// Their machines.
     pub machines: Vec<MachineView>,
-    /// The grant this machine gives them; `None` for yourself.
+    /// The grant this machine gives them (their own, or the machine's default); `None` for yourself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<Grant>,
+    /// True when they have no grant of their own on this machine: `grant` is the machine's default.
+    #[serde(default)]
+    pub grant_is_default: bool,
 }
 
 /// The `Attach` answer in the local API.
@@ -753,6 +766,12 @@ pub struct StatusResult {
     /// CLI then knows that the daemon runs an older smurg.
     #[serde(default)]
     pub api: u32,
+    /// The machine's default grant for members without a grant of their own.
+    #[serde(default = "member_default")]
+    pub default_grant: Grant,
+    /// A Claude Code opened in a workspace folder becomes an agent by itself.
+    #[serde(default = "yes")]
+    pub auto_register: bool,
 }
 
 /// `stop`.
@@ -1007,6 +1026,9 @@ pub struct MembersResult {
     /// `member.remove`: how many open invites were revoked with it (all of them are).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invites_revoked: Option<u32>,
+    /// The machine's default grant for members without a grant of their own.
+    #[serde(default = "member_default")]
+    pub default_grant: Grant,
 }
 
 /// A removed machine, as the signed roster remembers it.
@@ -1027,7 +1049,8 @@ pub struct RemovedMachineView {
     pub removed_at: u64,
 }
 
-/// `grant.set`: changes only the fields that are given.
+/// `grant.set`: changes only the fields that are given; a member without a grant of their own takes
+/// the other fields from the machine's default. `reset` removes the member's grant instead.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct GrantSetParams {
@@ -1043,6 +1066,10 @@ pub struct GrantSetParams {
     /// The new mail policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail: Option<MailPolicy>,
+    /// Remove the member's own grant: they follow the machine's default again. Not with `role` or
+    /// `mail`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reset: bool,
 }
 
 /// `grant.set` result.
@@ -1053,6 +1080,45 @@ pub struct GrantSetResult {
     pub user_id: UserId,
     /// The grant now.
     pub grant: Grant,
+}
+
+/// `grant.default`: changes only the fields that are given; the role cannot be `agent`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GrantDefaultParams {
+    /// The new role (`viewer` or `editor`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+    /// The new mail policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<MailPolicy>,
+}
+
+/// `grant.default` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GrantDefaultResult {
+    /// The machine's default grant now.
+    pub grant: Grant,
+}
+
+/// `settings.set`: changes only the fields that are given.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsSetParams {
+    /// A Claude Code opened in a workspace folder becomes an agent by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_register: Option<bool>,
+}
+
+/// The machine's settings (`settings.set` result).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsResult {
+    /// The machine's default grant for members without a grant of their own.
+    pub default_grant: Grant,
+    /// A Claude Code opened in a workspace folder becomes an agent by itself.
+    pub auto_register: bool,
 }
 
 /// `inbox.list`.
@@ -2243,6 +2309,8 @@ mod tests {
             "join",
             "members",
             "grant.set",
+            "grant.default",
+            "settings.set",
             "inbox.list",
             "inbox.answer",
             "inbox.show",

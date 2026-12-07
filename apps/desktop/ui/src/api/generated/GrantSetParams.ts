@@ -4,7 +4,8 @@ import type { Role } from "./Role";
 import type { WorkspaceId } from "./WorkspaceId";
 
 /**
- * `grant.set`: changes only the fields that are given.
+ * `grant.set`: changes only the fields that are given; a member without a grant of their own takes
+ * the other fields from the machine's default. `reset` removes the member's grant instead.
  */
 export type GrantSetParams = { 
 /**
@@ -23,4 +24,9 @@ role?: Role | null,
 /**
  * The new mail policy.
  */
-mail?: MailPolicy | null, };
+mail?: MailPolicy | null, 
+/**
+ * Remove the member's own grant: they follow the machine's default again. Not with `role` or
+ * `mail`.
+ */
+reset?: boolean, };

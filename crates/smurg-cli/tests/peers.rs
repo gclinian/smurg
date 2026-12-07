@@ -275,6 +275,7 @@ impl Node {
             member: member.into(),
             role,
             mail,
+            reset: false,
         })
         .await
         .unwrap();
@@ -439,6 +440,22 @@ async fn team(r: &RelayHandle) -> (Node, Node) {
     (a, b)
 }
 
+/// `owner` sets `mail: ask` for `member` (whose machine is `theirs`): mail and tasks from them wait in
+/// the inbox again; returns once their machine knows it (the `Grants` push).
+async fn ask_first(owner: &Node, member: &str, theirs: &Node) {
+    owner.grant(member, None, Some(MailPolicy::Ask)).await;
+    let m = owner.d.machine_id();
+    wait_for("the member's machine knows it is asked first", 20, || {
+        futures_block(theirs.api(MembersParams::default()))
+            .unwrap()
+            .members
+            .iter()
+            .flat_map(|x| &x.machines)
+            .any(|x| x.machine_id == m && x.grants_for_you.is_some_and(|g| g.grant.mail == MailPolicy::Ask))
+    })
+    .await;
+}
+
 async fn connected(a: &Node, b: &Node) {
     wait_for("a channel between the machines", 30, || {
         a.channel_to(b) && b.channel_to(a)
@@ -533,7 +550,11 @@ async fn create_invite_join_and_rosters() {
     let alice_view = m.members.iter().find(|x| !x.you).unwrap();
     assert!(alice_view.machines[0].online);
     let gv = alice_view.machines[0].grants_for_you.unwrap();
-    assert_eq!(gv.grant, Grant::default(), "Bob is a viewer on Alice's machine");
+    assert_eq!(
+        gv.grant,
+        Grant::MEMBER_DEFAULT,
+        "Bob has Alice's machine's default grant there (viewer, mail: allow)"
+    );
     assert!(!gv.own);
 
     // the spent invite is refused: for Carol, and for Bob's second machine too (F1: a spent invite is
@@ -702,6 +723,7 @@ async fn watching_and_typing_across_machines() {
     a.wait_status(&a1.id, SessionStatus::Idle).await;
     a.wait_output(&a1.id, "fake-claude ready").await;
     let am = a.d.machine_id();
+    ask_first(&a, "Bob", &b).await;
 
     // Bob lists Alice's sessions
     let list = b
@@ -865,6 +887,7 @@ async fn mail_across_machines_with_grants() {
     let a1 = a.start("a1", None).await;
     a.wait_status(&a1.id, SessionStatus::Idle).await;
     // Bob's agent asks Alice's agent; Bob is a viewer with mail: ask on Alice's machine
+    ask_first(&a, "Bob", &b).await;
     let prompt = format!(
         "run: smurg send --to {} --kind question --subject q1 --body 'reply: pong-1'",
         address(&a, "a1")
@@ -1227,7 +1250,8 @@ async fn tasks_across_machines() {
     let (a, b) = team(&r).await;
     let b1 = b.start("b1", None).await;
     b.wait_status(&b1.id, SessionStatus::Idle).await;
-    // Bob's agent gives Alice's machine a task; Bob is a viewer there: held
+    // Bob's agent gives Alice's machine a task; Alice chose to be asked first: held
+    ask_first(&a, "Bob", &b).await;
     b.input(
         &b1.id,
         "run: smurg task start --to a-box --title fix-it --worktree new:fix1 --spec 'task-done: succeeded all-good-here'\r",
@@ -1242,25 +1266,19 @@ async fn tasks_across_machines() {
             .any(|t| t.state == TaskState::Held)
     })
     .await;
-    // `always` is for mail: refused with a hint about the agent role
-    let e = a
-        .api(InboxAnswerParams {
-            workspace: None,
-            item: held.id,
-            answer: InboxAnswer::Always,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(e.code, smurg_proto::ErrorCode::BadRequest);
-    assert!(e.message.contains("agent role"), "{}", e.message);
-    // allow: it runs in a new worktree; `task done` there reaches Bob's agent as a result mail
+    // always: Bob gets mail: allow (the mail setting governs tasks too), and the task runs in a new
+    // worktree; `task done` there reaches Bob's agent as a result mail
     a.api(InboxAnswerParams {
         workspace: None,
         item: held.id,
-        answer: InboxAnswer::Allow,
+        answer: InboxAnswer::Always,
     })
     .await
     .unwrap();
+    let m = a.api(MembersParams::default()).await.unwrap();
+    let bob = m.members.iter().find(|x| x.name == "Bob").unwrap();
+    assert_eq!(bob.grant, Some(Grant::MEMBER_DEFAULT));
+    assert!(!bob.grant_is_default, "always stores Bob's own grant");
     b.wait_output(&b1.id, "Task succeeded: fix-it").await;
     b.wait_output(&b1.id, "all-good-here").await;
     wait_for("Bob's task done", 20, || {
@@ -1281,9 +1299,8 @@ async fn tasks_across_machines() {
     assert!(a.proj.parent().unwrap().join("p.worktrees/fix1").is_dir());
     b.wait_status(&b1.id, SessionStatus::Idle).await;
 
-    // with the agent role a task runs at once; a worker that exits without `task done` is lost,
-    // and Bob's agent gets an escalation
-    a.grant("Bob", Some(Role::Agent), None).await;
+    // with mail: allow a task runs at once; a worker that exits without `task done` is lost, and
+    // Bob's agent gets an escalation
     b.input(
         &b1.id,
         "run: smurg task start --to a-box --title vanish --spec exit-now\r",
@@ -1714,7 +1731,7 @@ async fn hostile_peer_is_refused_and_others_are_unaffected() {
             break h;
         }
     };
-    assert_eq!(hello.grants_for_you.grant, Grant::default());
+    assert_eq!(hello.grants_for_you.grant, Grant::MEMBER_DEFAULT);
     let gv = GrantView {
         machine: e.me,
         grant: Grant::default(),
@@ -1789,7 +1806,8 @@ async fn hostile_peer_is_refused_and_others_are_unaffected() {
     )
     .await;
     assert_eq!(res.unwrap_err().code, smurg_proto::ErrorCode::Forbidden);
-    // honest mail from Eve's own agent is taken (and held: she is a viewer with mail: ask)
+    // honest mail from Eve's own agent is taken (and held: Alice set Eve to mail: ask)
+    a.grant("Eve", None, Some(MailPolicy::Ask)).await;
     let res = ask(
         &mut e,
         &mut ch,
@@ -2702,10 +2720,12 @@ fn admit_eve(a: &Node, e: &Raw) -> UserId {
     eve
 }
 
-/// Eve: a member with the default grant on Alice's machine, driven by hand, with a channel up.
+/// Eve: a member whose mail Alice's machine holds (viewer, mail: ask), driven by hand, with a channel
+/// up.
 async fn eve(r: &RelayHandle, a: &Node) -> (Raw, Channel, UserId) {
     let mut e = Raw::connect(r, &dev_token(r, "Eve").await, a.ws()).await;
     let user = admit_eve(a, &e);
+    a.grant("Eve", None, Some(MailPolicy::Ask)).await;
     e.presence().await;
     let (ch, _) = e.up(a.d.machine_id()).await;
     let em = e.me;
@@ -3268,6 +3288,7 @@ async fn f2_held_mail_is_capped_and_the_inbox_stays_small() {
 async fn denied_and_undeliverable_mail_reaches_the_sender() {
     let r = relay().await;
     let (a, b) = team(&r).await;
+    ask_first(&a, "Bob", &b).await;
     let a1 = a.start("a1", None).await;
     let gone = a.start("gone", Some("exit-now")).await;
     a.wait_status(&a1.id, SessionStatus::Idle).await;
@@ -3460,9 +3481,7 @@ async fn owner_chain_across_own_machines() {
     let out = worker_standing(&a2, "owners").await;
     assert!(out.contains("people commands: yes"), "{out}");
 
-    // Bob's task to A1 (Bob has the agent role there: a task from a viewer still waits), and its task
-    // to A2.
-    a.grant("Bob", Some(Role::Agent), None).await;
+    // Bob's task to A1 (Bob has the machine's default grant there), and its task to A2.
     b.api(TaskStartParams {
         workspace: None,
         to: "a-box".parse().unwrap(),
@@ -3480,7 +3499,6 @@ async fn owner_chain_across_own_machines() {
 
     // A chain that began with Bob, Bob's machine's owner, sent from Bob's machine over the wire: it
     // carries `owner_chain: true`, which Alice's machine takes only from Alice's own account.
-    a2.grant("Bob", Some(Role::Agent), None).await;
     // (A request id of its own: the task id is derived from it.)
     let start = Request::new(
         RequestId::Str("forged-chain".into()),
@@ -3536,5 +3554,62 @@ async fn owner_chain_across_own_machines() {
     let out = worker_standing(&a2, "old").await;
     assert!(out.contains("people commands: no"), "{out}");
     drop((a, b, a2));
+    r.shutdown().await;
+}
+
+/// Section 3 rule 2: a change of the machine's default grant reaches every peer (`Grants`): Bob's
+/// `agents` then says that mail to Alice's agents is held; `always` opens it for Bob again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn default_grant_reaches_the_peer() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    let held_on_b = || {
+        futures_block(b.api(AgentsParams::default()))
+            .unwrap()
+            .agents
+            .iter()
+            .find(|x| x.session.id == a1.id)
+            .map(|x| x.held)
+    };
+    wait_for("Alice's agent, delivered", 30, || held_on_b() == Some(false)).await;
+
+    let g = a
+        .api(GrantDefaultParams {
+            role: None,
+            mail: Some(MailPolicy::Ask),
+        })
+        .await
+        .unwrap();
+    assert_eq!(g.grant, Grant::CLOSED);
+    wait_for("Alice's agent, held until allowed", 20, || {
+        held_on_b() == Some(true)
+    })
+    .await;
+
+    // Bob's agent writes; the mail waits; `always` delivers it and opens Bob's mail setting
+    let b1 = b
+        .start(
+            "b1",
+            Some("run: smurg send --to a-box/a1 --kind status --subject s1 --body hello"),
+        )
+        .await;
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
+    let item = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::HeldMail { mail, .. } if mail.subject == "s1"))
+        .await;
+    a.api(InboxAnswerParams {
+        workspace: None,
+        item: item.id,
+        answer: InboxAnswer::Always,
+    })
+    .await
+    .unwrap();
+    wait_for("Alice's agent, delivered again", 20, || {
+        held_on_b() == Some(false)
+    })
+    .await;
+    drop((a, b));
     r.shutdown().await;
 }

@@ -858,6 +858,7 @@ impl Daemon {
             sessions: Vec::new(),
             invites: Vec::new(),
             problems: Vec::new(),
+            grants_damaged: false,
         };
         let info = w.info(false);
         self.state().workspaces.insert(ws, w);

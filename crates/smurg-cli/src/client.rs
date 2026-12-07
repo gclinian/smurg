@@ -300,7 +300,6 @@ impl Client {
 
     /// `bad_request` when the daemon runs an older smurg than this command (its `status.api` is below
     /// [`smurg_proto::local::LOCAL_API`]). Asked once.
-    #[allow(dead_code)] // for the commands whose ops an older daemon does not have
     pub fn require_api(&mut self) -> Result<(), CliError> {
         if self.status.is_none() {
             let st = self.call(StatusParams {})?;

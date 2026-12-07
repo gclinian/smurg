@@ -113,16 +113,30 @@ enum Cmd {
     },
     /// The members, their machines and the grants this machine gives them.
     Members,
-    /// Set what a member may do on this machine.
+    /// Set what a member may do on this machine, or the default for members without a grant of their
+    /// own.
     Grant {
         /// The member (name or account id).
-        member: String,
-        /// viewer, editor or agent.
+        #[arg(required_unless_present = "default", conflicts_with = "default")]
+        member: Option<String>,
+        /// Set this machine's default for members without a grant of their own (every workspace).
+        #[arg(long)]
+        default: bool,
+        /// Remove the member's own grant: they follow this machine's default again.
+        #[arg(long, conflicts_with_all = ["role", "mail"])]
+        reset: bool,
+        /// viewer, editor or agent (the default: viewer or editor).
         #[arg(long)]
         role: Option<RoleArg>,
-        /// ask or allow.
+        /// ask or allow: the mail setting governs mail and tasks alike.
         #[arg(long)]
         mail: Option<MailArg>,
+    },
+    /// This machine's settings: the default grant and auto-register.
+    Settings {
+        /// A Claude Code opened in a workspace folder becomes an agent by itself.
+        #[arg(long, value_name = "on|off")]
+        auto_register: Option<OnOff>,
     },
     /// The inbox: held mail and tasks, mail to you, sessions that need you.
     Inbox {
@@ -475,6 +489,31 @@ enum RoleArg {
 enum MailArg {
     Ask,
     Allow,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OnOff {
+    On,
+    Off,
+}
+
+impl RoleArg {
+    fn role(self) -> Role {
+        match self {
+            RoleArg::Viewer => Role::Viewer,
+            RoleArg::Editor => Role::Editor,
+            RoleArg::Agent => Role::Agent,
+        }
+    }
+}
+
+impl MailArg {
+    fn policy(self) -> MailPolicy {
+        match self {
+            MailArg::Ask => MailPolicy::Ask,
+            MailArg::Allow => MailPolicy::Allow,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -862,6 +901,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 ),
                 None => say!("account: not logged in (local account)"),
             }
+            if r.api >= LOCAL_API {
+                say!("default grant: {}", render::grant(r.default_grant));
+            }
             render::workspaces(&r.workspaces);
             Ok(())
         }
@@ -1069,29 +1111,71 @@ fn run(cli: Cli) -> Result<(), CliError> {
             render::members(&r);
             Ok(())
         }
-        Cmd::Grant { member, role, mail } => {
-            let r = Client::connect()?.call(GrantSetParams {
+        Cmd::Grant {
+            member,
+            default,
+            reset,
+            role,
+            mail,
+        } => {
+            let mut c = Client::connect()?;
+            let role = role.map(RoleArg::role);
+            let mail = mail.map(MailArg::policy);
+            let Some(member) = member.filter(|_| !default) else {
+                c.require_api()?;
+                let changes = role.is_some() || mail.is_some();
+                let r = c.call(GrantDefaultParams { role, mail })?;
+                if json {
+                    return print_json(&r);
+                }
+                say!(
+                    "members without a grant of their own {} role {} and mail {} on this machine (every workspace)",
+                    if changes { "now have" } else { "have" },
+                    render::role(r.grant.role),
+                    render::policy(r.grant.mail)
+                );
+                return Ok(());
+            };
+            if reset {
+                c.require_api()?;
+            }
+            let r = c.call(GrantSetParams {
                 workspace: ws,
                 member,
-                role: role.map(|r| match r {
-                    RoleArg::Viewer => Role::Viewer,
-                    RoleArg::Editor => Role::Editor,
-                    RoleArg::Agent => Role::Agent,
-                }),
-                mail: mail.map(|m| match m {
-                    MailArg::Ask => MailPolicy::Ask,
-                    MailArg::Allow => MailPolicy::Allow,
-                }),
+                role,
+                mail,
+                reset,
             })?;
             if json {
                 return print_json(&r);
             }
-            say!(
-                "{} now has role {} and mail {} on this machine",
-                r.user_id,
-                render::role(r.grant.role),
-                render::policy(r.grant.mail)
-            );
+            if reset {
+                say!(
+                    "{} follows this machine's default again (role {}, mail {})",
+                    r.user_id,
+                    render::role(r.grant.role),
+                    render::policy(r.grant.mail)
+                );
+            } else {
+                say!(
+                    "{} now has role {} and mail {} on this machine",
+                    r.user_id,
+                    render::role(r.grant.role),
+                    render::policy(r.grant.mail)
+                );
+            }
+            Ok(())
+        }
+        Cmd::Settings { auto_register } => {
+            let mut c = Client::connect()?;
+            c.require_api()?;
+            let r = c.call(SettingsSetParams {
+                auto_register: auto_register.map(|o| matches!(o, OnOff::On)),
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            render::settings(&r);
             Ok(())
         }
         Cmd::Inbox { cmd: None } => {
