@@ -34,6 +34,9 @@ pub struct Timings {
     /// A pause before a task that was not held is given to the running agent it names (0; tests let
     /// the agent exit in that time).
     pub give_task_delay: Duration,
+    /// A pause after a `TaskUpdate` made a task final and before this machine writes its requester
+    /// the note (0; tests let the worker's account leave in that time).
+    pub final_note_delay: Duration,
 }
 
 impl Default for Timings {
@@ -51,6 +54,7 @@ impl Default for Timings {
             join_retry: Duration::from_secs(10),
             login_finish_delay: Duration::ZERO,
             give_task_delay: Duration::ZERO,
+            final_note_delay: Duration::ZERO,
         }
     }
 }

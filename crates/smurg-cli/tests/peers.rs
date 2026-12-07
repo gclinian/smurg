@@ -4072,6 +4072,57 @@ async fn a_teammates_task_result_is_not_your_own() {
     r.shutdown().await;
 }
 
+/// The result of a task comes after the worker machine's account left the workspace (Bob is removed
+/// between the update and the note): it is still delivered, in Bob's name, not as Alice's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_result_is_delivered_after_the_workers_account_left() {
+    let r = relay().await;
+    let a = node_with("a-box", |c| {
+        c.timings.final_note_delay = Duration::from_secs(3);
+    })
+    .await;
+    let b = node("b-box").await;
+    a.login(&r, "Alice").await;
+    b.login(&r, "Bob").await;
+    a.create().await;
+    a.wait_online().await;
+    let inv = a.invite(1).await;
+    b.join(&inv.link).await.unwrap();
+    connected(&a, &b).await;
+    let bob = b.api(StatusParams {}).await.unwrap().account.unwrap().user_id;
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    a.input(
+        &a1.id,
+        "run: smurg task start --to b-box --title for-bob --spec 'task-done: succeeded bob-did-it'\r",
+    )
+    .await;
+    // The update made the task final on Alice's machine; the note waits.
+    task_in(&a, "for-bob", TaskState::Done).await;
+    assert!(
+        a.mail().await.iter().all(|m| m.mail.kind != MailKind::Result),
+        "the note came before the pause"
+    );
+    a.api(MemberRemoveParams {
+        workspace: None,
+        member: "Bob".into(),
+    })
+    .await
+    .unwrap();
+    a.wait_output(&a1.id, "Task succeeded: for-bob").await;
+    let m = a
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.kind == MailKind::Result)
+        .unwrap();
+    assert_eq!(m.mail.from_user, bob);
+    assert!(!m.from_own, "{m:?}");
+    assert!(m.mail.body.contains("bob-did-it"), "{m:?}");
+    drop((a, b));
+    r.shutdown().await;
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Setting smurg up: the two-step login, `smurg setup`, the join that keeps trying
 
@@ -4349,6 +4400,67 @@ impl Drop for StopGuard {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+}
+
+/// The daemon stops while `smurg setup --wait` waits for the login: the waiting ends at once, and the
+/// report of the last status is printed with exit 0.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn setup_wait_ends_when_the_daemon_stops() {
+    let r = relay().await;
+    let tmp = tempfile::Builder::new().prefix("sw").tempdir_in("/tmp").unwrap();
+    let home = tmp.path().join("h");
+    let fake_home = tmp.path().join("fh");
+    let proj = tmp.path().join("p");
+    for d in [&home, &fake_home, &proj] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(
+        home.join("config.json"),
+        serde_json::json!({"machine_name": "w-box", "relay": r.url}).to_string(),
+    )
+    .unwrap();
+    let stand_in = tmp.path().join("claude");
+    std::fs::write(&stand_in, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&stand_in, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let _guard = StopGuard {
+        home: home.clone(),
+        fake_home: fake_home.clone(),
+    };
+    let run = |args: Vec<&str>| {
+        let (home, fake_home, proj, stand_in) =
+            (home.clone(), fake_home.clone(), proj.clone(), stand_in.clone());
+        let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+        async move {
+            let mut c = tokio::process::Command::new(SMURG);
+            without_session_env(c.as_std_mut());
+            c.args(&args)
+                .current_dir(&proj)
+                .env("SMURG_HOME", &home)
+                .env("HOME", &fake_home)
+                .env("SMURG_CLAUDE_BIN", &stand_in);
+            c.output().await.unwrap()
+        }
+    };
+    // The daemon is started, the plugin installed and the login started.
+    let o = run(vec!["setup"]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains("wait login: open "), "{}", text(&o));
+
+    let t0 = Instant::now();
+    let waiting = tokio::spawn(run(vec!["setup", "--wait", "30"]));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let o = run(vec!["stop"]).await;
+    assert!(o.status.success(), "{}", text(&o));
+    let o = tokio::time::timeout(Duration::from_secs(40), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    let said = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{said}");
+    assert!(t0.elapsed() < Duration::from_secs(15), "{:?}", t0.elapsed());
+    assert!(said.lines().any(|l| l.starts_with("wait login: open ")), "{said}");
+    assert!(said.lines().any(|l| l.starts_with("Next: ")), "{said}");
+    r.shutdown().await;
 }
 
 /// `smurg setup` on a computer with nothing: it starts the daemon in the background, installs the

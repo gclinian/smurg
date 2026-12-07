@@ -17,8 +17,8 @@ use smurg_proto::ids::{MachineId, MailId, SessionId, TaskId, UserId, WorkspaceId
 use smurg_proto::peer::{AttachData, PeerError, PeerEvent, PeerMsg, PeerReq, PeerRes};
 use smurg_proto::roster::Machine;
 use smurg_proto::types::{
-    Address, Capability, Grant, MAX_LINE_CHARS, MAX_MAIL_BODY, MAX_TASK_SPEC, Mail, MailKind, Role, TaskSpec,
-    TaskState, TaskUpdate, is_clean_line, is_clean_text, validate_name,
+    Address, Capability, Grant, MAX_LINE_CHARS, MAX_MAIL_BODY, MAX_TASK_SPEC, Mail, MailKind, Role, Task,
+    TaskSpec, TaskState, TaskUpdate, is_clean_line, is_clean_text, validate_name,
 };
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -304,7 +304,13 @@ impl Daemon {
                 }))
             }
             PeerReq::TaskUpdate(up) => {
-                self.apply_task_update(ws, &caller.machine, up)?;
+                if let Some(task) = self.apply_task_update(ws, &caller.machine, up)? {
+                    let delay = self.cfg.timings.final_note_delay;
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    self.task_final_note(*ws, &task);
+                }
                 Ok(PeerRes::Ok)
             }
             PeerReq::WorktreeList => {
@@ -549,8 +555,14 @@ impl Daemon {
     }
 
     /// A `TaskUpdate` from `from`: only for a task this machine offered to that machine, never back to
-    /// `offered`, and never after a final state.
-    fn apply_task_update(&self, ws: &WorkspaceId, from: &Machine, up: TaskUpdate) -> Result<(), PeerError> {
+    /// `offered`, and never after a final state. Returns the task when the update made it final (its
+    /// requester is then told).
+    fn apply_task_update(
+        &self,
+        ws: &WorkspaceId,
+        from: &Machine,
+        up: TaskUpdate,
+    ) -> Result<Option<Task>, PeerError> {
         if up.state == TaskState::Offered {
             return Err(PeerError::new(
                 ErrorCode::BadRequest,
@@ -591,7 +603,7 @@ impl Daemon {
                 _ => false,
             };
             if !allowed {
-                return Ok(());
+                return Ok(None);
             }
             rec.task.state = up.state;
             // The worker's address must name the worker's machine.
@@ -609,10 +621,7 @@ impl Daemon {
             t
         };
         self.publish_task(*ws, &task);
-        if task.state.is_final() {
-            self.task_final_note(*ws, &task);
-        }
-        Ok(())
+        Ok(task.state.is_final().then_some(task))
     }
 
     // --- the outbox ---------------------------------------------------------------------------------

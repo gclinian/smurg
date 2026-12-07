@@ -566,6 +566,28 @@ struct Later {
     machine_join: Option<(String, String, String)>,
     address: Option<String>,
     status: Option<StatusResult>,
+    /// The step being checked (the one that failed when the checks ended with an error).
+    at: &'static str,
+}
+
+impl Later {
+    /// The checks ended with an error at the step `at`: that step fails with the error, the steps
+    /// after it are not checked, and the report is printed all the same.
+    fn failed(&mut self, e: &CliError) {
+        let at = if self.at.is_empty() { "login" } else { self.at };
+        self.steps.push(step(at, "fail", render::l(&e.message)));
+        match at {
+            "login" => self.login_fail = true,
+            "agent" => self.agent_fail = true,
+            _ => {}
+        }
+        let order = ["login", "workspace", "agent", "wake"];
+        let after = order.iter().position(|s| *s == at).map_or(0, |i| i + 1);
+        for s in &order[after..] {
+            self.steps
+                .push(step(s, "skip", "not checked (a step above failed)"));
+        }
+    }
 }
 
 /// The state of the daemon as `--wait` watches it: the account, the login code, the waiting joins,
@@ -703,32 +725,25 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
     }
     let mut older = false;
     let mut status: Option<StatusResult> = None;
-    if let Some(c) = c.as_mut() {
-        // The standing of this process's session first (section 2.1): a `member` session ends here.
-        let me = c.session_me()?;
-        if me.as_ref().and_then(|m| m.standing) == Some(Standing::Member) {
-            return Err(CliError::member_only("setup"));
-        }
-        match c.call(StatusParams {}) {
-            Ok(st) => {
-                if st.api < LOCAL_API {
-                    older = true;
-                }
-                status = Some(st);
+    if let Some(cl) = c.as_mut() {
+        match probe(cl)? {
+            Ok((st, o)) => {
+                status = st;
+                older = o;
             }
-            Err(e) if e.code == ErrorCode::OwnerOnly => {
-                // A 0.8.3 daemon refuses a registered Claude Code the owner token, and answers its
-                // `session.me` without a standing. No session, or a link the daemon refuses
-                // (`unauthorized`: a stale or stolen one), is no sign of an older daemon: the refusal
-                // stands.
-                if me.as_ref().is_some_and(|m| m.standing.is_none()) {
-                    older = true;
-                } else {
-                    return Err(e);
-                }
+            Err(e) => {
+                // A daemon that took the connection and then did not answer is a failed step too.
+                daemon_fail = true;
+                let mut st = step("daemon", "fail", render::l(&e.message));
+                st.log = Some(log.to_string_lossy().into_owned());
+                steps.push(st);
             }
-            Err(e) => return Err(e),
         }
+    }
+    if daemon_fail {
+        c = None;
+    }
+    if c.is_some() {
         let mut line = match (&status, started_pid) {
             (Some(st), Some(_)) => step(
                 "daemon",
@@ -800,7 +815,13 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
         None
     };
     let mut later = match (skip_why, c.as_mut(), status.clone()) {
-        (None, Some(c), Some(st)) => later_steps(c, st, &args, &cmd, false, true)?,
+        (None, Some(c), Some(st)) => {
+            let mut l = Later::default();
+            if let Err(e) = later_steps(c, st, &args, &cmd, false, true, &mut l) {
+                l.failed(&e);
+            }
+            l
+        }
         _ => {
             let why = skip_why.unwrap_or("(no daemon)");
             let mut l = Later::default();
@@ -838,7 +859,8 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
                 // Too little of the budget is left for a new login to be confirmed: the next
                 // `smurg setup` starts one.
                 let may_login = second_round_may_login(began.elapsed());
-                if let Ok(l) = later_steps(c, st, &args, &cmd, registered, may_login) {
+                let mut l = Later::default();
+                if later_steps(c, st, &args, &cmd, registered, may_login, &mut l).is_ok() {
                     later = l;
                 }
             }
@@ -899,6 +921,38 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Step 3's questions to a daemon that took the connection: the standing of this process's session,
+/// then `status` with the owner token. `Ok(Ok((status, older)))` goes on; `Ok(Err(e))` is a daemon
+/// that did not answer (a failed step); `Err` ends setup (a `member` session, or an `owner_only` that
+/// is no sign of an older daemon).
+#[allow(clippy::type_complexity)]
+fn probe(c: &mut Client) -> Result<Result<(Option<StatusResult>, bool), CliError>, CliError> {
+    let me = match c.session_me() {
+        Ok(m) => m,
+        Err(e) => return Ok(Err(e)),
+    };
+    if me.as_ref().and_then(|m| m.standing) == Some(Standing::Member) {
+        return Err(CliError::member_only("setup"));
+    }
+    match c.call(StatusParams {}) {
+        Ok(st) => {
+            let older = st.api < LOCAL_API;
+            Ok(Ok((Some(st), older)))
+        }
+        // A 0.8.3 daemon refuses a registered Claude Code the owner token, and answers its
+        // `session.me` without a standing. No session, or a link the daemon refuses (`unauthorized`:
+        // a stale or stolen one), is no sign of an older daemon: the refusal stands.
+        Err(e) if e.code == ErrorCode::OwnerOnly => {
+            if me.as_ref().is_some_and(|m| m.standing.is_none()) {
+                Ok(Ok((None, true)))
+            } else {
+                Err(e)
+            }
+        }
+        Err(e) => Ok(Err(e)),
+    }
+}
+
 /// How long `--wait` waits: what was asked (at most [`SETUP_BUDGET`]), and no longer than what is
 /// left of the run's [`SETUP_BUDGET`] after `spent`.
 fn wait_budget(want: u64, spent: Duration) -> u64 {
@@ -915,9 +969,10 @@ fn second_round_may_login(spent: Duration) -> bool {
     SETUP_BUDGET.saturating_sub(spent.as_secs()) >= LOGIN_ROUND_LEFT
 }
 
-/// Steps 5 to 8: login, workspace, agent, wake. `cmd` is how later lines name smurg. `registered`
-/// is true when an earlier round of this run registered this Claude Code; `may_login` is false when
-/// no new login may be started (the line then says the login as it is).
+/// Steps 5 to 8 (login, workspace, agent, wake), into `l`. `cmd` is how later lines name smurg.
+/// `registered` is true when an earlier round of this run registered this Claude Code; `may_login`
+/// is false when no new login may be started (the line then says the login as it is). On an error
+/// `l` holds the steps before it, and `l.at` names the step that failed.
 fn later_steps(
     c: &mut Client,
     mut st: StatusResult,
@@ -925,10 +980,10 @@ fn later_steps(
     cmd: &str,
     registered: bool,
     may_login: bool,
-) -> Result<Later, CliError> {
-    let mut l = Later::default();
-
+    l: &mut Later,
+) -> Result<(), CliError> {
     // 5. login
+    l.at = "login";
     if let Some(a) = &st.account {
         l.steps.push(step(
             "login",
@@ -986,6 +1041,7 @@ fn later_steps(
     }
 
     // 6. workspace
+    l.at = "workspace";
     let mut any = false;
     for w in &st.workspaces {
         any = true;
@@ -1083,6 +1139,7 @@ fn later_steps(
     }
 
     // 7. agent
+    l.at = "agent";
     let started = client::started_session().is_some();
     let mut registered_now = registered;
     let mut is_agent = false;
@@ -1139,6 +1196,7 @@ fn later_steps(
     }
 
     // 8. wake
+    l.at = "wake";
     if started {
         l.steps.push(step(
             "wake",
@@ -1169,7 +1227,7 @@ fn later_steps(
         ));
     }
     l.status = Some(st);
-    Ok(l)
+    Ok(())
 }
 
 /// What the `Next:` line is chosen from.
@@ -1425,6 +1483,63 @@ mod tests {
         assert_eq!(
             n.text,
             "tell your user what the lines above say; then run: /x/smurg setup"
+        );
+    }
+
+    /// Checks that end with an error (the daemon stopped answering between two steps) give a report
+    /// all the same: the step fails with the error, the later ones are not checked, and `Next:` has
+    /// its row.
+    #[test]
+    fn checks_that_end_with_an_error_still_report() {
+        let gone = CliError::new(ErrorCode::Unavailable, "the daemon closed the connection");
+        let mut l = Later {
+            at: "agent",
+            steps: vec![step("login", "ok", "Sam")],
+            ..Later::default()
+        };
+        l.failed(&gone);
+        let lines: Vec<String> = l
+            .steps
+            .iter()
+            .map(|s| format!("{} {}: {}", s.state, s.step, s.detail))
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                "ok login: Sam",
+                "fail agent: the daemon closed the connection",
+                "skip wake: not checked (a step above failed)",
+            ]
+        );
+        let next = |l: &Later| {
+            next_step(&NextIn {
+                cmd: "smurg",
+                daemon_fail: false,
+                older: false,
+                claude_fail: false,
+                plugin_fail: false,
+                later: l,
+                ready: false,
+            })
+            .text
+        };
+        assert_eq!(
+            next(&l),
+            "tell your user what the lines above say; then run: smurg setup"
+        );
+
+        // At the login (the status after login.start): the login's own row.
+        let mut l = Later {
+            at: "login",
+            ..Later::default()
+        };
+        l.failed(&gone);
+        assert_eq!(l.steps.len(), 4);
+        assert_eq!(l.steps[0].state, "fail");
+        assert!(l.steps[1..].iter().all(|s| s.state == "skip"));
+        assert_eq!(
+            next(&l),
+            "tell your user: smurg could not start the login (the line above). Then run: smurg setup"
         );
     }
 
