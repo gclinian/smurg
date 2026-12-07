@@ -16,11 +16,12 @@ const MARKERS: [&str; 5] = [
     "CLAUDE_PID",
 ];
 
-/// `smurg` with a state directory that has an owner token but no daemon, and none of the markers.
+/// `smurg` with a state directory that has an owner token but no daemon, and none of the markers nor
+/// any other variable a session or a Claude Code sets (`config::CHILD_ENV`).
 fn smurg(home: &Path) -> Command {
     let mut c = Command::new(SMURG);
     c.env("SMURG_HOME", home);
-    for k in MARKERS {
+    for k in smurg_daemon::config::CHILD_ENV {
         c.env_remove(k);
     }
     c

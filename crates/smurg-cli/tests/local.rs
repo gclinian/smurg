@@ -21,6 +21,22 @@ const SMURG: &str = env!("CARGO_BIN_EXE_smurg");
 const FAKE: &str = env!("CARGO_BIN_EXE_smurg-test-claude");
 const MACHINE: &str = "testbox";
 
+/// Removes every variable a smurg session or a Claude Code gives the processes it starts
+/// (`config::CHILD_ENV`, its prefixes and `GIT_EDITOR=true`), so a `smurg` a test runs acts as no
+/// session and in no workspace of its own, also when `cargo test` runs inside a smurg session.
+fn without_session_env(c: &mut std::process::Command) {
+    for k in smurg_daemon::config::CHILD_ENV {
+        c.env_remove(k);
+    }
+    for (k, v) in std::env::vars_os() {
+        if let (Some(k), Some(v)) = (k.to_str(), v.to_str())
+            && smurg_daemon::config::is_child_env(k, v)
+        {
+            c.env_remove(k);
+        }
+    }
+}
+
 struct Env {
     _tmp: tempfile::TempDir,
     root: PathBuf,
@@ -107,17 +123,9 @@ async fn env() -> Env {
 
 impl Env {
     async fn cli(&self, args: &[&str]) -> Output {
-        tokio::process::Command::new(SMURG)
-            .args(args)
-            .env("SMURG_HOME", &self.home)
-            .env_remove("SMURG_SESSION")
-            .env_remove("SMURG_SESSION_TOKEN")
-            .env_remove("SMURG_SOCKET")
-            .env_remove("CLAUDECODE")
-            .env_remove("CLAUDE_PID")
-            .output()
-            .await
-            .unwrap()
+        let mut c = tokio::process::Command::new(SMURG);
+        without_session_env(c.as_std_mut());
+        c.args(args).env("SMURG_HOME", &self.home).output().await.unwrap()
     }
 
     fn owner(&self) -> Auth {
@@ -1673,12 +1681,8 @@ fn hook_fast_path_fails_open() {
     let run = |envs: &[(&str, &str)]| {
         let start = Instant::now();
         let mut c = std::process::Command::new(SMURG);
+        without_session_env(&mut c);
         c.args(["hook", "Stop"])
-            .env_remove("SMURG_SESSION")
-            .env_remove("SMURG_SESSION_TOKEN")
-            .env_remove("SMURG_SOCKET")
-            .env_remove("CLAUDECODE")
-            .env_remove("CLAUDE_PID")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped());
         for (k, v) in envs {
@@ -1725,16 +1729,9 @@ fn hook_fast_path_fails_open() {
 fn cli_exit_codes() {
     let tmp = tempfile::Builder::new().prefix("sm").tempdir_in("/tmp").unwrap();
     let run = |args: &[&str]| {
-        std::process::Command::new(SMURG)
-            .args(args)
-            .env("SMURG_HOME", tmp.path())
-            .env_remove("SMURG_SESSION")
-            .env_remove("SMURG_SESSION_TOKEN")
-            .env_remove("SMURG_SOCKET")
-            .env_remove("CLAUDECODE")
-            .env_remove("CLAUDE_PID")
-            .output()
-            .unwrap()
+        let mut c = std::process::Command::new(SMURG);
+        without_session_env(&mut c);
+        c.args(args).env("SMURG_HOME", tmp.path()).output().unwrap()
     };
     let o = run(&["status"]);
     assert_eq!(o.status.code(), Some(3));
@@ -1796,11 +1793,14 @@ async fn ui_bridge_checks_token_and_origin() {
         .unwrap()
         .unwrap()
         .unwrap();
-    let r: StatusResult = match ServerMessage::from_line(msg.to_text().unwrap()).unwrap() {
+    let text = msg.to_text().unwrap();
+    assert!(text.contains(&format!("\"api\":{LOCAL_API}")), "{text}");
+    let r: StatusResult = match ServerMessage::from_line(text).unwrap() {
         ServerMessage::Response(r) => r.into_result().unwrap(),
         other => panic!("{other:?}"),
     };
     assert_eq!(r.machine_name, MACHINE);
+    assert_eq!(r.api, LOCAL_API);
     // the owner token in the URL does not replace the auth of each request
     let bad = Request::new(8, StatusParams {}, Auth::Owner { owner: "x".into() })
         .to_line()
@@ -1836,7 +1836,9 @@ async fn one_bad_client_does_not_hurt_another() {
             break;
         }
     }
-    assert!(e.api(StatusParams {}).await.is_ok());
+    // the daemon answers its local API's capability number, by which a newer CLI finds an older daemon
+    let st = e.api(StatusParams {}).await.unwrap();
+    assert_eq!(st.api, LOCAL_API);
     // files still answer; a machine that is not in the roster is not found
     e.api(FilesListParams {
         workspace: None,
@@ -2978,16 +2980,12 @@ impl OwnClaude {
 
     fn command(&self, e: &Env, args: &[&str]) -> tokio::process::Command {
         let mut c = tokio::process::Command::new(SMURG);
+        without_session_env(c.as_std_mut());
         c.args(args)
             .current_dir(&e.proj)
             .env("SMURG_HOME", &e.home)
             .env("CLAUDECODE", "1")
             .env("CLAUDE_PID", self.pid().to_string())
-            .env_remove("SMURG_SESSION")
-            .env_remove("SMURG_SESSION_TOKEN")
-            .env_remove("SMURG_SOCKET")
-            .env_remove("SMURG_WORKSPACE")
-            .env_remove("CLAUDE_CODE_SESSION_ATTENDED")
             .kill_on_drop(true);
         c
     }
@@ -3439,7 +3437,9 @@ async fn the_plugin_for_a_persons_own_claude_code() {
     // in a session smurg started the `wait` hook ends at once and says nothing: the note is typed there
     let (s, token) = start_with_token(&e, "s").await;
     e.wait_status(&s.id, SessionStatus::Idle).await;
-    let o = tokio::process::Command::new(SMURG)
+    let mut c = tokio::process::Command::new(SMURG);
+    without_session_env(c.as_std_mut());
+    let o = c
         .args(["hook", "wait"])
         .env("SMURG_HOME", &e.home)
         .env("SMURG_SOCKET", e.home.join("run/daemon.sock"))

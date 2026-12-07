@@ -28,6 +28,22 @@ use tokio_tungstenite::tungstenite::Message;
 const SMURG: &str = env!("CARGO_BIN_EXE_smurg");
 const FAKE: &str = env!("CARGO_BIN_EXE_smurg-test-claude");
 
+/// Removes every variable a smurg session or a Claude Code gives the processes it starts
+/// (`config::CHILD_ENV`, its prefixes and `GIT_EDITOR=true`), so a `smurg` a test runs acts as no
+/// session and in no workspace of its own, also when `cargo test` runs inside a smurg session.
+fn without_session_env(c: &mut std::process::Command) {
+    for k in smurg_daemon::config::CHILD_ENV {
+        c.env_remove(k);
+    }
+    for (k, v) in std::env::vars_os() {
+        if let (Some(k), Some(v)) = (k.to_str(), v.to_str())
+            && smurg_daemon::config::is_child_env(k, v)
+        {
+            c.env_remove(k);
+        }
+    }
+}
+
 async fn relay() -> RelayHandle {
     smurg_relay_dev::spawn(DevRelayConfig::default()).await.unwrap()
 }
@@ -2228,27 +2244,21 @@ async fn files_and_shared_documents_across_machines() {
         .unwrap_err();
     assert_eq!(e.code, smurg_proto::ErrorCode::Forbidden);
     // the CLI on Bob's machine, by machine name
-    let out = tokio::process::Command::new(SMURG)
+    let mut c = tokio::process::Command::new(SMURG);
+    without_session_env(c.as_std_mut());
+    let out = c
         .args(["files", "read", "notes.txt", "--machine", "a-box"])
         .env("SMURG_HOME", &b.home)
-        .env_remove("SMURG_SESSION")
-        .env_remove("SMURG_SESSION_TOKEN")
-        .env_remove("SMURG_SOCKET")
-        .env_remove("CLAUDECODE")
-        .env_remove("CLAUDE_PID")
         .output()
         .await
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.stdout, b"hello\n");
-    let out = tokio::process::Command::new(SMURG)
+    let mut c = tokio::process::Command::new(SMURG);
+    without_session_env(c.as_std_mut());
+    let out = c
         .args(["files", "list", "--machine", "a-box", "src"])
         .env("SMURG_HOME", &b.home)
-        .env_remove("SMURG_SESSION")
-        .env_remove("SMURG_SESSION_TOKEN")
-        .env_remove("SMURG_SOCKET")
-        .env_remove("CLAUDECODE")
-        .env_remove("CLAUDE_PID")
         .output()
         .await
         .unwrap();
