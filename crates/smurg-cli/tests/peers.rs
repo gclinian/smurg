@@ -3832,6 +3832,64 @@ async fn task_to_agent_refused_towards_an_old_peer() {
     r.shutdown().await;
 }
 
+/// A held task for a running agent whose requester was removed before the owner allowed it fails with
+/// that reason: it is not left running on an agent that was never told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_task_to_agent_from_a_removed_member_fails() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    let (mut e, mut ch, eve) = eve(&r, &a).await;
+    let am = a.d.machine_id();
+    let spec = TaskSpec {
+        id: smurg_proto::ids::TaskId::derive("eve", "removed"),
+        workspace: a.ws(),
+        from: "eve-box/w".parse().unwrap(),
+        from_user: eve,
+        title: "from-eve".into(),
+        spec: "do x".into(),
+        worktree: WorktreeSpec::Current,
+        created_at: 1,
+        depth: 1,
+        owner_chain: false,
+        to_agent: Some(TaskAgent {
+            name: "a1".into(),
+            session: a1.id,
+        }),
+    };
+    e.ask(&mut ch, am, 1, PeerReq::TaskOffer(spec)).await.unwrap();
+    let held = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::HeldTask { task, .. } if task.to_agent.is_some()))
+        .await;
+    a.api(MemberRemoveParams {
+        workspace: None,
+        member: "Eve".into(),
+    })
+    .await
+    .unwrap();
+    let err = a
+        .api(InboxAnswerParams {
+            workspace: None,
+            item: held.id,
+            answer: InboxAnswer::Allow,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Forbidden, "{err:?}");
+    let t = task_in(&a, "from-eve", TaskState::Failed).await;
+    assert_eq!(
+        t.result.unwrap().body,
+        "the requester is no longer a member of this workspace"
+    );
+    assert!(
+        a.mail().await.iter().all(|m| m.mail.kind != MailKind::Task),
+        "a1 was given the task"
+    );
+    drop((a, b));
+    r.shutdown().await;
+}
+
 /// The result of a task a teammate's machine ran is written in the teammate's name: Alice's agent sees
 /// Bob as its member, not her own user.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

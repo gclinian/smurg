@@ -630,7 +630,8 @@ impl Daemon {
     /// Gives an allowed task to the running agent it names: in one section under the state lock (the
     /// same lock `session_gone` takes, so either that sees the worker and loses the task, or this sees
     /// the exit and fails it) the agent becomes the worker and a mail of kind `task` with the spec
-    /// goes into its mailbox, which wakes it. The agent's standing does not change.
+    /// goes into its mailbox, which wakes it. The agent's standing does not change. A requester who is
+    /// no longer a member fails the task (`forbidden`) before the agent becomes its worker.
     async fn give_task(self: &Arc<Self>, ws: WorkspaceId, id: TaskId, agent: TaskAgent) -> ApiResult<Task> {
         let sess = self.session(&agent.session);
         let (task, wake, remote, failed) = {
@@ -647,6 +648,20 @@ impl Daemon {
                 && w.sessions
                     .iter()
                     .any(|r| r.info.id == agent.session && r.info.status != SessionStatus::Exited);
+            let from_user = w
+                .task_get(&id)
+                .ok_or_else(|| ApiError::not_found("no such task"))?
+                .task
+                .from_user
+                .clone();
+            // The grant decision the task mail gets below, made before the record changes: a
+            // requester removed while the task was held fails the task instead of leaving it running
+            // on an agent that is never told.
+            let refused = if live {
+                self.grant_for(w, &from_user).err()
+            } else {
+                None
+            };
             let rec = w
                 .task_mut(&id)
                 .ok_or_else(|| ApiError::not_found("no such task"))?;
@@ -661,6 +676,22 @@ impl Daemon {
                     body: format!("the agent {addr} exited before the task was allowed"),
                     mail: None,
                 });
+            } else if let Some(e) = refused {
+                rec.task.state = TaskState::Failed;
+                rec.task.result = Some(TaskResult {
+                    outcome: TaskOutcome::Failed,
+                    body: "the requester is no longer a member of this workspace".into(),
+                    mail: None,
+                });
+                let remote = Self::mark_update(rec);
+                let task = rec.task.clone();
+                self.save_task(w, &id);
+                self.publish_task(ws, &task);
+                drop(st);
+                if remote {
+                    self.poke_outbox(&ws);
+                }
+                return Err(e);
             } else {
                 rec.task.state = TaskState::Running;
                 rec.task.session = Some(addr.clone());
