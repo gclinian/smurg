@@ -3547,6 +3547,10 @@ async fn a_task_from_another_member_runs_as_member() {
     let ann = admit_ann(&e).await;
     let script = owner_script(&e);
     std::fs::write(e.proj.join("sub.txt"), "run: smurg session me\nhold: 30\n").unwrap();
+    // `smurg setup` runs with a made-up `HOME` and no `claude`, so a wrong turn never reaches the real
+    // ones.
+    let fake_home = e.root.join("fakehome");
+    std::fs::create_dir_all(&fake_home).unwrap();
     let a = task_from_ann(
         &e,
         &ann,
@@ -3554,10 +3558,13 @@ async fn a_task_from_another_member_runs_as_member() {
         &format!(
             "run: smurg inbox\n\
              run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN python3 {} - inbox.list\n\
+             run: env HOME={} SMURG_CLAUDE_BIN={} smurg setup; echo setup-exit=$?\n\
              run: smurg session me\n\
              run: smurg task start --to {MACHINE} --spec-file sub.txt --title sub\n\
              hold: 30",
-            script.display()
+            script.display(),
+            fake_home.display(),
+            e.root.join("no-claude").display()
         ),
     )
     .await;
@@ -3578,6 +3585,13 @@ async fn a_task_from_another_member_runs_as_member() {
         "{out}"
     );
     assert!(out.contains("people commands: no"), "{out}");
+    // `smurg setup` in a session that works for another member: refused, exit 1, nothing set up.
+    assert!(
+        out.contains("error: owner_only: `setup` is for the machine's owner"),
+        "{out}"
+    );
+    assert!(out.contains("setup-exit=1"), "{out}");
+    assert!(!out.contains("ready:"), "{out}");
     let sub = e.tasks().await.into_iter().find(|t| t.title == "sub").unwrap();
     let Some(Address::Agent { session, .. }) = &sub.session else {
         panic!("{sub:?}")
@@ -3655,11 +3669,12 @@ async fn plugin_commands_inside_a_session_use_the_daemons_state() {
         .start(
             "o",
             Some(&format!(
-                "run: env {vars} smurg plugin path\nrun: env {vars} smurg plugin install; echo install-done"
+                "run: env {vars} smurg plugin path\nrun: env {vars} smurg plugin install; echo install-$((1+1))"
             )),
         )
         .await;
-    e.wait_output(&o.id, "install-done").await;
+    // The prompt echoes the command line, so the wait looks for what only the shell prints.
+    e.wait_output(&o.id, "install-2").await;
     let out = e.output(&o.id);
     assert!(out.contains(plugin.to_str().unwrap()), "{out}");
     assert!(!out.contains("error:"), "{out}");
@@ -3669,7 +3684,7 @@ async fn plugin_commands_inside_a_session_use_the_daemons_state() {
             "plugin marketplace add {}",
             e.home.join("marketplace").display()
         )) && called.contains("plugin install smurg@"),
-        "{called}"
+        "{called}\n{out}"
     );
 
     // Ann's task session: refused with and without its session variables; `claude` is not run.
@@ -4573,4 +4588,387 @@ async fn damaged_grants_close_the_machine_default() {
             .unwrap(),
         "delivered once opened"
     );
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The background daemon and `smurg setup` against an older daemon
+
+/// Runs `smurg stop` for a state folder when dropped: a daemon started in the background is re-parented
+/// after `setsid`, so nothing else would end it.
+struct StopGuard {
+    home: PathBuf,
+    fake_home: PathBuf,
+}
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        let mut c = std::process::Command::new(SMURG);
+        without_session_env(&mut c);
+        let _ = c
+            .arg("stop")
+            .env("SMURG_HOME", &self.home)
+            .env("HOME", &self.fake_home)
+            .output();
+        let sock = self.home.join("run/daemon.sock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while sock.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// The session id and the process group of a process (`/proc/<pid>/stat`), and whether it is gone
+/// (or a zombie).
+#[cfg(target_os = "linux")]
+fn proc_session(pid: u32) -> Option<(u32, char)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &stat[stat.rfind(')')? + 2..];
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    Some((f.get(3)?.parse().ok()?, f.first()?.chars().next()?))
+}
+
+#[cfg(target_os = "linux")]
+fn proc_gone(pid: u32) -> bool {
+    proc_session(pid).is_none_or(|(_, state)| state == 'Z' || state == 'X')
+}
+
+/// The variables of a process (`/proc/<pid>/environ`).
+#[cfg(target_os = "linux")]
+fn proc_env(pid: u32) -> std::collections::HashMap<String, String> {
+    std::fs::read(format!("/proc/{pid}/environ"))
+        .unwrap()
+        .split(|b| *b == 0)
+        .filter_map(|kv| {
+            let kv = String::from_utf8_lossy(kv);
+            let (k, v) = kv.split_once('=')?;
+            Some((k.to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+fn read_marker(home: &Path) -> Option<(u32, u64)> {
+    let t = std::fs::read_to_string(home.join("run/daemon.started")).ok()?;
+    let mut l = t.lines();
+    Some((l.next()?.parse().ok()?, l.next()?.parse().ok()?))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// `smurg daemon --background`: the daemon leaves the command's session, gets the command's
+/// environment minus Claude Code's and smurg's session variables (its sessions lose `SMURG_HOME` and
+/// `SMURG_CLAUDE_BIN` too), logs to `run/daemon.log`, and is named by `run/daemon.started` until a
+/// `smurg stop` (not a SIGTERM) removes it.
+#[cfg(target_os = "linux")]
+#[test]
+fn background_daemon_detaches_with_a_clean_environment() {
+    let tmp = tempfile::Builder::new().prefix("sb").tempdir_in("/tmp").unwrap();
+    let home = tmp.path().join("h");
+    let fake_home = tmp.path().join("fh");
+    let proj = tmp.path().join("p");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    std::fs::create_dir_all(&proj).unwrap();
+    let _guard = StopGuard {
+        home: home.clone(),
+        fake_home: fake_home.clone(),
+    };
+    let sock = home.join("run/daemon.sock");
+    let session = SessionId::generate().unwrap().to_string();
+    let smurg = |args: &[&str], dirty: bool| -> Output {
+        let mut c = std::process::Command::new(SMURG);
+        without_session_env(&mut c);
+        c.args(args)
+            .env("SMURG_HOME", &home)
+            .env("SMURG_CLAUDE_BIN", FAKE)
+            .env("HOME", &fake_home)
+            .env("ORCA_X", "kept")
+            .env("CLAUDE_CODE_USE_BEDROCK", "1");
+        if dirty {
+            for k in smurg_daemon::config::CHILD_ENV {
+                c.env(k, "made-up");
+            }
+            c.env("SMURG_SOCKET", &sock)
+                .env("SMURG_SESSION", &session)
+                .env("SMURG_SESSION_TOKEN", "made-up")
+                .env("CLAUDE_PID", "999999")
+                .env("CLAUDE_CODE_MESSAGING_TOKEN", "secret-ish")
+                .env("GIT_EDITOR", "true");
+        }
+        c.output().unwrap()
+    };
+
+    let t0 = Instant::now();
+    let o = smurg(&["daemon", "--background"], true);
+    assert!(t0.elapsed() < Duration::from_secs(16));
+    assert!(o.status.success(), "{}{}", out_of(&o), err_of(&o));
+    assert!(
+        out_of(&o).contains("started in the background (pid "),
+        "{}",
+        out_of(&o)
+    );
+    let (pid, at) = read_marker(&home).expect("run/daemon.started");
+    assert!(now_secs().abs_diff(at) < 60, "{at}");
+    assert!(out_of(&o).contains(&format!("(pid {pid})")), "{}", out_of(&o));
+    assert_eq!(
+        std::fs::read_link(format!("/proc/{pid}/exe")).unwrap(),
+        Path::new(SMURG)
+    );
+    let env = proc_env(pid);
+    for k in smurg_daemon::config::CHILD_ENV {
+        assert!(!env.contains_key(*k), "{k} reached the daemon");
+    }
+    for k in ["CLAUDE_CODE_MESSAGING_TOKEN", "GIT_EDITOR"] {
+        assert!(!env.contains_key(k), "{k} reached the daemon");
+    }
+    for k in [
+        "ORCA_X",
+        "SMURG_HOME",
+        "SMURG_CLAUDE_BIN",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "PATH",
+        "HOME",
+    ] {
+        assert!(env.contains_key(k), "{k} did not reach the daemon");
+    }
+    let (mine, _) = proc_session(std::process::id()).unwrap();
+    let (its, _) = proc_session(pid).unwrap();
+    assert_ne!(mine, its, "the daemon left the command's session");
+    let mode = std::fs::metadata(home.join("run/daemon.log"))
+        .unwrap()
+        .permissions();
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777, 0o600);
+
+    // Running already; the bridge is not for a background start.
+    let o = smurg(&["daemon", "--background"], true);
+    assert!(o.status.success(), "{}", err_of(&o));
+    assert!(
+        out_of(&o).contains(&format!("is running already (pid {pid})")),
+        "{}",
+        out_of(&o)
+    );
+    let o = smurg(&["daemon", "--background", "--ui-bridge", "0"], false);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        err_of(&o).contains("error: bad_request: --background and --ui-bridge"),
+        "{}",
+        err_of(&o)
+    );
+
+    // An owner session gets the daemon's environment minus smurg's own variables.
+    assert!(
+        smurg(&["workspace", "create", proj.to_str().unwrap()], false)
+            .status
+            .success()
+    );
+    let envfile = tmp.path().join("session.env");
+    let prompt = tmp.path().join("prompt.txt");
+    std::fs::write(&prompt, format!("run: env > {}\nhold: 30\n", envfile.display())).unwrap();
+    let o = smurg(
+        &[
+            "session",
+            "start",
+            "--name",
+            "o",
+            "--prompt-file",
+            prompt.to_str().unwrap(),
+        ],
+        false,
+    );
+    assert!(o.status.success(), "{}", err_of(&o));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !std::fs::read_to_string(&envfile).is_ok_and(|t| t.contains("ORCA_X")) {
+        assert!(
+            Instant::now() < deadline,
+            "the session did not write its environment"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let senv = std::fs::read_to_string(&envfile).unwrap();
+    for want in ["ORCA_X=kept", "CLAUDE_CODE_USE_BEDROCK=1"] {
+        assert!(senv.lines().any(|l| l == want), "{want} is missing:\n{senv}");
+    }
+    for k in ["CLAUDE_CODE_MESSAGING_TOKEN", "SMURG_HOME", "SMURG_CLAUDE_BIN"] {
+        assert!(
+            !senv.lines().any(|l| l.starts_with(&format!("{k}="))),
+            "{k} reached the session:\n{senv}"
+        );
+    }
+
+    // A SIGTERM (a restart of the computer) leaves the marker; a background start starts it again.
+    let st = std::process::Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !proc_gone(pid) {
+        assert!(Instant::now() < deadline, "the daemon did not stop");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(read_marker(&home).is_some(), "a SIGTERM removed the marker");
+    let log = std::fs::read_to_string(home.join("run/daemon.log")).unwrap();
+    assert!(log.trim_end().ends_with("stopped"), "{log}");
+    let o = smurg(&["daemon", "--background"], false);
+    assert!(o.status.success(), "{}{}", out_of(&o), err_of(&o));
+    let (pid2, _) = read_marker(&home).unwrap();
+    assert_ne!(pid2, pid);
+    let o = smurg(&["stop"], false);
+    assert!(o.status.success(), "{}", err_of(&o));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !proc_gone(pid2) {
+        assert!(Instant::now() < deadline, "the daemon did not stop");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(read_marker(&home).is_none(), "smurg stop left the marker");
+}
+
+/// A stand-in for a daemon of smurg 0.8.3 on a socket: `status` answers the 0.8.3 shape (no `api`,
+/// no `login`), or `owner_only`; `session.me` answers without `standing`; every other op is unknown.
+/// The ops it was asked are recorded.
+fn old_daemon(run: &Path, status_refused: bool) -> Arc<std::sync::Mutex<Vec<String>>> {
+    use std::io::{BufRead, Write};
+    std::fs::create_dir_all(run).unwrap();
+    std::fs::write(run.join("owner.token"), "old-token\n").unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(run.join("daemon.sock")).unwrap();
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(conn) = conn else { return };
+            let seen = seen.clone();
+            std::thread::spawn(move || {
+                let mut w = conn.try_clone().unwrap();
+                for line in std::io::BufReader::new(conn).lines() {
+                    let Ok(line) = line else { return };
+                    let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let op = req["op"].as_str().unwrap_or_default().to_string();
+                    seen.lock().unwrap().push(op.clone());
+                    let id = req["id"].clone();
+                    let answer = match op.as_str() {
+                        "status" if status_refused => serde_json::json!({"id": id, "ok": false,
+                            "error": {"code": "owner_only", "message": "status needs the owner token"}}),
+                        "status" => serde_json::json!({"id": id, "ok": true, "result": {
+                            "version": "0.8.3", "protocol": 8,
+                            "machine_id": "0123456789abcdef0123456789abcdef",
+                            "machine_name": "old-box", "workspaces": [], "pid": 4242}}),
+                        "session.me" => serde_json::json!({"id": id, "ok": true, "result": {
+                            "session": {"id": SessionId::from_random_bytes([7; 8]).to_string(),
+                                "name": "claude-1",
+                                "machine": "0123456789abcdef0123456789abcdef", "kind": "claude",
+                                "status": "working", "folder": "/tmp", "created_at": 1, "external": true},
+                            "workspace": WorkspaceId::from_random_bytes([1; 16]).to_string(),
+                            "address": "old-box/claude-1", "hooks": true}}),
+                        _ => serde_json::json!({"id": id, "ok": false,
+                            "error": {"code": "bad_request", "message": "unknown op"}}),
+                    };
+                    let mut text = answer.to_string();
+                    text.push('\n');
+                    if w.write_all(text.as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    asked
+}
+
+/// `smurg setup` against a daemon of an older smurg (`status` without `api`): it says so right after
+/// the daemon line, calls no new op and no `login.start`, and asks before a restart. With a session
+/// whose daemon refuses it the owner token and answers `session.me` without a standing, the same.
+#[test]
+fn setup_against_an_older_daemon() {
+    let tmp = tempfile::Builder::new().prefix("so").tempdir_in("/tmp").unwrap();
+    let home = tmp.path().join("h");
+    let fake_home = tmp.path().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let asked = old_daemon(&home.join("run"), false);
+    let smurg = |args: &[&str], extra: &[(&str, String)]| -> Output {
+        let mut c = std::process::Command::new(SMURG);
+        without_session_env(&mut c);
+        c.args(args)
+            .env("SMURG_HOME", &home)
+            .env("SMURG_CLAUDE_BIN", tmp.path().join("no-claude"))
+            .env("HOME", &fake_home);
+        for (k, v) in extra {
+            c.env(k, v);
+        }
+        c.output().unwrap()
+    };
+    let o = smurg(&["setup"], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let text = out_of(&o);
+    let lines: Vec<&str> = text.lines().collect();
+    let i = lines
+        .iter()
+        .position(|l| *l == "ok daemon: running (smurg 0.8.3, pid 4242)")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        lines[i + 1].starts_with(&format!(
+            "warn daemon: runs smurg 0.8.3, this command is {}: the new steps need the new daemon",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{text}"
+    );
+    assert!(text.contains("fail claude:"), "{text}");
+    assert!(text.contains("skip plugin:"), "{text}");
+    for s in ["login", "workspace", "agent", "wake"] {
+        assert!(
+            text.contains(&format!("skip {s}: not checked (the daemon runs an older smurg)")),
+            "{text}"
+        );
+    }
+    assert!(text.contains("ready: no"), "{text}");
+    assert!(
+        text.contains("Next: ask your user whether to restart smurg's daemon"),
+        "{text}"
+    );
+    assert!(
+        !asked.lock().unwrap().iter().any(|o| o != "status"),
+        "{:?}",
+        asked.lock().unwrap()
+    );
+
+    let o = smurg(&["login", "--no-wait"], &[]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        err_of(&o).contains("error: bad_request: the running daemon is smurg 0.8.3"),
+        "{}",
+        err_of(&o)
+    );
+    assert!(!asked.lock().unwrap().iter().any(|o| o.starts_with("login")));
+
+    // A registered Claude Code (made-up session variables) of a 0.8.3 daemon, which refuses it the
+    // owner token.
+    let run2 = tmp.path().join("h2/run");
+    let asked2 = old_daemon(&run2, true);
+    let o = smurg(
+        &["setup"],
+        &[
+            (
+                "SMURG_SOCKET",
+                run2.join("daemon.sock").to_string_lossy().into_owned(),
+            ),
+            ("SMURG_SESSION", SessionId::from_random_bytes([7; 8]).to_string()),
+            ("SMURG_SESSION_TOKEN", "made-up".to_string()),
+        ],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let text = out_of(&o);
+    let lines: Vec<&str> = text.lines().collect();
+    let i = lines
+        .iter()
+        .position(|l| *l == "ok daemon: running (an older smurg)")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        lines[i + 1].starts_with("warn daemon: runs smurg an older version, this command is"),
+        "{text}"
+    );
+    assert!(text.contains("Next: ask your user whether to restart"), "{text}");
+    let ops = asked2.lock().unwrap().clone();
+    assert!(ops.iter().all(|o| o == "status" || o == "session.me"), "{ops:?}");
 }

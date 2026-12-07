@@ -183,6 +183,20 @@ impl StatePaths {
     pub fn owner_token(&self) -> PathBuf {
         self.run().join(smurg_proto::local::OWNER_TOKEN_NAME)
     }
+    /// `run/daemon.log`: the log of a daemon started in the background.
+    pub fn daemon_log(&self) -> PathBuf {
+        self.run().join("daemon.log")
+    }
+    /// `run/daemon.started`: a daemon was started in the background and not stopped with `smurg stop`
+    /// (two lines: the pid the background start saw and the start time in unix seconds).
+    pub fn daemon_started(&self) -> PathBuf {
+        self.run().join("daemon.started")
+    }
+    /// `plugin.installed`: `smurg setup` installed the plugin (two lines: the smurg version and the
+    /// marketplace folder).
+    pub fn plugin_installed(&self) -> PathBuf {
+        self.root.join("plugin.installed")
+    }
     /// `node.key`.
     pub fn node_key(&self) -> PathBuf {
         self.root.join("node.key")
@@ -200,7 +214,7 @@ impl StatePaths {
         self.root.join("plugin")
     }
     /// `marketplace/`: a Claude Code plugin marketplace of one plugin, for a person's own Claude Code
-    /// (`smurg plugin install`).
+    /// (`smurg setup` or `smurg plugin install`).
     pub fn marketplace(&self) -> PathBuf {
         self.root.join("marketplace")
     }

@@ -426,3 +426,43 @@ fn a_copy_cut_short_does_nothing() {
     }
     assert!(releases.asked().is_empty(), "{:?}", releases.asked());
 }
+
+/// The installer's last lines name `smurg setup`: for a person, the command with its full path and a
+/// word on Claude Code; for a Claude Code that runs the install line, what to do next and where its
+/// guide is.
+#[test]
+fn the_closing_lines_name_setup() {
+    let releases = Releases::start();
+    releases.publish(NEWEST, &fake_smurg(NEWEST));
+    let home = tempfile::tempdir().unwrap();
+    let smurg = home.path().join(".local/bin/smurg");
+
+    let o = Run::new(&releases, home.path()).go();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    let said = out(&o);
+    assert!(
+        said.contains(&format!("Next: {} setup", smurg.display())),
+        "{said}"
+    );
+    assert!(said.contains("paste the install line into Claude Code"), "{said}");
+    assert!(!said.contains("Next (for Claude Code)"), "{said}");
+    assert!(!said.contains("smurg daemon "), "{said}");
+
+    let o = Run::new(&releases, home.path()).var("CLAUDECODE", "1").go();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    let said = out(&o);
+    assert!(
+        said.contains(&format!(
+            "Next (for Claude Code): run {} setup and do what its Next line says;",
+            smurg.display()
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!(
+            "{} skills get smurg --reference references/setup.md",
+            smurg.display()
+        )),
+        "{said}"
+    );
+}

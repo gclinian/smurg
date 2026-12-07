@@ -191,8 +191,9 @@ pub struct Client {
     owner: Option<Auth>,
     /// The one auth of a connection made with [`Client::connect_with`].
     fixed: Option<Auth>,
-    /// The session's standing, asked once (`session.me`) before the first owner-only op.
-    standing: Option<Option<Standing>>,
+    /// The session's `session.me`, asked once before the first owner-only op (`None` inside: no
+    /// session, or a stale link).
+    me: Option<Option<SessionMeResult>>,
     /// The daemon's `status`, asked once by [`Client::require_api`].
     status: Option<StatusResult>,
     next: u64,
@@ -224,7 +225,7 @@ impl Client {
             session: None,
             owner: None,
             fixed: None,
-            standing: None,
+            me: None,
             status: None,
             next: 1,
         })
@@ -274,19 +275,30 @@ impl Client {
     /// The standing of the session this process acts as (asked once); `None` without a session, from
     /// an older daemon, or for a session the daemon does not know.
     pub fn standing(&mut self) -> Result<Option<Standing>, CliError> {
-        if let Some(s) = self.standing {
-            return Ok(s);
+        Ok(self.session_me()?.and_then(|m| m.standing))
+    }
+
+    /// `session.me` of the session this process acts as (asked once); `None` without a session or for
+    /// a session the daemon does not know (a stale link).
+    pub fn session_me(&mut self) -> Result<Option<SessionMeResult>, CliError> {
+        if let Some(m) = &self.me {
+            return Ok(m.clone());
         }
-        let s = match self.session_auth() {
+        let m = match self.session_auth() {
             None => None,
             Some(auth) => match self.call_as::<SessionMeParams>(auth, SessionMeParams {}) {
-                Ok(SessionMeResult { standing, .. }) => standing,
+                Ok(me) => Some(me),
                 Err(e) if e.code == ErrorCode::Unauthorized => None,
                 Err(e) => return Err(e),
             },
         };
-        self.standing = Some(s);
-        Ok(s)
+        self.me = Some(m.clone());
+        Ok(m)
+    }
+
+    /// True when this process acts as a session (`SMURG_SESSION`, or the link file of `CLAUDE_PID`).
+    pub fn has_session(&self) -> bool {
+        self.session.is_some()
     }
 
     /// Refuses when this process acts as a session that works for another member (the standing check

@@ -1,6 +1,7 @@
-//! The relay account (sections 4 and 5): the device-code login (`login.start`, `login.wait`), the dev
-//! relay's login (`login.dev`), `login.logout`, `credentials.json`, the relay's keys (JWKS, fetched and
-//! cached), claiming workspace ids, and identity tokens.
+//! The relay account (sections 4 and 5): the device-code login (`login.start`, which the daemon then
+//! polls by itself, and `login.wait`), the dev relay's login (`login.dev`), `login.logout`,
+//! `credentials.json`, the relay's keys (JWKS, fetched and cached), claiming workspace ids, and
+//! identity tokens.
 //!
 //! A session token is taken only after it verifies against the relay's JWKS with the session audience
 //! and the relay's own issuer. A workspace made before the login has the placeholder account `local`;
@@ -13,7 +14,7 @@ use crate::{Daemon, Save, lock, util};
 use smurg_proto::ErrorCode;
 use smurg_proto::ids::WorkspaceId;
 use smurg_proto::local::{
-    Account, LoginDevParams, LoginResult, LoginStartParams, LoginStartResult, LoginWaitParams,
+    Account, LoginDevParams, LoginPending, LoginResult, LoginStartParams, LoginStartResult, LoginWaitParams,
 };
 use smurg_proto::relay::{
     ClaimWorkspaceRequest, ClaimWorkspaceResponse, DEVICE_CODE_TTL_SECS, DevLoginRequest, DevicePollRequest,
@@ -38,13 +39,37 @@ pub(crate) struct JwksCache {
     fetched: Instant,
 }
 
+/// A login in progress at the same relay with at least this long left is answered again by
+/// `login.start`.
+const LOGIN_REUSE_MIN: Duration = Duration::from_secs(60);
+/// How long `status` shows why a login failed.
+const LOGIN_ERROR_SHOWN: Duration = Duration::from_secs(600);
+
 /// A device-code login in progress.
 #[derive(Clone)]
 pub(crate) struct PendingLogin {
     origin: Origin,
     device_code: String,
+    user_code: String,
+    verification_uri: String,
     interval: Duration,
     expires: Instant,
+}
+
+/// The outcome of a finished device-code login: its device code and the account or the error.
+type LoginOutcome = Option<(String, ApiResult<Account>)>;
+
+/// Where the daemon's own poll of a device code puts its outcome; every `login.wait` watches it.
+pub(crate) struct LoginDone(pub tokio::sync::watch::Sender<LoginOutcome>);
+
+impl Default for LoginDone {
+    fn default() -> Self {
+        LoginDone(tokio::sync::watch::channel(None).0)
+    }
+}
+
+fn cancelled() -> ApiError {
+    ApiError::conflict("the login was cancelled")
 }
 
 pub(crate) fn now_secs() -> u64 {
@@ -125,27 +150,52 @@ impl Daemon {
         self.finish_login(&o, r.session_token).await
     }
 
-    /// `login.start`.
-    pub(crate) async fn login_start(&self, p: LoginStartParams) -> ApiResult<LoginStartResult> {
+    /// `login.start`: a login in progress at the same relay with more than a minute left is answered
+    /// again (`reused`); otherwise a new code is asked for, and the daemon polls it by itself until it
+    /// is confirmed, expires, is cancelled or replaced, or fails ([`Daemon::login_poll`]).
+    pub(crate) async fn login_start(self: &Arc<Self>, p: LoginStartParams) -> ApiResult<LoginStartResult> {
         let o = self.relay_origin(p.relay.as_deref())?;
+        if let Some(pl) = lock(&self.net.login).as_ref()
+            && pl.origin == o
+            && pl.expires > Instant::now() + LOGIN_REUSE_MIN
+        {
+            return Ok(LoginStartResult {
+                user_code: pl.user_code.clone(),
+                verification_uri: pl.verification_uri.clone(),
+                expires_in: pl.expires.saturating_duration_since(Instant::now()).as_secs(),
+                reused: true,
+            });
+        }
         let r: DeviceStartResponse =
             net::post_json(&o, paths::DEVICE_START, None, &serde_json::json!({})).await?;
-        *lock(&self.net.login) = Some(PendingLogin {
+        let pending = PendingLogin {
             origin: o,
             device_code: r.device_code,
+            user_code: r.user_code.clone(),
+            verification_uri: r.verification_uri.clone(),
             interval: Duration::from_secs(r.interval.clamp(1, 60)),
             expires: Instant::now() + Duration::from_secs(DEVICE_CODE_TTL_SECS),
-        });
+        };
+        if let Some(old) = lock(&self.net.login).replace(pending.clone()) {
+            self.login_finished(&old.device_code, Err(cancelled()));
+        }
+        lock(&self.net.login_error).take();
+        let d = self.clone();
+        tokio::spawn(async move { d.login_poll(pending).await });
         Ok(LoginStartResult {
             user_code: r.user_code,
             verification_uri: r.verification_uri,
             expires_in: DEVICE_CODE_TTL_SECS,
+            reused: false,
         })
     }
 
-    /// `login.cancel`: forgets the login in progress. A `login.wait` for it ends at its next step.
+    /// `login.cancel`: forgets the login in progress. A `login.wait` for it ends at once.
     pub(crate) fn login_cancel(&self) {
-        lock(&self.net.login).take();
+        if let Some(p) = lock(&self.net.login).take() {
+            self.login_finished(&p.device_code, Err(cancelled()));
+        }
+        lock(&self.net.login_error).take();
     }
 
     /// True while `device_code` is the login in progress (not cancelled, not replaced by a new start).
@@ -155,37 +205,79 @@ impl Daemon {
             .is_some_and(|p| p.device_code == device_code)
     }
 
-    /// `login.wait`: polls the device code until the login is done in the browser.
-    pub(crate) async fn login_wait(self: &Arc<Self>, p: LoginWaitParams) -> ApiResult<LoginResult> {
-        let pending = lock(&self.net.login)
-            .clone()
-            .ok_or_else(|| ApiError::bad("no login in progress: run login.start first"))?;
-        let deadline =
-            Instant::now() + Duration::from_secs(p.timeout_secs.unwrap_or(DEVICE_CODE_TTL_SECS).min(900));
-        let deadline = deadline.min(pending.expires);
+    /// The outcome of the login with this device code, for every `login.wait` on it.
+    fn login_finished(&self, device_code: &str, r: ApiResult<Account>) {
+        self.net
+            .login_done
+            .0
+            .send_replace(Some((device_code.to_string(), r)));
+    }
+
+    /// Records why a login failed (shown in `status` for 10 minutes) and ends its waiters.
+    fn login_failed(&self, device_code: &str, e: ApiError) {
+        *lock(&self.net.login_error) = Some((e.message.clone(), Instant::now()));
+        self.login_finished(device_code, Err(e));
+    }
+
+    /// The login in progress, while its code can still be confirmed.
+    pub(crate) fn login_pending(&self) -> Option<LoginPending> {
+        let g = lock(&self.net.login);
+        let p = g.as_ref()?;
+        let left = p.expires.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        Some(LoginPending {
+            relay: p.origin.origin.clone(),
+            user_code: p.user_code.clone(),
+            verification_uri: p.verification_uri.clone(),
+            expires_in: left.as_secs(),
+        })
+    }
+
+    /// Why the last login failed, for 10 minutes after it did.
+    pub(crate) fn login_error(&self) -> Option<String> {
+        let mut g = lock(&self.net.login_error);
+        if g.as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= LOGIN_ERROR_SHOWN)
+        {
+            g.take();
+        }
+        g.as_ref().map(|(m, _)| m.clone())
+    }
+
+    /// Polls a device code until the login is done in the browser, the code expires, the login is
+    /// cancelled or replaced, a permanent error comes, or the daemon stops. The outcome goes to
+    /// [`room::Net::login_done`](crate::room::Net).
+    async fn login_poll(self: Arc<Self>, pending: PendingLogin) {
         let mut interval = pending.interval;
-        let cancelled = || ApiError::conflict("the login was cancelled");
+        let mut stop = self.shutdown_rx();
+        let dc = pending.device_code.clone();
         loop {
-            if !self.login_is(&pending.device_code) {
-                return Err(cancelled());
+            if !self.login_is(&dc) || *stop.borrow() {
+                return;
             }
             let r: ApiResult<DevicePollResponse> = net::post_json(
                 &pending.origin,
                 paths::DEVICE_POLL,
                 None,
                 &DevicePollRequest {
-                    device_code: pending.device_code.clone(),
+                    device_code: dc.clone(),
                 },
             )
             .await;
             match r {
                 Ok(DevicePollResponse::Done { session_token }) => {
                     // Cancelled (or replaced) while this poll was on its way: nobody is logged in.
-                    if !self.login_is(&pending.device_code) {
-                        return Err(cancelled());
+                    if !self.login_is(&dc) {
+                        return;
                     }
                     lock(&self.net.login).take();
-                    return self.finish_login(&pending.origin, session_token).await;
+                    match self.finish_login(&pending.origin, session_token).await {
+                        Ok(r) => self.login_finished(&dc, Ok(r.account)),
+                        Err(e) => self.login_failed(&dc, e),
+                    }
+                    return;
                 }
                 Ok(DevicePollResponse::Pending { .. }) => {}
                 Err(e) if e.code == ErrorCode::Unavailable && e.message.contains("slow_down") => {
@@ -193,19 +285,66 @@ impl Daemon {
                 }
                 Err(e) if e.code == ErrorCode::Unavailable || e.code == ErrorCode::Timeout => {}
                 Err(e) => {
-                    if self.login_is(&pending.device_code) {
+                    if self.login_is(&dc) {
                         lock(&self.net.login).take();
+                        self.login_failed(&dc, e);
                     }
-                    return Err(e);
+                    return;
                 }
             }
-            if Instant::now() + interval > deadline {
-                return Err(ApiError::new(
-                    ErrorCode::Timeout,
-                    "the login was not completed in time",
-                ));
+            if Instant::now() + interval > pending.expires {
+                if self.login_is(&dc) {
+                    lock(&self.net.login).take();
+                    self.login_failed(
+                        &dc,
+                        ApiError::new(
+                            ErrorCode::Timeout,
+                            "the login code expired before it was confirmed",
+                        ),
+                    );
+                }
+                return;
             }
-            tokio::time::sleep(interval).await;
+            tokio::select! {
+                _ = tokio::time::sleep(interval) => {}
+                _ = stop.changed() => return,
+            }
+        }
+    }
+
+    /// `login.wait`: waits until the login in progress is done (the daemon polls it by itself). With no
+    /// login in progress and an account, it answers the account.
+    pub(crate) async fn login_wait(self: &Arc<Self>, p: LoginWaitParams) -> ApiResult<LoginResult> {
+        let mut rx = self.net.login_done.0.subscribe();
+        let pending = lock(&self.net.login).clone();
+        let Some(pending) = pending else {
+            if let Some(c) = &self.state().credentials {
+                return Ok(LoginResult {
+                    account: c.account.clone(),
+                });
+            }
+            return Err(ApiError::bad("no login in progress: run login.start first"));
+        };
+        let timeout = Duration::from_secs(p.timeout_secs.unwrap_or(DEVICE_CODE_TTL_SECS).min(900));
+        let dc = pending.device_code;
+        let wait = async {
+            loop {
+                if let Some((done, r)) = rx.borrow_and_update().as_ref()
+                    && *done == dc
+                {
+                    return r.clone();
+                }
+                if rx.changed().await.is_err() {
+                    return Err(ApiError::unavailable("the daemon stops"));
+                }
+            }
+        };
+        match tokio::time::timeout(timeout, wait).await {
+            Ok(r) => r.map(|account| LoginResult { account }),
+            Err(_) => Err(ApiError::new(
+                ErrorCode::Timeout,
+                "the login was not completed in time",
+            )),
         }
     }
 
@@ -247,7 +386,7 @@ impl Daemon {
     /// `login.logout`: closes every room and forgets the account.
     pub(crate) async fn logout(&self) -> ApiResult<()> {
         self.stop_rooms();
-        lock(&self.net.login).take();
+        self.login_cancel();
         match tokio::fs::remove_file(self.paths().credentials()).await {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

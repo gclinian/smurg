@@ -1,12 +1,13 @@
 //! The smurg plugin for Claude Code (section 7, 9): `.claude-plugin/plugin.json`, `skills/smurg/SKILL.md`
-//! (the stub) and `hooks/hooks.json` (exec form: the absolute path of `smurg` with `["hook", "<event>"]`).
+//! (the stub), `hooks/hooks.json` (exec form: the absolute path of `smurg` with `["hook", "<event>"]`)
+//! and `bin/smurg` (a script that runs that `smurg`; Claude Code puts it on the Bash tool's `PATH`).
 //!
 //! It is written to two places with the same content, at every start of the daemon (so the hooks name
 //! the running executable):
 //!
 //! - `plugin/`, passed with `claude --plugin-dir` to every session smurg starts; no global file is touched;
-//! - `marketplace/smurg/`, under a marketplace file, for a person's own Claude Code (`smurg plugin
-//!   install` runs `claude plugin marketplace add` and `claude plugin install smurg@smurg`).
+//! - `marketplace/smurg/`, under a marketplace file, for a person's own Claude Code (`smurg setup` or
+//!   `smurg plugin install` runs `claude plugin marketplace add` and `claude plugin install smurg@smurg`).
 //!
 //! The two have one name and one content on purpose: Claude Code registers the hooks of only one of two
 //! enabled plugins of the same name, so a session smurg started on a machine where the plugin is also
@@ -67,18 +68,58 @@ pub fn hooks_json(smurg_exe: &str) -> Value {
 /// The name of the marketplace and of its one plugin (`claude plugin install smurg@smurg`).
 pub const MARKETPLACE_NAME: &str = "smurg";
 
+/// `bin/smurg`: a script that runs this smurg. Claude Code puts a loaded plugin's `bin/` on the `PATH`
+/// of its Bash tool, so `smurg check` works where the folder of `smurg` is not on the `PATH`.
+pub fn bin_script(smurg_exe: &str) -> String {
+    format!("#!/bin/sh\nexec '{}' \"$@\"\n", smurg_exe.replace('\'', "'\\''"))
+}
+
+/// The mode of `bin/smurg`.
+const BIN_MODE: u32 = 0o755;
+/// The mode of the plugin's other files.
+const FILE_MODE: u32 = 0o600;
+
+/// A file of the plugin: where, what, and its mode.
+type PluginFile = (std::path::PathBuf, Vec<u8>, u32);
+
 /// The files of the plugin in `dir`.
-fn plugin_files(dir: &Path, smurg_exe: &str, skill_stub: &str) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+fn plugin_files(dir: &Path, smurg_exe: &str, skill_stub: &str) -> Vec<PluginFile> {
     let manifest = json!({
         "name": "smurg",
         "version": env!("CARGO_PKG_VERSION"),
         "description": "Talk to other agents and give them tasks through smurg, across computers.",
     });
     vec![
-        (dir.join(".claude-plugin/plugin.json"), pretty(&manifest)),
-        (dir.join("skills/smurg/SKILL.md"), skill_stub.as_bytes().to_vec()),
-        (dir.join("hooks/hooks.json"), pretty(&hooks_json(smurg_exe))),
+        (
+            dir.join(".claude-plugin/plugin.json"),
+            pretty(&manifest),
+            FILE_MODE,
+        ),
+        (
+            dir.join("skills/smurg/SKILL.md"),
+            skill_stub.as_bytes().to_vec(),
+            FILE_MODE,
+        ),
+        (
+            dir.join("hooks/hooks.json"),
+            pretty(&hooks_json(smurg_exe)),
+            FILE_MODE,
+        ),
+        (
+            dir.join("bin/smurg"),
+            bin_script(smurg_exe).into_bytes(),
+            BIN_MODE,
+        ),
     ]
+}
+
+/// Sets the mode of a written plugin file when it is not the default one.
+fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if mode == FILE_MODE {
+        return Ok(());
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 /// Writes the marketplace directory for a person's own Claude Code: `.claude-plugin/marketplace.json`
@@ -99,9 +140,11 @@ pub fn write_marketplace(paths: &StatePaths, smurg_exe: &str, skill_stub: &str) 
     files.push((
         paths.marketplace().join(".claude-plugin/marketplace.json"),
         pretty(&market),
+        FILE_MODE,
     ));
-    for (path, bytes) in files {
+    for (path, bytes, mode) in files {
         crate::util::write_atomic(&path, &bytes)?;
+        set_mode(&path, mode)?;
     }
     Ok(())
 }
@@ -110,8 +153,9 @@ pub fn write_marketplace(paths: &StatePaths, smurg_exe: &str, skill_stub: &str) 
 pub(crate) async fn write_plugin(d: &Daemon) -> std::io::Result<()> {
     let exe = d.config().smurg_exe.to_string_lossy().into_owned();
     let stub = d.config().skill_stub.clone();
-    for (path, bytes) in plugin_files(&d.paths().plugin(), &exe, &stub) {
-        d.persist.write_now(path, bytes).await?;
+    for (path, bytes, mode) in plugin_files(&d.paths().plugin(), &exe, &stub) {
+        d.persist.write_now(path.clone(), bytes).await?;
+        set_mode(&path, mode)?;
     }
     let paths = d.paths().clone();
     tokio::task::spawn_blocking(move || write_marketplace(&paths, &exe, &stub))
@@ -164,10 +208,22 @@ mod tests {
     fn both_places_hold_the_same_plugin() {
         let a = plugin_files(Path::new("/a"), "/opt/smurg", "stub");
         let b = plugin_files(Path::new("/b"), "/opt/smurg", "stub");
-        assert_eq!(a.len(), 3);
-        for ((pa, ba), (pb, bb)) in a.iter().zip(&b) {
+        assert_eq!(a.len(), 4);
+        for ((pa, ba, ma), (pb, bb, mb)) in a.iter().zip(&b) {
             assert_eq!(pa.strip_prefix("/a").unwrap(), pb.strip_prefix("/b").unwrap());
             assert_eq!(ba, bb);
+            assert_eq!(ma, mb);
         }
+        let (_, bin, mode) = a.iter().find(|(p, _, _)| p.ends_with("bin/smurg")).unwrap();
+        assert_eq!(*mode, 0o755);
+        assert_eq!(
+            String::from_utf8_lossy(bin),
+            "#!/bin/sh\nexec '/opt/smurg' \"$@\"\n"
+        );
+        // A quote in the path is escaped for sh.
+        assert_eq!(
+            bin_script("/o'k/smurg"),
+            "#!/bin/sh\nexec '/o'\\''k/smurg' \"$@\"\n"
+        );
     }
 }

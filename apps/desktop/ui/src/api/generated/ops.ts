@@ -36,6 +36,8 @@ import type { InviteListParams } from "./InviteListParams";
 import type { InviteListResult } from "./InviteListResult";
 import type { InviteRevokeParams } from "./InviteRevokeParams";
 import type { JoinParams } from "./JoinParams";
+import type { JoinStartParams } from "./JoinStartParams";
+import type { JoinStartResult } from "./JoinStartResult";
 import type { LoginCancelParams } from "./LoginCancelParams";
 import type { LoginDevParams } from "./LoginDevParams";
 import type { LoginResult } from "./LoginResult";
@@ -113,6 +115,7 @@ export interface OpTypes {
   "machine.remove": { params: MachineRemoveParams; result: MembersResult; auth: "owner" };
   "machine.forgive": { params: MachineForgiveParams; result: MembersResult; auth: "owner" };
   "join": { params: JoinParams; result: WorkspaceResult; auth: "owner" };
+  "join.start": { params: JoinStartParams; result: JoinStartResult; auth: "owner" };
   "members": { params: MembersParams; result: MembersResult; auth: "owner" };
   "grant.set": { params: GrantSetParams; result: GrantSetResult; auth: "owner" };
   "grant.default": { params: GrantDefaultParams; result: GrantDefaultResult; auth: "owner" };

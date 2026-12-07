@@ -114,6 +114,12 @@ pub(crate) struct Net {
     rooms: Mutex<HashMap<WorkspaceId, RoomCtl>>,
     pub jwks: tokio::sync::Mutex<Option<crate::account::JwksCache>>,
     pub login: Mutex<Option<crate::account::PendingLogin>>,
+    /// The outcome of the last device-code login, by its device code (`login.wait` waits on it).
+    pub login_done: crate::account::LoginDone,
+    /// Why the last device-code login failed, and when (shown for 10 minutes).
+    pub login_error: Mutex<Option<(String, Instant)>>,
+    /// The joins that wait for the owner's machine to allow this one (`join.start`; memory only).
+    pub joins: Mutex<BTreeMap<WorkspaceId, smurg_proto::local::JoinPending>>,
     pub views: Mutex<HashMap<ViewKey, broadcast::Sender<Arc<Chunk>>>>,
 }
 

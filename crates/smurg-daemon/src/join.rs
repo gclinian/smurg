@@ -28,7 +28,7 @@ use smurg_proto::ids::{InviteId, MachineId, UserId, WorkspaceId};
 use smurg_proto::invite::{Invite, InviteRecord};
 use smurg_proto::local::{
     INVITE_MAX_DAYS, INVITE_MAX_USES, InviteCreateParams, InviteCreateResult, InviteListResult, InviteView,
-    JoinParams, MembersResult, WorkspaceResult,
+    JoinParams, JoinPending, JoinStartParams, JoinStartResult, MembersResult, WorkspaceResult,
 };
 use smurg_proto::noise::{Handshake, Side};
 use smurg_proto::peer::{JoinAccepted, JoinOffer, JoinRequest, PeerMsg, Wire};
@@ -135,6 +135,21 @@ enum Decision {
 enum Attempt {
     Accepted(JoinAccepted, [u8; 32]),
     Pending(String),
+}
+
+/// `join.start` keeps trying every `join_retry` for this long, then every [`JOIN_SLOW_RETRY`].
+const JOIN_FAST_FOR: Duration = Duration::from_secs(600);
+/// The pause between two join attempts after [`JOIN_FAST_FOR`].
+const JOIN_SLOW_RETRY: Duration = Duration::from_secs(60);
+/// `join.start` gives up after this long.
+const JOIN_GIVE_UP: Duration = Duration::from_secs(24 * 3600);
+
+/// What the checks of a join found: the link, the folder (canonical) and the machine name.
+#[derive(Clone)]
+struct JoinPrep {
+    invite: Invite,
+    folder: std::path::PathBuf,
+    machine_name: String,
 }
 
 /// What one round in the room gave.
@@ -534,11 +549,12 @@ impl Daemon {
         Ok(())
     }
 
-    /// `join`: the joiner's side.
-    pub(crate) async fn join(self: &Arc<Self>, p: JoinParams) -> ApiResult<WorkspaceResult> {
+    /// The checks of `join` and `join.start` before the first attempt: the link, the relay, the folder
+    /// (not a workspace's, not reserved by a waiting join) and the machine name.
+    async fn join_checks(&self, p: &JoinParams) -> ApiResult<JoinPrep> {
         let invite = Invite::parse(&p.link)?;
         let ws = invite.workspace_id;
-        let (c, o) = self.credentials()?;
+        let (_, o) = self.credentials()?;
         let link_origin = net::parse_origin(&invite.relay)?;
         if link_origin.origin != o.origin {
             return Err(ApiError::bad(format!(
@@ -556,14 +572,86 @@ impl Daemon {
                 folder.display()
             )));
         }
-        let machine_name = p.machine_name.unwrap_or_else(|| self.machine_name().to_string());
+        self.check_reserved(&folder, None)?;
+        let machine_name = p
+            .machine_name
+            .clone()
+            .unwrap_or_else(|| self.machine_name().to_string());
         validate_name(&machine_name)
             .map_err(|_| ApiError::bad(format!("{machine_name:?} is not a valid machine name")))?;
+        Ok(JoinPrep {
+            invite,
+            folder,
+            machine_name,
+        })
+    }
+
+    /// Refuses a folder that a waiting join reserved (the folder, one inside it, or one holding it),
+    /// apart from the join of `except`.
+    pub(crate) fn check_reserved(
+        &self,
+        folder: &std::path::Path,
+        except: Option<&WorkspaceId>,
+    ) -> ApiResult<()> {
+        let joins = crate::lock(&self.net.joins);
+        for j in joins
+            .values()
+            .filter(|j| j.waiting && Some(&j.workspace) != except)
+        {
+            let f = std::path::Path::new(&j.folder);
+            if folder == f || folder.starts_with(f) || f.starts_with(folder) {
+                return Err(ApiError::conflict(format!(
+                    "the folder {} is reserved for joining {}",
+                    f.display(),
+                    j.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The end of a join the owner's machine accepted: the roster checked, the workspace made, the room
+    /// started.
+    async fn join_finish(
+        self: &Arc<Self>,
+        prep: JoinPrep,
+        o: &net::Origin,
+        acc: JoinAccepted,
+        owner_key: [u8; 32],
+    ) -> ApiResult<smurg_proto::local::WorkspaceInfo> {
+        let ws = prep.invite.workspace_id;
         let me = self.machine_id();
+        let (vk, roster) = acc.check(&prep.invite)?;
+        // This machine and the owner's machine (the one that answered) must be in the roster.
+        let mine = roster
+            .machine(&me)
+            .is_some_and(|m| m.noise_key == self.keypair().public);
+        let owner_ok = roster
+            .machine_by_key(&owner_key)
+            .zip(roster.owner())
+            .is_some_and(|(m, o)| m.user_id == o.user_id);
+        if !mine || !owner_ok {
+            return Err(ApiError::new(
+                ErrorCode::InvalidInvite,
+                "the owner's answer does not list this machine",
+            ));
+        }
+        let info = self
+            .create_joined(ws, prep.folder, vk, roster, acc.roster, &o.origin)
+            .await?;
+        self.ensure_room(ws);
+        Ok(info)
+    }
+
+    /// `join`: the joiner's side (the app): waits up to `join_wait` for the owner's approval of a
+    /// machine of an existing member.
+    pub(crate) async fn join(self: &Arc<Self>, p: JoinParams) -> ApiResult<WorkspaceResult> {
+        let prep = self.join_checks(&p).await?;
+        let (c, o) = self.credentials()?;
         let wait_until = Instant::now() + self.cfg.timings.join_wait;
         let mut pending: Option<String> = None;
         let (acc, owner_key) = loop {
-            match self.join_once(&c, &o, &invite, &machine_name).await {
+            match self.join_once(&c, &o, &prep.invite, &prep.machine_name).await {
                 Ok(JoinStep::Accepted(a, k)) => break (a, k),
                 Ok(JoinStep::Pending(m)) => pending = Some(m),
                 // After a pending answer the owner's machine may close a quick retry: try again.
@@ -582,26 +670,153 @@ impl Daemon {
             }
             tokio::time::sleep(self.cfg.timings.join_retry).await;
         };
-        let (vk, roster) = acc.check(&invite)?;
-        // This machine and the owner's machine (the one that answered) must be in the roster.
-        let mine = roster
-            .machine(&me)
-            .is_some_and(|m| m.noise_key == self.keypair().public);
-        let owner_ok = roster
-            .machine_by_key(&owner_key)
-            .zip(roster.owner())
-            .is_some_and(|(m, o)| m.user_id == o.user_id);
-        if !mine || !owner_ok {
-            return Err(ApiError::new(
-                ErrorCode::InvalidInvite,
-                "the owner's answer does not list this machine",
-            ));
-        }
-        let info = self
-            .create_joined(ws, folder, vk, roster, acc.roster, &o.origin)
-            .await?;
-        self.ensure_room(ws);
+        let info = self.join_finish(prep, &o, acc, owner_key).await?;
         Ok(WorkspaceResult { workspace: info })
+    }
+
+    /// `join.start`: one join attempt. When the owner's machine must allow this one first, the join
+    /// waits in `status.joins` and the daemon keeps trying in the background (every `join_retry` for
+    /// 10 minutes, then every minute, for at most a day); the answer comes at once. A second
+    /// `join.start` for a join that waits starts no second loop. Memory only: a restart forgets it.
+    pub(crate) async fn join_start(self: &Arc<Self>, p: JoinStartParams) -> ApiResult<JoinStartResult> {
+        let p: JoinParams = p.into();
+        let ws = Invite::parse(&p.link)?.workspace_id;
+        let waiting = || JoinStartResult {
+            joined: false,
+            workspace: None,
+        };
+        if crate::lock(&self.net.joins).get(&ws).is_some_and(|j| j.waiting) {
+            return Ok(waiting());
+        }
+        let prep = self.join_checks(&p).await?;
+        let entry = JoinPending {
+            workspace: ws,
+            name: ws.to_string(),
+            folder: prep.folder.to_string_lossy().into_owned(),
+            since: util::now_ms(),
+            waiting: true,
+            error: None,
+        };
+        // Reserved from here on: a second start returns at once, other joins and creates keep off the
+        // folder.
+        {
+            let mut joins = crate::lock(&self.net.joins);
+            if joins.get(&ws).is_some_and(|j| j.waiting) {
+                return Ok(waiting());
+            }
+            joins.insert(ws, entry);
+        }
+        let (c, o) = match self.credentials() {
+            Ok(x) => x,
+            Err(e) => {
+                crate::lock(&self.net.joins).remove(&ws);
+                return Err(e);
+            }
+        };
+        match self.join_once(&c, &o, &prep.invite, &prep.machine_name).await {
+            Ok(JoinStep::Accepted(a, k)) => {
+                crate::lock(&self.net.joins).remove(&ws);
+                let info = self.join_finish(prep, &o, a, k).await?;
+                Ok(JoinStartResult {
+                    joined: true,
+                    workspace: Some(info),
+                })
+            }
+            Ok(JoinStep::Pending(_)) => {
+                let d = self.clone();
+                tokio::spawn(async move { d.join_retry(prep).await });
+                Ok(waiting())
+            }
+            Err(e) => {
+                crate::lock(&self.net.joins).remove(&ws);
+                Err(e)
+            }
+        }
+    }
+
+    /// The background part of `join.start`: tries again until the owner's machine accepts this one,
+    /// a permanent error comes, a day has passed or the daemon stops.
+    async fn join_retry(self: Arc<Self>, prep: JoinPrep) {
+        let ws = prep.invite.workspace_id;
+        let started = Instant::now();
+        let mut stop = self.shutdown_rx();
+        let mut refusals = 0u32;
+        let give_up = |d: &Daemon, why: String| {
+            if let Some(j) = crate::lock(&d.net.joins).get_mut(&ws) {
+                j.waiting = false;
+                j.error = Some(crate::peers::clip(&why));
+            }
+        };
+        loop {
+            let pause = if started.elapsed() < JOIN_FAST_FOR {
+                self.cfg.timings.join_retry
+            } else {
+                JOIN_SLOW_RETRY
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(pause) => {}
+                _ = stop.changed() => return,
+            }
+            if *stop.borrow() {
+                return;
+            }
+            if started.elapsed() >= JOIN_GIVE_UP {
+                give_up(
+                    &self,
+                    "the owner's machine did not allow this one within a day".into(),
+                );
+                return;
+            }
+            if self.state().workspaces.contains_key(&ws) {
+                crate::lock(&self.net.joins).remove(&ws);
+                return;
+            }
+            let (c, o) = match self.credentials() {
+                Ok(x) => x,
+                Err(e) => {
+                    give_up(&self, e.message);
+                    return;
+                }
+            };
+            match self.join_once(&c, &o, &prep.invite, &prep.machine_name).await {
+                Ok(JoinStep::Accepted(a, k)) => {
+                    let r = self.join_finish(prep.clone(), &o, a, k).await;
+                    match r {
+                        Ok(_) => {
+                            crate::lock(&self.net.joins).remove(&ws);
+                            self.publish_roster(&ws);
+                        }
+                        Err(e) => give_up(&self, e.message),
+                    }
+                    return;
+                }
+                Ok(JoinStep::Pending(_)) => refusals = 0,
+                // The owner's machine may close a quick retry with the generic refusal: only a few
+                // in a row mean that the link no longer works (or the owner denied this machine).
+                Err(e) if e.code == ErrorCode::InvalidInvite => {
+                    refusals += 1;
+                    if refusals >= 3 {
+                        give_up(&self, e.message);
+                        return;
+                    }
+                }
+                Err(e)
+                    if matches!(
+                        e.code,
+                        ErrorCode::NotLoggedIn | ErrorCode::BadRequest | ErrorCode::Conflict
+                    ) =>
+                {
+                    give_up(&self, e.message);
+                    return;
+                }
+                Err(e) => eprintln!("smurg daemon: a join attempt failed while waiting for approval: {e}"),
+            }
+        }
+    }
+
+    /// The joins that wait (or gave up), for `status`.
+    pub(crate) fn joins_pending(&self) -> Vec<JoinPending> {
+        crate::lock(&self.net.joins).values().cloned().collect()
     }
 
     /// One join attempt: a fresh identity token, the room, the handshake with an owner machine.

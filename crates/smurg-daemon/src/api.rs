@@ -240,6 +240,16 @@ impl Daemon {
                 });
                 None
             }
+            // Not tied to the connection: a closed connection does not stop a join half way.
+            Op::JoinStart(p) => {
+                let d = self.clone();
+                let out = conn.out.clone();
+                tokio::spawn(async move {
+                    let r = d.join_start(p).await.and_then(|v| ok(&v));
+                    let _ = out.send(respond(id, r)).await;
+                });
+                None
+            }
             Op::SessionAttach(p) => match self.attach(conn, &id, p).await {
                 Ok(()) => None,
                 Err(e) => Some(respond(id, Err(e))),
@@ -258,6 +268,10 @@ impl Daemon {
                 None
             }
             Op::Stop(_) => {
+                // Only a stop the owner asked for removes the marker of a daemon started in the
+                // background: after a SIGTERM (a restart of the computer) or a crash the plugin
+                // starts it again.
+                let _ = std::fs::remove_file(self.paths().daemon_started());
                 let _ = conn.out.send(respond(id, empty())).await;
                 self.request_stop();
                 None
@@ -585,7 +599,12 @@ impl Daemon {
     ) -> ApiResult<serde_json::Value> {
         match op {
             Op::Status(_) => ok(&self.status()),
-            Op::Stop(_) | Op::Subscribe(_) | Op::SessionAttach(_) | Op::LoginWait(_) | Op::Join(_) => empty(),
+            Op::Stop(_)
+            | Op::Subscribe(_)
+            | Op::SessionAttach(_)
+            | Op::LoginWait(_)
+            | Op::Join(_)
+            | Op::JoinStart(_) => empty(),
             Op::LoginStart(p) => ok(&self.login_start(p).await?),
             Op::LoginCancel(_) => {
                 self.login_cancel();
@@ -917,6 +936,16 @@ impl Daemon {
         let account = self.state().credentials.as_ref().map(|c| c.account.clone());
         let workspaces = self.workspace_infos();
         let settings = self.settings();
+        let mut problems = Vec::new();
+        if settings.grant_default == smurg_proto::types::Grant::CLOSED
+            && self.state().workspaces.values().any(|w| w.grants_damaged)
+        {
+            problems.push(
+                "a grants.json was damaged: every member without a grant of their own is viewer with mail: ask on this machine until you open it again (smurg grant --default --mail allow)"
+                    .to_string(),
+            );
+        }
+        let log = self.paths().daemon_log();
         StatusResult {
             version: env!("CARGO_PKG_VERSION").to_string(),
             protocol: smurg_proto::PROTOCOL,
@@ -928,6 +957,11 @@ impl Daemon {
             api: LOCAL_API,
             default_grant: settings.grant_default,
             auto_register: settings.auto_register,
+            login: self.login_pending(),
+            login_error: self.login_error(),
+            joins: self.joins_pending(),
+            problems,
+            log: log.exists().then(|| log.to_string_lossy().into_owned()),
         }
     }
 
@@ -1019,6 +1053,7 @@ impl Daemon {
                 folder.display()
             )));
         }
+        self.check_reserved(&folder, None)?;
         let id = WorkspaceId::generate()?;
         let key = generate_signing_key()?;
         let account = self.account();

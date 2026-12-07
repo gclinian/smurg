@@ -15,4 +15,8 @@ verification_uri: string,
 /**
  * Seconds until the code expires.
  */
-expires_in: number, };
+expires_in: number, 
+/**
+ * True when the login in progress was answered again (its code is still good).
+ */
+reused: boolean, };

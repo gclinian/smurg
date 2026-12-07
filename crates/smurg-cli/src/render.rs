@@ -6,7 +6,10 @@
 //! which never panics on a closed output.
 
 use crate::sanitize::{prefixed_body, show_line};
-use smurg_proto::local::{MailCheckResult, MailSendResult, MembersResult, SettingsResult, WorkspaceInfo};
+use smurg_proto::local::{
+    JoinStartResult, LOCAL_API, MailCheckResult, MailSendResult, MembersResult, SettingsResult, StatusResult,
+    WorkspaceInfo,
+};
 use smurg_proto::types::{
     Address, AgentInfo, Grant, InboxItem, InboxItemKind, MailKind, MailPolicy, MailView, Role, SessionInfo,
     SessionStatus, Task, TaskState, WorktreeInfo,
@@ -55,6 +58,59 @@ pub fn settings(r: &SettingsResult) {
         "auto-register: {} (a Claude Code opened in a workspace folder becomes an agent by itself)",
         if r.auto_register { "on" } else { "off" }
     );
+}
+
+/// The lines of `smurg status` after the account (section 2.8): the login in progress or its failure,
+/// the joins, the default grant, the log and the machine's problems.
+pub fn status_lines(r: &StatusResult) {
+    if let Some(p) = &r.login {
+        say!(
+            "login: waiting for the code {} at {} ({} min left)",
+            l(&p.user_code),
+            l(&p.verification_uri),
+            p.expires_in.div_ceil(60)
+        );
+    }
+    if let Some(e) = &r.login_error {
+        say!("login: failed: {}", l(e));
+    }
+    for j in &r.joins {
+        if j.waiting {
+            say!(
+                "joining {}: waiting for the owner's machine to allow this one ({})",
+                l(&j.name),
+                ago(j.since)
+            );
+        } else {
+            say!(
+                "joining {} stopped: {}",
+                l(&j.name),
+                l(j.error.as_deref().unwrap_or("it gave up"))
+            );
+        }
+    }
+    if r.api >= LOCAL_API {
+        say!("default grant: {}", grant(r.default_grant));
+    }
+    if let Some(log) = &r.log {
+        say!("log: {}", l(log));
+    }
+    for p in &r.problems {
+        say!("problem: {}", l(p));
+    }
+}
+
+/// `smurg join`.
+pub fn joined(r: &JoinStartResult) {
+    match &r.workspace {
+        Some(w) if r.joined => say!("joined {} ({})", l(&w.name), w.id),
+        _ => {
+            say!(
+                "your account is already a member, so the owner's machine must allow this one (smurg inbox there)."
+            );
+            say!("smurg keeps trying in the background; smurg setup says when it is in.");
+        }
+    }
 }
 
 pub fn status(s: SessionStatus) -> &'static str {

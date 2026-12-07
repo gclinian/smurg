@@ -3920,3 +3920,518 @@ async fn a_teammates_task_result_is_not_your_own() {
     drop((a, b));
     r.shutdown().await;
 }
+
+// ---------------------------------------------------------------------------------------------------
+// Setting smurg up: the two-step login, `smurg setup`, the join that keeps trying
+
+/// The person confirms a device code in the browser, logged in at the dev relay as `person`.
+async fn confirm_code(r: &RelayHandle, user_code: &str, person: &str) {
+    let email = format!("{}%40example.com", person.to_lowercase());
+    let (st, head) = browser_post(
+        r,
+        "/auth/dev",
+        &format!("name={person}&email={email}&return_to=%2Fdevice"),
+        None,
+    )
+    .await;
+    assert_eq!(st, 303, "{head}");
+    let cookie = head
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("set-cookie: ")
+                .or_else(|| l.strip_prefix("Set-Cookie: "))
+        })
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let form = format!(
+        "code={}&decision=allow&account=dev%3A{email}",
+        user_code.replace('-', "%2D")
+    );
+    let (st, head) = browser_post(r, "/device", &form, Some(&cookie)).await;
+    assert_eq!(st, 200, "{head}");
+}
+
+/// The real `smurg` for a state folder, with a made-up `HOME` and the given variables.
+async fn smurg_at(
+    home: &Path,
+    fake_home: &Path,
+    args: &[&str],
+    vars: &[(&str, String)],
+) -> std::process::Output {
+    let mut c = tokio::process::Command::new(SMURG);
+    without_session_env(c.as_std_mut());
+    c.args(args).env("SMURG_HOME", home).env("HOME", fake_home);
+    for (k, v) in vars {
+        c.env(k, v);
+    }
+    c.output().await.unwrap()
+}
+
+fn text(o: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+/// `smurg login --no-wait` returns at once and the daemon finishes the login by itself; a second one
+/// answers the same code; `--wait` then prints the account; two waits on one login both get it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn login_in_two_steps() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let fake_home = a.home.parent().unwrap().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let cli = |args: Vec<&str>| {
+        let (home, fake_home) = (a.home.clone(), fake_home.clone());
+        let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+        async move {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            smurg_at(&home, &fake_home, &args, &[]).await
+        }
+    };
+    let o = cli(vec!["login", "--relay", &r.url, "--no-wait"]).await;
+    assert!(o.status.success(), "{}", text(&o));
+    let said = text(&o);
+    assert!(
+        said.contains("the daemon finishes the login when you confirm it"),
+        "{said}"
+    );
+    let code = said
+        .split("confirm the code ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    let o = cli(vec!["--json", "login", "--relay", &r.url, "--no-wait"]).await;
+    let again: LoginStartResult = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(again.user_code, code);
+    assert!(again.reused);
+    let st = a.api(StatusParams {}).await.unwrap();
+    let pending = st.login.unwrap();
+    assert_eq!(pending.user_code, code);
+    assert_eq!(pending.relay, r.url);
+    assert!(st.account.is_none());
+
+    // Confirmed in the browser: the account appears with nobody waiting.
+    confirm_code(&r, &code, "Dora").await;
+    wait_for("the daemon finishes the login by itself", 30, || {
+        futures_block(a.api(StatusParams {})).unwrap().account.is_some()
+    })
+    .await;
+    let st = a.api(StatusParams {}).await.unwrap();
+    assert!(st.login.is_none() && st.login_error.is_none(), "{st:?}");
+    let o = cli(vec!["login", "--wait", "5"]).await;
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("logged in as Dora <dora@example.com>"),
+        "{}",
+        text(&o)
+    );
+
+    // Two waits on one login both get the account.
+    let start = a
+        .api(LoginStartParams {
+            relay: Some(r.url.clone()),
+        })
+        .await
+        .unwrap();
+    assert!(!start.reused);
+    let waits: Vec<_> = (0..2)
+        .map(|_| {
+            let (home, auth) = (a.home.clone(), a.owner());
+            tokio::spawn(async move {
+                Client::connect(&home.join("run/daemon.sock"))
+                    .await
+                    .call(
+                        LoginWaitParams {
+                            timeout_secs: Some(60),
+                        },
+                        auth,
+                    )
+                    .await
+            })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    confirm_code(&r, &start.user_code, "Dora").await;
+    for w in waits {
+        let done = tokio::time::timeout(Duration::from_secs(30), w)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.account.name, "Dora");
+    }
+    drop(a);
+    r.shutdown().await;
+}
+
+/// Runs `smurg stop` for a state folder when dropped (a daemon started in the background is not a
+/// child of the test).
+struct StopGuard {
+    home: PathBuf,
+    fake_home: PathBuf,
+}
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        let mut c = std::process::Command::new(SMURG);
+        without_session_env(&mut c);
+        let _ = c
+            .arg("stop")
+            .env("SMURG_HOME", &self.home)
+            .env("HOME", &self.fake_home)
+            .output();
+        let sock = self.home.join("run/daemon.sock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while sock.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// `smurg setup` on a computer with nothing: it starts the daemon in the background, installs the
+/// plugin, starts the login and asks for a workspace; after the login and a workspace it registers
+/// the Claude Code that runs it; it repeats nothing; a daemon that is gone is started again (with the
+/// sandbox warning when it went within ten minutes and not by `smurg stop`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn setup_from_nothing() {
+    let r = relay().await;
+    let tmp = tempfile::Builder::new().prefix("su").tempdir_in("/tmp").unwrap();
+    let home = tmp.path().join("h");
+    let fake_home = tmp.path().join("fh");
+    let proj = tmp.path().join("p");
+    for d in [&home, &fake_home, &proj] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(
+        home.join("config.json"),
+        serde_json::json!({"machine_name": "s-box", "relay": r.url}).to_string(),
+    )
+    .unwrap();
+    let calls = tmp.path().join("claude-calls");
+    let stand_in = tmp.path().join("claude");
+    std::fs::write(
+        &stand_in,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stand_in, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let _guard = StopGuard {
+        home: home.clone(),
+        fake_home: fake_home.clone(),
+    };
+    let claude_code = std::process::Command::new("sleep").arg("600").spawn().unwrap();
+    let claude_pid = claude_code.id().to_string();
+    let setup = |args: Vec<&str>, vars: Vec<(&'static str, String)>| {
+        let (home, fake_home, proj) = (home.clone(), fake_home.clone(), proj.clone());
+        let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+        async move {
+            let mut c = tokio::process::Command::new(SMURG);
+            without_session_env(c.as_std_mut());
+            c.args(&args)
+                .current_dir(&proj)
+                .env("SMURG_HOME", &home)
+                .env("HOME", &fake_home);
+            for (k, v) in vars {
+                c.env(k, v);
+            }
+            c.output().await.unwrap()
+        }
+    };
+    let with_claude = || vec![("SMURG_CLAUDE_BIN", stand_in.to_string_lossy().into_owned())];
+
+    // From nothing.
+    let o = setup(vec!["setup"], with_claude()).await;
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let said = text(&o);
+    let line = |s: &str, prefix: &str| {
+        s.lines()
+            .find(|l| l.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no line {prefix:?} in:\n{s}"))
+            .to_string()
+    };
+    let d = line(&said, "done daemon: started in the background (pid ");
+    let pid: u32 = d
+        .split("(pid ")
+        .nth(1)
+        .unwrap()
+        .split(')')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(Path::new(&format!("/proc/{pid}")).exists() || cfg!(not(target_os = "linux")));
+    line(&said, "done plugin: installed for Claude Code (user scope)");
+    let marker = std::fs::read_to_string(home.join("plugin.installed")).unwrap();
+    assert!(
+        marker.starts_with(&format!("{}\n", env!("CARGO_PKG_VERSION"))),
+        "{marker}"
+    );
+    let called = std::fs::read_to_string(&calls).unwrap();
+    assert!(
+        called.contains("plugin install smurg@smurg --scope user"),
+        "{called}"
+    );
+    let login = line(&said, "wait login: open ");
+    assert!(
+        login.contains(&format!("(relay {}, not smurg's own)", r.url)),
+        "{login}"
+    );
+    let code = login
+        .split("confirm the code ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    line(&said, "todo workspace: none on this computer");
+    line(&said, "skip agent: not run by a Claude Code");
+    line(
+        &said,
+        "ok default: members without a grant of their own: viewer, mail allow",
+    );
+    line(&said, "ready: no");
+    let next = line(&said, "Next: ");
+    assert!(next.contains(&format!("confirm the code {code}")), "{next}");
+    assert!(next.contains("setup --wait"), "{next}");
+
+    // The login is confirmed and a workspace made; the Claude Code that runs setup becomes an agent.
+    confirm_code(&r, &code, "Sam").await;
+    let st = || {
+        let (home, fake_home) = (home.clone(), fake_home.clone());
+        async move {
+            let o = smurg_at(&home, &fake_home, &["--json", "status"], &[]).await;
+            serde_json::from_slice::<StatusResult>(&o.stdout).unwrap()
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while st().await.account.is_none() {
+        assert!(Instant::now() < deadline, "the login did not finish");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let o = setup(vec!["workspace", "create", proj.to_str().unwrap()], vec![]).await;
+    assert!(o.status.success(), "{}", text(&o));
+    let mut as_claude = with_claude();
+    as_claude.push(("CLAUDE_PID", claude_pid.clone()));
+    as_claude.push(("CLAUDECODE", "1".into()));
+    let o = setup(vec!["setup", "--name", "sam"], as_claude.clone()).await;
+    let said = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{said}");
+    line(&said, "ok daemon: running (smurg ");
+    line(&said, "ok plugin: installed");
+    line(&said, "ok login: Sam <sam@example.com> at ");
+    line(&said, "note workspace: p (");
+    line(&said, "done agent: s-box/sam");
+    line(&said, "note wake: checked on the next smurg setup");
+    assert!(line(&said, "Next: ").ends_with("setup"), "{said}");
+    assert!(st().await.login.is_none(), "a login was started while logged in");
+
+    // Nothing is done twice.
+    let o = setup(vec!["setup"], as_claude.clone()).await;
+    let said = text(&o);
+    assert!(!said.lines().any(|l| l.starts_with("done ")), "{said}");
+    line(&said, "ok agent: s-box/sam (people commands: yes)");
+    line(
+        &said,
+        "wait wake: the plugin is installed but not loaded in this Claude Code",
+    );
+    assert!(line(&said, "Next: ").contains("/reload-plugins"), "{said}");
+    assert!(st().await.login.is_none(), "a login was started while logged in");
+    let o = setup(vec!["--json", "setup"], as_claude.clone()).await;
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(v["machine"]["name"], "s-box");
+    assert_eq!(v["ready"], false);
+    assert!(v["next"]["text"].as_str().unwrap().contains("/reload-plugins"));
+    let steps = v["steps"].as_array().unwrap();
+    assert!(
+        steps
+            .iter()
+            .any(|s| s["step"] == "agent" && s["state"] == "ok" && s["address"] == "s-box/sam"),
+        "{v}"
+    );
+
+    // Without `claude` the plugin is skipped and the rest goes on.
+    let o = setup(
+        vec!["setup"],
+        vec![(
+            "SMURG_CLAUDE_BIN",
+            tmp.path().join("no-claude").to_string_lossy().into_owned(),
+        )],
+    )
+    .await;
+    let said = text(&o);
+    line(&said, "fail claude: the command `claude` is not found");
+    line(&said, "skip plugin:");
+    line(&said, "ok login: Sam");
+    assert!(
+        line(&said, "Next: ").contains("install Claude Code's claude command"),
+        "{said}"
+    );
+
+    // A daemon that went within ten minutes, not by `smurg stop`: the sandbox warning, then a start.
+    let gone = || {
+        let mut c = std::process::Command::new("true").spawn().unwrap();
+        c.wait().unwrap();
+        c.id()
+    };
+    let stop = |home: PathBuf, fake_home: PathBuf| async move {
+        let o = smurg_at(&home, &fake_home, &["stop"], &[]).await;
+        assert!(o.status.success(), "{}", text(&o));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while home.join("run/daemon.sock").exists() {
+            assert!(Instant::now() < deadline, "the daemon did not stop");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    stop(home.clone(), fake_home.clone()).await;
+    assert!(
+        !home.join("run/daemon.started").exists(),
+        "smurg stop left the marker"
+    );
+    std::fs::remove_file(home.join("run/daemon.log")).unwrap();
+    std::fs::write(
+        home.join("run/daemon.started"),
+        format!("{}\n{}\n", gone(), now - 120),
+    )
+    .unwrap();
+    let o = setup(vec!["setup"], with_claude()).await;
+    let said = text(&o);
+    let lines: Vec<&str> = said.lines().collect();
+    let w = lines
+        .iter()
+        .position(|l| l.starts_with("warn daemon: the daemon smurg started 2 min ago is gone"))
+        .unwrap_or_else(|| panic!("{said}"));
+    assert!(
+        lines[w + 1].starts_with("done daemon: started in the background"),
+        "{said}"
+    );
+    assert!(said.contains("run smurg outside the sandbox"), "{said}");
+
+    // The same marker two hours old (a restart of the computer): no warning, the daemon starts.
+    stop(home.clone(), fake_home.clone()).await;
+    std::fs::write(
+        home.join("run/daemon.started"),
+        format!("{}\n{}\n", gone(), now - 7200),
+    )
+    .unwrap();
+    let o = setup(vec!["setup"], with_claude()).await;
+    let said = text(&o);
+    assert!(!said.contains("warn daemon:"), "{said}");
+    line(&said, "done daemon: started in the background");
+
+    // `plugin uninstall` forgets the install.
+    let o = setup(vec!["plugin", "uninstall"], with_claude()).await;
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!home.join("plugin.installed").exists());
+
+    let mut claude_code = claude_code;
+    let _ = claude_code.kill();
+    let _ = claude_code.wait();
+    drop(_guard);
+    r.shutdown().await;
+}
+
+/// A second machine of a member's account: `join.start` returns at once and keeps trying in the
+/// background until the owner's machine allows it; a second start of it starts nothing new, and its
+/// folder is reserved meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn join_keeps_trying_in_the_background() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    a.login(&r, "Alice").await;
+    a.create().await;
+    a.wait_online().await;
+    let a2 = node("a2-box").await;
+    a2.login(&r, "Alice").await;
+    let inv = a.invite(1).await;
+    let start = || JoinStartParams {
+        link: inv.link.clone(),
+        folder: a2.proj.to_string_lossy().into_owned(),
+        machine_name: None,
+    };
+    let j = a2.api(start()).await.unwrap();
+    assert!(!j.joined && j.workspace.is_none(), "{j:?}");
+    let st = a2.api(StatusParams {}).await.unwrap();
+    assert_eq!(st.joins.len(), 1, "{st:?}");
+    assert!(st.joins[0].waiting);
+    assert_eq!(st.joins[0].workspace, a.ws());
+
+    // Again before the allow: at once, and still one join; the folder is reserved.
+    let t0 = Instant::now();
+    let j = a2.api(start()).await.unwrap();
+    assert!(!j.joined);
+    assert!(t0.elapsed() < Duration::from_secs(2));
+    let fake_home = a2.home.parent().unwrap().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let o = smurg_at(
+        &a2.home,
+        &fake_home,
+        &["join", &inv.link, a2.proj.to_str().unwrap()],
+        &[],
+    )
+    .await;
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("the owner's machine must allow this one (smurg inbox there)"),
+        "{}",
+        text(&o)
+    );
+    assert!(text(&o).contains("smurg keeps trying in the background"));
+    assert_eq!(a2.api(StatusParams {}).await.unwrap().joins.len(), 1);
+    let err = a2
+        .api(WorkspaceCreateParams {
+            folder: a2.proj.to_string_lossy().into_owned(),
+            name: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+    assert!(err.message.contains("reserved for joining"), "{err:?}");
+    let o = smurg_at(&a2.home, &fake_home, &["status"], &[]).await;
+    assert!(text(&o).contains("joining "), "{}", text(&o));
+
+    // The owner allows it: the workspace appears and the join is gone.
+    let item = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::MachineJoin { .. }))
+        .await;
+    assert_eq!(
+        a.inbox()
+            .await
+            .iter()
+            .filter(|i| matches!(&i.item, InboxItemKind::MachineJoin { .. }))
+            .count(),
+        1
+    );
+    a.api(InboxAnswerParams {
+        workspace: None,
+        item: item.id,
+        answer: InboxAnswer::Allow,
+    })
+    .await
+    .unwrap();
+    wait_for("the background join is in", 40, || {
+        a2.d.workspace_ids().contains(&a.ws())
+    })
+    .await;
+    wait_for("the join is no longer listed", 10, || {
+        futures_block(a2.api(StatusParams {})).unwrap().joins.is_empty()
+    })
+    .await;
+    connected(&a, &a2).await;
+    drop((a, a2));
+    r.shutdown().await;
+}

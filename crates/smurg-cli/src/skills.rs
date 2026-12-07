@@ -16,6 +16,7 @@ const GUIDES: &[Guide] = &[Guide {
     summary: "Message other agents (yours and your teammates'), ask them questions and give them tasks.",
     text: include_str!("../skill/guide.md"),
     references: &[
+        ("setup", include_str!("../skill/references/setup.md")),
         ("tasks", include_str!("../skill/references/tasks.md")),
         ("trust", include_str!("../skill/references/trust.md")),
         ("errors", include_str!("../skill/references/errors.md")),

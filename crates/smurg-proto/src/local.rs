@@ -424,6 +424,9 @@ ops! {
     MachineForgive = "machine.forgive", Owner, MachineForgiveParams => MembersResult;
     /// Join a workspace with an invite link.
     Join = "join", Owner, JoinParams => WorkspaceResult;
+    /// Join a workspace with an invite link, and return at once when the owner's machine must allow
+    /// this one first: the daemon keeps trying in the background (`status.joins`).
+    JoinStart = "join.start", Owner, JoinStartParams => JoinStartResult;
     /// The members, their machines and the grants on this machine.
     Members = "members", Owner, MembersParams => MembersResult;
     /// Set the grant of a member on this machine.
@@ -772,6 +775,66 @@ pub struct StatusResult {
     /// A Claude Code opened in a workspace folder becomes an agent by itself.
     #[serde(default = "yes")]
     pub auto_register: bool,
+    /// The device-code login in progress, while its code can still be confirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<LoginPending>,
+    /// Why the last device-code login failed (shown for 10 minutes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_error: Option<String>,
+    /// The joins that wait for the owner's machine to allow this one (`join.start`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joins: Vec<JoinPending>,
+    /// Problems of this machine the owner should know about, one line each (a damaged grants file
+    /// that closed the default grant).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+    /// The log of a daemon started in the background (`run/daemon.log`), when it exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+}
+
+/// A device-code login in progress, as `status` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LoginPending {
+    /// The relay origin.
+    pub relay: String,
+    /// The code to confirm.
+    pub user_code: String,
+    /// The page to open.
+    pub verification_uri: String,
+    /// Seconds until the code expires.
+    pub expires_in: u64,
+}
+
+/// A join that waits for the owner's machine to allow this one (`join.start`), as `status` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct JoinPending {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The workspace's name, as the invite link says it.
+    pub name: String,
+    /// The folder on this machine for the workspace.
+    pub folder: String,
+    /// When the join started (ms since the epoch).
+    pub since: u64,
+    /// True while smurg keeps trying; false when it gave up (`error` says why).
+    pub waiting: bool,
+    /// Why the join gave up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `join.start` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct JoinStartResult {
+    /// True when this machine is in the workspace now.
+    pub joined: bool,
+    /// The workspace, when joined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceInfo>,
 }
 
 /// `stop`.
@@ -798,6 +861,9 @@ pub struct LoginStartResult {
     pub verification_uri: String,
     /// Seconds until the code expires.
     pub expires_in: u64,
+    /// True when the login in progress was answered again (its code is still good).
+    #[serde(default)]
+    pub reused: bool,
 }
 
 /// `login.wait`.
@@ -1001,6 +1067,29 @@ pub struct JoinParams {
     /// The machine's name in the roster; the host name when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_name: Option<String>,
+}
+
+/// `join.start`: the same parameters as `join` (one params type per op).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct JoinStartParams {
+    /// The invite link.
+    pub link: String,
+    /// The folder on this machine for the workspace (absolute path).
+    pub folder: String,
+    /// The machine's name in the roster; the host name when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
+}
+
+impl From<JoinStartParams> for JoinParams {
+    fn from(p: JoinStartParams) -> JoinParams {
+        JoinParams {
+            link: p.link,
+            folder: p.folder,
+            machine_name: p.machine_name,
+        }
+    }
 }
 
 /// `members`.
@@ -2307,6 +2396,7 @@ mod tests {
             "status",
             "stop",
             "join",
+            "join.start",
             "members",
             "grant.set",
             "grant.default",

@@ -186,7 +186,7 @@ main() {
 
   say "Installed: $dir/smurg ($line)"
 
-  # `smurg status` answers 0 only when a daemon runs (3 when none does; inside a Claude Code session it refuses).
+  # `smurg status` answers 0 only when a daemon runs (3 when none does).
   if [ "$had" = yes ] && "$dir/smurg" status >/dev/null 2>&1; then
     say ''
     say 'A smurg daemon is running. It stays the version it was started as. To use this one, stop it'
@@ -221,10 +221,13 @@ main() {
   esac
 
   say ''
-  say 'Next:'
-  say '  smurg daemon     keep it running (in tmux, for example); it is the part that does the work'
-  say '  smurg login      prints an address and a code: confirm them in a browser on any device'
-  say '  smurg join <link> <folder>     or: smurg workspace create <folder>'
+  if [ -n "${CLAUDECODE:-}" ]; then
+    say "Next (for Claude Code): run $dir/smurg setup and do what its Next line says;"
+    say "run it again after each step. The guide: $dir/smurg skills get smurg --reference references/setup.md"
+  else
+    say "Next: $dir/smurg setup   (it starts smurg, logs this computer in and says what is left)"
+    say 'Or paste the install line into Claude Code: it runs smurg setup for you.'
+  fi
   say 'The guide: https://github.com/gclinian/smurg#readme'
 }
 
