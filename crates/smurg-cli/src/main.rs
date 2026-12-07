@@ -416,9 +416,10 @@ struct ReplyArgs {
 
 #[derive(Subcommand)]
 enum TaskCmd {
-    /// Give a task to a machine (a new claude session there).
+    /// Give a task to a machine (a new claude session there) or to a running agent.
     Start {
-        /// A machine name, or an agent address (<machine>/<session>) for that agent's machine.
+        /// A machine name (a new agent there), or an agent's address <machine>/<session> (that running
+        /// agent gets the task).
         #[arg(long)]
         to: Address,
         #[command(flatten)]
@@ -426,9 +427,10 @@ enum TaskCmd {
         /// A short title.
         #[arg(long)]
         title: Option<String>,
-        /// current (the workspace folder) or new:<name> (a new worktree).
-        #[arg(long, default_value = "current")]
-        worktree: WorktreeSpec,
+        /// current (the workspace folder; the default) or new:<name> (a new worktree). Only for a task
+        /// to a machine: a running agent works where it is.
+        #[arg(long)]
+        worktree: Option<WorktreeSpec>,
         /// Reuse the request id of an earlier try.
         #[arg(long)]
         request_id: Option<String>,
@@ -1516,6 +1518,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
             request_id,
         }) => {
             need_session("task start")?;
+            // An agent address gives the task to that running agent.
+            let to_agent = matches!(to, Address::Agent { .. } | Address::Session(_));
             let spec = read_text(
                 spec.spec,
                 spec.spec_file,
@@ -1531,7 +1535,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                         to,
                         spec,
                         title,
-                        worktree,
+                        worktree: worktree.unwrap_or_default(),
                     },
                     Duration::from_secs(180),
                 )
@@ -1539,7 +1543,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            render::task_started(&r.task);
+            render::task_started(&r.task, to_agent);
             Ok(())
         }
         Cmd::Task(TaskCmd::List) => {

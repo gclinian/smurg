@@ -19,7 +19,8 @@ use smurg_proto::invite::InviteRecord;
 use smurg_proto::local::{Account, Standing, WorkspaceInfo};
 use smurg_proto::roster::{Roster, SignedRoster};
 use smurg_proto::types::{
-    Grant, InboxItem, InboxItemKind, Mail, MailView, SessionInfo, SessionStatus, Task, TaskSpec, TaskState,
+    Grant, InboxItem, InboxItemKind, Mail, MailKind, MailView, SessionInfo, SessionStatus, Task, TaskAgent,
+    TaskSpec, TaskState,
 };
 use smurg_proto::{SigningKey, VerifyingKey};
 use std::collections::BTreeMap;
@@ -171,6 +172,10 @@ pub struct TaskRec {
     /// with standing `owner` only then.
     #[serde(default)]
     pub owner_chain: bool,
+    /// The running agent of this machine the task is given to (`TaskSpec.to_agent`); `None`: the task
+    /// starts a session of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_agent: Option<TaskAgent>,
 }
 
 fn one() -> u8 {
@@ -362,7 +367,13 @@ impl Ws {
             from_own: self.own_account(me, &r.mail.from_user) && !r.mail.for_member,
             read: r.read,
             held: r.held || r.outbox.as_ref().is_some_and(|o| !o.held.is_empty()),
-            reply_command: format!("smurg reply --id {} --body-file <file>", r.mail.id),
+            reply_command: match (r.mail.kind, r.mail.task) {
+                // A task given to a running agent is finished with `task done`, never replied to.
+                (MailKind::Task, Some(t)) => {
+                    format!("smurg task done --id {t} --outcome succeeded|failed --body-file <file>")
+                }
+                _ => format!("smurg reply --id {} --body-file <file>", r.mail.id),
+            },
             mail: r.mail.clone(),
         }
     }
@@ -427,6 +438,7 @@ impl Ws {
             created_at: t.created_at,
             depth: rec.depth,
             owner_chain: rec.owner_chain,
+            to_agent: rec.to_agent.clone(),
         }
     }
 

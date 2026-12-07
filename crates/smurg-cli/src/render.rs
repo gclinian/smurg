@@ -401,9 +401,13 @@ pub fn inbox_item(i: &InboxItem) {
             body(&mail.body, P),
         ),
         InboxItemKind::HeldTask { task, from_member } => say!(
-            "{id}  held task from {} ({}): {}\n{}\n    answer: smurg inbox answer {id} allow|always|deny",
+            "{id}  held task from {} ({}){}: {}\n{}\n    answer: smurg inbox answer {id} allow|always|deny",
             l(from_member),
             d(&task.from),
+            task.to_agent
+                .as_ref()
+                .map(|a| format!(" for your agent {}", l(&a.name)))
+                .unwrap_or_default(),
             l(&task.title),
             body(&task.spec, P),
         ),
@@ -697,8 +701,16 @@ pub fn check(r: &MailCheckResult, waited: Option<u64>, peek: bool, token: &str) 
     o
 }
 
-pub fn task_started(t: &Task) {
+pub fn task_started(t: &Task, to_agent: bool) {
     match t.state {
+        TaskState::Running if to_agent => {
+            say!(
+                "task {} was given to {}, which works on it now",
+                t.id,
+                t.session.as_ref().map(d).unwrap_or_default(),
+            );
+            say!("End your turn now; smurg wakes you with the result. Do not poll.");
+        }
         TaskState::Running => {
             say!(
                 "task {} is running as {} ({})",

@@ -563,6 +563,21 @@ pub struct TaskSpec {
     /// own account; absent reads false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub owner_chain: bool,
+    /// The running agent the task goes to; `None`: a new session on the machine. Sent only to a peer
+    /// whose `Hello` names the feature `task_to_agent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_agent: Option<TaskAgent>,
+}
+
+/// The running agent a task is given to: the session's name and id, as the machine's sessions list
+/// showed them (a session started again under the same name has another id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TaskAgent {
+    /// The session's name.
+    pub name: String,
+    /// The session's id.
+    pub session: SessionId,
 }
 
 fn one() -> u8 {

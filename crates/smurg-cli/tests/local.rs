@@ -1235,8 +1235,7 @@ async fn task_worker_exit_is_lost_with_escalation() {
         .start(
             "a",
             Some(&format!(
-                "run: smurg task start --to {} --spec-file {} --title quits",
-                Env::addr("a"),
+                "run: smurg task start --to {MACHINE} --spec-file {} --title quits",
                 spec.display()
             )),
         )
@@ -1408,6 +1407,7 @@ async fn task_from(e: &Env, user: &UserId, rid: &str, spec: &str, owner_chain: b
         created_at: 1,
         depth: 1,
         owner_chain,
+        to_agent: None,
     };
     let up = e.d.incoming_task(e.ws, spec).await.unwrap();
     assert_eq!(up.state, TaskState::Running, "{up:?}");
@@ -1542,6 +1542,7 @@ async fn held_mail_from_another_member() {
         created_at: 1,
         depth: 1,
         owner_chain: false,
+        to_agent: None,
     };
     let up = e.d.incoming_task(e.ws, ann_task("t0")).await.unwrap();
     assert_eq!(up.state, TaskState::Running, "{up:?}");
@@ -3836,6 +3837,470 @@ async fn mail_from_a_member_session_is_not_your_own() {
 }
 
 impl Env {
+    /// `smurg <args>` as the session `s` (its variables, as smurg sets them in the session).
+    async fn cli_as(&self, s: &SessionInfo, token: &str, args: &[&str]) -> Output {
+        let mut c = tokio::process::Command::new(SMURG);
+        without_session_env(c.as_std_mut());
+        c.args(args)
+            .current_dir(&self.proj)
+            .env("SMURG_HOME", &self.home)
+            .env("SMURG_SESSION", s.id.to_string())
+            .env("SMURG_SESSION_TOKEN", token)
+            .output()
+            .await
+            .unwrap()
+    }
+
+    /// `task.start` with the owner token and a request id of its own.
+    async fn owner_task(&self, rid: &str, to: &str, title: &str) -> Result<Task, ErrorBody> {
+        let mut c = self.conn().await;
+        let id = RequestId::Str(rid.into());
+        c.send_id(
+            id.clone(),
+            TaskStartParams {
+                workspace: None,
+                to: to.parse().unwrap(),
+                spec: "hold: 1".into(),
+                title: Some(title.into()),
+                worktree: WorktreeSpec::Current,
+            },
+            self.owner(),
+        )
+        .await;
+        c.response(&id).await.into_result().map(|r: TaskOneResult| r.task)
+    }
+}
+
+/// A task from Ann's agent for the running agent `agent` of this machine (as Ann's machine offers it).
+async fn ann_task_for(e: &Env, user: &UserId, rid: &str, agent: &SessionInfo, depth: u8) -> TaskUpdate {
+    let spec = TaskSpec {
+        id: smurg_proto::ids::TaskId::derive("ann-session", rid),
+        workspace: e.ws,
+        from: "ann-pc/claude-1".parse().unwrap(),
+        from_user: user.clone(),
+        title: format!("ann {rid}"),
+        spec: format!("hold: 1\nann says {rid}"),
+        worktree: WorktreeSpec::Current,
+        created_at: 1,
+        depth,
+        owner_chain: false,
+        to_agent: Some(TaskAgent {
+            name: agent.name.clone(),
+            session: agent.id,
+        }),
+    };
+    e.d.incoming_task(e.ws, spec).await.unwrap()
+}
+
+/// The task id in the first line of `smurg task start`.
+fn task_id_of(o: &Output) -> String {
+    out_of(o)
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_else(|| panic!("{}{}", out_of(o), err_of(o)))
+        .to_string()
+}
+
+/// Section 8: `smurg task start --to <machine>/<session>` gives the task to that running agent as mail
+/// of kind `task`, which wakes it; the agent finishes it with `task done`, keeps its standing, and
+/// loses every task it works on when it ends. The target is checked (exited, a shell, the requester,
+/// a new worktree, at most eight tasks, also at once), the grant applies (held, then given; a target
+/// gone before the allow fails it), and an agent's depth is that of its deepest task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_to_a_running_agent() {
+    let e = env().await;
+    let (a1, t1) = start_with_token(&e, "a1").await;
+    let (a2, t2) = start_with_token(&e, "a2").await;
+    e.wait_status(&a1.id, SessionStatus::Idle).await;
+    let to_a1 = Env::addr("a1");
+
+    // a2 gives a1 a task: a1 is woken and sees it in `smurg check`; a reply is refused.
+    let o = e
+        .cli_as(
+            &a2,
+            &t2,
+            &[
+                "task",
+                "start",
+                "--to",
+                &to_a1,
+                "--spec",
+                "reply: try\nlook at it",
+                "--title",
+                "one",
+            ],
+        )
+        .await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    assert!(
+        out_of(&o).contains(&format!("was given to {to_a1}, which works on it now")),
+        "{}",
+        out_of(&o)
+    );
+    let one = task_id_of(&o);
+    e.wait_output(&a1.id, "[prompt] You have 1 smurg message(s). Run: smurg check")
+        .await;
+    e.wait_output(&a1.id, &format!("this mail is task {one}")).await;
+    let out = e.output(&a1.id);
+    assert!(out.contains("Kind: task"), "{out}");
+    assert!(out.contains("Subject: Task: one"), "{out}");
+    assert!(out.contains("smurg gave you this task."), "{out}");
+    assert!(
+        out.contains("It was written by another agent of your own user."),
+        "{out}"
+    );
+    assert!(out.contains("| look at it"), "{out}");
+    assert!(
+        out.contains(&format!("Finish with: smurg task done --id {one}")),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "error: bad_request: this mail is task {one}: finish it with smurg task done --id {one}"
+        )),
+        "{out}"
+    );
+    let given = e
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.kind == MailKind::Task)
+        .unwrap();
+    assert_eq!(given.mail.to.to_string(), to_a1);
+    assert!(given.from_own && !given.mail.for_member, "{given:?}");
+    assert!(
+        given.reply_command.starts_with("smurg task done --id"),
+        "{given:?}"
+    );
+    let o = e
+        .cli_as(
+            &a1,
+            &t1,
+            &[
+                "task",
+                "done",
+                "--id",
+                &one,
+                "--outcome",
+                "succeeded",
+                "--body",
+                "did one",
+            ],
+        )
+        .await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    e.wait_or_show("a2's result", 20, || {
+        futures_block(e.mail())
+            .iter()
+            .any(|m| m.mail.kind == MailKind::Result && m.mail.to.to_string() == Env::addr("a2"))
+    })
+    .await;
+    let o = e.cli_as(&a1, &t1, &["session", "me"]).await;
+    assert!(out_of(&o).contains("people commands: yes"), "{}", out_of(&o));
+
+    // An agent that ends loses every task it works on; the unread task mail makes no inbox item.
+    let a3 = e.start("a3", Some("hold: 60")).await;
+    e.wait_status(&a3.id, SessionStatus::Working).await;
+    let mut lost = Vec::new();
+    for t in ["two", "three"] {
+        let o = e
+            .cli_as(
+                &a2,
+                &t2,
+                &[
+                    "task",
+                    "start",
+                    "--to",
+                    &Env::addr("a3"),
+                    "--spec",
+                    "hold: 1",
+                    "--title",
+                    t,
+                ],
+            )
+            .await;
+        assert!(o.status.success(), "{}", err_of(&o));
+        lost.push(task_id_of(&o));
+    }
+    e.api(SessionCloseParams { session: a3.id }).await.unwrap();
+    e.wait_or_show("both tasks lost", 30, || {
+        let tasks = futures_block(e.tasks());
+        lost.iter().all(|id| {
+            tasks
+                .iter()
+                .any(|t| &t.id.to_string() == id && t.state == TaskState::Lost)
+        })
+    })
+    .await;
+    e.wait_or_show("two escalations", 20, || {
+        futures_block(e.mail())
+            .iter()
+            .filter(|m| m.mail.kind == MailKind::Escalation && m.mail.subject.starts_with("Task lost"))
+            .count()
+            == 2
+    })
+    .await;
+    let mail = e.mail().await;
+    let task_mail: Vec<&MailView> = mail
+        .iter()
+        .filter(|m| m.mail.kind == MailKind::Task && m.mail.to.to_string() == Env::addr("a3"))
+        .collect();
+    assert_eq!(task_mail.len(), 2);
+    assert!(task_mail.iter().all(|m| m.read), "{task_mail:?}");
+    let items = e.api(InboxListParams::default()).await.unwrap().items;
+    assert!(
+        !items.iter().any(
+            |i| matches!(&i.item, InboxItemKind::OrphanResult { mail, .. } if mail.kind == MailKind::Task)
+        ),
+        "{items:?}"
+    );
+
+    // The checks of the target.
+    let o = e
+        .cli_as(
+            &a2,
+            &t2,
+            &["task", "start", "--to", &Env::addr("a3"), "--spec", "x"],
+        )
+        .await;
+    assert!(
+        err_of(&o).contains("error: conflict: the agent"),
+        "{}",
+        err_of(&o)
+    );
+    assert!(err_of(&o).contains("has exited"), "{}", err_of(&o));
+    let o = e
+        .cli_as(
+            &a2,
+            &t2,
+            &[
+                "task",
+                "start",
+                "--to",
+                &to_a1,
+                "--spec",
+                "x",
+                "--worktree",
+                "new:x",
+            ],
+        )
+        .await;
+    assert!(
+        err_of(&o).contains("error: bad_request: a running agent works where it is"),
+        "{}",
+        err_of(&o)
+    );
+    let o = e
+        .cli_as(&a1, &t1, &["task", "start", "--to", &to_a1, "--spec", "x"])
+        .await;
+    assert!(
+        err_of(&o).contains("error: bad_request: you cannot give a task to yourself"),
+        "{}",
+        err_of(&o)
+    );
+    e.api(SessionStartParams {
+        workspace: None,
+        machine: None,
+        kind: SessionKind::Shell,
+        name: Some("sh".into()),
+        worktree: None,
+        title: None,
+        prompt: None,
+        cols: None,
+        rows: None,
+    })
+    .await
+    .unwrap();
+    let o = e
+        .cli_as(
+            &a2,
+            &t2,
+            &["task", "start", "--to", &Env::addr("sh"), "--spec", "x"],
+        )
+        .await;
+    assert!(
+        err_of(&o).contains("is not a Claude Code agent"),
+        "{}",
+        err_of(&o)
+    );
+    let o = e
+        .cli_as(
+            &a2,
+            &t2,
+            &["task", "start", "--to", &Env::addr("nobody"), "--spec", "x"],
+        )
+        .await;
+    assert!(
+        err_of(&o).contains("error: not_found: no running agent"),
+        "{}",
+        err_of(&o)
+    );
+
+    // At most eight tasks on one agent, one after another and at once.
+    let cap = e.start("cap", Some("hold: 60")).await;
+    for i in 0..8 {
+        let t = e
+            .owner_task(&format!("cap-{i}"), &Env::addr("cap"), "c")
+            .await
+            .unwrap();
+        assert_eq!(t.state, TaskState::Running);
+    }
+    let err = e.owner_task("cap-8", &Env::addr("cap"), "c").await.unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+    assert!(err.message.contains("already works on 8 tasks"), "{err:?}");
+    let _ = cap;
+    let _burst = e.start("burst", Some("hold: 60")).await;
+    let mut calls = Vec::new();
+    for i in 0..9 {
+        let sock = e.home.join("run/daemon.sock");
+        let auth = e.owner();
+        let to = Env::addr("burst");
+        calls.push(tokio::spawn(async move {
+            let mut c = Client::connect(&sock).await;
+            let id = RequestId::Str(format!("burst-{i}"));
+            c.send_id(
+                id.clone(),
+                TaskStartParams {
+                    workspace: None,
+                    to: to.parse().unwrap(),
+                    spec: "hold: 1".into(),
+                    title: Some("b".into()),
+                    worktree: WorktreeSpec::Current,
+                },
+                auth,
+            )
+            .await;
+            c.response(&id).await.into_result::<TaskOneResult>()
+        }));
+    }
+    let mut ok = 0;
+    for c in calls {
+        match c.await.unwrap() {
+            Ok(r) => {
+                assert_eq!(r.task.state, TaskState::Running);
+                ok += 1;
+            }
+            Err(e) => assert_eq!(e.code, smurg_proto::ErrorCode::Conflict, "{e:?}"),
+        }
+    }
+    assert_eq!(ok, 8);
+
+    // A registered Claude Code of the owner takes tasks too, also Ann's, and keeps its standing.
+    let ann = admit_ann(&e).await;
+    let c = OwnClaude::start();
+    let own = c.register(&e, "own").await;
+    let o = e
+        .cli_as(
+            &a2,
+            &t2,
+            &["task", "start", "--to", &Env::addr("own"), "--spec", "hold: 1"],
+        )
+        .await;
+    assert!(
+        out_of(&o).contains("which works on it now"),
+        "{}{}",
+        out_of(&o),
+        err_of(&o)
+    );
+    let up = ann_task_for(&e, &ann, "to-own", &own, 1).await;
+    assert_eq!(up.state, TaskState::Running, "{up:?}");
+    assert_eq!(up.session.map(|a| a.to_string()), Some(Env::addr("own")));
+    let m = e
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.kind == MailKind::Task && m.mail.from_user == ann)
+        .unwrap();
+    assert!(!m.from_own && !m.mail.for_member, "{m:?}");
+    let o = c.cli(&e, &["session", "me"]).await;
+    assert!(
+        out_of(&o).contains("people commands: yes (your user's own agent)"),
+        "{}",
+        out_of(&o)
+    );
+    let o = c.cli(&e, &["grant", "Ann", "--mail", "ask"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+
+    // Ann asks first now: her task waits, then the allow gives it.
+    let up = ann_task_for(&e, &ann, "held", &a1, 1).await;
+    assert_eq!(up.state, TaskState::Held, "{up:?}");
+    let o = e.cli(&["inbox"]).await;
+    assert!(
+        out_of(&o).contains("held task from Ann (ann-pc/claude-1) for your agent a1"),
+        "{}",
+        out_of(&o)
+    );
+    let item = e.api(InboxListParams::default()).await.unwrap().items;
+    let item = item
+        .iter()
+        .find(|i| matches!(i.item, InboxItemKind::HeldTask { .. }))
+        .unwrap()
+        .id;
+    e.api(InboxAnswerParams {
+        workspace: None,
+        item,
+        answer: InboxAnswer::Allow,
+    })
+    .await
+    .unwrap();
+    let held = e
+        .tasks()
+        .await
+        .into_iter()
+        .find(|t| t.title == "ann held")
+        .unwrap();
+    assert_eq!(held.state, TaskState::Running, "{held:?}");
+    assert_eq!(held.session.map(|a| a.to_string()), Some(to_a1.clone()));
+
+    // A target gone before the allow fails the task.
+    let a5 = e.start("a5", Some("hold: 60")).await;
+    let up = ann_task_for(&e, &ann, "gone", &a5, 1).await;
+    assert_eq!(up.state, TaskState::Held, "{up:?}");
+    e.api(SessionCloseParams { session: a5.id }).await.unwrap();
+    e.wait_status(&a5.id, SessionStatus::Exited).await;
+    let item = e
+        .api(InboxListParams::default())
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|i| matches!(&i.item, InboxItemKind::HeldTask { task, .. } if task.title == "ann gone"))
+        .unwrap()
+        .id;
+    e.api(InboxAnswerParams {
+        workspace: None,
+        item,
+        answer: InboxAnswer::Allow,
+    })
+    .await
+    .unwrap();
+    let gone = e
+        .tasks()
+        .await
+        .into_iter()
+        .find(|t| t.title == "ann gone")
+        .unwrap();
+    assert_eq!(gone.state, TaskState::Failed, "{gone:?}");
+    assert!(
+        gone.result
+            .as_ref()
+            .is_some_and(|r| r.body.contains("exited before the task was allowed")),
+        "{gone:?}"
+    );
+
+    // Depth: a1 works on a task of depth 1 and is given one of depth 2: a task it starts would be 3.
+    let o = e.cli(&["grant", "Ann", "--mail", "allow"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    let up = ann_task_for(&e, &ann, "deep", &a1, 2).await;
+    assert_eq!(up.state, TaskState::Running, "{up:?}");
+    let o = e
+        .cli_as(&a1, &t1, &["task", "start", "--to", MACHINE, "--spec", "x"])
+        .await;
+    assert!(err_of(&o).contains("error: forbidden:"), "{}", err_of(&o));
+    assert!(err_of(&o).contains("2 levels deep"), "{}", err_of(&o));
+}
+
+impl Env {
     /// Stops the daemon, runs `between` (on the state folder), and starts the daemon again.
     async fn restart_with(&mut self, between: impl FnOnce(&Path)) {
         self.d.close_sessions();
@@ -3874,6 +4339,7 @@ async fn ann_task_state(e: &Env, user: &UserId, rid: &str) -> TaskState {
         created_at: 1,
         depth: 1,
         owner_chain: false,
+        to_agent: None,
     };
     e.d.incoming_task(e.ws, spec).await.unwrap().state
 }

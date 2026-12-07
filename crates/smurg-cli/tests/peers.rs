@@ -2664,8 +2664,8 @@ impl Raw {
         }
     }
 
-    /// `XX` plus both hellos.
-    async fn up(&mut self, peer: MachineId) -> (Channel, Hello) {
+    /// `XX` plus both hellos; without `features` this side's hello names none, as smurg 0.8.3's does.
+    async fn up_with(&mut self, peer: MachineId, features: bool) -> (Channel, Hello) {
         let mut ch = self.handshake(peer).await;
         let hello = loop {
             if let PeerMsg::Hello(h) = self.recv(&mut ch, peer, 20).await.expect("hello") {
@@ -2677,12 +2677,11 @@ impl Raw {
             grant: Grant::default(),
             own: false,
         };
-        self.send_msg(
-            &mut ch,
-            peer,
-            &PeerMsg::Hello(Hello::new(hello.roster.clone(), gv)),
-        )
-        .await;
+        let mut mine = Hello::new(hello.roster.clone(), gv);
+        if !features {
+            mine.features.clear();
+        }
+        self.send_msg(&mut ch, peer, &PeerMsg::Hello(mine)).await;
         (ch, hello)
     }
 
@@ -2723,11 +2722,16 @@ fn admit_eve(a: &Node, e: &Raw) -> UserId {
 /// Eve: a member whose mail Alice's machine holds (viewer, mail: ask), driven by hand, with a channel
 /// up.
 async fn eve(r: &RelayHandle, a: &Node) -> (Raw, Channel, UserId) {
+    eve_with(r, a, true).await
+}
+
+/// [`eve`]; without `features` her machine's hello names none (a smurg 0.8.3 machine).
+async fn eve_with(r: &RelayHandle, a: &Node, features: bool) -> (Raw, Channel, UserId) {
     let mut e = Raw::connect(r, &dev_token(r, "Eve").await, a.ws()).await;
     let user = admit_eve(a, &e);
     a.grant("Eve", None, Some(MailPolicy::Ask)).await;
     e.presence().await;
-    let (ch, _) = e.up(a.d.machine_id()).await;
+    let (ch, _) = e.up_with(a.d.machine_id(), features).await;
     let em = e.me;
     wait_for("Alice's channel to Eve", 20, || a.d.has_channel(&a.ws(), &em)).await;
     (e, ch, user)
@@ -3543,6 +3547,7 @@ async fn owner_chain_across_own_machines() {
         created_at: 1,
         depth: 1,
         owner_chain: true,
+        to_agent: None,
     })
     .unwrap();
     old.as_object_mut().unwrap().remove("owner_chain").unwrap();
@@ -3610,6 +3615,250 @@ async fn default_grant_reaches_the_peer() {
         held_on_b() == Some(false)
     })
     .await;
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// True once `n` lists the running agent `addr` of another machine.
+fn knows_agent(n: &Node, addr: &str) -> bool {
+    futures_block(n.api(AgentsParams::default()))
+        .unwrap()
+        .agents
+        .iter()
+        .any(|x| x.address.to_string() == addr && x.session.status != SessionStatus::Exited)
+}
+
+/// The task with this title on `n`, once it is in `state`.
+async fn task_in(n: &Node, title: &str, state: TaskState) -> Task {
+    let what = format!("{title} {state:?} on {}", n.name);
+    wait_for(&what, 30, || {
+        futures_block(n.tasks())
+            .iter()
+            .any(|t| t.title == title && t.state == state)
+    })
+    .await;
+    n.tasks()
+        .await
+        .into_iter()
+        .find(|t| t.title == title && t.state == state)
+        .unwrap()
+}
+
+/// Section 8: Bob's agent gives a task to Alice's running agent: it is delivered under the default
+/// grant, wakes the agent, and the result comes back; the task is lost when that agent ends; under
+/// `ask` it is held and `always` gives it; an agent that was started again under the same name (another
+/// id) is not given a task meant for the one before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_to_a_remote_running_agent() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    let b1 = b.start("b1", None).await;
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
+    wait_for("Bob's machine knows a1", 30, || knows_agent(&b, "a-box/a1")).await;
+
+    b.input(
+        &b1.id,
+        "run: smurg task start --to a-box/a1 --title remote-one --spec 'look here'\r",
+    )
+    .await;
+    b.wait_output(&b1.id, "was given to a-box/a1, which works on it now")
+        .await;
+    a.wait_output(&a1.id, "[prompt] You have 1 smurg message(s). Run: smurg check")
+        .await;
+    a.wait_output(&a1.id, "smurg gave you this task.").await;
+    let out = a.output(&a1.id);
+    assert!(out.contains("Kind: task"), "{out}");
+    assert!(out.contains("Member: Bob"), "{out}");
+    assert!(
+        out.contains("It was written by another agent or person, not by your user."),
+        "{out}"
+    );
+    assert!(out.contains("| look here"), "{out}");
+    let one = task_in(&b, "remote-one", TaskState::Running).await;
+    assert_eq!(one.session.as_ref().unwrap().to_string(), "a-box/a1");
+    a.input(
+        &a1.id,
+        &format!(
+            "run: smurg task done --id {} --outcome succeeded --body remote-fine\r",
+            one.id
+        ),
+    )
+    .await;
+    b.wait_output(&b1.id, "Task succeeded: remote-one").await;
+    b.wait_output(&b1.id, "remote-fine").await;
+    task_in(&b, "remote-one", TaskState::Done).await;
+
+    // Lost when the agent ends.
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
+    b.input(
+        &b1.id,
+        "run: smurg task start --to a-box/a1 --title remote-two --spec 'more'\r",
+    )
+    .await;
+    task_in(&b, "remote-two", TaskState::Running).await;
+    a.api(SessionCloseParams { session: a1.id }).await.unwrap();
+    b.wait_output(&b1.id, "Task lost: remote-two").await;
+    task_in(&b, "remote-two", TaskState::Lost).await;
+
+    // Held under `ask`; `always` gives it.
+    let a2 = a.start("a2", None).await;
+    a.wait_status(&a2.id, SessionStatus::Idle).await;
+    wait_for("Bob's machine knows a2", 30, || knows_agent(&b, "a-box/a2")).await;
+    ask_first(&a, "Bob", &b).await;
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
+    b.input(
+        &b1.id,
+        "run: smurg task start --to a-box/a2 --title remote-held --spec 'wait for it'\r",
+    )
+    .await;
+    task_in(&b, "remote-held", TaskState::Held).await;
+    let held = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::HeldTask { task, .. } if task.to_agent.is_some()))
+        .await;
+    a.api(InboxAnswerParams {
+        workspace: None,
+        item: held.id,
+        answer: InboxAnswer::Always,
+    })
+    .await
+    .unwrap();
+    let t = task_in(&b, "remote-held", TaskState::Running).await;
+    assert_eq!(t.session.as_ref().unwrap().to_string(), "a-box/a2");
+    a.wait_output(&a2.id, "smurg gave you this task.").await;
+
+    // An agent started again under the same name has another id: a task for the one before is refused.
+    let old = a.start("a3", Some("hold: 60")).await;
+    a.api(SessionCloseParams { session: old.id }).await.unwrap();
+    a.wait_status(&old.id, SessionStatus::Exited).await;
+    let new = a.start("a3", Some("hold: 60")).await;
+    assert_ne!(new.id, old.id);
+    let (mut e, mut ch, eve) = eve(&r, &a).await;
+    let am = a.d.machine_id();
+    let spec = TaskSpec {
+        id: smurg_proto::ids::TaskId::derive("eve", "restarted"),
+        workspace: a.ws(),
+        from: "eve-box/w".parse().unwrap(),
+        from_user: eve,
+        title: "t".into(),
+        spec: "do x".into(),
+        worktree: WorktreeSpec::Current,
+        created_at: 1,
+        depth: 1,
+        owner_chain: false,
+        to_agent: Some(TaskAgent {
+            name: "a3".into(),
+            session: old.id,
+        }),
+    };
+    let err = e.ask(&mut ch, am, 1, PeerReq::TaskOffer(spec)).await.unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+    assert!(err.message.contains("not the agent you saw"), "{err:?}");
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// A machine whose hello names no features (smurg 0.8.3) is never sent a task for a running agent: the
+/// requester refuses it; a task for that machine is still offered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_to_agent_refused_towards_an_old_peer() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let (mut e, mut ch, _eve) = eve_with(&r, &a, false).await;
+    let am = a.d.machine_id();
+    let err = a
+        .api(TaskStartParams {
+            workspace: None,
+            to: "eve-box/w".parse().unwrap(),
+            spec: "do x".into(),
+            title: None,
+            worktree: WorktreeSpec::Current,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::BadRequest, "{err:?}");
+    assert!(
+        err.message
+            .contains("the machine eve-box runs an older smurg that cannot give a task to a running agent"),
+        "{err:?}"
+    );
+    let sock = a.home.join("run/daemon.sock");
+    let owner = a.owner();
+    let offer = tokio::spawn(async move {
+        Client::connect(&sock)
+            .await
+            .call(
+                TaskStartParams {
+                    workspace: None,
+                    to: "eve-box".parse().unwrap(),
+                    title: Some("t".into()),
+                    spec: "do x".into(),
+                    worktree: WorktreeSpec::Current,
+                },
+                owner,
+            )
+            .await
+    });
+    let spec = loop {
+        if let PeerMsg::Req {
+            id,
+            body: PeerReq::TaskOffer(s),
+        } = e.recv(&mut ch, am, 20).await.expect("offer")
+        {
+            let up = TaskUpdate {
+                id: s.id,
+                state: TaskState::Held,
+                session: None,
+                result: None,
+                updated_at: 1,
+            };
+            e.send_msg(
+                &mut ch,
+                am,
+                &PeerMsg::Res {
+                    id,
+                    result: Ok(PeerRes::Task(up)),
+                },
+            )
+            .await;
+            break s;
+        }
+    };
+    assert_eq!(spec.to_agent, None);
+    let t = offer.await.unwrap().unwrap().task;
+    assert_eq!(t.state, TaskState::Held);
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// The result of a task a teammate's machine ran is written in the teammate's name: Alice's agent sees
+/// Bob as its member, not her own user.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_teammates_task_result_is_not_your_own() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    a.input(
+        &a1.id,
+        "run: smurg task start --to b-box --title for-bob --spec 'task-done: succeeded bob-did-it'\r",
+    )
+    .await;
+    a.wait_output(&a1.id, "Task succeeded: for-bob").await;
+    let bob = b.api(StatusParams {}).await.unwrap().account.unwrap().user_id;
+    let m = a
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.kind == MailKind::Result)
+        .unwrap();
+    assert_eq!(m.mail.from_user, bob);
+    assert!(!m.from_own && !m.mail.for_member, "{m:?}");
+    assert_eq!(m.from_member, "Bob");
+    let out = a.output(&a1.id);
+    assert!(out.contains("Member: Bob"), "{out}");
+    assert!(out.contains("bob-did-it"), "{out}");
     drop((a, b));
     r.shutdown().await;
 }

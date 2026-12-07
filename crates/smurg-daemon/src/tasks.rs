@@ -13,16 +13,49 @@ use smurg_proto::local::{
     RequestId, Standing, TaskDoneParams, TaskListParams, TaskListResult, TaskOneResult, TaskShowParams,
     TaskStartParams,
 };
-use smurg_proto::peer::{PeerReq, PeerRes, is_offer_answer};
+use smurg_proto::peer::{FEATURE_TASK_TO_AGENT, PeerReq, PeerRes, is_offer_answer};
 use smurg_proto::types::{
-    Address, Delivery, MAX_LINE_CHARS, MAX_MAIL_BODY, MAX_TASK_SPEC, Mail, MailKind, SessionKind, Task,
-    TaskOutcome, TaskResult, TaskSpec, TaskState, TaskUpdate, WorktreeSpec, clean_line, clean_text,
-    clip_line,
+    Address, Delivery, MAX_LINE_CHARS, MAX_MAIL_BODY, MAX_TASK_SPEC, Mail, MailKind, SessionKind,
+    SessionStatus, Task, TaskAgent, TaskOutcome, TaskResult, TaskSpec, TaskState, TaskUpdate, WorktreeSpec,
+    clean_line, clean_text, clip_line,
 };
+use std::sync::Arc;
 
 /// The most tasks one requester session may have under way (offered, held or running) at once.
 pub(crate) const MAX_OPEN_TASKS_PER_REQUESTER: usize = 8;
-use std::sync::Arc;
+
+/// The most tasks offered to, held for or running on one running agent at once.
+pub(crate) const MAX_GIVEN_TASKS: usize = 8;
+
+/// Where a task goes: a machine (a new session there) or a running agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// A new session on this machine.
+    Machine(MachineId),
+    /// A running agent: its machine, its name and its session id.
+    Agent {
+        /// The agent's machine.
+        machine: MachineId,
+        /// The session's name.
+        name: String,
+        /// The session's id.
+        session: SessionId,
+    },
+}
+
+impl Target {
+    /// The machine the task goes to.
+    fn machine(&self) -> MachineId {
+        match self {
+            Target::Machine(m) | Target::Agent { machine: m, .. } => *m,
+        }
+    }
+}
+
+/// The answer for an agent address that names no running agent.
+fn no_agent(addr: &Address) -> ApiError {
+    ApiError::not_found(format!("no running agent {addr} (run smurg agents)"))
+}
 
 /// The first prompt of a worker: the fixed preamble (section 8) and the spec.
 pub fn preamble(task: &Task, from_member: &str, from_email: &str, own: bool) -> String {
@@ -80,40 +113,104 @@ struct TaskNote {
 }
 
 impl Daemon {
-    /// Resolves a task target to a machine.
-    fn task_machine(&self, ws: &WorkspaceId, to: &Address) -> ApiResult<MachineId> {
+    /// Resolves a task target: a machine, or a running agent (on this machine, the live session of
+    /// that name; on another, a live entry of that name in the peer's sessions list).
+    fn task_machine(&self, ws: &WorkspaceId, to: &Address) -> ApiResult<Target> {
+        // The peer's sessions and features are read outside the state lock.
+        let remote = match to {
+            Address::Agent { machine, session } => {
+                let peer = {
+                    let st = self.state();
+                    let w = st
+                        .workspaces
+                        .get(ws)
+                        .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+                    if machine == &self.name_in(w) {
+                        None
+                    } else {
+                        Some(
+                            w.roster
+                                .machine_by_name(machine)
+                                .map(|m| m.machine_id)
+                                .ok_or_else(|| {
+                                    ApiError::not_found(format!("no machine named {machine:?}"))
+                                })?,
+                        )
+                    }
+                };
+                match peer {
+                    None => None,
+                    Some(m) => {
+                        let Some(h) = self.peer_handle(ws, &m) else {
+                            return Err(self.offline_error(ws, &m));
+                        };
+                        if !h.features.iter().any(|f| f == FEATURE_TASK_TO_AGENT) {
+                            return Err(ApiError::bad(format!(
+                                "the machine {machine} runs an older smurg that cannot give a task to a running agent: update smurg there, or use --to {machine}"
+                            )));
+                        }
+                        let id = crate::lock(&h.sessions)
+                            .iter()
+                            .rev()
+                            .find(|s| &s.name == session && s.status != SessionStatus::Exited)
+                            .map(|s| s.id)
+                            .ok_or_else(|| no_agent(to))?;
+                        Some(Target::Agent {
+                            machine: m,
+                            name: session.clone(),
+                            session: id,
+                        })
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Some(t) = remote {
+            return Ok(t);
+        }
         let st = self.state();
         let w = st
             .workspaces
             .get(ws)
             .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+        let local = |id: SessionId| -> ApiResult<Target> {
+            let r = w
+                .sessions
+                .iter()
+                .find(|r| r.info.id == id)
+                .ok_or_else(|| no_agent(to))?;
+            if r.info.status == SessionStatus::Exited {
+                return Err(ApiError::conflict(format!("the agent {to} has exited")));
+            }
+            Ok(Target::Agent {
+                machine: self.machine_id,
+                name: r.info.name.clone(),
+                session: id,
+            })
+        };
         match to {
             Address::Machine(name) => {
                 if name == &self.name_in(w) {
-                    return Ok(self.machine_id);
+                    return Ok(Target::Machine(self.machine_id));
                 }
                 w.roster
                     .machine_by_name(name)
-                    .map(|m| m.machine_id)
+                    .map(|m| Target::Machine(m.machine_id))
                     .ok_or_else(|| ApiError::not_found(format!("no machine named {name:?}")))
             }
             Address::MachineId(id) => {
                 if w.roster.machine(id).is_some() {
-                    Ok(*id)
+                    Ok(Target::Machine(*id))
                 } else {
                     Err(ApiError::not_found(format!("no machine {id} in this workspace")))
                 }
             }
-            Address::Agent { .. } | Address::Session(_) => match self.route(w, to)? {
-                crate::mail::Dest::Session(_) => Ok(self.machine_id),
-                crate::mail::Dest::Remote(m) => m
-                    .first()
-                    .copied()
-                    .ok_or_else(|| ApiError::not_found("no such machine")),
-                crate::mail::Dest::Person => Err(ApiError::bad("a task goes to a machine or an agent")),
-            },
+            Address::Agent { session, .. } => {
+                local(Daemon::find_by_name(w, session).ok_or_else(|| no_agent(to))?)
+            }
+            Address::Session(id) => local(*id),
             Address::Person(_) => Err(ApiError::bad(
-                "a task goes to a machine (<machine>) or an agent's machine (<machine>/<session>), not to a person",
+                "a task goes to a machine (<machine>) or a running agent (<machine>/<session>), not to a person",
             )),
         }
     }
@@ -145,6 +242,24 @@ impl Daemon {
             return Ok(TaskOneResult { task: t.task });
         }
         let target = self.task_machine(&ws, &p.to)?;
+        let to_agent = match &target {
+            Target::Machine(_) => None,
+            Target::Agent { name, session, .. } => {
+                if p.worktree != WorktreeSpec::Current {
+                    return Err(ApiError::bad(
+                        "a running agent works where it is: leave out --worktree new:…, or use --to <machine>",
+                    ));
+                }
+                if caller.session().is_some_and(|s| s.id == *session) {
+                    return Err(ApiError::bad("you cannot give a task to yourself"));
+                }
+                Some(TaskAgent {
+                    name: name.clone(),
+                    session: *session,
+                })
+            }
+        };
+        let target = target.machine();
         let (from, from_user, depth) = {
             let st = self.state();
             let w = st
@@ -207,6 +322,7 @@ impl Daemon {
             created_at: util::now_ms(),
             depth,
             owner_chain,
+            to_agent,
         };
         if target != self.machine_id {
             let task = self
@@ -231,6 +347,7 @@ impl Daemon {
         requester: Option<SessionId>,
     ) -> ApiResult<Task> {
         let id = spec.id;
+        let agent = spec.to_agent.as_ref().map(|a| a.name.clone());
         if self.peer_handle(&ws, &target).is_none() {
             return Err(self.offline_error(&ws, &target));
         }
@@ -249,6 +366,7 @@ impl Daemon {
                 update_pending: false,
                 depth: spec.depth,
                 owner_chain: spec.owner_chain,
+                to_agent: spec.to_agent.clone(),
             });
             self.save_task(w, &id);
             self.publish_task(ws, &task);
@@ -267,14 +385,20 @@ impl Daemon {
             .get(&ws)
             .and_then(|w| w.roster.machine(&target).map(|m| m.name.clone()))
             .unwrap_or_default();
-        // The worker's address must name the machine the task was offered to.
-        let session_ok = |s: &Option<Address>| match s {
+        // The worker's address must name the machine the task was offered to, and a task given to a
+        // running agent runs on that agent.
+        let session_ok = |s: &Option<Address>, state: TaskState| match s {
             None => true,
-            Some(Address::Agent { machine, .. }) => machine == &target_name,
+            Some(Address::Agent { machine, session }) => {
+                machine == &target_name
+                    && (state != TaskState::Running || agent.as_ref().is_none_or(|a| a == session))
+            }
             Some(_) => false,
         };
         let up = match answer {
-            Ok(PeerRes::Task(up)) if up.id == id && is_offer_answer(up.state) && session_ok(&up.session) => {
+            Ok(PeerRes::Task(up))
+                if up.id == id && is_offer_answer(up.state) && session_ok(&up.session, up.state) =>
+            {
                 up
             }
             Ok(_) => {
@@ -381,6 +505,8 @@ impl Daemon {
         clean_text("the spec", &spec.spec)?;
         clean_line("the title", &spec.title, MAX_LINE_CHARS)?;
         let id = spec.id;
+        // The running agent the task is given to, looked up before the state lock.
+        let target = spec.to_agent.as_ref().map(|a| self.session(&a.session));
         {
             let mut st = self.state();
             let w = st
@@ -389,6 +515,11 @@ impl Daemon {
                 .ok_or_else(|| ApiError::not_found("no such workspace"))?;
             if let Some(t) = w.tasks.iter().find(|t| t.task.id == id) {
                 return Ok(t.task.clone());
+            }
+            // The checks of the target and the push of the record below are one section under the
+            // state lock, so two offers at once cannot both pass the count.
+            if let (Some(agent), Some(sess)) = (&spec.to_agent, &target) {
+                self.given_target(w, &spec, agent, sess.as_deref(), requester)?;
             }
             let grant = self.grant_for(w, &spec.from_user)?;
             let hold = grant.is_some_and(|g| g.task_delivery() == Delivery::Hold);
@@ -400,6 +531,7 @@ impl Daemon {
             // owner's.
             let owner_chain = spec.owner_chain
                 && w.my_user(&self.machine_id).unwrap_or_else(crate::local_user) == spec.from_user;
+            let to_agent = spec.to_agent.clone();
             let mut task = Task::offered(spec, self.machine_id);
             if hold {
                 task.state = TaskState::Held;
@@ -412,6 +544,7 @@ impl Daemon {
                 update_pending: false,
                 depth,
                 owner_chain,
+                to_agent,
             });
             self.save_task(w, &id);
             if hold {
@@ -427,8 +560,165 @@ impl Daemon {
         self.run_task(ws, id).await
     }
 
-    /// Starts the worker of an allowed task: the worktree when asked, then the `claude` session.
+    /// The checks of a task for a running agent of this machine, in order: the session exists, its
+    /// name is the one the requester saw, it has not exited, it is a Claude Code, it is not the
+    /// requester, the task runs where the agent is, and fewer than [`MAX_GIVEN_TASKS`] tasks are
+    /// offered to, held for or running on it. Called under the state lock.
+    fn given_target(
+        &self,
+        w: &crate::state::Ws,
+        spec: &TaskSpec,
+        agent: &TaskAgent,
+        sess: Option<&crate::sessions::Session>,
+        requester: Option<SessionId>,
+    ) -> ApiResult<()> {
+        let addr = self.agent_address(w, &agent.name);
+        // A live session of that name with another id: the agent was started again since.
+        let again = || {
+            ApiError::conflict(format!(
+                "{addr} is not the agent you saw (it was started again): run smurg agents"
+            ))
+        };
+        let restarted = w.sessions.iter().any(|r| {
+            r.info.name == agent.name && r.info.id != agent.session && r.info.status != SessionStatus::Exited
+        });
+        let Some(rec) = w.sessions.iter().find(|r| r.info.id == agent.session) else {
+            return Err(if restarted { again() } else { no_agent(&addr) });
+        };
+        if rec.info.name != agent.name {
+            return Err(again());
+        }
+        let sess = sess.filter(|s| s.workspace == w.meta.id);
+        let Some(sess) = sess.filter(|s| rec.info.status != SessionStatus::Exited && !s.pty.has_exited())
+        else {
+            return Err(if restarted {
+                again()
+            } else {
+                ApiError::conflict(format!("the agent {addr} has exited"))
+            });
+        };
+        if sess.kind != SessionKind::Claude {
+            return Err(ApiError::bad(format!("{addr} is not a Claude Code agent")));
+        }
+        if requester == Some(agent.session) {
+            return Err(ApiError::bad("you cannot give a task to yourself"));
+        }
+        if spec.worktree != WorktreeSpec::Current {
+            return Err(ApiError::bad(
+                "a running agent works where it is: leave out --worktree new:…, or use --to <machine>",
+            ));
+        }
+        let given = w
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.to_agent.as_ref().is_some_and(|a| a.session == agent.session)
+                    && matches!(
+                        t.task.state,
+                        TaskState::Offered | TaskState::Held | TaskState::Running
+                    )
+            })
+            .count();
+        if given >= MAX_GIVEN_TASKS {
+            return Err(ApiError::conflict(format!(
+                "{addr} already works on {MAX_GIVEN_TASKS} tasks"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Gives an allowed task to the running agent it names: in one section under the state lock (the
+    /// same lock `session_gone` takes, so either that sees the worker and loses the task, or this sees
+    /// the exit and fails it) the agent becomes the worker and a mail of kind `task` with the spec
+    /// goes into its mailbox, which wakes it. The agent's standing does not change.
+    async fn give_task(self: &Arc<Self>, ws: WorkspaceId, id: TaskId, agent: TaskAgent) -> ApiResult<Task> {
+        let sess = self.session(&agent.session);
+        let (task, wake, remote, failed) = {
+            let mut st = self.state();
+            let w = st
+                .workspaces
+                .get_mut(&ws)
+                .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+            let addr = self.agent_address(w, &agent.name);
+            let me = w.my_user(&self.machine_id).unwrap_or_else(crate::local_user);
+            let live = sess
+                .as_ref()
+                .is_some_and(|s| !s.pty.has_exited() && s.name() == agent.name)
+                && w.sessions
+                    .iter()
+                    .any(|r| r.info.id == agent.session && r.info.status != SessionStatus::Exited);
+            let rec = w
+                .task_mut(&id)
+                .ok_or_else(|| ApiError::not_found("no such task"))?;
+            if rec.task.state != TaskState::Offered {
+                return Ok(rec.task.clone());
+            }
+            rec.task.updated_at = util::now_ms();
+            if !live {
+                rec.task.state = TaskState::Failed;
+                rec.task.result = Some(TaskResult {
+                    outcome: TaskOutcome::Failed,
+                    body: format!("the agent {addr} exited before the task was allowed"),
+                    mail: None,
+                });
+            } else {
+                rec.task.state = TaskState::Running;
+                rec.task.session = Some(addr.clone());
+                rec.worker = Some(agent.session);
+            }
+            let remote = Self::mark_update(rec);
+            let local_requester = rec.requester_machine.is_none();
+            let for_member = !rec.owner_chain && rec.task.from_user == me;
+            let task = rec.task.clone();
+            self.save_task(w, &id);
+            self.publish_task(ws, &task);
+            if !live {
+                (task, None, remote, local_requester)
+            } else {
+                let mail = Mail {
+                    id: MailId::derive(&id.to_string(), "task-given"),
+                    workspace: ws,
+                    from: task.from.clone(),
+                    from_user: task.from_user.clone(),
+                    to: addr,
+                    kind: MailKind::Task,
+                    subject: clip_line(&format!("Task: {}", task.title), MAX_LINE_CHARS),
+                    body: task.spec.clone(),
+                    reply_to: None,
+                    thread: None,
+                    task: Some(id),
+                    created_at: util::now_ms(),
+                    for_member,
+                };
+                let dest = crate::mail::Dest::Session(agent.session);
+                let (_, wake) = self.accept(w, mail, &dest, None, true, None)?;
+                (task, wake, remote, false)
+            }
+        };
+        if let Some(sid) = wake {
+            self.mail_arrived(&sid);
+        }
+        if remote {
+            self.poke_outbox(&ws);
+        }
+        if failed {
+            self.task_final_note(ws, &task);
+        }
+        Ok(task)
+    }
+
+    /// Starts the worker of an allowed task: the worktree when asked, then the `claude` session. A
+    /// task for a running agent goes to that agent instead ([`Daemon::give_task`]).
     pub(crate) async fn run_task(self: &Arc<Self>, ws: WorkspaceId, id: TaskId) -> ApiResult<Task> {
+        let agent = self
+            .state()
+            .workspaces
+            .get(&ws)
+            .and_then(|w| w.task_get(&id))
+            .and_then(|t| t.to_agent.clone());
+        if let Some(agent) = agent {
+            return self.give_task(ws, id, agent).await;
+        }
         let (task, folder, from_member, from_email, own, owner_chain) = {
             let st = self.state();
             let w = st
@@ -900,7 +1190,15 @@ impl Daemon {
             Some(a @ Address::Agent { .. }) => a.clone(),
             _ => Address::Machine(machine),
         };
-        let from_user = task.from_user.clone();
+        // The account of the machine that ran it wrote the result (a teammate's result is not your own
+        // user's).
+        let from_user = {
+            let st = self.state();
+            st.workspaces
+                .get(&ws)
+                .and_then(|w| w.roster.machine(&task.on_machine).map(|m| m.user_id.clone()))
+                .unwrap_or_else(|| task.from_user.clone())
+        };
         let mail = Mail {
             id: MailId::derive(&scope, &format!("task-final:{tag}")),
             workspace: ws,
@@ -917,7 +1215,7 @@ impl Daemon {
             for_member,
         };
         let _ = sender;
-        if let Err(e) = self.send_mail(&ws, mail, None) {
+        if let Err(e) = self.deliver_note(&ws, mail) {
             eprintln!("smurg daemon: cannot tell the requester of {}: {e}", task.id);
         }
     }

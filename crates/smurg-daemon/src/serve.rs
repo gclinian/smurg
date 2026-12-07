@@ -529,6 +529,15 @@ impl Daemon {
         if spec.spec.trim().is_empty() {
             return Err(PeerError::new(ErrorCode::BadRequest, "the task is empty"));
         }
+        // The session id is checked when the spec is decoded; the name must be a session name.
+        if let Some(a) = &spec.to_agent
+            && smurg_proto::types::validate_name(&a.name).is_err()
+        {
+            return Err(PeerError::new(
+                ErrorCode::BadRequest,
+                "the task's agent is not a session name",
+            ));
+        }
         let st = self.state();
         if let Some(w) = st.workspaces.get(ws)
             && let Some(t) = w.tasks.iter().find(|t| t.task.id == spec.id)

@@ -135,6 +135,7 @@ export type * from "./StatusResult";
 export type * from "./StopParams";
 export type * from "./SubscribeParams";
 export type * from "./Task";
+export type * from "./TaskAgent";
 export type * from "./TaskDoneParams";
 export type * from "./TaskId";
 export type * from "./TaskListParams";

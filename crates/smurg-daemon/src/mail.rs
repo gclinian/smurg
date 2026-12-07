@@ -7,13 +7,13 @@ use crate::sessions::Session;
 use crate::state::{MailKey, MailRec, Outbox, StoredKind, Ws};
 use crate::{Daemon, Save, lock, util};
 use smurg_proto::ErrorCode;
-use smurg_proto::ids::{MachineId, MailId, SessionId, WorkspaceId};
+use smurg_proto::ids::{MachineId, MailId, SessionId, TaskId, WorkspaceId};
 use smurg_proto::local::{
     Event, MailCheckParams, MailCheckResult, MailEvent, MailListParams, MailListResult, MailReplyParams,
     MailSendParams, MailSendResult, RequestId, Standing,
 };
 use smurg_proto::types::{
-    Address, Delivery, Grant, MAX_LINE_CHARS, Mail, MailKind, MailView, SessionStatus, clip_line,
+    Address, Delivery, Grant, MAX_LINE_CHARS, Mail, MailKind, MailView, SessionStatus, TaskState, clip_line,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -363,7 +363,7 @@ impl Daemon {
 
     /// Stores a mail for a local destination after the grant decision. Returns (held, session to
     /// wake).
-    fn accept(
+    pub(crate) fn accept(
         &self,
         w: &mut Ws,
         mail: Mail,
@@ -512,6 +512,38 @@ impl Daemon {
         Ok(MailSendResult { mail, queued: false })
     }
 
+    /// Delivers a note smurg writes for a task's requester on this machine (a result or an escalation,
+    /// possibly in the name of another member's account): solicited, so a grant that asks never holds
+    /// it. Idempotent by id.
+    pub(crate) fn deliver_note(&self, ws: &WorkspaceId, mail: Mail) -> ApiResult<()> {
+        mail.check_limits()?;
+        let notify = {
+            let mut st = self.state();
+            let w = st
+                .workspaces
+                .get_mut(ws)
+                .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+            if w.mail_get(&MailKey {
+                id: mail.id,
+                from: None,
+            })
+            .is_some()
+            {
+                return Ok(());
+            }
+            let dest = self.route(w, &mail.to)?;
+            if matches!(dest, Dest::Remote(_)) {
+                return Err(ApiError::not_found("the requester is not on this machine"));
+            }
+            let (_, notify) = self.accept(w, mail, &dest, None, true, None)?;
+            notify
+        };
+        if let Some(sid) = notify {
+            self.mail_arrived(&sid);
+        }
+        Ok(())
+    }
+
     /// `mail.send`.
     pub(crate) fn mail_send(
         &self,
@@ -607,6 +639,17 @@ impl Daemon {
                 let Some(idx) = w.mail.iter().position(mine) else {
                     continue;
                 };
+                // A task smurg gave to this agent is finished with `task done`, not answered.
+                if w.mail[idx].mail.kind == MailKind::Task {
+                    let t = w.mail[idx]
+                        .mail
+                        .task
+                        .map(|t| t.to_string())
+                        .unwrap_or_else(|| "t_…".into());
+                    return Err(ApiError::bad(format!(
+                        "this mail is task {t}: finish it with smurg task done --id {t} (to ask the requester: smurg send --kind question --task {t})"
+                    )));
+                }
                 w.mail[idx].read = true;
                 w.mail[idx].unanswered = false;
                 let key = w.mail[idx].key();
@@ -938,11 +981,11 @@ impl Daemon {
     // --- mail whose reader is gone -----------------------------------------------------------------
 
     /// A session of this machine is gone (it exited, or the daemon restarted under it): its unread
-    /// mail becomes inbox items for the owner, the sender of each unread question is told, and a task
-    /// it worked on becomes `lost`.
+    /// mail becomes inbox items for the owner (a task given to it as mail does not), the sender of each
+    /// unread question is told, and every task it worked on becomes `lost`.
     pub(crate) async fn session_gone(&self, ws: WorkspaceId, sid: SessionId) {
         let mut unanswered = Vec::new();
-        let (questions, task) = {
+        let (questions, tasks) = {
             let mut st = self.state();
             let Some(w) = st.workspaces.get_mut(&ws) else {
                 return;
@@ -969,22 +1012,35 @@ impl Daemon {
             let dropped = w.inbox.len() != before;
             let keys: Vec<MailKey> = w.unread(&sid).iter().map(|m| m.key()).collect();
             let mut questions = Vec::new();
+            let mut items = 0;
             for k in &keys {
+                let mut task_mail = false;
                 if let Some(r) = w.mail_key_mut(k) {
                     r.read = true;
                     if r.mail.kind == MailKind::Question {
                         questions.push(r.clone());
                     }
+                    // A task given to this agent is lost below and its requester is told: no item.
+                    task_mail = r.mail.kind == MailKind::Task;
                 }
                 self.save_mail(w, k);
-                w.push_item(StoredKind::OrphanResult { mail: *k });
+                if !task_mail {
+                    w.push_item(StoredKind::OrphanResult { mail: *k });
+                    items += 1;
+                }
             }
-            if !keys.is_empty() || dropped {
+            if items > 0 || dropped {
                 self.save(w, Save::Inbox);
                 self.publish_inbox(w);
             }
-            let task = w.sessions.iter().find(|r| r.info.id == sid).and_then(|r| r.task);
-            (questions, task)
+            // Every task the session works on: the one it was started for and the ones given to it.
+            let tasks: Vec<TaskId> = w
+                .tasks
+                .iter()
+                .filter(|t| t.worker == Some(sid) && t.task.state == TaskState::Running)
+                .map(|t| t.task.id)
+                .collect();
+            (questions, tasks)
         };
         for q in questions {
             self.notify_sender(&ws, &q, NOTICE_AGENT_EXITED);
@@ -992,7 +1048,7 @@ impl Daemon {
         for q in unanswered {
             self.notify_sender(&ws, &q, NOTICE_EXITED_UNANSWERED);
         }
-        if let Some(t) = task {
+        for t in tasks {
             self.task_session_exited(ws, t, sid).await;
         }
     }

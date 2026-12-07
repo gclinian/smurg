@@ -50,15 +50,27 @@ pub struct Hello {
     pub roster: SignedRoster,
     /// The grant the receiver's member has on the sender's machine.
     pub grants_for_you: GrantView,
+    /// What the sender's smurg can do beyond the protocol ([`FEATURES`]); unknown strings are
+    /// ignored, and a hello without the field (smurg 0.8.3) reads as none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
+/// The features this smurg names in its [`Hello`]. `task_to_agent`: it takes a task for a running
+/// agent ([`TaskSpec::to_agent`]).
+pub const FEATURES: &[&str] = &[FEATURE_TASK_TO_AGENT];
+
+/// The feature of a machine that takes a task for a running agent.
+pub const FEATURE_TASK_TO_AGENT: &str = "task_to_agent";
+
 impl Hello {
-    /// A hello with this crate's protocol number.
+    /// A hello with this crate's protocol number and [`FEATURES`].
     pub fn new(roster: SignedRoster, grants_for_you: GrantView) -> Self {
         Hello {
             protocol: PROTOCOL,
             roster,
             grants_for_you,
+            features: FEATURES.iter().map(|f| f.to_string()).collect(),
         }
     }
 
@@ -762,6 +774,10 @@ mod tests {
             created_at: 1,
             depth: 1,
             owner_chain: true,
+            to_agent: Some(crate::types::TaskAgent {
+                name: "web".into(),
+                session: s,
+            }),
         };
         round_trip(PeerMsg::Req {
             id: 5,
@@ -1054,5 +1070,89 @@ mod tests {
         assert_eq!(st.api, crate::local::LOCAL_API);
         let line = serde_json::to_value(&st).unwrap();
         assert_eq!(line["api"], crate::local::LOCAL_API);
+    }
+
+    /// `Hello` as smurg 0.8.3 had it.
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    struct OldHello {
+        protocol: u32,
+        roster: SignedRoster,
+        grants_for_you: GrantView,
+    }
+
+    /// `TaskSpec` as smurg 0.8.3 had it.
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    struct OldTaskSpec {
+        id: TaskId,
+        workspace: WorkspaceId,
+        from: Address,
+        from_user: UserId,
+        title: String,
+        spec: String,
+        worktree: WorktreeSpec,
+        created_at: u64,
+        #[serde(default)]
+        depth: u8,
+    }
+
+    #[test]
+    fn new_fields_are_compatible_with_0_8_3() {
+        let (_, roster, ws) = signed();
+        let gv = GrantView {
+            machine: MachineId::from_bytes([1; 16]),
+            grant: Grant::default(),
+            own: false,
+        };
+        let hello = Hello::new(roster.clone(), gv);
+        assert_eq!(hello.features, vec!["task_to_agent".to_string()]);
+        // A 0.8.3 machine decodes the new hello and ignores the features.
+        let b = rmp_serde::to_vec_named(&hello).unwrap();
+        let old: OldHello = rmp_serde::from_slice(&b).unwrap();
+        assert_eq!(old.protocol, PROTOCOL);
+        // A 0.8.3 hello reads as no features.
+        let b = rmp_serde::to_vec_named(&old).unwrap();
+        let back: Hello = rmp_serde::from_slice(&b).unwrap();
+        assert!(back.features.is_empty());
+        assert_eq!(back.roster, roster);
+        // Unknown feature strings are kept as strings and ignored by the reader.
+        let mut odd = hello.clone();
+        odd.features.push("something_later".into());
+        let b = rmp_serde::to_vec_named(&odd).unwrap();
+        let back: Hello = rmp_serde::from_slice(&b).unwrap();
+        assert_eq!(back.features.len(), 2);
+
+        let spec = TaskSpec {
+            id: TaskId::derive("s", "2"),
+            workspace: ws,
+            from: "m1/api".parse().unwrap(),
+            from_user: UserId::new("u1").unwrap(),
+            title: "t".into(),
+            spec: "do it".into(),
+            worktree: WorktreeSpec::Current,
+            created_at: 1,
+            depth: 2,
+            owner_chain: true,
+            to_agent: Some(crate::types::TaskAgent {
+                name: "web".into(),
+                session: SessionId::from_random_bytes([3; 8]),
+            }),
+        };
+        // new -> old decodes.
+        let b = rmp_serde::to_vec_named(&spec).unwrap();
+        let old: OldTaskSpec = rmp_serde::from_slice(&b).unwrap();
+        assert_eq!((old.title.as_str(), old.depth), ("t", 2));
+        // old -> new: no owner chain, no agent.
+        let b = rmp_serde::to_vec_named(&old).unwrap();
+        let back: TaskSpec = rmp_serde::from_slice(&b).unwrap();
+        assert!(!back.owner_chain);
+        assert_eq!(back.to_agent, None);
+        assert_eq!(
+            back,
+            TaskSpec {
+                owner_chain: false,
+                to_agent: None,
+                ..spec
+            }
+        );
     }
 }
