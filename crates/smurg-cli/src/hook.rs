@@ -21,9 +21,9 @@ use crate::client::{self, CliError};
 use smurg_proto::ErrorCode;
 use smurg_proto::ids::{SessionId, WorkspaceId};
 use smurg_proto::local::{
-    Auth, HOOK_TIMEOUT_MS, HookEvent, HookParams, HookPayload, HookResult, LocalOp, Request, RequestId,
-    ServerMessage, SessionMeParams, SessionRegisterParams, SessionWaitParams, StatusParams, WorkspaceInfo,
-    wake_note,
+    Auth, HOOK_TIMEOUT_MS, HookEvent, HookParams, HookPayload, HookResult, LOCAL_API, LocalOp, Request,
+    RequestId, ServerMessage, SessionMeParams, SessionRegisterParams, SessionWaitParams, StatusParams,
+    WorkspaceInfo, wake_note,
 };
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -206,6 +206,20 @@ fn register(
     let attempt = || -> Result<(), CliError> {
         let auth = client::owner_auth()?;
         let socket = client::socket_path()?;
+        // A daemon of an older smurg (still running after an update) does not know `auto` and would
+        // register this Claude Code without the checks that come with it.
+        let st = call(
+            &socket,
+            auth.clone(),
+            StatusParams {},
+            Some(Duration::from_secs(20)),
+        )?;
+        if st.api < LOCAL_API {
+            return Err(CliError::new(
+                ErrorCode::Conflict,
+                format!("the running daemon is smurg {}", st.version),
+            ));
+        }
         call(
             &socket,
             auth,
@@ -351,7 +365,7 @@ fn notice(v: &serde_json::Value, start: Instant, cap: Duration) -> Option<String
         Some(left.max(Duration::from_millis(1))),
     )
     .ok()?;
-    if !st.auto_register {
+    if st.api < LOCAL_API || !st.auto_register {
         return None;
     }
     let home = std::env::var_os("HOME")

@@ -154,6 +154,13 @@ pub fn start_background() -> Result<Started, CliError> {
         .spawn()
         .map_err(|e| CliError::new(ErrorCode::Internal, format!("cannot start the daemon: {e}")))?;
     let child_pid = child.id();
+    // A caller that runs on (the plugin's `hook wait`) stays the daemon's parent: a thread waits for
+    // the child, so a daemon that ends later is not left a zombie that still holds its pid.
+    let reap = |mut child: std::process::Child| {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    };
     let deadline = Instant::now() + START_WAIT;
     let running = |log: PathBuf| Started {
         started: false,
@@ -171,6 +178,7 @@ pub fn start_background() -> Result<Started, CliError> {
                 .map(|st| st.pid);
             match pid {
                 Ok(p) if p == child_pid => {
+                    reap(child);
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs())
@@ -185,7 +193,10 @@ pub fn start_background() -> Result<Started, CliError> {
                         log,
                     });
                 }
-                Ok(_) => return Ok(running(log)),
+                Ok(_) => {
+                    reap(child);
+                    return Ok(running(log));
+                }
                 Err(_) => {}
             }
         }
@@ -200,6 +211,7 @@ pub fn start_background() -> Result<Started, CliError> {
             ));
         }
         if Instant::now() >= deadline {
+            reap(child);
             return Err(CliError::new(
                 ErrorCode::Unavailable,
                 format!("{NO_ANSWER}: {} (log: {})", log_tail(&log, 3), log.display()),

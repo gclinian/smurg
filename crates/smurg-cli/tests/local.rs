@@ -3890,7 +3890,9 @@ fn session_start(dir: &Path) -> serde_json::Value {
 /// whose folder is the home folder, not while auto-register is off, and not again after it left. After
 /// a clean stop and a new daemon, the waiting hook registers it again under the same name, also one
 /// that was registered by hand from a folder outside the workspace. The plugin's `PreToolUse` hook
-/// approves read-only smurg commands, also for a Claude Code that is not an agent.
+/// approves read-only smurg commands, also for a Claude Code that is not an agent. The same after a
+/// `kill -9` of the daemon is tested in [`the_plugin_starts_the_daemon_again`], which runs the daemon
+/// as a process of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_claude_code_registers_by_itself() {
     let mut e = self_registering_env().await;
@@ -5384,25 +5386,33 @@ fn the_plugin_starts_the_daemon_again() {
     assert!(!proc_gone(pid));
     let listed = names();
     assert!(listed.contains("claude (registered)"), "{listed}");
-    let name = {
+    // The live session of a Claude Code, as its own `smurg session me` sees it.
+    let me = |c: &Killed| -> Option<SessionInfo> {
         let o = base(&["--json", "session", "me"])
             .env("CLAUDECODE", "1")
-            .env("CLAUDE_PID", c1.0.id().to_string())
+            .env("CLAUDE_PID", c.0.id().to_string())
             .output()
             .unwrap();
         serde_json::from_slice::<SessionMeResult>(&o.stdout)
-            .unwrap_or_else(|_| panic!("{}", err_of(&o)))
-            .session
-            .name
+            .ok()
+            .map(|m| m.session)
     };
+    let first = me(&c1).expect("its session");
+    // A daemon the hook started has gone entirely: the hook is its parent and must reap it.
+    let reaped = |pid: u32| !Path::new(&format!("/proc/{pid}")).exists();
 
-    // A `kill -9` of the daemon and a new start: the waiting hook registers it again, same name.
+    // A `kill -9` of the daemon and a new start: the waiting hook registers it again within 10 s,
+    // a new live session under the same name.
     stop_by(pid, "-KILL");
+    wait_until("the hook to reap its daemon", 5, &|| reaped(pid));
     let o = smurg(&["daemon", "--background"]);
     assert!(o.status.success(), "{}", err_of(&o));
     wait_until("the register again", 10, &|| {
-        link(&c1).exists() && names().contains(&format!("{name} "))
+        me(&c1).is_some_and(|s| s.id != first.id)
     });
+    let again = me(&c1).unwrap();
+    assert_eq!(again.name, first.name);
+    assert_ne!(again.status, SessionStatus::Exited);
 
     // A SIGTERM leaves the marker, and a new `hook wait` starts the daemon again.
     let (pid, _) = read_marker(&home).unwrap();
@@ -5414,11 +5424,14 @@ fn the_plugin_starts_the_daemon_again() {
         running() && link(&c2).exists()
     });
 
-    // `smurg stop` removes the marker; then the plugin starts nothing.
+    // `smurg stop` removes the marker; then the plugin starts nothing. The daemon the hook started
+    // is reaped while the hook still runs.
+    let (pid, _) = read_marker(&home).unwrap();
     let o = smurg(&["stop"]);
     assert!(o.status.success(), "{}", err_of(&o));
     wait_until("the daemon to stop", 15, &|| !running() && !sock.exists());
     assert!(read_marker(&home).is_none());
+    wait_until("the hook to reap its daemon", 15, &|| reaped(pid));
     let c3 = claude();
     ends_with_0(hook_wait(&c3, &[]));
     assert!(!running());
@@ -5491,6 +5504,50 @@ fn old_daemon(run: &Path, mode: OldDaemon) -> Arc<std::sync::Mutex<Vec<String>>>
         }
     });
     asked
+}
+
+/// The plugin's hooks do not make a Claude Code an agent by itself through a daemon of an older smurg
+/// (one still running after an update): that daemon does not know `auto` and would register it
+/// without its checks. `hook wait` asks `status` and stops there; `SessionStart` gives no notice.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_plugin_registers_nothing_with_an_older_daemon() {
+    let tmp = tempfile::Builder::new().prefix("on").tempdir_in("/tmp").unwrap();
+    let home = tmp.path().join("h");
+    let fake_home = tmp.path().join("fh");
+    let proj = tmp.path().join("p");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    std::fs::create_dir_all(&proj).unwrap();
+    let asked = old_daemon(&home.join("run"), OldDaemon::Status);
+    let claude = Killed(std::process::Command::new("sleep").arg("600").spawn().unwrap());
+    let hook = |event: &str| -> Output {
+        use std::io::Write;
+        let mut c = std::process::Command::new(SMURG);
+        without_session_env(&mut c);
+        c.args(["hook", event])
+            .current_dir(&proj)
+            .env("SMURG_HOME", &home)
+            .env("SMURG_CLAUDE_BIN", tmp.path().join("no-claude"))
+            .env("HOME", &fake_home)
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_PID", claude.0.id().to_string())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(session_start(&proj).to_string().as_bytes());
+        drop(stdin);
+        child.wait_with_output().unwrap()
+    };
+    let o = hook("wait");
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    assert_eq!(err_of(&o), "");
+    let o = hook("SessionStart");
+    assert_eq!(out_of(&o).trim(), "{}");
+    let asked = asked.lock().unwrap().clone();
+    assert!(asked.contains(&"status".to_string()), "{asked:?}");
+    assert!(!asked.contains(&"session.register".to_string()), "{asked:?}");
 }
 
 /// `smurg setup` against a daemon of an older smurg (`status` without `api`): it says so right after
