@@ -745,6 +745,7 @@ mod tests {
             thread: None,
             task: None,
             created_at: 1,
+            for_member: true,
         };
         round_trip(PeerMsg::Req {
             id: 4,
@@ -760,6 +761,7 @@ mod tests {
             worktree: WorktreeSpec::New("fix".into()),
             created_at: 1,
             depth: 1,
+            owner_chain: true,
         };
         round_trip(PeerMsg::Req {
             id: 5,
@@ -979,5 +981,78 @@ mod tests {
         assert_eq!(prologue(&ws), format!("smurg/8{ws}").into_bytes());
         assert!(is_offer_answer(TaskState::Held) && !is_offer_answer(TaskState::Done));
         let _ = Address::Person("x".into());
+    }
+
+    /// `Mail` as smurg 0.8.3 had it.
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    struct OldMail {
+        id: MailId,
+        workspace: WorkspaceId,
+        from: Address,
+        from_user: UserId,
+        to: Address,
+        kind: MailKind,
+        subject: String,
+        body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<MailId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<MailId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<TaskId>,
+        created_at: u64,
+    }
+
+    #[test]
+    fn mail_for_member_is_compatible() {
+        let ws = WorkspaceId::from_random_bytes([2; 16]);
+        let new = Mail {
+            id: MailId::derive("s", "1"),
+            workspace: ws,
+            from: "m1/api".parse().unwrap(),
+            from_user: UserId::new("u1").unwrap(),
+            to: "m2/web".parse().unwrap(),
+            kind: MailKind::Status,
+            subject: "hi".into(),
+            body: "body".into(),
+            reply_to: None,
+            thread: None,
+            task: None,
+            created_at: 1,
+            for_member: true,
+        };
+        // A 0.8.3 receiver decodes the new mail and ignores the field.
+        let b = rmp_serde::to_vec_named(&new).unwrap();
+        let old: OldMail = rmp_serde::from_slice(&b).unwrap();
+        assert_eq!(old.subject, "hi");
+        // Mail from a 0.8.3 sender reads as not for a member.
+        let b = rmp_serde::to_vec_named(&old).unwrap();
+        let back: Mail = rmp_serde::from_slice(&b).unwrap();
+        assert!(!back.for_member);
+        assert_eq!(
+            back,
+            Mail {
+                for_member: false,
+                ..new
+            }
+        );
+
+        // A 0.8.3 daemon's `status` has no `api`: it reads 0.
+        let old_status = serde_json::json!({
+            "version": "0.8.3",
+            "protocol": 8,
+            "machine_id": MachineId::from_bytes([1; 16]),
+            "machine_name": "box",
+            "workspaces": [],
+            "pid": 7,
+        });
+        let st: crate::local::StatusResult = serde_json::from_value(old_status.clone()).unwrap();
+        assert_eq!(st.api, 0);
+        let mut cur = old_status;
+        cur["api"] = crate::local::LOCAL_API.into();
+        let st: crate::local::StatusResult = serde_json::from_value(cur).unwrap();
+        assert_eq!(st.api, crate::local::LOCAL_API);
+        let line = serde_json::to_value(&st).unwrap();
+        assert_eq!(line["api"], crate::local::LOCAL_API);
     }
 }

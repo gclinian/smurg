@@ -7,7 +7,8 @@ use crate::state::{SessionRec, Ws};
 use crate::{Daemon, Save, lock, util, worktree};
 use smurg_proto::ids::{InboxItemId, MailId, SessionId, TaskId, WorkspaceId};
 use smurg_proto::local::{
-    ExternalLink, HookEvent, HookParams, HookResult, SessionRegisterParams, SessionRegisterResult, wake_note,
+    ExternalLink, HookEvent, HookParams, HookResult, SessionRegisterParams, SessionRegisterResult, Standing,
+    wake_note,
 };
 use smurg_proto::types::{
     Address, MAX_LINE_CHARS, SessionInfo, SessionKind, SessionStatus, clean_line, validate_name,
@@ -40,6 +41,8 @@ pub struct Session {
     pub kind: SessionKind,
     /// The terminal.
     pub pty: Arc<Pty>,
+    /// The standing (section 3 rule 5), set when the session is made and never changed.
+    standing: Standing,
     pub(crate) meta: Mutex<Meta>,
     pub(crate) mail_notify: Notify,
 }
@@ -107,6 +110,11 @@ impl Session {
         lock(&self.meta).info.name.clone()
     }
 
+    /// The standing (section 3 rule 5): `owner` or `member`, fixed when the session was made.
+    pub fn standing(&self) -> Standing {
+        self.standing
+    }
+
     pub(crate) fn token_matches(&self, token: &str) -> bool {
         util::secret_eq(&self.token, token)
     }
@@ -123,19 +131,46 @@ pub(crate) struct StartReq {
     pub cols: Option<u16>,
     pub rows: Option<u16>,
     pub task: Option<TaskId>,
+    /// The new session's standing (section 3 rule 5).
+    pub standing: Standing,
 }
 
-/// Inherited variables a parent Claude Code session sets; a nested `claude` must not see them.
-const DROP_ENV: &[&str] = &[
-    "CLAUDECODE",
-    "AI_AGENT",
-    "CLAUDE_PID",
-    "CLAUDE_EFFORT",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_SSE_PORT",
-    "CLAUDE_CODE_SESSION_ID",
-];
-const DROP_ENV_PREFIX: &[&str] = &["SMURG_", "CLAUDE_AGENT_SDK_", "CLAUDE_PREVIEW_"];
+/// The environment of a session: `base` (the daemon's own) without the variables Claude Code sets in the
+/// processes it starts ([`crate::config::is_child_env`]) and without every `SMURG_` variable, then
+/// smurg's own. The same for every standing.
+pub(crate) fn session_env(
+    base: impl Iterator<Item = (String, String)>,
+    path: String,
+    socket: String,
+    id: &SessionId,
+    token: &str,
+    ws: &WorkspaceId,
+) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = base
+        .filter(|(k, v)| !crate::config::is_child_env(k, v) && !k.starts_with("SMURG_"))
+        .filter(|(k, _)| k != "PATH" && k != "TERM" && k != "COLORTERM")
+        .collect();
+    env.push(("PATH".into(), path));
+    env.push(("TERM".into(), "xterm-256color".into()));
+    env.push(("COLORTERM".into(), "truecolor".into()));
+    env.push(("SMURG_SOCKET".into(), socket));
+    env.push(("SMURG_SESSION".into(), id.to_string()));
+    env.push(("SMURG_SESSION_TOKEN".into(), token.to_string()));
+    env.push(("SMURG_WORKSPACE".into(), ws.to_string()));
+    env
+}
+
+/// Takes a Claude Code process id off [`Daemon::registering`] when its register is done, on every path.
+struct Registering<'a> {
+    daemon: &'a Daemon,
+    pid: u32,
+}
+
+impl Drop for Registering<'_> {
+    fn drop(&mut self) {
+        lock(&self.daemon.registering).remove(&self.pid);
+    }
+}
 
 /// The file a program name stands for: a name with a `/` is that path; another name is the first executable
 /// file of that name in the directories of `path`.
@@ -255,7 +290,14 @@ impl Daemon {
 
         let name = self.pick_name(req.kind, req.name.as_deref())?;
 
-        let env = self.session_env(&id, &token, &req.ws);
+        let env = session_env(
+            std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
+            self.session_path(),
+            self.paths.socket().to_string_lossy().into_owned(),
+            &id,
+            &token,
+            &req.ws,
+        );
         let (program, args) = match req.kind {
             SessionKind::Claude => {
                 let mut args = vec![
@@ -331,6 +373,7 @@ impl Daemon {
             token,
             kind: req.kind,
             pty,
+            standing: req.standing,
             meta: Mutex::new(Meta {
                 info: info.clone(),
                 last_hook: None,
@@ -357,6 +400,7 @@ impl Daemon {
                     info: lock(&session.meta).info.clone(),
                     cwd,
                     task: req.task,
+                    standing: Some(req.standing),
                 });
                 ws.trim_sessions();
                 self.save(ws, Save::Sessions);
@@ -507,6 +551,9 @@ impl Daemon {
             .filter(|c| c.is_dir())
             .ok_or_else(|| ApiError::bad(format!("the folder {:?} does not exist", p.cwd)))?;
 
+        // Two registers of one Claude Code at the same time (the plugin and `smurg setup`) give one
+        // session: the second waits until the first is done, then finds its session below.
+        let _guard = self.registering_guard(p.claude_pid).await;
         // This Claude Code is registered already: the same session again.
         let same = self
             .all_sessions()
@@ -586,6 +633,8 @@ impl Daemon {
             token,
             kind: SessionKind::Claude,
             pty,
+            // A registered Claude Code is the owner's own; nothing is carried over from earlier records.
+            standing: Standing::Owner,
             meta: Mutex::new(Meta {
                 info: info.clone(),
                 last_hook: None,
@@ -611,6 +660,7 @@ impl Daemon {
                         info: info.clone(),
                         cwd,
                         task: None,
+                        standing: Some(Standing::Owner),
                     });
                     ws.trim_sessions();
                     self.save(ws, Save::Sessions);
@@ -639,6 +689,21 @@ impl Daemon {
             workspace: ws_id,
             created: true,
         })
+    }
+
+    /// Marks a Claude Code process id as being registered. When another register of it runs, waits
+    /// (every 50 ms, at most 5 s) until that one is done; `None` when it still runs after that.
+    async fn registering_guard(&self, pid: u32) -> Option<Registering<'_>> {
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if lock(&self.registering).insert(pid) {
+                return Some(Registering { daemon: self, pid });
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
 
     /// `<machine>/<session>` of a local session, as text.
@@ -684,27 +749,6 @@ impl Daemon {
             Ok(p) if !p.is_empty() => format!("{exe_dir}:{p}"),
             _ => format!("{exe_dir}:/usr/local/bin:/usr/bin:/bin"),
         }
-    }
-
-    fn session_env(&self, id: &SessionId, token: &str, ws: &WorkspaceId) -> Vec<(String, String)> {
-        let mut env: Vec<(String, String)> = std::env::vars_os()
-            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-            .filter(|(k, _)| {
-                !DROP_ENV.contains(&k.as_str()) && !DROP_ENV_PREFIX.iter().any(|p| k.starts_with(p))
-            })
-            .filter(|(k, _)| k != "PATH" && k != "TERM" && k != "COLORTERM")
-            .collect();
-        env.push(("PATH".into(), self.session_path()));
-        env.push(("TERM".into(), "xterm-256color".into()));
-        env.push(("COLORTERM".into(), "truecolor".into()));
-        env.push((
-            "SMURG_SOCKET".into(),
-            self.paths.socket().to_string_lossy().into_owned(),
-        ));
-        env.push(("SMURG_SESSION".into(), id.to_string()));
-        env.push(("SMURG_SESSION_TOKEN".into(), token.to_string()));
-        env.push(("SMURG_WORKSPACE".into(), ws.to_string()));
-        env
     }
 
     async fn on_exit(self: &Arc<Self>, s: &Arc<Session>, _info: ExitInfo) {
@@ -1017,5 +1061,70 @@ impl Daemon {
     /// The visible screen of a local session as plain text (diagnostics and tests).
     pub fn session_screen(&self, id: &SessionId) -> Option<String> {
         self.session(id).map(|s| s.pty.screen_text())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_env_is_the_same_for_every_standing() {
+        let mut base: Vec<(String, String)> = vec![
+            ("ORCA_X".into(), "1".into()),
+            ("CLAUDE_CODE_USE_BEDROCK".into(), "1".into()),
+            ("GIT_EDITOR".into(), "true".into()),
+            ("CLAUDE_CODE_MESSAGING_TOKEN".into(), "x".into()),
+            ("SMURG_HOME".into(), "/tmp/h".into()),
+            ("SMURG_CLAUDE_BIN".into(), "/tmp/claude".into()),
+            ("PATH".into(), "/old".into()),
+        ];
+        for n in crate::config::CHILD_ENV {
+            base.push(((*n).to_string(), "inherited".into()));
+        }
+        let id = SessionId::from_random_bytes([1; 8]);
+        let ws = WorkspaceId::from_random_bytes([2; 16]);
+        let env = session_env(
+            base.into_iter(),
+            "/smurg/bin:/old".into(),
+            "/s/run/daemon.sock".into(),
+            &id,
+            "tok",
+            &ws,
+        );
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("ORCA_X"), Some("1"));
+        assert_eq!(get("CLAUDE_CODE_USE_BEDROCK"), Some("1"));
+        assert_eq!(get("GIT_EDITOR"), None);
+        assert_eq!(get("CLAUDE_CODE_MESSAGING_TOKEN"), None);
+        assert_eq!(get("SMURG_HOME"), None);
+        assert_eq!(get("SMURG_CLAUDE_BIN"), None);
+        assert_eq!(get("PATH"), Some("/smurg/bin:/old"));
+        for n in crate::config::CHILD_ENV {
+            match *n {
+                // smurg sets these itself, with its own values.
+                "SMURG_SOCKET" => assert_eq!(get(n), Some("/s/run/daemon.sock")),
+                "SMURG_SESSION" => assert_eq!(get(n), Some(id.to_string().as_str())),
+                "SMURG_SESSION_TOKEN" => assert_eq!(get(n), Some("tok")),
+                "SMURG_WORKSPACE" => assert_eq!(get(n), Some(ws.to_string().as_str())),
+                _ => assert_eq!(get(n), None, "{n}"),
+            }
+        }
+        // Every name appears once.
+        let mut names: Vec<&str> = env.iter().map(|(n, _)| n.as_str()).collect();
+        names.sort_unstable();
+        let before = names.len();
+        names.dedup();
+        assert_eq!(names.len(), before);
+        // A `GIT_EDITOR` a person set stays.
+        let kept = session_env(
+            vec![("GIT_EDITOR".to_string(), "vim".to_string())].into_iter(),
+            String::new(),
+            String::new(),
+            &id,
+            "tok",
+            &ws,
+        );
+        assert!(kept.iter().any(|(n, v)| n == "GIT_EDITOR" && v == "vim"));
     }
 }

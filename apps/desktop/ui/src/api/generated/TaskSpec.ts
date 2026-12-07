@@ -46,4 +46,10 @@ created_at: number,
  * a task's worker). The receiver counts at least 1; its worker may start a task only while the
  * depth stays at most 2.
  */
-depth: number, };
+depth: number, 
+/**
+ * True when the chain of tasks began with the requester machine's owner: the requester is the owner
+ * token or a session whose standing is `owner`. A receiver takes it only when `from_user` is its
+ * own account; absent reads false.
+ */
+owner_chain?: boolean, };

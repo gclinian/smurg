@@ -567,7 +567,7 @@ fn need_session(what: &str) -> Result<(), CliError> {
     }
     let message = if client::claude_pid().is_some() {
         format!(
-            "`smurg {what}` is for an agent, and this Claude Code is not one yet: run `smurg session register` first (`smurg skills get smurg` says when)"
+            "`smurg {what}` is for an agent, and this Claude Code is not one yet: run `smurg setup` (it registers it)"
         )
     } else {
         format!(
@@ -596,8 +596,7 @@ fn session_register(
             "`smurg session register` is run by a Claude Code about itself (CLAUDE_PID is not set here): ask the Claude Code you want in the workspace to run it",
         ));
     };
-    // Registered already: the daemon refuses the owner's auth from a registered session's processes,
-    // so ask as that session.
+    // Registered already: ask as that session.
     if let Some(link) = client::registered_session()
         && let Ok(mut c) = Client::connect_with(Auth::Session {
             session: link.session,
@@ -626,7 +625,7 @@ fn session_register(
         return Ok(());
     }
     let cwd = std::env::current_dir()?;
-    let r = Client::connect_with(client::owner_auth_for_register()?)?.call(SessionRegisterParams {
+    let r = Client::connect_with(client::owner_auth()?)?.call(SessionRegisterParams {
         workspace: ws,
         cwd: cwd.to_string_lossy().into_owned(),
         name,
@@ -650,8 +649,17 @@ fn session_register(
 
 /// `smurg plugin …`: the plugin for a person's own Claude Code.
 fn plugin_cmd(cmd: PluginCmd, json: bool) -> Result<(), CliError> {
-    if inside::in_session() {
-        return Err(inside::owner_only());
+    // The standing check of the people commands (section 3 rule 5): a session that works for another
+    // member may not change the plugin. `path` only reads.
+    if !matches!(cmd, PluginCmd::Path) && client::session_env().is_some() {
+        match Client::connect() {
+            Ok(mut c) => c.require_owner_standing(match cmd {
+                PluginCmd::Install => "plugin install",
+                _ => "plugin uninstall",
+            })?,
+            Err(e) if e.code == ErrorCode::DaemonNotRunning => {}
+            Err(e) => return Err(e),
+        }
     }
     let paths = smurg_daemon::StatePaths::new(client::state_dir()?);
     let exe = std::env::current_exe()?;
@@ -806,7 +814,9 @@ fn find_session_on(
 
 fn run(cli: Cli) -> Result<(), CliError> {
     let json = cli.json;
-    let ws = cli.workspace;
+    // Inside a session, the people commands act on its workspace unless `--workspace` names another.
+    let explicit_ws = cli.workspace;
+    let ws = explicit_ws.or_else(client::own_workspace);
     match cli.cmd {
         Cmd::Hook { event } => {
             // Reached only when `hook` is not the first argument (for example after --json).
@@ -1173,7 +1183,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
             Ok(())
         }
         Cmd::Plugin(cmd) => plugin_cmd(cmd, json),
-        Cmd::Session(SessionCmd::Register { name, title }) => session_register(ws, name, title, json),
+        Cmd::Session(SessionCmd::Register { name, title }) => {
+            session_register(explicit_ws, name, title, json)
+        }
         Cmd::Session(SessionCmd::Me) => {
             need_session("session me")?;
             let r = Client::connect()?.call(SessionMeParams {})?;
@@ -1194,6 +1206,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             }
             say!("workspace: {}", r.workspace);
             say!("status: {}", render::status(r.session.status));
+            say!("{}", render::people_commands(r.standing));
             if r.session.external {
                 say!(
                     "started by: your user (registered; smurg has no terminal of it). hooks: {}",

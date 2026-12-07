@@ -1727,6 +1727,7 @@ async fn hostile_peer_is_refused_and_others_are_unaffected() {
         thread: None,
         task: None,
         created_at: 1,
+        for_member: false,
     };
     let mut next = 1u64;
     let mut ask = async |e: &mut Raw, ch: &mut Channel, body: PeerReq| {
@@ -2716,6 +2717,7 @@ fn eve_mail(ws: WorkspaceId, eve: &UserId, id: &str, from: &str, to: &str, kind:
         thread: None,
         task: None,
         created_at: 1,
+        for_member: false,
     }
 }
 
@@ -3372,5 +3374,125 @@ async fn outbox_mail_to_a_removed_machine_is_failed() {
     .await;
     assert!(a.d.outbox(&a.ws()).is_empty());
     drop(a);
+    r.shutdown().await;
+}
+
+/// The worker of a task with this title on `n`, once it runs, and its output once `session me` ran.
+async fn worker_standing(n: &Node, title: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let addr = loop {
+        let t = n.tasks().await;
+        if let Some(Address::Agent { session, .. }) = t
+            .iter()
+            .find(|t| t.title == title && t.state == TaskState::Running)
+            .and_then(|t| t.session.clone())
+        {
+            break session;
+        }
+        assert!(Instant::now() < deadline, "no running task {title} on {}", n.name);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let s =
+        n.d.local_sessions(&n.ws())
+            .into_iter()
+            .find(|s| s.name == addr)
+            .unwrap();
+    n.wait_output(&s.id, "people commands:").await;
+    n.output(&s.id)
+}
+
+/// `TaskSpec.owner_chain` across the owner's own machines: a chain that began with the owner runs as
+/// the owner's own on the other machine; one that began with Bob does not, also one hop further on
+/// Alice's other machine; a forged chain from Bob's account and a spec without the field (a 0.8.3 own
+/// machine) do not either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn owner_chain_across_own_machines() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let a2 = node("a2-box").await;
+    a2.login(&r, "Alice").await;
+    let inv = a.invite(1).await;
+    let mut conn = a2.conn().await;
+    let pending = conn
+        .send(
+            JoinParams {
+                link: inv.link.clone(),
+                folder: a2.proj.to_string_lossy().into_owned(),
+                machine_name: None,
+            },
+            a2.owner(),
+        )
+        .await;
+    let item = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::MachineJoin { .. }))
+        .await;
+    a.api(InboxAnswerParams {
+        workspace: None,
+        item: item.id,
+        answer: InboxAnswer::Allow,
+    })
+    .await
+    .unwrap();
+    let _: WorkspaceResult = conn.response(&pending).await.into_result().unwrap();
+    connected(&a, &a2).await;
+    connected(&b, &a2).await;
+
+    // The owner's task from A1 to A2.
+    a.api(TaskStartParams {
+        workspace: None,
+        to: "a2-box".parse().unwrap(),
+        spec: "run: smurg session me\nhold: 30".into(),
+        title: Some("owners".into()),
+        worktree: WorktreeSpec::Current,
+    })
+    .await
+    .unwrap();
+    let out = worker_standing(&a2, "owners").await;
+    assert!(out.contains("people commands: yes"), "{out}");
+
+    // Bob's task to A1 (Bob has the agent role there: a task from a viewer still waits), and its task
+    // to A2.
+    a.grant("Bob", Some(Role::Agent), None).await;
+    b.api(TaskStartParams {
+        workspace: None,
+        to: "a-box".parse().unwrap(),
+        spec: "run: smurg session me\nrun: smurg task start --to a2-box --title hop --spec 'run: smurg session me'\nhold: 30"
+            .into(),
+        title: Some("bobs".into()),
+        worktree: WorktreeSpec::Current,
+    })
+    .await
+    .unwrap();
+    let out = worker_standing(&a, "bobs").await;
+    assert!(out.contains("people commands: no"), "{out}");
+    let out = worker_standing(&a2, "hop").await;
+    assert!(out.contains("people commands: no"), "{out}");
+
+    // A forged chain from Bob's account, and a spec without the field from Alice's own account.
+    a2.grant("Bob", Some(Role::Agent), None).await;
+    let bob = b.api(StatusParams {}).await.unwrap().account.unwrap().user_id;
+    let alice = a.api(StatusParams {}).await.unwrap().account.unwrap().user_id;
+    for (user, from, title, owner_chain) in [
+        (bob, "b-box/b1", "forged", true),
+        (alice, "a-box/a9", "old", false),
+    ] {
+        let spec = TaskSpec {
+            id: smurg_proto::ids::TaskId::derive("peer-test", title),
+            workspace: a2.ws(),
+            from: from.parse().unwrap(),
+            from_user: user,
+            title: title.into(),
+            spec: "run: smurg session me\nhold: 30".into(),
+            worktree: WorktreeSpec::Current,
+            created_at: 1,
+            depth: 1,
+            owner_chain,
+        };
+        let up = a2.d.incoming_task(a2.ws(), spec).await.unwrap();
+        assert_eq!(up.state, TaskState::Running, "{title}: {up:?}");
+        let out = worker_standing(&a2, title).await;
+        assert!(out.contains("people commands: no"), "{title}: {out}");
+    }
+    drop((a, b, a2));
     r.shutdown().await;
 }

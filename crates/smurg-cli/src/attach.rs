@@ -461,7 +461,7 @@ pub fn run(mut c: Client, t: Target) -> Result<(), CliError> {
         },
     )?;
     let mut writer = c.try_clone_stream()?;
-    let auth = c.auth().clone();
+    let auth = c.owner_auth()?;
     let raw = RawMode::enter();
     let mut out = std::io::stdout();
     let _ = out.write_all(b"\x1b[2J\x1b[H");

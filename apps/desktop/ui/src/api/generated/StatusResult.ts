@@ -34,4 +34,9 @@ workspaces: Array<WorkspaceInfo>,
 /**
  * The daemon's process id.
  */
-pid: number, };
+pid: number, 
+/**
+ * The local API's capability number ([`LOCAL_API`]). Absent, as from smurg 0.8.3, reads 0: a newer
+ * CLI then knows that the daemon runs an older smurg.
+ */
+api: number, };

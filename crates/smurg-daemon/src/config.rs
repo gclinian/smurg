@@ -100,6 +100,54 @@ impl Config {
     }
 }
 
+/// Variables Claude Code sets in the processes it starts, and smurg's own session variables.
+pub const CHILD_ENV: &[&str] = &[
+    "CLAUDECODE",
+    "AI_AGENT",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_ENV_FILE",
+    "CLAUDE_PROJECT_DIR",
+    "CLAUDE_JOB_DIR",
+    "TRACEPARENT",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_TMPDIR",
+    "CLAUDE_CODE_INVOKED_SKILLS",
+    "CLAUDE_CODE_BRIDGE_SESSION_ID",
+    "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS",
+    "CLAUDE_CODE_ARTIFACT",
+    "SMURG_SESSION",
+    "SMURG_SESSION_TOKEN",
+    "SMURG_SOCKET",
+    "SMURG_WORKSPACE",
+    "NoDefaultCurrentDirectoryInExePath",
+];
+
+/// Prefixes of variables Claude Code sets in the processes it starts.
+pub const CHILD_ENV_PREFIXES: &[&str] = &[
+    "CLAUDE_CODE_MESSAGING_",
+    "CLAUDE_CODE_STARTER_",
+    "CLAUDE_PLUGIN_",
+    "CLAUDE_AGENT_SDK_",
+    "CLAUDE_PREVIEW_",
+];
+
+/// True for a variable that a process smurg starts must not inherit: one of [`CHILD_ENV`], one that
+/// starts with one of [`CHILD_ENV_PREFIXES`], and `GIT_EDITOR` when it is `true` (Claude Code sets that;
+/// it would make `git commit` without `-m` abort in every terminal of the app). Settings such as
+/// `SMURG_HOME`, `CLAUDE_CODE_USE_BEDROCK`, `ANTHROPIC_*` or `HTTPS_PROXY` are not in the list.
+pub fn is_child_env(name: &str, value: &str) -> bool {
+    CHILD_ENV.contains(&name)
+        || CHILD_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
+        || (name == "GIT_EDITOR" && value == "true")
+}
+
 /// `$SMURG_HOME`, or `~/.smurg/node`.
 pub fn default_state_dir() -> std::io::Result<PathBuf> {
     if let Some(h) = std::env::var_os("SMURG_HOME").filter(|v| !v.is_empty()) {

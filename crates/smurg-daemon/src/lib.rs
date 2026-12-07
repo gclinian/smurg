@@ -69,6 +69,9 @@ pub struct Daemon {
     state: Mutex<State>,
     sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
     pending: Mutex<HashMap<SessionId, Arc<Notify>>>,
+    /// The Claude Code process ids a `session.register` is working on: a second register of the same
+    /// Claude Code waits until the first is done, then finds its session.
+    registering: Mutex<std::collections::HashSet<u32>>,
     events: broadcast::Sender<Event>,
     persist: persist::Persister,
     shutdown: watch::Sender<bool>,
@@ -224,6 +227,7 @@ impl Daemon {
             }),
             sessions: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
+            registering: Mutex::new(std::collections::HashSet::new()),
             events,
             persist,
             shutdown,

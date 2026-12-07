@@ -10,7 +10,8 @@ use crate::state::{MAX_TASK_DEPTH, StoredKind, TaskRec};
 use crate::{Daemon, Save, util, worktree};
 use smurg_proto::ids::{MachineId, MailId, SessionId, TaskId, WorkspaceId};
 use smurg_proto::local::{
-    RequestId, TaskDoneParams, TaskListParams, TaskListResult, TaskOneResult, TaskShowParams, TaskStartParams,
+    RequestId, Standing, TaskDoneParams, TaskListParams, TaskListResult, TaskOneResult, TaskShowParams,
+    TaskStartParams,
 };
 use smurg_proto::peer::{PeerReq, PeerRes, is_offer_answer};
 use smurg_proto::types::{
@@ -152,13 +153,15 @@ impl Daemon {
                 .ok_or_else(|| ApiError::not_found("no such workspace"))?;
             let mut depth = 1u8;
             if let Some(s) = caller.session() {
-                // The worker of a task starts a task one level deeper.
-                if let Some(t) = w
+                // The worker of tasks starts a task one level deeper than the deepest it works on.
+                if let Some(d) = w
                     .tasks
                     .iter()
-                    .find(|t| t.worker == Some(s.id) && !t.task.state.is_final())
+                    .filter(|t| t.worker == Some(s.id) && !t.task.state.is_final())
+                    .map(|t| t.depth)
+                    .max()
                 {
-                    depth = t.depth.saturating_add(1);
+                    depth = d.saturating_add(1);
                 }
                 if depth > MAX_TASK_DEPTH {
                     return Err(ApiError::forbidden(format!(
@@ -187,6 +190,12 @@ impl Daemon {
             .title
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| clip_line(&util::first_line(&p.spec, 80), MAX_LINE_CHARS));
+        // The chain began with this machine's owner when the owner token gives it (which a `member`
+        // session's process cannot use) or a session whose standing is `owner`.
+        let owner_chain = match caller {
+            Caller::Owner => true,
+            Caller::Session(s) => s.standing() == Standing::Owner,
+        };
         let spec = TaskSpec {
             id,
             workspace: ws,
@@ -197,6 +206,7 @@ impl Daemon {
             worktree: p.worktree,
             created_at: util::now_ms(),
             depth,
+            owner_chain,
         };
         if target != self.machine_id {
             let task = self
@@ -238,6 +248,7 @@ impl Daemon {
                 requester_machine: None,
                 update_pending: false,
                 depth: spec.depth,
+                owner_chain: spec.owner_chain,
             });
             self.save_task(w, &id);
             self.publish_task(ws, &task);
@@ -385,6 +396,10 @@ impl Daemon {
                 self.check_held_cap(w, &spec.from_user, spec.spec.len() + spec.title.len())?;
             }
             let depth = spec.depth.clamp(1, MAX_TASK_DEPTH);
+            // Taken only from this machine's own account: a chain another member began is never the
+            // owner's.
+            let owner_chain = spec.owner_chain
+                && w.my_user(&self.machine_id).unwrap_or_else(crate::local_user) == spec.from_user;
             let mut task = Task::offered(spec, self.machine_id);
             if hold {
                 task.state = TaskState::Held;
@@ -396,6 +411,7 @@ impl Daemon {
                 requester_machine,
                 update_pending: false,
                 depth,
+                owner_chain,
             });
             self.save_task(w, &id);
             if hold {
@@ -413,7 +429,7 @@ impl Daemon {
 
     /// Starts the worker of an allowed task: the worktree when asked, then the `claude` session.
     pub(crate) async fn run_task(self: &Arc<Self>, ws: WorkspaceId, id: TaskId) -> ApiResult<Task> {
-        let (task, folder, from_member, from_email, own) = {
+        let (task, folder, from_member, from_email, own, owner_chain) = {
             let st = self.state();
             let w = st
                 .workspaces
@@ -430,8 +446,12 @@ impl Daemon {
                 w.member_name(&t.task.from_user),
                 w.member_email(&t.task.from_user),
                 w.own_account(&self.machine_id(), &t.task.from_user),
+                t.owner_chain,
             )
         };
+        // The worker is the owner's own only when the chain of tasks began with the owner (section 3
+        // rule 5); its preamble says so by the same rule.
+        let owners = own && owner_chain;
         let worktree = match &task.worktree {
             WorktreeSpec::Current => None,
             WorktreeSpec::New(name) => {
@@ -455,10 +475,11 @@ impl Daemon {
                 name: Some(format!("task-{short}")),
                 worktree,
                 title: Some(task.title.clone()),
-                prompt: Some(preamble(&task, &from_member, &from_email, own)),
+                prompt: Some(preamble(&task, &from_member, &from_email, owners)),
                 cols: None,
                 rows: None,
                 task: Some(id),
+                standing: if owners { Standing::Owner } else { Standing::Member },
             })
             .await;
         let s = match started {
@@ -527,6 +548,10 @@ impl Daemon {
             body,
             sender,
         } = note;
+        // A worker that works for another member writes that member's text.
+        let for_member = sender
+            .and_then(|s| self.session(&s))
+            .is_some_and(|s| s.standing() == Standing::Member);
         let (from, from_user) = {
             let st = self.state();
             let Some(w) = st.workspaces.get(&ws) else { return };
@@ -557,6 +582,7 @@ impl Daemon {
             thread: None,
             task: Some(task.id),
             created_at: util::now_ms(),
+            for_member,
         };
         if let Err(e) = self.send_mail(&ws, mail, sender) {
             eprintln!("smurg daemon: cannot mail the requester of {}: {e}", task.id);
@@ -812,15 +838,21 @@ impl Daemon {
     /// `TaskUpdate`, or a refused offer): the requester gets the result or an escalation, written by
     /// this machine.
     pub(crate) fn task_final_note(&self, ws: WorkspaceId, task: &Task) {
-        let (machine, sender) = {
+        let (machine, sender, for_member) = {
             let st = self.state();
             let Some(w) = st.workspaces.get(&ws) else { return };
-            let name = w
-                .roster
-                .machine(&task.on_machine)
+            let on = w.roster.machine(&task.on_machine);
+            let name = on
                 .map(|m| m.name.clone())
                 .unwrap_or_else(|| task.on_machine.to_string());
-            (name, w.task_get(&task.id).and_then(|t| t.requester))
+            // A worker on another machine of this account works for another member when the chain did
+            // not begin with the owner (its standing there is `member`).
+            let me = w.my_user(&self.machine_id).unwrap_or_else(crate::local_user);
+            let rec = w.task_get(&task.id);
+            let for_member = on.is_some_and(|m| m.user_id == me)
+                && task.session.is_some()
+                && !rec.is_some_and(|t| t.owner_chain);
+            (name, rec.and_then(|t| t.requester), for_member)
         };
         let scope = format!("{}:{}", task.on_machine, task.id);
         let (kind, subject, body, tag) = match task.state {
@@ -882,6 +914,7 @@ impl Daemon {
             thread: None,
             task: Some(task.id),
             created_at: util::now_ms(),
+            for_member,
         };
         let _ = sender;
         if let Err(e) = self.send_mail(&ws, mail, None) {

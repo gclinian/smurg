@@ -233,6 +233,14 @@ impl Daemon {
                         "the title must be one line of at most 200 characters without control characters",
                     ));
                 }
+                // A session the owner started from another own machine is the owner's; one another member
+                // started works for that member.
+                let mine = self
+                    .state()
+                    .workspaces
+                    .get(ws)
+                    .and_then(|w| w.my_user(&self.machine_id()))
+                    .is_some_and(|me| me == caller.user);
                 let s = self
                     .start_session(StartReq {
                         ws: *ws,
@@ -244,6 +252,11 @@ impl Daemon {
                         cols: None,
                         rows: None,
                         task: None,
+                        standing: if mine {
+                            smurg_proto::local::Standing::Owner
+                        } else {
+                            smurg_proto::local::Standing::Member
+                        },
                     })
                     .await
                     .map_err(api)?;
@@ -670,6 +683,7 @@ impl Daemon {
             thread: Some(mail.thread.unwrap_or(mail.id)),
             task: mail.task,
             created_at: util::now_ms(),
+            for_member: false,
         };
         let _ = self.send_mail(ws, note, None);
     }

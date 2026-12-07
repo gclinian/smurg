@@ -23,7 +23,8 @@ pub enum ErrorCode {
     Unauthorized,
     /// The caller's grant does not allow this (section 3 rule 2).
     Forbidden,
-    /// The op needs the owner's auth; a session auth was given (section 3 rule 5).
+    /// The op needs the owner token, or the owner token came from a process of a session that may not use
+    /// it (section 3 rule 5).
     OwnerOnly,
     /// The named thing does not exist.
     NotFound,

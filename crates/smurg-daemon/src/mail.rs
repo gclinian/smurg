@@ -10,7 +10,7 @@ use smurg_proto::ErrorCode;
 use smurg_proto::ids::{MachineId, MailId, SessionId, WorkspaceId};
 use smurg_proto::local::{
     Event, MailCheckParams, MailCheckResult, MailEvent, MailListParams, MailListResult, MailReplyParams,
-    MailSendParams, MailSendResult, RequestId,
+    MailSendParams, MailSendResult, RequestId, Standing,
 };
 use smurg_proto::types::{
     Address, Delivery, Grant, MAX_LINE_CHARS, Mail, MailKind, MailView, SessionStatus, clip_line,
@@ -308,7 +308,7 @@ impl Daemon {
     pub(crate) fn incoming_mail_from(
         &self,
         ws: &WorkspaceId,
-        mail: Mail,
+        mut mail: Mail,
         solicited: bool,
         from: Option<MachineId>,
     ) -> ApiResult<bool> {
@@ -322,6 +322,13 @@ impl Daemon {
                 .workspaces
                 .get_mut(ws)
                 .ok_or_else(|| ApiError::not_found("no such workspace"))?;
+            // `for_member` is taken only from this machine's own account: another account's mail is
+            // that member's text anyway.
+            if mail.for_member
+                && w.my_user(&self.machine_id).unwrap_or_else(crate::local_user) != mail.from_user
+            {
+                mail.for_member = false;
+            }
             let key = MailKey { id: mail.id, from };
             if let Some(r) = w.mail_get(&key) {
                 return Ok(r.held);
@@ -560,6 +567,7 @@ impl Daemon {
             thread: None,
             task: p.task,
             created_at: util::now_ms(),
+            for_member: caller.session().is_some_and(|s| s.standing() == Standing::Member),
         };
         self.send_mail(&ws, mail, caller.session().map(|s| s.id))
     }
@@ -639,6 +647,7 @@ impl Daemon {
                         thread: Some(o.thread.unwrap_or(o.id)),
                         task: o.task,
                         created_at: util::now_ms(),
+                        for_member: caller.session().is_some_and(|s| s.standing() == Standing::Member),
                     },
                 ));
                 self.save_mail(w, &key);
@@ -1017,6 +1026,7 @@ impl Daemon {
                     thread: Some(orig.mail.thread.unwrap_or(orig.mail.id)),
                     task: orig.mail.task,
                     created_at: util::now_ms(),
+                    for_member: false,
                 }
             }
             (Some(_), _) if orig.mail.from.is_agent() => Mail {
@@ -1032,6 +1042,7 @@ impl Daemon {
                 thread: Some(orig.mail.thread.unwrap_or(orig.mail.id)),
                 task: orig.mail.task,
                 created_at: util::now_ms(),
+                for_member: false,
             },
             _ => return,
         };
@@ -1095,6 +1106,7 @@ impl Daemon {
                     thread: Some(orig.mail.thread.unwrap_or(orig.mail.id)),
                     task: orig.mail.task,
                     created_at: util::now_ms(),
+                    for_member: false,
                 };
                 // Written here, about mail this machine sent: delivered whatever that member's grant
                 // says (it is not their mail).

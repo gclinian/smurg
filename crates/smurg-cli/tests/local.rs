@@ -1250,15 +1250,19 @@ async fn task_worker_exit_is_lost_with_escalation() {
     assert!(esc.mail.body.contains("without `smurg task done`"));
 }
 
+/// A session that works for another member (a task from Ann) is refused the people commands, and an
+/// owner-only op refuses a session's auth from anywhere.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn owner_only_ops_refuse_session_auth() {
     let e = env().await;
-    let a = e
-        .start(
-            "a",
-            Some("run: echo TOKEN=$SMURG_SESSION_TOKEN\nrun: smurg inbox\nrun: smurg grant someone --role agent"),
-        )
-        .await;
+    let ann = admit_ann(&e).await;
+    let a = task_from_ann(
+        &e,
+        &ann,
+        "auth",
+        "run: echo TOKEN=$SMURG_SESSION_TOKEN\nrun: smurg inbox\nrun: smurg grant someone --role agent",
+    )
+    .await;
     e.wait_output(&a.id, "[idle]").await;
     let out = e.output(&a.id);
     assert_eq!(out.matches("error: owner_only:").count(), 2, "{out}");
@@ -1368,7 +1372,47 @@ fn mail_from_ann(e: &Env, user: &UserId, rid: &str, body: &str) -> Mail {
         thread: None,
         task: None,
         created_at: 1,
+        for_member: false,
     }
+}
+
+/// Ann as a member of the workspace, with the `agent` role: a task from a viewer still waits in the
+/// inbox (until tasks follow the mail setting).
+async fn admit_ann(e: &Env) -> UserId {
+    let (user, member, machine) = ann();
+    e.d.admit_member(&e.ws, member, Some(machine)).unwrap();
+    let o = e.cli(&["grant", "Ann", "--role", "agent"]).await;
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    user
+}
+
+/// A task from Ann's agent (as Ann's machine offers it) with this spec; the session that runs it.
+async fn task_from_ann(e: &Env, user: &UserId, rid: &str, spec: &str) -> SessionInfo {
+    task_from(e, user, rid, spec, false).await
+}
+
+async fn task_from(e: &Env, user: &UserId, rid: &str, spec: &str, owner_chain: bool) -> SessionInfo {
+    let spec = TaskSpec {
+        id: smurg_proto::ids::TaskId::derive("ann-session", rid),
+        workspace: e.ws,
+        from: "ann-pc/claude-1".parse().unwrap(),
+        from_user: user.clone(),
+        title: format!("ann {rid}"),
+        spec: spec.into(),
+        worktree: WorktreeSpec::Current,
+        created_at: 1,
+        depth: 1,
+        owner_chain,
+    };
+    let up = e.d.incoming_task(e.ws, spec).await.unwrap();
+    assert_eq!(up.state, TaskState::Running, "{up:?}");
+    let Some(Address::Agent { session, .. }) = up.session else {
+        panic!("{up:?}")
+    };
+    e.d.local_sessions(&e.ws)
+        .into_iter()
+        .find(|s| s.name == session)
+        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1489,6 +1533,7 @@ async fn held_mail_from_another_member() {
         worktree: WorktreeSpec::Current,
         created_at: 1,
         depth: 1,
+        owner_chain: false,
     };
     let up = e.d.incoming_task(e.ws, spec).await.unwrap();
     assert_eq!(up.state, TaskState::Held);
@@ -2640,42 +2685,145 @@ async fn stuck_states_fall_back_to_idle() {
     e.wait_status(&b.id, SessionStatus::Idle).await;
 }
 
-/// V1 (daemon side): an owner-auth request from a process inside a `claude` session is refused, even
-/// with the right owner token and without the session's variables. The same request from outside
-/// works.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn owner_token_from_inside_a_session_is_refused() {
-    let e = env().await;
-    let script = e.proj.join("owner.py");
-    let sock = e.home.join("run/daemon.sock");
+/// A Python stand-in for a process that talks to the daemon itself with the owner token: `python3
+/// <script> <out file or -> <step>…`, where a step is an op name (`grant.set` sets Ann's role), `wait:<file>`
+/// (waits until the file exists) or `detach` (its own process group, so the end of its session's
+/// process group does not end it). Every answer is one line `ANSWER <op> <response>`.
+fn owner_script(e: &Env) -> PathBuf {
+    let script = e.root.join("owner.py");
     std::fs::write(
         &script,
         format!(
-            "import socket,sys\ntok=open('{}').read().strip()\ns=socket.socket(socket.AF_UNIX)\ns.connect('{}')\ns.sendall(('{{\"id\":1,\"op\":\"inbox.list\",\"params\":{{}},\"auth\":{{\"owner\":\"'+tok+'\"}}}}\\n').encode())\nprint('ANSWER', s.makefile().readline().strip())\n",
-            e.home.join("run/owner.token").display(),
-            sock.display()
+            r#"import socket,sys,os,time,signal
+tok=open('{tok}').read().strip()
+out=sys.stdout if sys.argv[1]=='-' else open(sys.argv[1],'a')
+s=None
+for i,op in enumerate(sys.argv[2:]):
+    if op=='detach':
+        os.setpgid(0,0)
+        signal.signal(signal.SIGHUP,signal.SIG_IGN)
+        continue
+    if op.startswith('wait:'):
+        while not os.path.exists(op[5:]):
+            time.sleep(0.1)
+        continue
+    if s is None:
+        s=socket.socket(socket.AF_UNIX)
+        s.connect('{sock}')
+        f=s.makefile()
+    params='{{"member":"Ann","role":"agent"}}' if op=='grant.set' else '{{}}'
+    s.sendall(('{{"id":%d,"op":"%s","params":%s,"auth":{{"owner":"%s"}}}}\n'%(i,op,params,tok)).encode())
+    print('ANSWER',op,f.readline().strip(),file=out,flush=True)
+"#,
+            tok = e.home.join("run/owner.token").display(),
+            sock = e.home.join("run/daemon.sock").display()
         ),
     )
     .unwrap();
+    script
+}
+
+/// The lines `ANSWER <op> …` of an [`owner_script`] output file, once there are `n`.
+async fn answers(file: &Path, n: usize) -> Vec<String> {
+    let read = || {
+        std::fs::read_to_string(file)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("ANSWER"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    wait_for(&format!("{n} answers in {}", file.display()), 30, || {
+        read().len() >= n
+    })
+    .await;
+    read()
+}
+
+/// V1 (daemon side): an owner-auth request from a process of a session that works for another member
+/// is refused, even with the right owner token and without the session's variables; from an owner
+/// session's process and from outside it works. The connection remembers what it matched, not the
+/// decision: the list of member sessions is matched again when it changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn owner_token_from_inside_a_session_is_refused() {
+    let e = env().await;
+    let ann = admit_ann(&e).await;
+    let script = owner_script(&e);
     let outside = std::process::Command::new("python3")
         .arg(&script)
+        .args(["-", "inbox.list"])
         .output()
         .unwrap();
     assert!(
         String::from_utf8_lossy(&outside.stdout).contains("\"ok\":true"),
         "{outside:?}"
     );
-    let a = e
+    // An owner session's process, on one connection: allowed while no member session runs, and still
+    // allowed after Ann's task session started (the owner's process is not in it).
+    let owner_out = e.root.join("owner.out");
+    let flag = e.root.join("flag1");
+    let o = e
         .start(
-            "a",
+            "o",
             Some(&format!(
-                "run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN python3 {}",
-                script.display()
+                "run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN python3 {} {} status wait:{} grant.set >/dev/null 2>&1 &",
+                script.display(),
+                owner_out.display(),
+                flag.display()
             )),
         )
         .await;
-    e.wait_output(&a.id, "ANSWER").await;
-    assert!(e.output(&a.id).contains("owner_only"), "{}", e.output(&a.id));
+    let first = answers(&owner_out, 1).await;
+    assert!(first[0].contains("\"ok\":true"), "{first:?}");
+    let a = task_from_ann(&e, &ann, "busy", "hold: 60").await;
+    std::fs::write(&flag, "").unwrap();
+    let both = answers(&owner_out, 2).await;
+    assert!(
+        both[1].starts_with("ANSWER grant.set") && both[1].contains("\"ok\":true"),
+        "{both:?}"
+    );
+    e.wait_status(&o.id, SessionStatus::Idle).await;
+
+    // Ann's task session: refused, also with the session variables unset.
+    let b = task_from_ann(
+        &e,
+        &ann,
+        "steal",
+        &format!(
+            "run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN python3 {} - inbox.list",
+            script.display()
+        ),
+    )
+    .await;
+    e.wait_output(&b.id, "ANSWER").await;
+    assert!(e.output(&b.id).contains("owner_only"), "{}", e.output(&b.id));
+    // On one connection from Ann's task session's process: refused while that session runs, allowed
+    // once it has exited (and the other member session too).
+    let member_out = e.root.join("member.out");
+    let flag = e.root.join("flag2");
+    let c = task_from_ann(
+        &e,
+        &ann,
+        "linger",
+        &format!(
+            "run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN python3 {} {} detach status wait:{} status >/dev/null 2>&1 &\nhold: 60",
+            script.display(),
+            member_out.display(),
+            flag.display()
+        ),
+    )
+    .await;
+    let first = answers(&member_out, 1).await;
+    assert!(first[0].contains("owner_only"), "{first:?}");
+    for s in [&a, &b, &c] {
+        e.api(SessionCloseParams { session: s.id }).await.unwrap();
+    }
+    for s in [&a, &b, &c] {
+        e.wait_status(&s.id, SessionStatus::Exited).await;
+    }
+    std::fs::write(&flag, "").unwrap();
+    let both = answers(&member_out, 2).await;
+    assert!(both[1].contains("\"ok\":true"), "{both:?}");
 }
 
 /// V1 rest / V8: an agent sees only its own tasks and names only those in `--task`; a task's worker
@@ -2938,10 +3086,13 @@ async fn a_claude_code_registers_itself_and_leaves() {
     let c = OwnClaude::start();
     let link = e.home.join(format!("run/external/{}.json", c.pid()));
 
-    // not an agent yet: the agent commands say how to become one, the hooks answer at once
+    // not an agent yet: the agent commands say how to become one, `agents` answers as the owner, the
+    // hooks answer at once
     let o = c.cli(&e, &["agents"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    let o = c.cli(&e, &["check"]).await;
     assert_eq!(o.status.code(), Some(1));
-    assert!(err_of(&o).contains("smurg session register"), "{}", err_of(&o));
+    assert!(err_of(&o).contains("smurg setup"), "{}", err_of(&o));
     assert_eq!(
         c.hook(&e, "Stop", serde_json::json!({})).await,
         serde_json::json!({})
@@ -3018,14 +3169,10 @@ async fn a_claude_code_registers_itself_and_leaves() {
         out_of(&o)
     );
 
-    // the people commands are refused for it like for any agent
+    // the people commands work for it: it is its person's own
     for args in [vec!["inbox"], vec!["session", "list"], vec!["plugin", "path"]] {
         let o = c.cli(&e, &args).await;
-        assert!(
-            err_of(&o).starts_with("error: owner_only: "),
-            "{args:?}: {}",
-            err_of(&o)
-        );
+        assert!(o.status.success(), "{args:?}: {}", err_of(&o));
     }
     // smurg has no terminal of it
     for err in [
@@ -3077,7 +3224,9 @@ async fn a_claude_code_registers_itself_and_leaves() {
     e.wait_status(&s.id, SessionStatus::Exited).await;
     wait_for("the link file to go", 5, || !link.exists()).await;
     let o = c.cli(&e, &["agents"]).await;
-    assert!(err_of(&o).contains("smurg session register"), "{}", err_of(&o));
+    assert!(o.status.success(), "{}", err_of(&o));
+    let o = c.cli(&e, &["check"]).await;
+    assert!(err_of(&o).contains("smurg setup"), "{}", err_of(&o));
     // a session smurg started cannot leave
     let (own, token) = start_with_token(&e, "started").await;
     let err = Client::connect(&e.home.join("run/daemon.sock"))
@@ -3303,4 +3452,305 @@ async fn the_plugin_for_a_persons_own_claude_code() {
         .unwrap();
     assert_eq!(o.status.code(), Some(0));
     assert!(o.stderr.is_empty() && o.stdout.is_empty());
+}
+
+/// Section 3 rule 5: the people commands work in the owner's own Claude Code, registered or not; a
+/// registered one's people commands act on its own workspace when there are several.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owners_own_claude_code_runs_people_commands() {
+    let e = env().await;
+    let (_, member, machine) = ann();
+    e.d.admit_member(&e.ws, member, Some(machine)).unwrap();
+    let c = OwnClaude::start();
+    for args in [
+        vec!["status"],
+        vec!["members"],
+        vec!["inbox"],
+        vec!["plugin", "path"],
+        vec!["agents"],
+    ] {
+        let o = c.cli(&e, &args).await;
+        assert!(o.status.success(), "unregistered {args:?}: {}", err_of(&o));
+    }
+    c.register(&e, "own").await;
+    for args in [
+        vec!["inbox"],
+        vec!["session", "list"],
+        vec!["grant", "Ann", "--mail", "ask"],
+    ] {
+        let o = c.cli(&e, &args).await;
+        assert!(o.status.success(), "registered {args:?}: {}", err_of(&o));
+    }
+    let o = c.cli(&e, &["session", "me"]).await;
+    assert!(
+        out_of(&o).contains("people commands: yes (your user's own agent)"),
+        "{}",
+        out_of(&o)
+    );
+    let o = c.cli(&e, &["--json", "session", "me"]).await;
+    assert!(out_of(&o).contains("\"standing\": \"owner\""), "{}", out_of(&o));
+
+    // A second workspace, with a member of its own; a Claude Code registered in its folder.
+    let second = e.root.join("second");
+    std::fs::create_dir_all(&second).unwrap();
+    let o = e.cli(&["workspace", "create", second.to_str().unwrap()]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    let ws2 = *e.d.workspace_ids().iter().find(|w| **w != e.ws).unwrap();
+    let zed = UserId::new("zed-account").unwrap();
+    e.d.admit_member(
+        &ws2,
+        Member {
+            user_id: zed.clone(),
+            name: "Zed".into(),
+            email: "zed@example.com".into(),
+            role: MemberRole::Member,
+        },
+        None,
+    )
+    .unwrap();
+    let c2 = OwnClaude::start();
+    let o = c2
+        .command(&e, &["session", "register", "--name", "two"])
+        .current_dir(&second)
+        .output()
+        .await
+        .unwrap();
+    assert!(o.status.success(), "{}", err_of(&o));
+    let o = c2.cli(&e, &["members"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    assert!(
+        out_of(&o).contains("Zed") && !out_of(&o).contains("Ann"),
+        "{}",
+        out_of(&o)
+    );
+    // Without a session the owner names the workspace.
+    let o = e.cli(&["members"]).await;
+    assert!(err_of(&o).contains("no_workspace"), "{}", err_of(&o));
+}
+
+/// Section 3 rule 5: a session smurg started for a task that began with another member works for
+/// that member (`member`): no people commands, with the owner token or without; a task it gives runs
+/// as `member` too. A chain that claims to be the owner's from another account changes nothing. An
+/// owner-started session keeps the people commands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_from_another_member_runs_as_member() {
+    let e = env().await;
+    let ann = admit_ann(&e).await;
+    let script = owner_script(&e);
+    std::fs::write(e.proj.join("sub.txt"), "run: smurg session me\nhold: 30\n").unwrap();
+    let a = task_from_ann(
+        &e,
+        &ann,
+        "member",
+        &format!(
+            "run: smurg inbox\n\
+             run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN python3 {} - inbox.list\n\
+             run: smurg session me\n\
+             run: smurg task start --to {MACHINE} --spec-file sub.txt --title sub\n\
+             hold: 30",
+            script.display()
+        ),
+    )
+    .await;
+    assert!(a.name.starts_with("task-"), "{a:?}");
+    e.wait_or_show("the sub-task to run", 30, || {
+        futures_block(e.tasks())
+            .iter()
+            .any(|t| t.title == "sub" && t.state == TaskState::Running)
+    })
+    .await;
+    e.wait_output(&a.id, "people commands:").await;
+    let out = e.output(&a.id);
+    assert!(out.contains("error: owner_only:"), "{out}");
+    assert!(out.contains("this session works for another member"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.contains("ANSWER inbox.list") && l.contains("owner_only")),
+        "{out}"
+    );
+    assert!(out.contains("people commands: no"), "{out}");
+    let sub = e.tasks().await.into_iter().find(|t| t.title == "sub").unwrap();
+    let Some(Address::Agent { session, .. }) = &sub.session else {
+        panic!("{sub:?}")
+    };
+    let s =
+        e.d.local_sessions(&e.ws)
+            .into_iter()
+            .find(|s| &s.name == session)
+            .unwrap();
+    e.wait_output(&s.id, "people commands:").await;
+    assert!(
+        e.output(&s.id).contains("people commands: no"),
+        "{}",
+        e.output(&s.id)
+    );
+
+    // A forged owner chain from Ann's account: still Ann's.
+    let f = task_from(&e, &ann, "forged", "run: smurg session me\nhold: 30", true).await;
+    e.wait_output(&f.id, "people commands:").await;
+    assert!(
+        e.output(&f.id).contains("people commands: no"),
+        "{}",
+        e.output(&f.id)
+    );
+
+    // An owner-started session keeps them.
+    let o = e
+        .start(
+            "o",
+            Some(&format!(
+                "run: smurg inbox\nrun: smurg session me\nrun: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN python3 {} - inbox.list",
+                script.display()
+            )),
+        )
+        .await;
+    e.wait_output(&o.id, "ANSWER").await;
+    let out = e.output(&o.id);
+    assert!(!out.contains("error:"), "{out}");
+    assert!(out.contains("people commands: yes"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.contains("ANSWER inbox.list") && l.contains("\"ok\":true")),
+        "{out}"
+    );
+}
+
+/// A session's token used from a process of a session that works for another member is refused
+/// (`unauthorized`): a registered Claude Code's (its link file, found by `CLAUDE_PID`) and a started
+/// owner session's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stolen_session_token_is_refused() {
+    let e = env().await;
+    let ann = admit_ann(&e).await;
+    let c = OwnClaude::start();
+    c.register(&e, "own").await;
+    let (owner, token) = start_with_token(&e, "started").await;
+    std::fs::write(e.proj.join("t.txt"), "hold: 1\n").unwrap();
+    let a = task_from_ann(
+        &e,
+        &ann,
+        "steal",
+        &format!(
+            "run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN CLAUDE_PID={pid} smurg task start --to {MACHINE} --spec-file t.txt; echo one-done\n\
+             run: SMURG_SESSION={sid} SMURG_SESSION_TOKEN={token} smurg task start --to {MACHINE} --spec-file t.txt; echo two-done",
+            pid = c.pid(),
+            sid = owner.id,
+        ),
+    )
+    .await;
+    e.wait_output(&a.id, "two-done").await;
+    let out = e.output(&a.id);
+    assert_eq!(
+        out.matches("error: unauthorized: this session's token was used from a process of another session")
+            .count(),
+        2,
+        "{out}"
+    );
+    assert!(
+        !e.tasks().await.iter().any(|t| t.title.starts_with("hold")),
+        "no task was given"
+    );
+}
+
+/// Registers of one Claude Code at the same time give one session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_registers_give_one_session() {
+    let e = env().await;
+    let c = OwnClaude::start();
+    let pid = c.pid();
+    let mut calls = Vec::new();
+    for _ in 0..10 {
+        let sock = e.home.join("run/daemon.sock");
+        let auth = e.owner();
+        let cwd = e.proj.to_string_lossy().into_owned();
+        calls.push(tokio::spawn(async move {
+            Client::connect(&sock)
+                .await
+                .call(
+                    SessionRegisterParams {
+                        workspace: None,
+                        cwd,
+                        name: None,
+                        title: None,
+                        claude_pid: pid,
+                    },
+                    auth,
+                )
+                .await
+                .unwrap()
+        }));
+    }
+    let mut results = Vec::new();
+    for c in calls {
+        results.push(c.await.unwrap());
+    }
+    assert_eq!(results.iter().filter(|r| r.created).count(), 1, "{results:?}");
+    let id = results[0].session.id;
+    assert!(results.iter().all(|r| r.session.id == id), "{results:?}");
+    let live: Vec<SessionInfo> =
+        e.d.local_sessions(&e.ws)
+            .into_iter()
+            .filter(|s| s.status != SessionStatus::Exited)
+            .collect();
+    assert_eq!(live.len(), 1, "{live:?}");
+    let links = std::fs::read_dir(e.home.join("run/external")).unwrap().count();
+    assert_eq!(links, 1);
+}
+
+/// Mail an agent of this account writes while it works for another member is marked as that member's
+/// text (`for_member`), also the result of a task such an agent gave.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mail_from_a_member_session_is_not_your_own() {
+    let e = env().await;
+    let ann = admit_ann(&e).await;
+    let b = e.start("b", None).await;
+    e.wait_status(&b.id, SessionStatus::Idle).await;
+    std::fs::write(e.proj.join("sub.txt"), "task-done: succeeded all done\n").unwrap();
+    let a = task_from_ann(
+        &e,
+        &ann,
+        "mail",
+        &format!(
+            "run: smurg send --to {} --kind status --subject from-ann-task --body hello\n\
+             run: smurg task start --to {MACHINE} --spec-file sub.txt --title sub",
+            Env::addr("b")
+        ),
+    )
+    .await;
+    e.wait_output(&b.id, "Subject: from-ann-task").await;
+    let out = e.output(&b.id);
+    assert!(
+        out.contains("an agent of your user that works for another member"),
+        "{out}"
+    );
+    let m = e
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.subject == "from-ann-task")
+        .unwrap();
+    assert!(m.mail.for_member && !m.from_own, "{m:?}");
+
+    // The sub-task's worker works for Ann too; its result is marked the same way.
+    e.wait_or_show("the result", 30, || {
+        futures_block(e.mail())
+            .iter()
+            .any(|m| m.mail.kind == MailKind::Result && m.mail.to.to_string() == Env::addr(&a.name))
+    })
+    .await;
+    let r = e
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.kind == MailKind::Result)
+        .unwrap();
+    assert!(r.mail.for_member && !r.from_own, "{r:?}");
+    e.wait_output(&a.id, "Kind: result").await;
+    let out = e.output(&a.id);
+    assert!(
+        out.contains("an agent of your user that works for another member"),
+        "{out}"
+    );
+    let sub = e.tasks().await.into_iter().find(|t| t.title == "sub").unwrap();
+    assert_eq!(sub.state, TaskState::Done);
 }

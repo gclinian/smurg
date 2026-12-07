@@ -31,9 +31,14 @@ pub(crate) struct Conn {
     pub attached: HashMap<SessionId, JoinHandle<()>>,
     /// Where the connection comes from.
     pub peer: crate::server::Peer,
-    /// The last owner-process check: the session pids it was made against and its answer.
-    owner_check: Option<(Vec<u32>, bool)>,
+    /// The last process check: the live `member` sessions it was made against (sorted) and the one
+    /// the connecting process belongs to, if any. The decision is made per request from it.
+    peer_check: Option<PeerCheck>,
 }
+
+/// What [`Conn::peer_check`] remembers: the live `member` sessions (id, pid), sorted, and the one the
+/// connecting process belongs to.
+type PeerCheck = (Vec<(SessionId, u32)>, Option<SessionId>);
 
 impl Conn {
     pub fn new(out: mpsc::Sender<String>, closed: watch::Receiver<bool>, peer: crate::server::Peer) -> Self {
@@ -44,7 +49,7 @@ impl Conn {
             subs: Vec::new(),
             attached: HashMap::new(),
             peer,
-            owner_check: None,
+            peer_check: None,
         }
     }
 }
@@ -65,6 +70,13 @@ fn session_only(op: &str) -> ApiError {
     ApiError::bad(format!(
         "{op} is called by a session about itself (inside a session smurg started, or a Claude Code that registered itself)"
     ))
+}
+
+/// The refusal of a people command from a process of a `member` session (section 3 rule 5).
+pub(crate) fn member_refusal(op: &str) -> String {
+    format!(
+        "`{op}` is for the machine's owner and the owner's own agents: this session works for another member (a task from them, or a session they started)"
+    )
 }
 
 fn ok<T: Serialize>(v: &T) -> ApiResult<serde_json::Value> {
@@ -138,7 +150,7 @@ impl Daemon {
         if !op.auth().permits(auth) {
             return Err(ApiError::new(
                 ErrorCode::OwnerOnly,
-                format!("{} is for the machine's owner only, not for an agent", op.name()),
+                format!("{} needs the owner token: a session's auth was given", op.name()),
             ));
         }
         match auth {
@@ -170,9 +182,7 @@ impl Daemon {
             Ok(c) => c,
             Err(e) => return Some(respond(id, Err(e))),
         };
-        if matches!(caller, Caller::Owner)
-            && let Err(e) = self.check_owner_process(conn, &op).await
-        {
+        if let Err(e) = self.check_process(conn, &auth, &op).await {
             return Some(respond(id, Err(e)));
         }
         // A registered session has no terminal whose output shows that it lives: its `smurg` commands
@@ -267,38 +277,56 @@ impl Daemon {
         }
     }
 
-    /// Defence in depth (see [`crate::peercred`]): an owner-auth request on the Unix socket from a
-    /// process of one of this daemon's `claude` sessions is refused like a session auth.
-    async fn check_owner_process(&self, conn: &mut Conn, op: &Op) -> ApiResult<()> {
+    /// Defence in depth (see [`crate::peercred`], section 3 rule 5): on the Unix socket, an owner-auth
+    /// request from a process of a live `member` session is refused (`owner_only`), and so is a session
+    /// auth used from a process of a live `member` session other than that session itself
+    /// (`unauthorized`). Nothing is restricted while no `member` session runs.
+    async fn check_process(&self, conn: &mut Conn, auth: &Auth, op: &Op) -> ApiResult<()> {
         let crate::server::Peer::Unix(pid) = conn.peer else {
             return Ok(());
         };
-        let mut pids: Vec<u32> = self
+        let own = match auth {
+            Auth::Session { session, .. } => Some(*session),
+            Auth::Owner { .. } => None,
+        };
+        let mut members: Vec<(SessionId, u32)> = self
             .all_sessions()
             .iter()
-            .filter(|s| s.kind == SessionKind::Claude && !s.pty.has_exited())
-            .filter_map(|s| s.pty.pid())
+            .filter(|s| s.standing() == Standing::Member && !s.pty.has_exited())
+            .filter(|s| Some(s.id) != own)
+            .filter_map(|s| Some((s.id, s.pty.pid()?)))
             .collect();
-        pids.sort_unstable();
-        let refused = match (&conn.owner_check, pid) {
-            (_, None) => true,
-            (Some((p, r)), _) if *p == pids => *r,
+        if members.is_empty() {
+            return Ok(());
+        }
+        members.sort_unstable();
+        let found = match (&conn.peer_check, pid) {
+            // A process that cannot be told counts as a member session's.
+            (_, None) => Some(members[0].0),
+            (Some((list, found)), _) if *list == members => *found,
             (_, Some(pid)) => {
-                let list = pids.clone();
-                let r = tokio::task::spawn_blocking(move || crate::peercred::belongs_to_session(pid, &list))
-                    .await
-                    .unwrap_or(true);
-                conn.owner_check = Some((pids, r));
-                r
+                let list = members.clone();
+                let found = tokio::task::spawn_blocking(move || {
+                    list.iter()
+                        .find(|(_, p)| crate::peercred::belongs_to_session(pid, &[*p]))
+                        .map(|(id, _)| *id)
+                })
+                .await
+                .unwrap_or(Some(members[0].0));
+                conn.peer_check = Some((members, found));
+                found
             }
         };
-        if refused {
-            return Err(ApiError::new(
-                ErrorCode::OwnerOnly,
-                format!("{} is for the machine's owner only, not for an agent", op.name()),
-            ));
+        if found.is_none() {
+            return Ok(());
         }
-        Ok(())
+        Err(match auth {
+            Auth::Owner { .. } => ApiError::new(ErrorCode::OwnerOnly, member_refusal(op.name())),
+            Auth::Session { .. } => ApiError::new(
+                ErrorCode::Unauthorized,
+                "this session's token was used from a process of another session",
+            ),
+        })
     }
 
     async fn attach(
@@ -662,6 +690,8 @@ impl Daemon {
                         cols: p.cols,
                         rows: p.rows,
                         task: None,
+                        // A session the owner starts is the owner's own.
+                        standing: Standing::Owner,
                     })
                     .await?;
                 ok(&SessionResult { session: s.info() })
@@ -751,6 +781,7 @@ impl Daemon {
                     session: info,
                     workspace: s.workspace,
                     hooks: crate::lock(&s.meta).last_hook.is_some(),
+                    standing: Some(s.standing()),
                 })
             }
             Op::SessionLeave(_) => {
@@ -894,6 +925,7 @@ impl Daemon {
             account,
             workspaces,
             pid: std::process::id(),
+            api: LOCAL_API,
         }
     }
 

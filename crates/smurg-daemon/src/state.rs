@@ -15,7 +15,7 @@ use crate::config::StatePaths;
 use serde::{Deserialize, Serialize};
 use smurg_proto::ids::{InboxItemId, InviteId, MachineId, MailId, SessionId, TaskId, UserId, WorkspaceId};
 use smurg_proto::invite::InviteRecord;
-use smurg_proto::local::{Account, WorkspaceInfo};
+use smurg_proto::local::{Account, Standing, WorkspaceInfo};
 use smurg_proto::roster::{Roster, SignedRoster};
 use smurg_proto::types::{
     Grant, InboxItem, InboxItemKind, Mail, MailView, SessionInfo, SessionStatus, Task, TaskSpec, TaskState,
@@ -165,6 +165,11 @@ pub struct TaskRec {
     /// the worker of a depth-1 task gave, ... ([`MAX_TASK_DEPTH`]).
     #[serde(default = "one")]
     pub depth: u8,
+    /// True when the chain of tasks began with the requester machine's owner (`TaskSpec.owner_chain`,
+    /// taken from a peer only when the requester is this machine's own account). A task session runs
+    /// with standing `owner` only then.
+    #[serde(default)]
+    pub owner_chain: bool,
 }
 
 fn one() -> u8 {
@@ -181,9 +186,13 @@ pub struct SessionRec {
     pub info: SessionInfo,
     /// The working directory (absolute; never leaves the machine).
     pub cwd: PathBuf,
-    /// The task this session works on.
+    /// The task this session was started for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskId>,
+    /// The session's standing, written when the record is made and never changed (`None` in records
+    /// of smurg 0.8.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
 }
 
 /// An inbox item as stored (`inbox.json`): mail and tasks by reference.
@@ -345,7 +354,8 @@ impl Ws {
         MailView {
             from_member: self.member_name(&r.mail.from_user),
             from_email: self.member_email(&r.mail.from_user),
-            from_own: self.own_account(me, &r.mail.from_user),
+            // Mail an agent of this account wrote for another member is that member's text.
+            from_own: self.own_account(me, &r.mail.from_user) && !r.mail.for_member,
             read: r.read,
             held: r.held || r.outbox.as_ref().is_some_and(|o| !o.held.is_empty()),
             reply_command: format!("smurg reply --id {} --body-file <file>", r.mail.id),
@@ -400,7 +410,8 @@ impl Ws {
     }
 
     /// The task spec of a stored task (for a held task's inbox view).
-    fn spec_of(t: &Task) -> TaskSpec {
+    fn spec_of(rec: &TaskRec) -> TaskSpec {
+        let t = &rec.task;
         TaskSpec {
             id: t.id,
             workspace: t.workspace,
@@ -410,7 +421,8 @@ impl Ws {
             spec: t.spec.clone(),
             worktree: t.worktree.clone(),
             created_at: t.created_at,
-            depth: 1,
+            depth: rec.depth,
+            owner_chain: rec.owner_chain,
         }
     }
 
@@ -435,8 +447,7 @@ impl Ws {
             StoredKind::OrphanResult { mail: k } => InboxItemKind::OrphanResult { mail: mail(k)? },
             StoredKind::HeldTask { task } => {
                 let t = self.task_get(task)?;
-                let mut spec = Self::spec_of(&t.task);
-                spec.depth = t.depth;
+                let spec = Self::spec_of(t);
                 InboxItemKind::HeldTask {
                     from_member: self.member_name(&t.task.from_user),
                     task: spec,
@@ -1013,6 +1024,7 @@ mod tests {
             },
             cwd: d.to_path_buf(),
             task: None,
+            standing: Some(Standing::Owner),
         }
     }
 
@@ -1097,6 +1109,7 @@ mod tests {
                 thread: None,
                 task: None,
                 created_at: 0,
+                for_member: false,
             },
             seq: n,
             at,

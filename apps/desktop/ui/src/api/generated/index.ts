@@ -125,6 +125,7 @@ export type * from "./SessionStatus";
 export type * from "./SessionWaitParams";
 export type * from "./SessionWaitResult";
 export type * from "./SessionsEvent";
+export type * from "./Standing";
 export type * from "./StatusParams";
 export type * from "./StatusResult";
 export type * from "./StopParams";

@@ -123,7 +123,9 @@ pub enum OpAuth {
 }
 
 impl OpAuth {
-    /// True when `auth` may call an op with this rule (the token itself is checked by the daemon).
+    /// True when `auth` may call an op with this rule: the kind of auth an op takes (the token itself is
+    /// checked by the daemon). The daemon also refuses owner tokens from processes of `member` sessions
+    /// (section 3 rule 5).
     pub fn permits(self, auth: &Auth) -> bool {
         matches!(
             (self, auth),
@@ -165,7 +167,9 @@ impl Request {
         from_line(line)
     }
 
-    /// True when the auth kind may call the op (owner-only ops refuse a session auth).
+    /// True when the auth kind may call the op (owner-only ops refuse a session auth): the kind of auth
+    /// an op takes; the daemon also refuses owner tokens from processes of `member` sessions (section 3
+    /// rule 5).
     pub fn auth_permitted(&self) -> bool {
         self.op.auth().permits(&self.auth)
     }
@@ -371,10 +375,15 @@ macro_rules! ops {
             <crate::types::InboxItemKind as TS>::export_all(cfg)?;
             <crate::types::Capability as TS>::export_all(cfg)?;
             <crate::types::Delivery as TS>::export_all(cfg)?;
+            <Standing as TS>::export_all(cfg)?;
             Ok(())
         }
     };
 }
+
+/// The local API's capability number, answered in [`StatusResult::api`]. A later change that adds ops
+/// the CLI must not call on an older daemon raises it.
+pub const LOCAL_API: u32 = 1;
 
 ops! {
     /// The daemon's state.
@@ -740,6 +749,10 @@ pub struct StatusResult {
     pub workspaces: Vec<WorkspaceInfo>,
     /// The daemon's process id.
     pub pid: u32,
+    /// The local API's capability number ([`LOCAL_API`]). Absent, as from smurg 0.8.3, reads 0: a newer
+    /// CLI then knows that the daemon runs an older smurg.
+    #[serde(default)]
+    pub api: u32,
 }
 
 /// `stop`.
@@ -1288,6 +1301,24 @@ pub struct SessionMeResult {
     /// True when a hook of this session has reached the daemon: the hooks are in place (status and,
     /// for a registered session, the wake).
     pub hooks: bool,
+    /// The session's standing (section 3 rule 5): `owner` may use the people commands, `member` works
+    /// for another member and may not. `None` from a daemon that runs an older smurg.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
+}
+
+/// The standing of a session (section 3 rule 5), set when the session is made and never changed. Local
+/// only: never sent to a peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum Standing {
+    /// The owner's own: a registered Claude Code, a session the owner started, or a task session whose
+    /// chain of tasks began with the owner.
+    Owner,
+    /// Works for another member: a task session whose chain began with another member, or a session
+    /// another member started.
+    Member,
 }
 
 /// `session.leave`.

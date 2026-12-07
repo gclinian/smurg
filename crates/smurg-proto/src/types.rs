@@ -377,6 +377,10 @@ pub struct Mail {
     pub task: Option<TaskId>,
     /// ms since the epoch.
     pub created_at: u64,
+    /// True when the sending session's standing is `member`: its text comes from another member. A
+    /// receiver takes it only from its own account; absent reads false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub for_member: bool,
 }
 
 impl Mail {
@@ -554,6 +558,11 @@ pub struct TaskSpec {
     /// depth stays at most 2.
     #[serde(default = "one")]
     pub depth: u8,
+    /// True when the chain of tasks began with the requester machine's owner: the requester is the owner
+    /// token or a session whose standing is `owner`. A receiver takes it only when `from_user` is its
+    /// own account; absent reads false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub owner_chain: bool,
 }
 
 fn one() -> u8 {
@@ -1172,6 +1181,7 @@ mod tests {
             thread: None,
             task: None,
             created_at: 0,
+            for_member: false,
         };
         assert!(m.check_limits().is_ok());
         m.subject = "two\nlines".into();
