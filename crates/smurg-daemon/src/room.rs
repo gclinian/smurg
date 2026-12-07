@@ -114,6 +114,9 @@ pub(crate) struct Net {
     rooms: Mutex<HashMap<WorkspaceId, RoomCtl>>,
     pub jwks: tokio::sync::Mutex<Option<crate::account::JwksCache>>,
     pub login: Mutex<Option<crate::account::PendingLogin>>,
+    /// Held by a `login.start` from its check for a reusable login to its store of a new one, so
+    /// that two starts at once give one code.
+    pub login_start: tokio::sync::Mutex<()>,
     /// The outcome of the last device-code login, by its device code (`login.wait` waits on it).
     pub login_done: crate::account::LoginDone,
     /// Why the last device-code login failed, and when (shown for 10 minutes).

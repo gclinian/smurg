@@ -4500,3 +4500,33 @@ async fn a_join_that_gave_up_goes_once_a_workspace_is_made() {
     drop((a, a2));
     r.shutdown().await;
 }
+
+/// `login.start`s that come at once with no login pending (two `smurg setup` runs, or setup while the
+/// app logs in) give one code: the first asks the relay, the others reuse it, and none is replaced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn login_starts_at_once_give_one_code() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let starts: Vec<_> = (0..4)
+        .map(|_| {
+            let (home, auth, relay) = (a.home.clone(), a.owner(), r.url.clone());
+            tokio::spawn(async move {
+                Client::connect(&home.join("run/daemon.sock"))
+                    .await
+                    .call(LoginStartParams { relay: Some(relay) }, auth)
+                    .await
+                    .unwrap()
+            })
+        })
+        .collect();
+    let mut got = Vec::new();
+    for s in starts {
+        got.push(s.await.unwrap());
+    }
+    assert!(got.iter().all(|s| s.user_code == got[0].user_code), "{got:?}");
+    assert_eq!(got.iter().filter(|s| !s.reused).count(), 1, "{got:?}");
+    let st = a.api(StatusParams {}).await.unwrap();
+    assert_eq!(st.login.unwrap().user_code, got[0].user_code);
+    drop(a);
+    r.shutdown().await;
+}

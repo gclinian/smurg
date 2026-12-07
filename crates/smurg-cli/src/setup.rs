@@ -83,6 +83,9 @@ fn daemon_env() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
         .collect()
 }
 
+/// The start of the error of a background start whose daemon does not answer in time.
+const NO_ANSWER: &str = "the daemon did not answer in 15 s";
+
 /// Starts the daemon in the background (section 5.3) unless one answers on the socket already. The
 /// child runs `smurg daemon --detached-child` (it calls `setsid` itself), with a log in
 /// `run/daemon.log`; once its socket answers, `run/daemon.started` names its pid and the start time.
@@ -104,7 +107,12 @@ pub fn start_background() -> Result<Started, CliError> {
             "SMURG_SOCKET points elsewhere: unset it",
         ));
     }
-    smurg_daemon::util::private_dir(&own.run())?;
+    smurg_daemon::util::private_dir(&own.run()).map_err(|e| {
+        CliError::new(
+            ErrorCode::Internal,
+            format!("cannot make the folder {}: {e}", own.run().display()),
+        )
+    })?;
     if std::fs::metadata(&log).is_ok_and(|m| m.len() > LOG_ROTATE) {
         let _ = std::fs::rename(&log, own.run().join("daemon.log.1"));
     }
@@ -114,7 +122,13 @@ pub fn start_background() -> Result<Started, CliError> {
             .append(true)
             .create(true)
             .mode(0o600)
-            .open(&log)?
+            .open(&log)
+            .map_err(|e| {
+                CliError::new(
+                    ErrorCode::Internal,
+                    format!("cannot open the log {}: {e}", log.display()),
+                )
+            })?
     };
     let err = out.try_clone()?;
     let mut env = daemon_env();
@@ -135,7 +149,8 @@ pub fn start_background() -> Result<Started, CliError> {
         .stdout(out)
         .stderr(err)
         .current_dir(home)
-        .spawn()?;
+        .spawn()
+        .map_err(|e| CliError::new(ErrorCode::Internal, format!("cannot start the daemon: {e}")))?;
     let pid = child.id();
     let deadline = Instant::now() + START_WAIT;
     loop {
@@ -179,11 +194,7 @@ pub fn start_background() -> Result<Started, CliError> {
         if Instant::now() >= deadline {
             return Err(CliError::new(
                 ErrorCode::Unavailable,
-                format!(
-                    "the daemon did not answer in 15 s: {} (log: {})",
-                    log_tail(&log, 3),
-                    log.display()
-                ),
+                format!("{NO_ANSWER}: {} (log: {})", log_tail(&log, 3), log.display()),
             ));
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -635,17 +646,17 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
             Ok(s) => started_pid = s.pid.or(Some(0)),
             Err(e) => {
                 daemon_fail = true;
-                let mut st = step(
-                    "daemon",
-                    "fail",
+                // The spec's text for a daemon that does not answer in time; any other failure (it
+                // ended at its start, `run/` or the log could not be made) keeps its own message.
+                let detail = if e.message.starts_with(NO_ANSWER) {
                     format!(
                         "did not answer in 15 s; the last log lines: {}",
                         log_tail(&log, 3)
-                    ),
-                );
-                if e.code == ErrorCode::BadRequest {
-                    st.detail = e.message;
-                }
+                    )
+                } else {
+                    e.message
+                };
+                let mut st = step("daemon", "fail", detail);
                 st.log = Some(log.to_string_lossy().into_owned());
                 steps.push(st);
             }

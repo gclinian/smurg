@@ -4595,11 +4595,13 @@ async fn damaged_grants_close_the_machine_default() {
 
 /// Runs `smurg stop` for a state folder when dropped: a daemon started in the background is re-parented
 /// after `setsid`, so nothing else would end it.
+#[cfg(target_os = "linux")]
 struct StopGuard {
     home: PathBuf,
     fake_home: PathBuf,
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for StopGuard {
     fn drop(&mut self) {
         let mut c = std::process::Command::new(SMURG);
@@ -4646,12 +4648,16 @@ fn proc_env(pid: u32) -> std::collections::HashMap<String, String> {
         .collect()
 }
 
+/// The pid and the start time in `run/daemon.started`.
+#[cfg(target_os = "linux")]
 fn read_marker(home: &Path) -> Option<(u32, u64)> {
     let t = std::fs::read_to_string(home.join("run/daemon.started")).ok()?;
     let mut l = t.lines();
     Some((l.next()?.parse().ok()?, l.next()?.parse().ok()?))
 }
 
+/// The time in unix seconds.
+#[cfg(target_os = "linux")]
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -4971,4 +4977,46 @@ fn setup_against_an_older_daemon() {
     assert!(text.contains("Next: ask your user whether to restart"), "{text}");
     let ops = asked2.lock().unwrap().clone();
     assert!(ops.iter().all(|o| o == "status" || o == "session.me"), "{ops:?}");
+}
+
+/// A background start that fails before the daemon runs (here `run/` cannot be made) says why, in
+/// `smurg setup` and in `smurg daemon --background`, instead of claiming the daemon did not answer.
+#[test]
+fn setup_says_why_the_daemon_could_not_start() {
+    let tmp = tempfile::Builder::new().prefix("sf").tempdir_in("/tmp").unwrap();
+    let home = tmp.path().join("h");
+    let fake_home = tmp.path().join("fh");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&fake_home).unwrap();
+    std::fs::write(home.join("run"), "not a folder\n").unwrap();
+    let smurg = |args: &[&str]| -> Output {
+        let mut c = std::process::Command::new(SMURG);
+        without_session_env(&mut c);
+        c.args(args)
+            .env("SMURG_HOME", &home)
+            .env("SMURG_CLAUDE_BIN", tmp.path().join("no-claude"))
+            .env("HOME", &fake_home)
+            .output()
+            .unwrap()
+    };
+    let t0 = Instant::now();
+    let o = smurg(&["setup"]);
+    assert!(t0.elapsed() < Duration::from_secs(10));
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let text = out_of(&o);
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("fail daemon: "))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(line.contains("cannot make the folder "), "{text}");
+    assert!(line.contains("run"), "{text}");
+    assert!(!line.contains("did not answer"), "{text}");
+    assert!(
+        text.contains("Next: tell your user: smurg could not start its daemon"),
+        "{text}"
+    );
+
+    let o = smurg(&["daemon", "--background"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err_of(&o).contains("cannot make the folder "), "{}", err_of(&o));
 }

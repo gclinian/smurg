@@ -155,6 +155,8 @@ impl Daemon {
     /// is confirmed, expires, is cancelled or replaced, or fails ([`Daemon::login_poll`]).
     pub(crate) async fn login_start(self: &Arc<Self>, p: LoginStartParams) -> ApiResult<LoginStartResult> {
         let o = self.relay_origin(p.relay.as_deref())?;
+        // One start at a time: a second start waits and then reuses the code the first one stored.
+        let _one = self.net.login_start.lock().await;
         if let Some(pl) = lock(&self.net.login).as_ref()
             && pl.origin == o
             && pl.expires > Instant::now() + LOGIN_REUSE_MIN
