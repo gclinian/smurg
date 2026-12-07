@@ -10,9 +10,15 @@ export type JoinPending = {
  */
 workspace: WorkspaceId, 
 /**
- * The workspace's name, as the invite link says it.
+ * The workspace's name, from the roster the owner's machine offered (the workspace id until
+ * that machine first answered).
  */
 name: string, 
+/**
+ * The name of the owner's machine that answered and must allow this one (known once it first
+ * answered).
+ */
+machine?: string | null, 
 /**
  * The folder on this machine for the workspace.
  */

@@ -54,6 +54,10 @@ pub(crate) struct PendingLogin {
     verification_uri: String,
     interval: Duration,
     expires: Instant,
+    /// The relay confirmed the code and the daemon is storing the account: `login.start` answers this
+    /// login again and `login.wait` waits for it, so nobody sees a gap with neither a login nor an
+    /// account.
+    finishing: bool,
 }
 
 /// The outcome of a finished device-code login: its device code and the account or the error.
@@ -159,7 +163,7 @@ impl Daemon {
         let _one = self.net.login_start.lock().await;
         if let Some(pl) = lock(&self.net.login).as_ref()
             && pl.origin == o
-            && pl.expires > Instant::now() + LOGIN_REUSE_MIN
+            && (pl.finishing || pl.expires > Instant::now() + LOGIN_REUSE_MIN)
         {
             return Ok(LoginStartResult {
                 user_code: pl.user_code.clone(),
@@ -177,6 +181,7 @@ impl Daemon {
             verification_uri: r.verification_uri.clone(),
             interval: Duration::from_secs(r.interval.clamp(1, 60)),
             expires: Instant::now() + Duration::from_secs(DEVICE_CODE_TTL_SECS),
+            finishing: false,
         };
         if let Some(old) = lock(&self.net.login).replace(pending.clone()) {
             self.login_finished(&old.device_code, Err(cancelled()));
@@ -221,12 +226,12 @@ impl Daemon {
         self.login_finished(device_code, Err(e));
     }
 
-    /// The login in progress, while its code can still be confirmed.
+    /// The login in progress, while its code can still be confirmed or while it is finishing.
     pub(crate) fn login_pending(&self) -> Option<LoginPending> {
         let g = lock(&self.net.login);
         let p = g.as_ref()?;
         let left = p.expires.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if left.is_zero() && !p.finishing {
             return None;
         }
         Some(LoginPending {
@@ -271,13 +276,25 @@ impl Daemon {
             match r {
                 Ok(DevicePollResponse::Done { session_token }) => {
                     // Cancelled (or replaced) while this poll was on its way: nobody is logged in.
-                    if !self.login_is(&dc) {
-                        return;
+                    // Otherwise the login stays in progress, marked finishing, until the account is
+                    // stored or the login failed.
+                    match lock(&self.net.login).as_mut() {
+                        Some(p) if p.device_code == dc => p.finishing = true,
+                        _ => return,
                     }
-                    lock(&self.net.login).take();
+                    let delay = self.cfg.timings.login_finish_delay;
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    // The outcome goes out before the login is forgotten, so a `login.wait` that came
+                    // in between finds it.
                     match self.finish_login(&pending.origin, session_token).await {
                         Ok(r) => self.login_finished(&dc, Ok(r.account)),
                         Err(e) => self.login_failed(&dc, e),
+                    }
+                    let mut g = lock(&self.net.login);
+                    if g.as_ref().is_some_and(|p| p.device_code == dc) {
+                        g.take();
                     }
                     return;
                 }

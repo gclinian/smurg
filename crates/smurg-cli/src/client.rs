@@ -296,11 +296,6 @@ impl Client {
         Ok(m)
     }
 
-    /// True when this process acts as a session (`SMURG_SESSION`, or the link file of `CLAUDE_PID`).
-    pub fn has_session(&self) -> bool {
-        self.session.is_some()
-    }
-
     /// Refuses when this process acts as a session that works for another member (the standing check
     /// of the local-only people commands, such as `smurg plugin install`).
     pub fn require_owner_standing(&mut self, what: &str) -> Result<(), CliError> {

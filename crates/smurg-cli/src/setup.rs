@@ -532,7 +532,7 @@ pub struct SetupArgs {
 struct Later {
     steps: Vec<Step>,
     login_wait: Option<(String, String)>,
-    join_wait: Option<String>,
+    join_wait: Option<(String, Option<String>)>,
     join_fail: bool,
     workspace_todo: bool,
     agent_several: bool,
@@ -683,8 +683,11 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
                 status = Some(st);
             }
             Err(e) if e.code == ErrorCode::OwnerOnly => {
-                // A 0.8.3 daemon refuses a registered Claude Code the owner token.
-                if c.has_session() && me.as_ref().is_none_or(|m| m.standing.is_none()) {
+                // A 0.8.3 daemon refuses a registered Claude Code the owner token, and answers its
+                // `session.me` without a standing. No session, or a link the daemon refuses
+                // (`unauthorized`: a stale or stolen one), is no sign of an older daemon: the refusal
+                // stands.
+                if me.as_ref().is_some_and(|m| m.standing.is_none()) {
                     older = true;
                 } else {
                     return Err(e);
@@ -941,7 +944,8 @@ fn later_steps(
     {
         any = true;
         let mut s = if j.waiting {
-            l.join_wait.get_or_insert_with(|| render::l(&j.name));
+            l.join_wait
+                .get_or_insert_with(|| (render::l(&j.name), j.machine.as_deref().map(render::l)));
             step(
                 "workspace",
                 "wait",
@@ -1140,12 +1144,15 @@ fn next_step(n: &NextIn<'_>) -> Next {
             Some(format!("{cmd} setup --wait")),
         );
     }
-    if let Some(name) = &l.join_wait {
-        // The joining machine does not know the name of the owner's machine: the workspace names it.
+    if let Some((name, machine)) = &l.join_wait {
+        // The owner's machine that answered names itself in the roster it offered; before its first
+        // answer only the workspace is known.
+        let who = match machine {
+            Some(m) => format!("their computer {m}"),
+            None => format!("their computer that is in the workspace {name}"),
+        };
         return tell(
-            format!(
-                "their computer that is in the workspace {name} must allow this one (there: smurg inbox, or ask the Claude Code there)"
-            ),
+            format!("{who} must allow this one (there: smurg inbox, or ask the Claude Code there)"),
             Some(format!("{cmd} setup --wait")),
         );
     }

@@ -134,7 +134,18 @@ enum Decision {
 /// What one join attempt gave the joiner.
 enum Attempt {
     Accepted(JoinAccepted, [u8; 32]),
-    Pending(String),
+    Pending(Waiting),
+}
+
+/// The owner's machine must allow this one first: what it said, and the names from the roster it
+/// offered (checked against the link and the answering machine's key).
+struct Waiting {
+    /// The owner's machine's message.
+    message: String,
+    /// The workspace's name.
+    workspace: String,
+    /// The name of the owner's machine that answered.
+    machine: String,
 }
 
 /// `join.start` keeps trying every `join_retry` for this long, then every [`JOIN_SLOW_RETRY`].
@@ -165,7 +176,7 @@ struct JoinPrep {
 /// What one round in the room gave.
 enum JoinStep {
     Accepted(JoinAccepted, [u8; 32]),
-    Pending(String),
+    Pending(Waiting),
 }
 
 /// A member name that no other member has: `name`, else `name (2)`, `name (3)`, ...
@@ -664,7 +675,7 @@ impl Daemon {
         let (acc, owner_key) = loop {
             match self.join_once(&c, &o, &prep.invite, &prep.machine_name).await {
                 Ok(JoinStep::Accepted(a, k)) => break (a, k),
-                Ok(JoinStep::Pending(m)) => pending = Some(m),
+                Ok(JoinStep::Pending(w)) => pending = Some(w.message),
                 // After a pending answer the owner's machine may close a quick retry: try again.
                 Err(e) if pending.is_none() => return Err(e),
                 Err(e) => eprintln!("smurg daemon: a join attempt failed while waiting for approval: {e}"),
@@ -706,6 +717,7 @@ impl Daemon {
         let entry = JoinPending {
             workspace: ws,
             name: ws.to_string(),
+            machine: None,
             folder: prep.folder.to_string_lossy().into_owned(),
             since: util::now_ms(),
             waiting: true,
@@ -742,7 +754,8 @@ impl Daemon {
                     workspace: Some(info),
                 })
             }
-            Ok(JoinStep::Pending(_)) => {
+            Ok(JoinStep::Pending(w)) => {
+                self.join_names(&ws, &w);
                 let d = self.clone();
                 tokio::spawn(async move { d.join_retry(prep).await });
                 Ok(waiting())
@@ -811,7 +824,10 @@ impl Daemon {
                     }
                     return;
                 }
-                Ok(JoinStep::Pending(_)) => refusals = 0,
+                Ok(JoinStep::Pending(w)) => {
+                    self.join_names(&ws, &w);
+                    refusals = 0;
+                }
                 // The owner's machine may close a quick retry with the generic refusal: only a few
                 // in a row mean that the link no longer works (or the owner denied this machine).
                 Err(e) if e.code == ErrorCode::InvalidInvite => {
@@ -832,6 +848,14 @@ impl Daemon {
                 }
                 Err(e) => eprintln!("smurg daemon: a join attempt failed while waiting for approval: {e}"),
             }
+        }
+    }
+
+    /// Shows the workspace's name and the owner's machine that answered in the waiting join.
+    fn join_names(&self, ws: &WorkspaceId, w: &Waiting) {
+        if let Some(j) = crate::lock(&self.net.joins).get_mut(ws) {
+            j.view.name = w.workspace.clone();
+            j.view.machine = Some(w.machine.clone());
         }
     }
 
@@ -920,7 +944,7 @@ impl Daemon {
         for owner in owners {
             match self.join_with(sock, owner, invite, token, machine_name).await {
                 Ok(Attempt::Accepted(a, k)) => return Ok(JoinStep::Accepted(a, k)),
-                Ok(Attempt::Pending(m)) => return Ok(JoinStep::Pending(m)),
+                Ok(Attempt::Pending(w)) => return Ok(JoinStep::Pending(w)),
                 Err(e) => last = e,
             }
         }
@@ -957,6 +981,8 @@ impl Daemon {
         let mut channel = None;
         // The verify key of the offer this machine confirmed: the final answer must carry the same.
         let mut confirmed: Option<[u8; 32]> = None;
+        // From the checked offer: the workspace's name and the answering machine's name.
+        let mut names = (String::new(), String::new());
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let m = tokio::time::timeout(left, sock.next()).await.map_err(|_| {
@@ -1021,16 +1047,26 @@ impl Daemon {
                         // Everything that can be checked before the owner's machine commits: the
                         // key against the link, the roster against the key, the answering machine.
                         // A failure tells the owner's machine to drop the attempt.
-                        if let Err(e) = offer.check(invite, &ch.remote_static()) {
-                            let decline = PeerMsg::JoinDecline(e.to_string());
-                            if let Ok(records) = ch.seal_msg(&decline) {
-                                for r in records {
-                                    let _ = sock.send(send(Wire::Record(&r))?).await;
+                        let roster = match offer.check(invite, &ch.remote_static()) {
+                            Ok((_, roster)) => roster,
+                            Err(e) => {
+                                let decline = PeerMsg::JoinDecline(e.to_string());
+                                if let Ok(records) = ch.seal_msg(&decline) {
+                                    for r in records {
+                                        let _ = sock.send(send(Wire::Record(&r))?).await;
+                                    }
                                 }
+                                let _ = sock.send(send(Wire::Close)?).await;
+                                return Err(e.into());
                             }
-                            let _ = sock.send(send(Wire::Close)?).await;
-                            return Err(e.into());
-                        }
+                        };
+                        names = (
+                            crate::peers::clip(&roster.name),
+                            roster
+                                .machine_by_key(&ch.remote_static())
+                                .map(|m| crate::peers::clip(&m.name))
+                                .unwrap_or_default(),
+                        );
                         for r in ch.seal_msg(&PeerMsg::JoinConfirm)? {
                             sock.send(send(Wire::Record(&r))?)
                                 .await
@@ -1045,7 +1081,11 @@ impl Daemon {
                     }
                     Some(PeerMsg::JoinPending(m)) if confirmed.is_some() => {
                         let _ = sock.send(send(Wire::Close)?).await;
-                        return Ok(Attempt::Pending(crate::peers::clip(&m)));
+                        return Ok(Attempt::Pending(Waiting {
+                            message: crate::peers::clip(&m),
+                            workspace: std::mem::take(&mut names.0),
+                            machine: std::mem::take(&mut names.1),
+                        }));
                     }
                     Some(_) => return Err(refused()),
                 },

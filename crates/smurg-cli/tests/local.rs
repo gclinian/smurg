@@ -3722,19 +3722,35 @@ async fn stolen_session_token_is_refused() {
     c.register(&e, "own").await;
     let (owner, token) = start_with_token(&e, "started").await;
     std::fs::write(e.proj.join("t.txt"), "hold: 1\n").unwrap();
+    // `smurg setup` with that link runs with a made-up `HOME` and a stand-in `claude` that records
+    // each call, so a wrong turn never reaches the real ones.
+    let fake_home = e.root.join("fakehome");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let calls = e.root.join("claude-calls");
+    let stand_in = e.root.join("claude");
+    std::fs::write(
+        &stand_in,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stand_in, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let a = task_from_ann(
         &e,
         &ann,
         "steal",
         &format!(
             "run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN CLAUDE_PID={pid} smurg task start --to {MACHINE} --spec-file t.txt; echo one-done\n\
-             run: SMURG_SESSION={sid} SMURG_SESSION_TOKEN={token} smurg task start --to {MACHINE} --spec-file t.txt; echo two-done",
+             run: SMURG_SESSION={sid} SMURG_SESSION_TOKEN={token} smurg task start --to {MACHINE} --spec-file t.txt; echo two-done\n\
+             run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN CLAUDE_PID={pid} HOME={home} SMURG_CLAUDE_BIN={claude} smurg setup; echo setup-exit=$?; printf 'all-%s\\n' done",
             pid = c.pid(),
             sid = owner.id,
+            home = fake_home.display(),
+            claude = stand_in.display(),
         ),
     )
     .await;
-    e.wait_output(&a.id, "two-done").await;
+    // The command line is shown before it runs; `all-done` is only in what the last one prints.
+    e.wait_output(&a.id, "all-done").await;
     let out = e.output(&a.id);
     assert_eq!(
         out.matches("error: unauthorized: this session's token was used from a process of another session")
@@ -3746,6 +3762,13 @@ async fn stolen_session_token_is_refused() {
         !e.tasks().await.iter().any(|t| t.title.starts_with("hold")),
         "no task was given"
     );
+    // `smurg setup` with that link: `session.me` answers `unauthorized` (no session) and `status`
+    // `owner_only`, which ends setup; no sign of an older daemon, and no `claude` is run.
+    assert!(out.contains("setup-exit=1"), "{out}");
+    assert!(out.contains("error: owner_only:"), "{out}");
+    assert!(!out.contains("an older"), "{out}");
+    assert!(!out.contains("ready:"), "{out}");
+    assert!(!calls.exists(), "claude was run from a member session's process");
 }
 
 /// Registers of one Claude Code at the same time give one session.
@@ -4832,10 +4855,22 @@ fn background_daemon_detaches_with_a_clean_environment() {
     assert!(read_marker(&home).is_none(), "smurg stop left the marker");
 }
 
-/// A stand-in for a daemon of smurg 0.8.3 on a socket: `status` answers the 0.8.3 shape (no `api`,
-/// no `login`), or `owner_only`; `session.me` answers without `standing`; every other op is unknown.
-/// The ops it was asked are recorded.
-fn old_daemon(run: &Path, status_refused: bool) -> Arc<std::sync::Mutex<Vec<String>>> {
+/// How the stand-in of [`old_daemon`] answers `status` and `session.me`.
+#[derive(Clone, Copy, PartialEq)]
+enum OldDaemon {
+    /// `status` answers the 0.8.3 shape; `session.me` answers without `standing`.
+    Status,
+    /// `status` answers `owner_only` (a 0.8.3 daemon and a registered Claude Code); `session.me`
+    /// answers without `standing`.
+    StatusRefused,
+    /// `status` answers `owner_only` and `session.me` `unauthorized`: what any daemon answers for a
+    /// stale or stolen link from a process it refuses the owner token. No sign of an older smurg.
+    LinkRefused,
+}
+
+/// A stand-in for a daemon of smurg 0.8.3 on a socket (see [`OldDaemon`]); every other op is
+/// unknown. The ops it was asked are recorded.
+fn old_daemon(run: &Path, mode: OldDaemon) -> Arc<std::sync::Mutex<Vec<String>>> {
     use std::io::{BufRead, Write};
     std::fs::create_dir_all(run).unwrap();
     std::fs::write(run.join("owner.token"), "old-token\n").unwrap();
@@ -4855,8 +4890,11 @@ fn old_daemon(run: &Path, status_refused: bool) -> Arc<std::sync::Mutex<Vec<Stri
                     seen.lock().unwrap().push(op.clone());
                     let id = req["id"].clone();
                     let answer = match op.as_str() {
-                        "status" if status_refused => serde_json::json!({"id": id, "ok": false,
+                        "status" if mode != OldDaemon::Status => serde_json::json!({"id": id, "ok": false,
                             "error": {"code": "owner_only", "message": "status needs the owner token"}}),
+                        "session.me" if mode == OldDaemon::LinkRefused => serde_json::json!({"id": id,
+                            "ok": false, "error": {"code": "unauthorized",
+                            "message": "this session's token was used from a process of another session"}}),
                         "status" => serde_json::json!({"id": id, "ok": true, "result": {
                             "version": "0.8.3", "protocol": 8,
                             "machine_id": "0123456789abcdef0123456789abcdef",
@@ -4886,13 +4924,15 @@ fn old_daemon(run: &Path, status_refused: bool) -> Arc<std::sync::Mutex<Vec<Stri
 /// `smurg setup` against a daemon of an older smurg (`status` without `api`): it says so right after
 /// the daemon line, calls no new op and no `login.start`, and asks before a restart. With a session
 /// whose daemon refuses it the owner token and answers `session.me` without a standing, the same.
+/// A link that `session.me` refuses (`unauthorized`) with `status` refused ends setup with
+/// `owner_only` before the plugin step.
 #[test]
 fn setup_against_an_older_daemon() {
     let tmp = tempfile::Builder::new().prefix("so").tempdir_in("/tmp").unwrap();
     let home = tmp.path().join("h");
     let fake_home = tmp.path().join("fh");
     std::fs::create_dir_all(&fake_home).unwrap();
-    let asked = old_daemon(&home.join("run"), false);
+    let asked = old_daemon(&home.join("run"), OldDaemon::Status);
     let smurg = |args: &[&str], extra: &[(&str, String)]| -> Output {
         let mut c = std::process::Command::new(SMURG);
         without_session_env(&mut c);
@@ -4948,21 +4988,33 @@ fn setup_against_an_older_daemon() {
     );
     assert!(!asked.lock().unwrap().iter().any(|o| o.starts_with("login")));
 
-    // A registered Claude Code (made-up session variables) of a 0.8.3 daemon, which refuses it the
-    // owner token.
-    let run2 = tmp.path().join("h2/run");
-    let asked2 = old_daemon(&run2, true);
-    let o = smurg(
-        &["setup"],
-        &[
+    // A stand-in `claude` that records each call.
+    let calls = tmp.path().join("claude-calls");
+    let stand_in = tmp.path().join("claude");
+    std::fs::write(
+        &stand_in,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stand_in, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let session_vars = |run: &Path, home: &Path| -> Vec<(&'static str, String)> {
+        vec![
+            ("SMURG_HOME", home.to_string_lossy().into_owned()),
             (
                 "SMURG_SOCKET",
-                run2.join("daemon.sock").to_string_lossy().into_owned(),
+                run.join("daemon.sock").to_string_lossy().into_owned(),
             ),
             ("SMURG_SESSION", SessionId::from_random_bytes([7; 8]).to_string()),
             ("SMURG_SESSION_TOKEN", "made-up".to_string()),
-        ],
-    );
+            ("SMURG_CLAUDE_BIN", stand_in.to_string_lossy().into_owned()),
+        ]
+    };
+
+    // A registered Claude Code (made-up session variables) of a 0.8.3 daemon, which refuses it the
+    // owner token. The plugin step is not a daemon op: it installs the plugin of this smurg.
+    let run2 = tmp.path().join("h2/run");
+    let asked2 = old_daemon(&run2, OldDaemon::StatusRefused);
+    let o = smurg(&["setup"], &session_vars(&run2, &tmp.path().join("h2")));
     assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
     let text = out_of(&o);
     let lines: Vec<&str> = text.lines().collect();
@@ -4974,8 +5026,38 @@ fn setup_against_an_older_daemon() {
         lines[i + 1].starts_with("warn daemon: runs smurg an older version, this command is"),
         "{text}"
     );
+    assert!(text.contains("ok claude: "), "{text}");
+    assert!(
+        text.contains("done plugin: installed for Claude Code (user scope)"),
+        "{text}"
+    );
+    for s in ["login", "workspace", "agent", "wake"] {
+        assert!(
+            text.contains(&format!("skip {s}: not checked (the daemon runs an older smurg)")),
+            "{text}"
+        );
+    }
     assert!(text.contains("Next: ask your user whether to restart"), "{text}");
     let ops = asked2.lock().unwrap().clone();
+    assert!(ops.iter().all(|o| o == "status" || o == "session.me"), "{ops:?}");
+    let ran = std::fs::read_to_string(&calls).unwrap();
+    assert!(
+        ran.lines().any(|l| l.starts_with("plugin install smurg@")),
+        "{ran}"
+    );
+    std::fs::remove_file(&calls).unwrap();
+
+    // A link the daemon refuses (`session.me` answers `unauthorized`: a stale or stolen one) with
+    // `status` refused is no older daemon: setup ends with `owner_only`, and no `claude` runs.
+    let run3 = tmp.path().join("h3/run");
+    let asked3 = old_daemon(&run3, OldDaemon::LinkRefused);
+    let o = smurg(&["setup"], &session_vars(&run3, &tmp.path().join("h3")));
+    assert_eq!(o.status.code(), Some(1), "{}", out_of(&o));
+    assert!(err_of(&o).contains("error: owner_only:"), "{}", err_of(&o));
+    assert!(!out_of(&o).contains("an older"), "{}", out_of(&o));
+    assert!(!calls.exists(), "{:?}", std::fs::read_to_string(&calls));
+    assert!(!tmp.path().join("h3/plugin.installed").exists());
+    let ops = asked3.lock().unwrap().clone();
     assert!(ops.iter().all(|o| o == "status" || o == "session.me"), "{ops:?}");
 }
 

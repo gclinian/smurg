@@ -813,8 +813,13 @@ pub struct LoginPending {
 pub struct JoinPending {
     /// The workspace.
     pub workspace: WorkspaceId,
-    /// The workspace's name, as the invite link says it.
+    /// The workspace's name, from the roster the owner's machine offered (the workspace id until
+    /// that machine first answered).
     pub name: String,
+    /// The name of the owner's machine that answered and must allow this one (known once it first
+    /// answered).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     /// The folder on this machine for the workspace.
     pub folder: String,
     /// When the join started (ms since the epoch).

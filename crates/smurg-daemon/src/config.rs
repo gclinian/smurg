@@ -28,6 +28,9 @@ pub struct Timings {
     pub join_wait: Duration,
     /// The pause between two join attempts while it waits (10 s).
     pub join_retry: Duration,
+    /// A pause after the relay confirmed a login and before it is stored (0; tests widen the time in
+    /// which the login is finishing).
+    pub login_finish_delay: Duration,
 }
 
 impl Default for Timings {
@@ -43,6 +46,7 @@ impl Default for Timings {
             stop_grace: Duration::from_secs(20),
             join_wait: Duration::from_secs(100),
             join_retry: Duration::from_secs(10),
+            login_finish_delay: Duration::ZERO,
         }
     }
 }

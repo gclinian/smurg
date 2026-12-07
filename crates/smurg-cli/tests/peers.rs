@@ -4080,6 +4080,90 @@ async fn login_in_two_steps() {
     r.shutdown().await;
 }
 
+/// A login the relay confirmed stays in progress until the daemon stored the account: in that time
+/// `login.start` answers the same code again (`reused`) and `login.wait` waits for the account; a new
+/// code comes only once the account is there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finishing_login_is_still_in_progress() {
+    let r = relay().await;
+    let a = node_with("f-box", |c| {
+        c.timings.login_finish_delay = Duration::from_secs(2);
+    })
+    .await;
+    let start = a
+        .api(LoginStartParams {
+            relay: Some(r.url.clone()),
+        })
+        .await
+        .unwrap();
+    let code = start.user_code.clone();
+    // A `login.wait` after another, each for a second, until the account comes: none of them may
+    // say that no login is in progress.
+    let waits = {
+        let (home, auth) = (a.home.clone(), a.owner());
+        tokio::spawn(async move {
+            loop {
+                let r = Client::connect(&home.join("run/daemon.sock"))
+                    .await
+                    .call(
+                        LoginWaitParams {
+                            timeout_secs: Some(1),
+                        },
+                        auth.clone(),
+                    )
+                    .await;
+                match r {
+                    Ok(done) => return done.account,
+                    Err(e) if e.code == smurg_proto::ErrorCode::Timeout => {
+                        // The login may have finished between two waits.
+                        let st = Client::connect(&home.join("run/daemon.sock"))
+                            .await
+                            .call(StatusParams {}, auth.clone())
+                            .await
+                            .unwrap();
+                        if let Some(account) = st.account {
+                            return account;
+                        }
+                    }
+                    Err(e) => panic!("login.wait while the login finishes: {e:?}"),
+                }
+            }
+        })
+    };
+    confirm_code(&r, &code, "Fay").await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(Instant::now() < deadline, "the login never finished");
+        let again = a
+            .api(LoginStartParams {
+                relay: Some(r.url.clone()),
+            })
+            .await
+            .unwrap();
+        if !again.reused {
+            // A new code only after the account was stored.
+            let st = a.api(StatusParams {}).await.unwrap();
+            assert!(st.account.is_some(), "a new code while finishing: {st:?}");
+            break;
+        }
+        assert_eq!(again.user_code, code);
+        let st = a.api(StatusParams {}).await.unwrap();
+        assert!(
+            st.account.is_some() || st.login.as_ref().is_some_and(|l| l.user_code == code),
+            "neither the login nor the account: {st:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let account = tokio::time::timeout(Duration::from_secs(10), waits)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(account.name, "Fay");
+    a.api(LoginCancelParams {}).await.unwrap();
+    drop(a);
+    r.shutdown().await;
+}
+
 /// Runs `smurg stop` for a state folder when dropped (a daemon started in the background is not a
 /// child of the test).
 struct StopGuard {
@@ -4376,6 +4460,10 @@ async fn join_keeps_trying_in_the_background() {
     assert_eq!(st.joins.len(), 1, "{st:?}");
     assert!(st.joins[0].waiting);
     assert_eq!(st.joins[0].workspace, a.ws());
+    // The names come from the roster the owner's machine offered: the workspace's and its own.
+    let ws_name = a.api(StatusParams {}).await.unwrap().workspaces[0].name.clone();
+    assert_eq!(st.joins[0].name, ws_name, "{st:?}");
+    assert_eq!(st.joins[0].machine.as_deref(), Some("a-box"), "{st:?}");
 
     // Again before the allow: at once, and still one join; the folder is reserved.
     let t0 = Instant::now();
@@ -4409,7 +4497,36 @@ async fn join_keeps_trying_in_the_background() {
     assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
     assert!(err.message.contains("reserved for joining"), "{err:?}");
     let o = smurg_at(&a2.home, &fake_home, &["status"], &[]).await;
-    assert!(text(&o).contains("joining "), "{}", text(&o));
+    assert!(
+        text(&o).contains(&format!("joining {ws_name}: waiting for the owner's machine")),
+        "{}",
+        text(&o)
+    );
+    // `smurg setup` (no `claude`, so nothing is installed) names the workspace and the owner's
+    // machine.
+    let o = smurg_at(
+        &a2.home,
+        &fake_home,
+        &["setup"],
+        &[(
+            "SMURG_CLAUDE_BIN",
+            fake_home.join("no-claude").to_string_lossy().into_owned(),
+        )],
+    )
+    .await;
+    let said = text(&o);
+    assert!(
+        said.contains(&format!(
+            "wait workspace: joining {ws_name}: waiting for the owner's machine"
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "Next: tell your user: their computer a-box must allow this one (there: smurg inbox, or ask the Claude Code there)"
+        ),
+        "{said}"
+    );
 
     // The owner allows it: the workspace appears and the join is gone.
     let item = a
