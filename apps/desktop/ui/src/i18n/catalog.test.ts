@@ -54,6 +54,18 @@ describe('the catalogs', () => {
   });
 });
 
+describe('the grant texts', () => {
+  // The mail setting governs tasks too: a viewer's task runs when their mail is let through, so no role text may
+  // say that a viewer can do nothing more, or that tasks need the agent role.
+  it('say that a viewer’s mail and tasks follow the mail choice', () => {
+    for (const key of ['grant.roleViewerExplain', 'grant.defaultViewerExplain'] as const) {
+      expect([key, en[key].includes('Nothing more'), en[key].includes('tasks')]).toEqual([key, false, true]);
+      expect([key, zhTW[key].includes('僅止於此'), zhTW[key].includes('任務')]).toEqual([key, false, true]);
+    }
+    expect(en['grant.roleAgentExplain']).not.toContain('sessions and tasks');
+  });
+});
+
 describe('language and placeholders', () => {
   it('follows the system language', () => {
     expect(localeFromLanguages(['zh-TW', 'en'])).toBe('zh-TW');

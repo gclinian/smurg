@@ -2925,7 +2925,12 @@ async fn check_acknowledges_only_after_the_output_was_written() {
         )
         .await;
     e.wait_status(&a.id, SessionStatus::Idle).await;
-    e.wait_output(&b.id, "rc-again=").await;
+    // "rc-again=" alone is already in the echoed prompt: wait for the code the last command printed
+    wait_for("the last check of b to end", 30, || {
+        let out = e.output(&b.id);
+        (0..10).any(|rc| out.contains(&format!("rc-again={rc}")))
+    })
+    .await;
     let out = e.output(&b.id);
     assert!(out.contains("rc-wait=1"), "{out}");
     assert!(out.contains("rc-plain=1"), "{out}");
