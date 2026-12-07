@@ -123,7 +123,7 @@ enum Cmd {
         #[arg(long)]
         default: bool,
         /// Remove the member's own grant: they follow this machine's default again.
-        #[arg(long, conflicts_with_all = ["role", "mail"])]
+        #[arg(long, conflicts_with_all = ["role", "mail", "default"])]
         reset: bool,
         /// viewer, editor or agent (the default: viewer or editor).
         #[arg(long)]

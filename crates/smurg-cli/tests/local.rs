@@ -3945,7 +3945,7 @@ async fn default_grant() {
     assert!(!ann.grant_is_default);
     assert!(!out_of(&e.cli(&["members"]).await).contains("(default)"));
 
-    // --reset: Ann follows the default again; --reset with --role is a usage error
+    // --reset: Ann follows the default again; --reset with --role or --default is a usage error
     let o = e.cli(&["grant", "Ann", "--reset"]).await;
     assert!(
         out_of(&o).contains("follows this machine's default again (role viewer, mail allow)"),
@@ -3954,6 +3954,9 @@ async fn default_grant() {
         err_of(&o)
     );
     let o = e.cli(&["grant", "Ann", "--reset", "--role", "viewer"]).await;
+    assert_eq!(o.status.code(), Some(2), "{}", err_of(&o));
+    // --reset with --default is a usage error too, not a silent read of the default
+    let o = e.cli(&["grant", "--default", "--reset"]).await;
     assert_eq!(o.status.code(), Some(2), "{}", err_of(&o));
     let m = e.api(MembersParams::default()).await.unwrap();
     assert!(
