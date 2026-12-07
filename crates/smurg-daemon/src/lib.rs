@@ -692,6 +692,28 @@ fn settings_of(cfg: &NodeConfig) -> Settings {
     }
 }
 
+/// A damaged `grants.json` fails closed for good: the set-aside file reads as missing after a
+/// restart, so the closed default is written to `config.json` until the owner opens it again. This
+/// runs before any workspace is loaded (the load sets the damaged file aside), so a daemon that dies
+/// in between has closed the default already.
+fn close_default_for_damaged_grants(paths: &StatePaths, cfg: &mut NodeConfig) -> std::io::Result<()> {
+    let Ok(rd) = std::fs::read_dir(paths.workspaces()) else {
+        return Ok(());
+    };
+    let damaged = rd
+        .flatten()
+        .map(|e| e.path())
+        .any(|dir| dir.is_dir() && state::grants_file_damaged(&dir));
+    if damaged && cfg.grant_default != Some(smurg_proto::types::Grant::CLOSED) {
+        cfg.grant_default = Some(smurg_proto::types::Grant::CLOSED);
+        util::write_atomic(&paths.config(), &json_bytes(cfg))?;
+        eprintln!(
+            "smurg daemon: a grants.json was damaged: the machine's default grant is now viewer, mail: ask"
+        );
+    }
+    Ok(())
+}
+
 struct Loaded {
     relay: Option<String>,
     settings: Settings,
@@ -741,6 +763,7 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
         util::write_atomic(&paths.config(), &json_bytes(&cfg))?;
     }
     let credentials = state::load_credentials(&paths.credentials())?;
+    close_default_for_damaged_grants(paths, &mut cfg)?;
     let mut workspaces = BTreeMap::new();
     let mut damaged = BTreeMap::new();
     let mut rewrites = Vec::new();
@@ -767,17 +790,6 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
             }
         }
     }
-    // A damaged grants.json fails closed for good: the set-aside file reads as missing after a
-    // restart, so the closed default is written to config.json until the owner opens it again.
-    if workspaces.values().any(|w| w.grants_damaged)
-        && cfg.grant_default != Some(smurg_proto::types::Grant::CLOSED)
-    {
-        cfg.grant_default = Some(smurg_proto::types::Grant::CLOSED);
-        util::write_atomic(&paths.config(), &json_bytes(&cfg))?;
-        eprintln!(
-            "smurg daemon: a grants.json was damaged: the machine's default grant is now viewer, mail: ask"
-        );
-    }
     Ok(Loaded {
         settings: settings_of(&cfg),
         relay: cfg.relay.clone(),
@@ -789,4 +801,45 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
         rewrites,
         was_live,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// A damaged `grants.json` closes the machine's default in `config.json` before the load sets the
+    /// file aside: a daemon that dies in between has closed it already, and the next load still sees
+    /// the damaged file.
+    #[test]
+    fn damaged_grants_close_the_default_before_they_are_set_aside() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = StatePaths::new(t.path());
+        let dir = paths
+            .workspaces()
+            .join(WorkspaceId::from_random_bytes([3; 16]).to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("grants.json"), b"{nope").unwrap();
+        let mut cfg = NodeConfig::default();
+        close_default_for_damaged_grants(&paths, &mut cfg).unwrap();
+        assert_eq!(cfg.grant_default, Some(smurg_proto::types::Grant::CLOSED));
+        let stored = state::load_node_config(&paths.config()).unwrap();
+        assert_eq!(stored.grant_default, Some(smurg_proto::types::Grant::CLOSED));
+        // Nothing was set aside yet.
+        assert!(dir.join("grants.json").exists());
+
+        // A readable or missing grants.json leaves the default as it is.
+        let t2 = tempfile::tempdir().unwrap();
+        let paths2 = StatePaths::new(t2.path());
+        let dir2 = paths2
+            .workspaces()
+            .join(WorkspaceId::from_random_bytes([4; 16]).to_string());
+        std::fs::create_dir_all(&dir2).unwrap();
+        let mut cfg2 = NodeConfig::default();
+        close_default_for_damaged_grants(&paths2, &mut cfg2).unwrap();
+        std::fs::write(dir2.join("grants.json"), b"{}").unwrap();
+        close_default_for_damaged_grants(&paths2, &mut cfg2).unwrap();
+        assert_eq!(cfg2.grant_default, None);
+        assert!(!paths2.config().exists());
+    }
 }

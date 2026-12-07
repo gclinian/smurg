@@ -31,6 +31,9 @@ pub struct Timings {
     /// A pause after the relay confirmed a login and before it is stored (0; tests widen the time in
     /// which the login is finishing).
     pub login_finish_delay: Duration,
+    /// A pause before a task that was not held is given to the running agent it names (0; tests let
+    /// the agent exit in that time).
+    pub give_task_delay: Duration,
 }
 
 impl Default for Timings {
@@ -47,6 +50,7 @@ impl Default for Timings {
             join_wait: Duration::from_secs(100),
             join_retry: Duration::from_secs(10),
             login_finish_delay: Duration::ZERO,
+            give_task_delay: Duration::ZERO,
         }
     }
 }

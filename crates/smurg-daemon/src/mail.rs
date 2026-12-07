@@ -377,6 +377,20 @@ impl Daemon {
         if held {
             self.check_held_cap(w, &mail.from_user, mail.body.len() + mail.subject.len())?;
         }
+        Ok(self.store_mail(w, mail, dest, sender, held, from_machine))
+    }
+
+    /// Stores an accepted mail in its mailbox (or the inbox) and announces it; returns whether it is
+    /// held and the session to wake.
+    fn store_mail(
+        &self,
+        w: &mut Ws,
+        mail: Mail,
+        dest: &Dest,
+        sender: Option<SessionId>,
+        held: bool,
+        from_machine: Option<MachineId>,
+    ) -> (bool, Option<SessionId>) {
         let mailbox = match dest {
             Dest::Session(s) => Some(*s),
             _ => None,
@@ -423,7 +437,7 @@ impl Daemon {
             session: mailbox,
             mail: view,
         }));
-        Ok((held, if held || orphan { None } else { mailbox }))
+        (held, if held || orphan { None } else { mailbox })
     }
 
     /// Wakes a `check --wait` and the wake engine for a session's new mail.
@@ -535,7 +549,10 @@ impl Daemon {
             if matches!(dest, Dest::Remote(_)) {
                 return Err(ApiError::not_found("the requester is not on this machine"));
             }
-            let (_, notify) = self.accept(w, mail, &dest, None, true, None)?;
+            // This machine writes the note itself, about a task its own requester gave: it is
+            // delivered whatever the membership of the worker's account by now (one that left
+            // after the update came must not drop the result).
+            let (_, notify) = self.store_mail(w, mail, &dest, None, false, None);
             notify
         };
         if let Some(sid) = notify {

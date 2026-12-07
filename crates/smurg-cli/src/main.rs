@@ -726,7 +726,13 @@ fn plugin_cmd(cmd: PluginCmd, json: bool) -> Result<(), CliError> {
                 PluginCmd::Install => "plugin install",
                 _ => "plugin uninstall",
             })?;
-            c.call(StatusParams {}).map(|_| ())
+            match c.call(StatusParams {}) {
+                Ok(_) => Ok(()),
+                // A daemon of an older smurg refuses a registered Claude Code the owner token and
+                // cannot judge the standing: nothing to check there.
+                Err(e) if c.refused_by_older(&e)? => Ok(()),
+                Err(e) => Err(e),
+            }
         });
         match checked {
             Ok(()) => {}
@@ -773,30 +779,21 @@ fn plugin_cmd(cmd: PluginCmd, json: bool) -> Result<(), CliError> {
         }
         PluginCmd::Uninstall => {
             let plugin = format!("smurg@{}", smurg_daemon::plugin::MARKETPLACE_NAME);
+            // The same way as the install: Claude Code's own variables removed, stdin closed, at most
+            // 20 s per call.
             let run = |args: &[&str]| -> Result<bool, CliError> {
-                let out = std::process::Command::new(&claude)
-                    .args(args)
-                    .stdin(std::process::Stdio::null())
-                    .output()
-                    .map_err(|e| {
-                        CliError::new(
-                            ErrorCode::NotFound,
-                            format!(
-                                "cannot run Claude Code ({claude:?}): {e}. Install it, or set SMURG_CLAUDE_BIN to its full path"
-                            ),
-                        )
-                    })?;
+                let (ok, lines) = setup::run_claude(&claude, args).map_err(|e| {
+                    CliError::new(
+                        ErrorCode::NotFound,
+                        format!("{e}. Install it, or set SMURG_CLAUDE_BIN to its full path"),
+                    )
+                })?;
                 if !json {
-                    for text in [&out.stdout, &out.stderr] {
-                        for line in String::from_utf8_lossy(text)
-                            .lines()
-                            .filter(|l| !l.trim().is_empty())
-                        {
-                            say!("  claude: {}", sanitize::show_line(line));
-                        }
+                    for line in lines {
+                        say!("  claude: {line}");
                     }
                 }
-                Ok(out.status.success())
+                Ok(ok)
             };
             let a = run(&["plugin", "uninstall", &plugin])?;
             let b = run(&[
@@ -995,6 +992,21 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     say!("{said}");
                     Ok(())
                 }
+                // No login in progress: one that failed or expired says why, and how to get a new
+                // code (not the op's own words).
+                Err(e) if e.code == ErrorCode::BadRequest => {
+                    let st = c.call(StatusParams {})?;
+                    let said = render::login_wait_ended(&st, "no login in progress")
+                        .map_err(|m| CliError::new(ErrorCode::BadRequest, m))?;
+                    if json {
+                        return match (&st.login, &st.account) {
+                            (None, Some(a)) => print_json(&LoginResult { account: a.clone() }),
+                            _ => print_json(&serde_json::json!({ "waiting": st.login })),
+                        };
+                    }
+                    say!("{said}");
+                    Ok(())
+                }
                 Err(e) => Err(e),
             }
         }
@@ -1123,7 +1135,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
             Ok(())
         }
         Cmd::Member(MemberCmd::Remove { member }) => {
-            let r = Client::connect()?.call(MemberRemoveParams {
+            let mut c = Client::connect()?;
+            let r = c.call(MemberRemoveParams {
                 workspace: ws,
                 member,
             })?;
@@ -1133,22 +1146,24 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if let Some(n) = r.invites_revoked {
                 say!("removed; {n} open invite(s) revoked with it");
             }
-            render::members(&r);
+            render::members(&r, c.daemon_api()? >= smurg_proto::local::LOCAL_API);
             Ok(())
         }
         Cmd::Machine(MachineCmd::Remove { machine }) => {
-            let r = Client::connect()?.call(MachineRemoveParams {
+            let mut c = Client::connect()?;
+            let r = c.call(MachineRemoveParams {
                 workspace: ws,
                 machine,
             })?;
             if json {
                 return print_json(&r);
             }
-            render::members(&r);
+            render::members(&r, c.daemon_api()? >= smurg_proto::local::LOCAL_API);
             Ok(())
         }
         Cmd::Machine(MachineCmd::Forgive { machine }) => {
-            let r = Client::connect()?.call(MachineForgiveParams {
+            let mut c = Client::connect()?;
+            let r = c.call(MachineForgiveParams {
                 workspace: ws,
                 machine: machine.clone(),
             })?;
@@ -1159,7 +1174,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 "forgave {}: it may join again with an invite",
                 render::l(&machine)
             );
-            render::members(&r);
+            render::members(&r, c.daemon_api()? >= smurg_proto::local::LOCAL_API);
             Ok(())
         }
         Cmd::Join {
@@ -1182,11 +1197,12 @@ fn run(cli: Cli) -> Result<(), CliError> {
             Ok(())
         }
         Cmd::Members => {
-            let r = Client::connect()?.call(MembersParams { workspace: ws })?;
+            let mut c = Client::connect()?;
+            let r = c.call(MembersParams { workspace: ws })?;
             if json {
                 return print_json(&r);
             }
-            render::members(&r);
+            render::members(&r, c.daemon_api()? >= smurg_proto::local::LOCAL_API);
             Ok(())
         }
         Cmd::Grant {
@@ -1791,10 +1807,12 @@ fn daemon_background(ui_bridge: Option<u16>, json: bool) -> Result<(), CliError>
         );
         return Ok(());
     }
-    let st = Client::connect()?.call(StatusParams {});
-    let (version, pid) = match st {
+    let mut c = Client::connect()?;
+    let (version, pid) = match c.call(StatusParams {}) {
         Ok(st) => (Some(st.version), Some(st.pid)),
-        Err(e) if e.code == ErrorCode::OwnerOnly => (None, None),
+        // Only a daemon of an older smurg (its `session.me` has no standing) is reported as one;
+        // any other refusal stands.
+        Err(e) if c.refused_by_older(&e)? => (None, None),
         Err(e) => return Err(e),
     };
     if json {

@@ -3651,6 +3651,49 @@ async fn task_in(n: &Node, title: &str, state: TaskState) -> Task {
         .unwrap()
 }
 
+/// A task from another machine for a running agent that exits after the checks of the offer and
+/// before the task is given: the offer is refused with `conflict` "has exited", and neither machine
+/// keeps a record of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_remote_task_for_an_agent_that_exits_is_refused() {
+    let r = relay().await;
+    let a = node_with("a-box", |c| {
+        c.timings.give_task_delay = Duration::from_secs(5);
+    })
+    .await;
+    let b = node("b-box").await;
+    a.login(&r, "Alice").await;
+    b.login(&r, "Bob").await;
+    a.create().await;
+    a.wait_online().await;
+    let inv = a.invite(1).await;
+    b.join(&inv.link).await.unwrap();
+    connected(&a, &b).await;
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    wait_for("Bob's machine knows a1", 30, || knows_agent(&b, "a-box/a1")).await;
+    let give = b.api(TaskStartParams {
+        workspace: None,
+        to: "a-box/a1".parse().unwrap(),
+        spec: "look here".into(),
+        title: Some("gone".into()),
+        worktree: WorktreeSpec::Current,
+    });
+    let close = async {
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        a.api(SessionCloseParams { session: a1.id }).await.unwrap();
+        a.wait_status(&a1.id, SessionStatus::Exited).await;
+    };
+    let (given, ()) = tokio::join!(give, close);
+    let err = given.unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+    assert!(err.message.contains("the agent a-box/a1 has exited"), "{err:?}");
+    assert!(b.tasks().await.is_empty(), "{:?}", b.tasks().await);
+    assert!(a.tasks().await.is_empty(), "{:?}", a.tasks().await);
+    drop((a, b));
+    r.shutdown().await;
+}
+
 /// Section 8: Bob's agent gives a task to Alice's running agent: it is delivered under the default
 /// grant, wakes the agent, and the result comes back; the task is lost when that agent ends; under
 /// `ask` it is held and `always` gives it; an agent that was started again under the same name (another
@@ -3839,6 +3882,107 @@ async fn task_to_agent_refused_towards_an_old_peer() {
     r.shutdown().await;
 }
 
+/// A task offer between machines is checked both ways: a `TaskOffer` whose `to_agent` names an
+/// invalid session name is a `bad_request`; and a `running` answer to a task for a running agent must
+/// name that agent (an answer without an address is wrong, and the offer is dropped).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_offers_for_an_agent_are_checked_both_ways() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let am = a.d.machine_id();
+    let (mut e, mut ch, eve) = eve(&r, &a).await;
+
+    // Eve offers Alice's machine a task for an agent with an invalid name.
+    let spec = TaskSpec {
+        id: smurg_proto::ids::TaskId::derive("eve", "bad-name"),
+        workspace: a.ws(),
+        from: "eve-box/w".parse().unwrap(),
+        from_user: eve,
+        title: "t".into(),
+        spec: "do x".into(),
+        worktree: WorktreeSpec::Current,
+        created_at: 1,
+        depth: 1,
+        owner_chain: false,
+        to_agent: Some(TaskAgent {
+            name: "bad name!".into(),
+            session: "s_0123456789abcdef".parse().unwrap(),
+        }),
+    };
+    let err = e.ask(&mut ch, am, 1, PeerReq::TaskOffer(spec)).await.unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::BadRequest, "{err:?}");
+
+    // Alice gives a task to Eve's running agent `w`; Eve answers `running` without naming it.
+    let w = SessionInfo {
+        id: "s_0123456789abcdee".parse().unwrap(),
+        name: "w".into(),
+        machine: e.me,
+        kind: SessionKind::Claude,
+        status: SessionStatus::Idle,
+        title: None,
+        folder: "f".into(),
+        branch: None,
+        created_at: 1,
+        cols: 80,
+        rows: 24,
+        external: false,
+    };
+    e.send_msg(&mut ch, am, &PeerMsg::Ev(PeerEvent::Sessions(vec![w])))
+        .await;
+    wait_for("Alice's machine knows eve-box/w", 20, || {
+        knows_agent(&a, "eve-box/w")
+    })
+    .await;
+    let sock = a.home.join("run/daemon.sock");
+    let owner = a.owner();
+    let offer = tokio::spawn(async move {
+        Client::connect(&sock)
+            .await
+            .call(
+                TaskStartParams {
+                    workspace: None,
+                    to: "eve-box/w".parse().unwrap(),
+                    title: Some("t".into()),
+                    spec: "do x".into(),
+                    worktree: WorktreeSpec::Current,
+                },
+                owner,
+            )
+            .await
+    });
+    loop {
+        if let PeerMsg::Req {
+            id,
+            body: PeerReq::TaskOffer(s),
+        } = e.recv(&mut ch, am, 20).await.expect("offer")
+        {
+            assert!(s.to_agent.is_some());
+            let up = TaskUpdate {
+                id: s.id,
+                state: TaskState::Running,
+                session: None,
+                result: None,
+                updated_at: 1,
+            };
+            e.send_msg(
+                &mut ch,
+                am,
+                &PeerMsg::Res {
+                    id,
+                    result: Ok(PeerRes::Task(up)),
+                },
+            )
+            .await;
+            break;
+        }
+    }
+    let err = offer.await.unwrap().unwrap_err();
+    assert!(err.message.contains("answered the task offer wrongly"), "{err:?}");
+    assert!(a.tasks().await.is_empty(), "{:?}", a.tasks().await);
+    drop((a, b));
+    r.shutdown().await;
+}
+
 /// A held task for a running agent whose requester was removed before the owner allowed it fails with
 /// that reason: it is not left running on an agent that was never told.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4001,6 +4145,15 @@ async fn login_in_two_steps() {
             smurg_at(&home, &fake_home, &args, &[]).await
         }
     };
+    // No login yet: `--wait` says how to get a code, not which op to call.
+    let o = cli(vec!["login", "--wait", "5"]).await;
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(
+        text(&o).contains("no login in progress: run smurg login --no-wait (or smurg setup) for a new code"),
+        "{}",
+        text(&o)
+    );
+    assert!(!text(&o).contains("login.start"), "{}", text(&o));
     let o = cli(vec!["login", "--relay", &r.url, "--no-wait"]).await;
     assert!(o.status.success(), "{}", text(&o));
     let said = text(&o);
@@ -4164,6 +4317,16 @@ async fn a_finishing_login_is_still_in_progress() {
     r.shutdown().await;
 }
 
+/// A child process that is killed and reaped when dropped.
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Runs `smurg stop` for a state folder when dropped (a daemon started in the background is not a
 /// child of the test).
 struct StopGuard {
@@ -4219,8 +4382,9 @@ async fn setup_from_nothing() {
         home: home.clone(),
         fake_home: fake_home.clone(),
     };
-    let claude_code = std::process::Command::new("sleep").arg("600").spawn().unwrap();
-    let claude_pid = claude_code.id().to_string();
+    // A stand-in for the Claude Code that runs setup, killed when the test ends (also on a failure).
+    let claude_code = KillOnDrop(std::process::Command::new("sleep").arg("600").spawn().unwrap());
+    let claude_pid = claude_code.0.id().to_string();
     let setup = |args: Vec<&str>, vars: Vec<(&'static str, String)>| {
         let (home, fake_home, proj) = (home.clone(), fake_home.clone(), proj.clone());
         let args: Vec<String> = args.into_iter().map(str::to_string).collect();
@@ -4295,8 +4459,31 @@ async fn setup_from_nothing() {
     assert!(next.contains(&format!("confirm the code {code}")), "{next}");
     assert!(next.contains("setup --wait"), "{next}");
 
-    // The login is confirmed and a workspace made; the Claude Code that runs setup becomes an agent.
+    // `--wait 6` while the login waits: it returns in time, with the same code still waiting.
+    let t0 = Instant::now();
+    let o = setup(vec!["setup", "--wait", "6"], with_claude()).await;
+    let said = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{said}");
+    assert!(t0.elapsed() < Duration::from_secs(9), "{:?}", t0.elapsed());
+    assert!(
+        line(&said, "wait login: open ").contains(&format!("confirm the code {code}")),
+        "{said}"
+    );
+
+    // The code is confirmed while `--wait` waits: the report then names the account.
+    let waiting = tokio::spawn(setup(vec!["setup", "--wait", "60"], with_claude()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
     confirm_code(&r, &code, "Sam").await;
+    let o = tokio::time::timeout(Duration::from_secs(70), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    let said = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{said}");
+    line(&said, "ok login: Sam <sam@example.com> at ");
+    assert!(!said.contains("wait login:"), "{said}");
+
+    // A workspace is made; the Claude Code that runs setup becomes an agent.
     let st = || {
         let (home, fake_home) = (home.clone(), fake_home.clone());
         async move {
@@ -4349,6 +4536,22 @@ async fn setup_from_nothing() {
             .iter()
             .any(|s| s["step"] == "agent" && s["state"] == "ok" && s["address"] == "s-box/sam"),
         "{v}"
+    );
+
+    // A run nobody attends: the wake step names the command as step 1 says to run it (smurg is not
+    // on PATH here, so by its full path).
+    let mut unattended = as_claude.clone();
+    unattended.push(("CLAUDE_CODE_SESSION_ATTENDED", "0".into()));
+    let o = setup(vec!["setup"], unattended).await;
+    let said = text(&o);
+    line(&said, "warn command: ");
+    let abs = std::fs::canonicalize(SMURG).unwrap();
+    line(
+        &said,
+        &format!(
+            "skip wake: a run nobody attends reads mail with {} check --wait",
+            abs.display()
+        ),
     );
 
     // Without `claude` the plugin is skipped and the rest goes on.
@@ -4429,10 +4632,51 @@ async fn setup_from_nothing() {
     assert!(o.status.success(), "{}", text(&o));
     assert!(!home.join("plugin.installed").exists());
 
-    let mut claude_code = claude_code;
-    let _ = claude_code.kill();
-    let _ = claude_code.wait();
+    drop(claude_code);
     drop(_guard);
+    r.shutdown().await;
+}
+
+/// Two `join.start` of one link at the same time for a new member: the second does not answer that
+/// the join keeps trying while the first attempt runs; it answers what that attempt gave (joined), or
+/// it came after it (this machine is in the workspace already).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_join_starts_at_once_give_the_first_outcome() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    a.login(&r, "Alice").await;
+    a.create().await;
+    a.wait_online().await;
+    let c = node("c-box").await;
+    c.login(&r, "Carol").await;
+    let inv = a.invite(1).await;
+    let start = || {
+        let (sock, owner) = (c.home.join("run/daemon.sock"), c.owner());
+        let p = JoinStartParams {
+            link: inv.link.clone(),
+            folder: c.proj.to_string_lossy().into_owned(),
+            machine_name: None,
+        };
+        tokio::spawn(async move { Client::connect(&sock).await.call(p, owner).await })
+    };
+    let (one, two) = (start(), start());
+    let mut joined = 0;
+    for r in [one.await.unwrap(), two.await.unwrap()] {
+        match r {
+            Ok(j) => {
+                assert!(j.joined, "a start said the join keeps trying: {j:?}");
+                assert!(j.workspace.is_some_and(|w| w.id == a.ws()));
+                joined += 1;
+            }
+            Err(e) => {
+                assert_eq!(e.code, smurg_proto::ErrorCode::Conflict, "{e:?}");
+                assert!(e.message.contains("already in that workspace"), "{e:?}");
+            }
+        }
+    }
+    assert!(joined >= 1);
+    assert!(c.api(StatusParams {}).await.unwrap().joins.is_empty());
+    drop((a, c));
     r.shutdown().await;
 }
 

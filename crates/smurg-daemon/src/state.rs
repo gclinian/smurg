@@ -700,6 +700,12 @@ fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> std::io::Re
     }
 }
 
+/// True when the `grants.json` of a workspace directory exists and cannot be read (its load sets it
+/// aside and closes the machine's default grant).
+pub fn grants_file_damaged(dir: &Path) -> bool {
+    read_json::<BTreeMap<UserId, Grant>>(&dir.join("grants.json")).is_err()
+}
+
 /// Removes the temporary files an interrupted atomic write left (`.<name>.<hex>.tmp`) in `dir`.
 pub fn remove_temp_files(dir: &Path) {
     if let Ok(rd) = std::fs::read_dir(dir) {

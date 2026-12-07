@@ -204,11 +204,16 @@ pub fn workspaces(list: &[WorkspaceInfo]) {
     }
 }
 
-pub fn members(r: &MembersResult) {
-    say!(
-        "default for members without a grant of their own: {}",
-        grant(r.default_grant)
-    );
+/// `smurg members`. `current` is false when the daemon runs an older smurg, which knows no default.
+pub fn members(r: &MembersResult, current: bool) {
+    if current {
+        say!(
+            "default for members without a grant of their own: {}",
+            grant(r.default_grant)
+        );
+    } else {
+        say!("default for members without a grant of their own: unknown (the daemon runs an older smurg)");
+    }
     member_table(r);
     removed_machines(r);
 }

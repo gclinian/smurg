@@ -12,7 +12,8 @@ export type TaskStartParams = {
  */
 workspace?: WorkspaceId | null, 
 /**
- * A machine or an agent address (an agent address means its machine).
+ * A machine (a new session there) or an agent's address <machine>/<session> (that running agent
+ * gets the task).
  */
 to: Address, 
 /**

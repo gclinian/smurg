@@ -1674,7 +1674,8 @@ pub struct TaskStartParams {
     /// The workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceId>,
-    /// A machine or an agent address (an agent address means its machine).
+    /// A machine (a new session there) or an agent's address <machine>/<session> (that running agent
+    /// gets the task).
     pub to: crate::types::Address,
     /// The task text.
     pub spec: String,

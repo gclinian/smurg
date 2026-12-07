@@ -131,6 +131,8 @@ pub fn start_background() -> Result<Started, CliError> {
             })?
     };
     let err = out.try_clone()?;
+    // Only what this start's child writes may say that another daemon holds the state folder.
+    let log_from = out.metadata().map(|m| m.len()).unwrap_or(0);
     let mut env = daemon_env();
     // The child runs in the home folder: a relative `SMURG_HOME` must stay this one.
     if let Some(h) = std::env::var_os("SMURG_HOME").filter(|v| !v.is_empty()) {
@@ -151,41 +153,47 @@ pub fn start_background() -> Result<Started, CliError> {
         .current_dir(home)
         .spawn()
         .map_err(|e| CliError::new(ErrorCode::Internal, format!("cannot start the daemon: {e}")))?;
-    let pid = child.id();
+    let child_pid = child.id();
     let deadline = Instant::now() + START_WAIT;
+    let running = |log: PathBuf| Started {
+        started: false,
+        pid: None,
+        log,
+    };
     loop {
         if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
-            if let Ok(None) = child.try_wait() {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                smurg_daemon::util::write_atomic(
-                    &paths.daemon_started(),
-                    format!("{pid}\n{now}\n").as_bytes(),
-                )?;
-                return Ok(Started {
-                    started: true,
-                    pid: Some(pid),
-                    log,
-                });
+            // The daemon that answers names its pid. When it is not this start's child, another
+            // start won the state folder's lock: that daemon runs, and this child ends. Without an
+            // answer to `status` the polling goes on.
+            let pid = client::owner_auth()
+                .and_then(Client::connect_with)
+                .and_then(|mut c| c.call(StatusParams {}))
+                .map(|st| st.pid);
+            match pid {
+                Ok(p) if p == child_pid => {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    smurg_daemon::util::write_atomic(
+                        &paths.daemon_started(),
+                        format!("{child_pid}\n{now}\n").as_bytes(),
+                    )?;
+                    return Ok(Started {
+                        started: true,
+                        pid: Some(child_pid),
+                        log,
+                    });
+                }
+                Ok(_) => return Ok(running(log)),
+                Err(_) => {}
             }
-            // Another start won the race: that daemon answers.
-            return Ok(Started {
-                started: false,
-                pid: None,
-                log,
-            });
         }
         if let Ok(Some(_)) = child.try_wait() {
-            let tail = log_tail(&log, 3);
-            if tail.contains(ANOTHER_DAEMON) {
-                return Ok(Started {
-                    started: false,
-                    pid: None,
-                    log,
-                });
+            if log_since(&log, log_from).contains(ANOTHER_DAEMON) {
+                return Ok(running(log));
             }
+            let tail = log_tail(&log, 3);
             return Err(CliError::new(
                 ErrorCode::Unavailable,
                 format!("the daemon ended at its start: {tail} (log: {})", log.display()),
@@ -199,6 +207,17 @@ pub fn start_background() -> Result<Started, CliError> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// The text of a log from byte `from` on (at most 64 KiB of it).
+fn log_since(path: &Path, from: u64) -> String {
+    let mut buf = Vec::new();
+    if let Ok(mut f) = std::fs::File::open(path)
+        && f.seek(SeekFrom::Start(from)).is_ok()
+    {
+        let _ = f.take(64 * 1024).read_to_end(&mut buf);
+    }
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 /// The marker `run/daemon.started`: the pid and the start time (unix seconds) of a background start.
@@ -222,8 +241,8 @@ fn pid_alive(pid: u32) -> bool {
 }
 
 /// Runs one `claude` command with Claude Code's own variables removed, stdin closed, for at most
-/// [`CLAUDE_CALL`]. Returns whether it succeeded and its output lines.
-fn run_claude(claude: &str, args: &[&str]) -> Result<(bool, Vec<String>), String> {
+/// [`CLAUDE_CALL`]. Returns whether it succeeded and its output lines (each made safe to print).
+pub fn run_claude(claude: &str, args: &[&str]) -> Result<(bool, Vec<String>), String> {
     run_claude_for(claude, args, CLAUDE_CALL)
 }
 
@@ -532,6 +551,12 @@ pub struct SetupArgs {
 struct Later {
     steps: Vec<Step>,
     login_wait: Option<(String, String)>,
+    /// The login could not be started (no code to show).
+    login_fail: bool,
+    /// The second round of `--wait` started no new login: the next `smurg setup` does.
+    login_later: bool,
+    /// The agent step failed.
+    agent_fail: bool,
     join_wait: Option<(String, Option<String>)>,
     join_fail: bool,
     workspace_todo: bool,
@@ -662,11 +687,20 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
             }
         }
     }
-    let mut c = if daemon_fail {
-        None
-    } else {
-        Some(Client::connect()?)
-    };
+    // A daemon that does not take the connection right after its start is a failed step too: the
+    // report is printed all the same.
+    let mut c = None;
+    if !daemon_fail {
+        match Client::connect() {
+            Ok(cl) => c = Some(cl),
+            Err(e) => {
+                daemon_fail = true;
+                let mut st = step("daemon", "fail", e.message);
+                st.log = Some(log.to_string_lossy().into_owned());
+                steps.push(st);
+            }
+        }
+    }
     let mut older = false;
     let mut status: Option<StatusResult> = None;
     if let Some(c) = c.as_mut() {
@@ -766,7 +800,7 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
         None
     };
     let mut later = match (skip_why, c.as_mut(), status.clone()) {
-        (None, Some(c), Some(st)) => later_steps(c, st, &args, false)?,
+        (None, Some(c), Some(st)) => later_steps(c, st, &args, &cmd, false, true)?,
         _ => {
             let why = skip_why.unwrap_or("(no daemon)");
             let mut l = Later::default();
@@ -780,25 +814,33 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
     if let (Some(wait), None, Some(c)) = (args.wait, skip_why, c.as_mut())
         && (later.login_wait.is_some() || later.join_wait.is_some())
     {
-        let want = wait.unwrap_or(WAIT_DEFAULT).min(SETUP_BUDGET);
-        let left = SETUP_BUDGET.saturating_sub(began.elapsed().as_secs());
-        let budget = want.min(left);
+        let budget = wait_budget(wait.unwrap_or(WAIT_DEFAULT), began.elapsed());
         if budget >= 5 {
             let until = Instant::now() + Duration::from_secs(budget);
             let before = later.status.as_ref().map(wait_key);
-            let mut now_st = later.status.clone();
-            while Instant::now() < until {
-                std::thread::sleep(Duration::from_secs(2));
-                let st = c.call(StatusParams {})?;
+            let mut now_st = None;
+            // The loop never passes its deadline; an error ends the waiting, and the report is
+            // the one of the last status.
+            while let Some(left) = until.checked_duration_since(Instant::now()) {
+                std::thread::sleep(left.min(Duration::from_secs(2)));
+                let Ok(st) = c.call(StatusParams {}) else {
+                    break;
+                };
                 let changed = Some(wait_key(&st)) != before;
                 now_st = Some(st);
                 if changed {
                     break;
                 }
             }
+            // A second round that fails keeps the report of the first.
             if let Some(st) = now_st {
                 let registered = later.wake_note;
-                later = later_steps(c, st, &args, registered)?;
+                // Too little of the budget is left for a new login to be confirmed: the next
+                // `smurg setup` starts one.
+                let may_login = second_round_may_login(began.elapsed());
+                if let Ok(l) = later_steps(c, st, &args, &cmd, registered, may_login) {
+                    later = l;
+                }
             }
         }
     }
@@ -857,13 +899,32 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Steps 5 to 8: login, workspace, agent, wake. `registered` is true when an earlier round of this
-/// run registered this Claude Code.
+/// How long `--wait` waits: what was asked (at most [`SETUP_BUDGET`]), and no longer than what is
+/// left of the run's [`SETUP_BUDGET`] after `spent`.
+fn wait_budget(want: u64, spent: Duration) -> u64 {
+    want.min(SETUP_BUDGET)
+        .min(SETUP_BUDGET.saturating_sub(spent.as_secs().saturating_add(1)))
+}
+
+/// The second round of `--wait` starts a new login only while at least this much of the run's budget
+/// is left (a login started later could not be confirmed and waited for in this run).
+const LOGIN_ROUND_LEFT: u64 = 30;
+
+/// True when the second round of `--wait`, after `spent`, may start a new login.
+fn second_round_may_login(spent: Duration) -> bool {
+    SETUP_BUDGET.saturating_sub(spent.as_secs()) >= LOGIN_ROUND_LEFT
+}
+
+/// Steps 5 to 8: login, workspace, agent, wake. `cmd` is how later lines name smurg. `registered`
+/// is true when an earlier round of this run registered this Claude Code; `may_login` is false when
+/// no new login may be started (the line then says the login as it is).
 fn later_steps(
     c: &mut Client,
     mut st: StatusResult,
     args: &SetupArgs,
+    cmd: &str,
     registered: bool,
+    may_login: bool,
 ) -> Result<Later, CliError> {
     let mut l = Later::default();
 
@@ -885,9 +946,20 @@ fn later_steps(
             if let Some(e) = &st.login_error {
                 l.steps.push(step("login", "fail", render::l(e)));
             }
-            match c.call(LoginStartParams { relay: None }) {
-                Ok(_) => st = c.call(StatusParams {})?,
-                Err(e) => l.steps.push(step("login", "fail", render::l(&e.message))),
+            if !may_login {
+                if st.login_error.is_none() {
+                    l.steps.push(step(
+                        "login",
+                        "todo",
+                        format!("not logged in (the next {cmd} setup starts a login)"),
+                    ));
+                }
+                l.login_later = true;
+            } else {
+                match c.call(LoginStartParams { relay: None }) {
+                    Ok(_) => st = c.call(StatusParams {})?,
+                    Err(e) => l.steps.push(step("login", "fail", render::l(&e.message))),
+                }
             }
         }
         if let Some(p) = &st.login {
@@ -907,6 +979,9 @@ fn later_steps(
             s.expires_in = Some(p.expires_in);
             l.steps.push(s);
             l.login_wait = Some((p.verification_uri.clone(), p.user_code.clone()));
+        } else if !l.login_later {
+            // The login could not be started: no code to show.
+            l.login_fail = true;
         }
     }
 
@@ -1054,7 +1129,10 @@ fn later_steps(
                     format!("this folder is in no workspace; workspaces: {}", names.join(", ")),
                 ));
             }
-            Err(e) => l.steps.push(step("agent", "fail", render::l(&e.message))),
+            Err(e) => {
+                l.agent_fail = true;
+                l.steps.push(step("agent", "fail", render::l(&e.message)));
+            }
         }
     } else {
         l.steps.push(step("agent", "skip", "not run by a Claude Code"));
@@ -1073,7 +1151,7 @@ fn later_steps(
         l.steps.push(step(
             "wake",
             "skip",
-            "a run nobody attends reads mail with smurg check --wait",
+            format!("a run nobody attends reads mail with {cmd} check --wait"),
         ));
     } else if !registered_now && c.session_me()?.is_some_and(|m| m.hooks) {
         l.steps
@@ -1143,6 +1221,20 @@ fn next_step(n: &NextIn<'_>) -> Next {
             format!("open {} and confirm the code {}", render::l(uri), render::l(code)),
             Some(format!("{cmd} setup --wait")),
         );
+    }
+    if l.login_fail {
+        return tell(
+            "smurg could not start the login (the line above)".to_string(),
+            Some(format!("{cmd} setup")),
+        );
+    }
+    if l.login_later {
+        return Next {
+            text: format!("run: {cmd} setup"),
+            tell_user: None,
+            ask_user: None,
+            run: Some(format!("{cmd} setup")),
+        };
     }
     if let Some((name, machine)) = &l.join_wait {
         // The owner's machine that answered names itself in the roster it offered; before its first
@@ -1233,7 +1325,9 @@ fn next_step(n: &NextIn<'_>) -> Next {
             run: Some(run),
         };
     }
-    if !n.ready {
+    // The generic row is for an agent step that failed (and, so that `ready` is never claimed
+    // wrongly, for a state no row above names).
+    if l.agent_fail || !n.ready {
         let t = "what the lines above say".to_string();
         return Next {
             text: format!("tell your user {t}; then run: {cmd} setup"),
@@ -1278,6 +1372,60 @@ mod tests {
         std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p.to_string_lossy().into_owned()
+    }
+
+    /// `--wait` keeps the whole run under the budget, and its second round starts no login when less
+    /// than 30 s are left.
+    #[test]
+    fn the_wait_stays_in_the_budget() {
+        assert_eq!(wait_budget(90, Duration::from_secs(0)), 90);
+        assert_eq!(wait_budget(500, Duration::from_secs(0)), 109);
+        assert_eq!(wait_budget(90, Duration::from_secs(30)), 79);
+        assert_eq!(wait_budget(90, Duration::from_secs(108)), 1);
+        assert_eq!(wait_budget(90, Duration::from_secs(200)), 0);
+        assert!(second_round_may_login(Duration::from_secs(80)));
+        assert!(!second_round_may_login(Duration::from_secs(81)));
+    }
+
+    /// A login that could not be started (no code) has its own `Next:` row, before the workspace's;
+    /// the generic row is left for an agent step that failed.
+    #[test]
+    fn a_login_that_could_not_start_has_its_own_next_row() {
+        let later = Later {
+            login_fail: true,
+            workspace_todo: true,
+            ..Later::default()
+        };
+        let n = next_step(&NextIn {
+            cmd: "smurg",
+            daemon_fail: false,
+            older: false,
+            claude_fail: false,
+            plugin_fail: false,
+            later: &later,
+            ready: false,
+        });
+        assert_eq!(
+            n.text,
+            "tell your user: smurg could not start the login (the line above). Then run: smurg setup"
+        );
+        let later = Later {
+            agent_fail: true,
+            ..Later::default()
+        };
+        let n = next_step(&NextIn {
+            cmd: "/x/smurg",
+            daemon_fail: false,
+            older: false,
+            claude_fail: false,
+            plugin_fail: false,
+            later: &later,
+            ready: false,
+        });
+        assert_eq!(
+            n.text,
+            "tell your user what the lines above say; then run: /x/smurg setup"
+        );
     }
 
     /// A process the command leaves behind with its stdout and stderr does not hold the call up:

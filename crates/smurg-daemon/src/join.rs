@@ -157,12 +157,61 @@ const JOIN_GIVE_UP: Duration = Duration::from_secs(24 * 3600);
 /// How long a join that gave up stays in `status.joins` (unless a workspace comes first).
 const JOIN_ENDED_SHOWN: Duration = Duration::from_secs(600);
 
+/// The longest a second `join.start` waits for the outcome of the first one's attempt.
+const JOIN_ATTEMPT: Duration = Duration::from_secs(60);
+
+/// What the first attempt of a `join.start` answered (a second start that came meanwhile answers
+/// the same).
+type FirstAttempt = tokio::sync::watch::Receiver<Option<ApiResult<JoinStartResult>>>;
+
 /// A join of `join.start`, in memory.
 pub(crate) struct JoinEntry {
     /// What `status.joins` shows.
     pub view: JoinPending,
     /// When it gave up (`view.waiting` is then false).
     pub ended: Option<Instant>,
+    /// While the first attempt runs: its outcome, once there.
+    first: Option<FirstAttempt>,
+}
+
+/// Refuses a folder that a waiting join in `joins` reserved (the folder, one inside it, or one
+/// holding it), apart from the join of `except`.
+fn reserved_in(
+    joins: &BTreeMap<WorkspaceId, JoinEntry>,
+    folder: &std::path::Path,
+    except: Option<&WorkspaceId>,
+) -> ApiResult<()> {
+    for j in joins
+        .values()
+        .map(|j| &j.view)
+        .filter(|j| j.waiting && Some(&j.workspace) != except)
+    {
+        let f = std::path::Path::new(&j.folder);
+        if folder == f || folder.starts_with(f) || f.starts_with(folder) {
+            return Err(ApiError::conflict(format!(
+                "the folder {} is reserved for joining {}",
+                f.display(),
+                j.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// What a second `join.start` answers while a join waits: the outcome of the first one's attempt
+/// when it is still running (waited for at most [`JOIN_ATTEMPT`]), else that the join waits.
+async fn second_start(first: Option<FirstAttempt>) -> ApiResult<JoinStartResult> {
+    let waiting = JoinStartResult {
+        joined: false,
+        workspace: None,
+    };
+    let Some(mut rx) = first else {
+        return Ok(waiting);
+    };
+    match tokio::time::timeout(JOIN_ATTEMPT, rx.wait_for(Option::is_some)).await {
+        Ok(Ok(v)) => v.clone().unwrap_or(Ok(waiting)),
+        _ => Ok(waiting),
+    }
 }
 
 /// What the checks of a join found: the link, the folder (canonical) and the machine name.
@@ -571,8 +620,9 @@ impl Daemon {
     }
 
     /// The checks of `join` and `join.start` before the first attempt: the link, the relay, the folder
-    /// (not a workspace's, not reserved by a waiting join) and the machine name.
-    async fn join_checks(&self, p: &JoinParams) -> ApiResult<JoinPrep> {
+    /// (not a workspace's, not reserved by a waiting join other than one for `except`) and the machine
+    /// name.
+    async fn join_checks(&self, p: &JoinParams, except: Option<&WorkspaceId>) -> ApiResult<JoinPrep> {
         let invite = Invite::parse(&p.link)?;
         let ws = invite.workspace_id;
         let (_, o) = self.credentials()?;
@@ -593,7 +643,7 @@ impl Daemon {
                 folder.display()
             )));
         }
-        self.check_reserved(&folder, None)?;
+        self.check_reserved(&folder, except)?;
         let machine_name = p
             .machine_name
             .clone()
@@ -614,22 +664,7 @@ impl Daemon {
         folder: &std::path::Path,
         except: Option<&WorkspaceId>,
     ) -> ApiResult<()> {
-        let joins = crate::lock(&self.net.joins);
-        for j in joins
-            .values()
-            .map(|j| &j.view)
-            .filter(|j| j.waiting && Some(&j.workspace) != except)
-        {
-            let f = std::path::Path::new(&j.folder);
-            if folder == f || folder.starts_with(f) || f.starts_with(folder) {
-                return Err(ApiError::conflict(format!(
-                    "the folder {} is reserved for joining {}",
-                    f.display(),
-                    j.name
-                )));
-            }
-        }
-        Ok(())
+        reserved_in(&crate::lock(&self.net.joins), folder, except)
     }
 
     /// The end of a join the owner's machine accepted: the roster checked, the workspace made, the room
@@ -668,7 +703,7 @@ impl Daemon {
     /// `join`: the joiner's side (the app): waits up to `join_wait` for the owner's approval of a
     /// machine of an existing member.
     pub(crate) async fn join(self: &Arc<Self>, p: JoinParams) -> ApiResult<WorkspaceResult> {
-        let prep = self.join_checks(&p).await?;
+        let prep = self.join_checks(&p, None).await?;
         let (c, o) = self.credentials()?;
         let wait_until = Instant::now() + self.cfg.timings.join_wait;
         let mut pending: Option<String> = None;
@@ -703,17 +738,17 @@ impl Daemon {
     pub(crate) async fn join_start(self: &Arc<Self>, p: JoinStartParams) -> ApiResult<JoinStartResult> {
         let p: JoinParams = p.into();
         let ws = Invite::parse(&p.link)?.workspace_id;
-        let waiting = || JoinStartResult {
-            joined: false,
-            workspace: None,
+        // A join that waits already: a second start answers what the first attempt gave (once it
+        // is known), and starts no second loop.
+        let first = {
+            let joins = crate::lock(&self.net.joins);
+            joins.get(&ws).filter(|j| j.view.waiting).map(|j| j.first.clone())
         };
-        if crate::lock(&self.net.joins)
-            .get(&ws)
-            .is_some_and(|j| j.view.waiting)
-        {
-            return Ok(waiting());
+        if let Some(first) = first {
+            return second_start(first).await;
         }
-        let prep = self.join_checks(&p).await?;
+        // A start of the same join that came first reserved the folder: that is checked below.
+        let prep = self.join_checks(&p, Some(&ws)).await?;
         let entry = JoinPending {
             workspace: ws,
             name: ws.to_string(),
@@ -723,32 +758,66 @@ impl Daemon {
             waiting: true,
             error: None,
         };
-        // Reserved from here on: a second start returns at once, other joins and creates keep off the
-        // folder.
-        {
+        // Reserved from here on: a second start waits for this attempt's outcome, other joins and
+        // creates keep off the folder. The reservation is checked again in the same section that
+        // inserts the entry (another start may have reserved the folder since the checks).
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let came_first = {
             let mut joins = crate::lock(&self.net.joins);
-            if joins.get(&ws).is_some_and(|j| j.view.waiting) {
-                return Ok(waiting());
+            match joins.get(&ws).filter(|j| j.view.waiting) {
+                Some(j) => Some(j.first.clone()),
+                None => {
+                    reserved_in(&joins, &prep.folder, Some(&ws))?;
+                    joins.insert(
+                        ws,
+                        JoinEntry {
+                            view: entry,
+                            ended: None,
+                            first: Some(rx),
+                        },
+                    );
+                    None
+                }
             }
-            joins.insert(
-                ws,
-                JoinEntry {
-                    view: entry,
-                    ended: None,
-                },
-            );
+        };
+        if let Some(first) = came_first {
+            return second_start(first).await;
         }
+        let outcome = self.join_first(ws, prep).await;
+        let _ = tx.send(Some(outcome.clone()));
+        outcome
+    }
+
+    /// The first attempt of a `join.start` (bounded by [`JOIN_ATTEMPT`]): joined, or waiting with the
+    /// retry loop started, or an error (the entry is then gone).
+    async fn join_first(self: &Arc<Self>, ws: WorkspaceId, prep: JoinPrep) -> ApiResult<JoinStartResult> {
+        let forget = |d: &Daemon| {
+            crate::lock(&d.net.joins).remove(&ws);
+        };
         let (c, o) = match self.credentials() {
             Ok(x) => x,
             Err(e) => {
-                crate::lock(&self.net.joins).remove(&ws);
+                forget(self);
                 return Err(e);
             }
         };
-        match self.join_once(&c, &o, &prep.invite, &prep.machine_name).await {
+        let attempt = tokio::time::timeout(
+            JOIN_ATTEMPT,
+            self.join_once(&c, &o, &prep.invite, &prep.machine_name),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(ApiError::unavailable(
+                "the join attempt did not end in time: try again",
+            ))
+        });
+        match attempt {
             Ok(JoinStep::Accepted(a, k)) => {
-                crate::lock(&self.net.joins).remove(&ws);
-                let info = self.join_finish(prep, &o, a, k).await?;
+                // The entry stays until the workspace is made, so that a second start meanwhile
+                // waits for this outcome instead of using the link again.
+                let info = self.join_finish(prep, &o, a, k).await;
+                forget(self);
+                let info = info?;
                 Ok(JoinStartResult {
                     joined: true,
                     workspace: Some(info),
@@ -756,12 +825,18 @@ impl Daemon {
             }
             Ok(JoinStep::Pending(w)) => {
                 self.join_names(&ws, &w);
+                if let Some(j) = crate::lock(&self.net.joins).get_mut(&ws) {
+                    j.first = None;
+                }
                 let d = self.clone();
                 tokio::spawn(async move { d.join_retry(prep).await });
-                Ok(waiting())
+                Ok(JoinStartResult {
+                    joined: false,
+                    workspace: None,
+                })
             }
             Err(e) => {
-                crate::lock(&self.net.joins).remove(&ws);
+                forget(self);
                 Err(e)
             }
         }

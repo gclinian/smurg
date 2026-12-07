@@ -386,9 +386,9 @@ impl Daemon {
             .and_then(|w| w.roster.machine(&target).map(|m| m.name.clone()))
             .unwrap_or_default();
         // The worker's address must name the machine the task was offered to, and a task given to a
-        // running agent runs on that agent.
+        // running agent runs on that agent: a `running` answer for it names that agent.
         let session_ok = |s: &Option<Address>, state: TaskState| match s {
-            None => true,
+            None => state != TaskState::Running || agent.is_none(),
             Some(Address::Agent { machine, session }) => {
                 machine == &target_name
                     && (state != TaskState::Running || agent.as_ref().is_none_or(|a| a == session))
@@ -505,6 +505,7 @@ impl Daemon {
         clean_text("the spec", &spec.spec)?;
         clean_line("the title", &spec.title, MAX_LINE_CHARS)?;
         let id = spec.id;
+        let given = spec.to_agent.clone();
         // The running agent the task is given to, looked up before the state lock.
         let target = spec.to_agent.as_ref().map(|a| self.session(&a.session));
         {
@@ -556,6 +557,13 @@ impl Daemon {
             if hold {
                 return Ok(task);
             }
+        }
+        if let Some(agent) = given {
+            let delay = self.cfg.timings.give_task_delay;
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            return self.give_task(ws, id, agent, true).await;
         }
         self.run_task(ws, id).await
     }
@@ -632,7 +640,18 @@ impl Daemon {
     /// the exit and fails it) the agent becomes the worker and a mail of kind `task` with the spec
     /// goes into its mailbox, which wakes it. The agent's standing does not change. A requester who is
     /// no longer a member fails the task (`forbidden`) before the agent becomes its worker.
-    async fn give_task(self: &Arc<Self>, ws: WorkspaceId, id: TaskId, agent: TaskAgent) -> ApiResult<Task> {
+    ///
+    /// `direct` is true for a task that was never held (the offer itself): when the agent is gone by
+    /// then, the record is removed and the requester gets `conflict` "has exited", as the checks of
+    /// the offer answer (a remote requester's offer is refused, and no update follows). A held task
+    /// that was allowed after its agent exited fails instead (the requester is told).
+    async fn give_task(
+        self: &Arc<Self>,
+        ws: WorkspaceId,
+        id: TaskId,
+        agent: TaskAgent,
+        direct: bool,
+    ) -> ApiResult<Task> {
         let sess = self.session(&agent.session);
         let (task, wake, remote, failed) = {
             let mut st = self.state();
@@ -667,6 +686,11 @@ impl Daemon {
                 .ok_or_else(|| ApiError::not_found("no such task"))?;
             if rec.task.state != TaskState::Offered {
                 return Ok(rec.task.clone());
+            }
+            if !live && direct {
+                w.tasks.retain(|t| t.task.id != id);
+                self.save_task(w, &id);
+                return Err(ApiError::conflict(format!("the agent {addr} has exited")));
             }
             rec.task.updated_at = util::now_ms();
             if !live {
@@ -748,7 +772,7 @@ impl Daemon {
             .and_then(|w| w.task_get(&id))
             .and_then(|t| t.to_agent.clone());
         if let Some(agent) = agent {
-            return self.give_task(ws, id, agent).await;
+            return self.give_task(ws, id, agent, false).await;
         }
         let (task, folder, from_member, from_email, own, owner_chain) = {
             let st = self.state();
@@ -1222,12 +1246,23 @@ impl Daemon {
             _ => Address::Machine(machine),
         };
         // The account of the machine that ran it wrote the result (a teammate's result is not your own
-        // user's).
+        // user's), also when that machine was removed since (the roster remembers whose it was).
         let from_user = {
             let st = self.state();
             st.workspaces
                 .get(&ws)
-                .and_then(|w| w.roster.machine(&task.on_machine).map(|m| m.user_id.clone()))
+                .and_then(|w| {
+                    w.roster
+                        .machine(&task.on_machine)
+                        .map(|m| m.user_id.clone())
+                        .or_else(|| {
+                            w.roster
+                                .removed_keys
+                                .iter()
+                                .find(|k| k.machine_id == task.on_machine)
+                                .map(|k| k.user_id.clone())
+                        })
+                })
                 .unwrap_or_else(|| task.from_user.clone())
         };
         let mail = Mail {

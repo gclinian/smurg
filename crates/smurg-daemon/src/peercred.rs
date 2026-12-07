@@ -110,13 +110,59 @@ fn walk(parents: &std::collections::HashMap<u32, u32>, pid: u32) -> Vec<u32> {
 
 #[cfg(not(target_os = "linux"))]
 fn parent_chain(pid: u32) -> Option<Vec<u32>> {
-    ps_chain(pid)
+    static CACHE: std::sync::Mutex<PsCache> = std::sync::Mutex::new(PsCache::new());
+    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.chain(pid, std::time::Instant::now(), ps_snapshot)
+}
+
+/// How long a `ps` snapshot is used for the walk (a hook per tool call must not start `ps` each
+/// time).
+#[cfg(any(not(target_os = "linux"), test))]
+const PS_FRESH: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The daemon-wide `ps` snapshot of macOS: used for at most [`PS_FRESH`], and taken again at once
+/// when the process asked about is not in it.
+#[cfg(any(not(target_os = "linux"), test))]
+struct PsCache {
+    /// When the snapshot was taken, and the parent of every process in it.
+    snap: Option<(std::time::Instant, std::collections::HashMap<u32, u32>)>,
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+impl PsCache {
+    const fn new() -> Self {
+        PsCache { snap: None }
+    }
+
+    /// `pid` and its parents from the snapshot, taking a new one with `snapshot` when the old one is
+    /// older than [`PS_FRESH`] or does not hold `pid`. None when a needed snapshot fails.
+    fn chain(
+        &mut self,
+        pid: u32,
+        now: std::time::Instant,
+        snapshot: impl FnOnce() -> Option<std::collections::HashMap<u32, u32>>,
+    ) -> Option<Vec<u32>> {
+        let fresh = self.snap.as_ref().is_some_and(|(at, parents)| {
+            now.saturating_duration_since(*at) <= PS_FRESH && parents.contains_key(&pid)
+        });
+        if !fresh {
+            self.snap = Some((now, snapshot()?));
+        }
+        self.snap.as_ref().map(|(_, parents)| walk(parents, pid))
+    }
 }
 
 /// The walk of macOS (and every system without `/proc`): one `ps` snapshot. None when `ps` fails or
 /// takes longer than 2 s (the caller fails closed).
-#[cfg(any(not(target_os = "linux"), test))]
+#[cfg(test)]
 fn ps_chain(pid: u32) -> Option<Vec<u32>> {
+    ps_snapshot().map(|parents| walk(&parents, pid))
+}
+
+/// The parent of every process from one `ps -A -o pid=,ppid=`. None when `ps` fails or takes longer
+/// than 2 s.
+#[cfg(any(not(target_os = "linux"), test))]
+fn ps_snapshot() -> Option<std::collections::HashMap<u32, u32>> {
     let child = std::process::Command::new("ps")
         .args(["-A", "-o", "pid=,ppid="])
         .stdin(std::process::Stdio::null())
@@ -130,10 +176,7 @@ fn ps_chain(pid: u32) -> Option<Vec<u32>> {
         let _ = tx.send(child.wait_with_output());
     });
     match rx.recv_timeout(std::time::Duration::from_secs(2)) {
-        Ok(Ok(out)) if out.status.success() => {
-            let parents = parse_ps(&String::from_utf8_lossy(&out.stdout));
-            Some(walk(&parents, pid))
-        }
+        Ok(Ok(out)) if out.status.success() => Some(parse_ps(&String::from_utf8_lossy(&out.stdout))),
         Ok(_) => None,
         Err(_) => {
             if let Some(p) = Pid::from_raw(child_pid as i32) {
@@ -190,6 +233,56 @@ mod tests {
         if parent > 1 {
             assert_eq!(chain.get(1), Some(&parent));
         }
+    }
+
+    /// The `ps` snapshot is taken once and used for a second while it holds the process asked about;
+    /// a process it does not hold, or an older snapshot, takes a new one; a failed one fails closed.
+    #[test]
+    fn the_ps_snapshot_is_cached_for_a_second() {
+        use std::cell::Cell;
+        use std::time::{Duration, Instant};
+        let taken = Cell::new(0);
+        let snap = |extra: Option<(u32, u32)>| {
+            let taken = &taken;
+            move || {
+                taken.set(taken.get() + 1);
+                let mut m = parse_ps("10 1\n20 10\n30 20\n");
+                if let Some((p, pp)) = extra {
+                    m.insert(p, pp);
+                }
+                Some(m)
+            }
+        };
+        let mut c = PsCache::new();
+        let t0 = Instant::now();
+        assert_eq!(c.chain(30, t0, snap(None)), Some(vec![30, 20, 10]));
+        assert_eq!(taken.get(), 1);
+        // Within the second and in the snapshot: no new `ps`.
+        assert_eq!(
+            c.chain(20, t0 + Duration::from_millis(900), snap(None)),
+            Some(vec![20, 10])
+        );
+        assert_eq!(taken.get(), 1);
+        // A process the snapshot does not hold: a new one at once.
+        assert_eq!(
+            c.chain(40, t0 + Duration::from_millis(950), snap(Some((40, 30)))),
+            Some(vec![40, 30, 20, 10])
+        );
+        assert_eq!(taken.get(), 2);
+        // Older than a second: a new one.
+        assert_eq!(
+            c.chain(40, t0 + Duration::from_secs(3), snap(Some((40, 30))))
+                .map(|v| v.len()),
+            Some(4)
+        );
+        assert_eq!(taken.get(), 3);
+        // A failed snapshot fails closed (no chain) and keeps the one before.
+        assert_eq!(c.chain(50, t0 + Duration::from_secs(3), || None), None);
+        assert_eq!(
+            c.chain(30, t0 + Duration::from_secs(3), snap(None)).map(|v| v[0]),
+            Some(30)
+        );
+        assert_eq!(taken.get(), 3);
     }
 
     #[test]

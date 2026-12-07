@@ -2714,7 +2714,10 @@ for i,op in enumerate(sys.argv[2:]):
         signal.signal(signal.SIGHUP,signal.SIG_IGN)
         continue
     if op.startswith('wait:'):
+        end=time.time()+60
         while not os.path.exists(op[5:]):
+            if time.time()>end:
+                sys.exit('owner.py: %s did not appear in 60 s'%op[5:])
             time.sleep(0.1)
         continue
     if s is None:
@@ -3939,6 +3942,38 @@ fn task_id_of(o: &Output) -> String {
         .to_string()
 }
 
+/// A task that was never held, for a running agent that exits after the checks of the offer and
+/// before the task is given: the caller gets `conflict` "has exited" (what the checks answer) and no
+/// record of it is left (it is no failed task that someone must be told about).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_for_an_agent_that_exits_before_it_is_given() {
+    let timings = Timings {
+        give_task_delay: Duration::from_secs(5),
+        ..Timings::default()
+    };
+    let e = env_with(false, timings, None).await;
+    let (a1, _) = start_with_token(&e, "a1").await;
+    e.wait_status(&a1.id, SessionStatus::Idle).await;
+    let to_a1 = Env::addr("a1");
+    let give = e.api(TaskStartParams {
+        workspace: None,
+        to: to_a1.parse().unwrap(),
+        spec: "look at it".into(),
+        title: Some("gone".into()),
+        worktree: WorktreeSpec::Current,
+    });
+    let close = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        e.api(SessionCloseParams { session: a1.id }).await.unwrap();
+        e.wait_status(&a1.id, SessionStatus::Exited).await;
+    };
+    let (given, ()) = tokio::join!(give, close);
+    let err = given.unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+    assert_eq!(err.message, format!("the agent {to_a1} has exited"));
+    assert!(e.tasks().await.is_empty(), "{:?}", e.tasks().await);
+}
+
 /// Section 8: `smurg task start --to <machine>/<session>` gives the task to that running agent as mail
 /// of kind `task`, which wakes it; the agent finishes it with `task done`, keeps its standing, and
 /// loses every task it works on when it ends. The target is checked (exited, a shell, the requester,
@@ -4688,6 +4723,113 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
+/// Two `smurg daemon --background` at the same time with one state folder (several hooks may start
+/// the daemon at once): one daemon runs, both commands succeed, and `run/daemon.started` names the
+/// pid of the daemon that runs. A daemon that ends at its start is not taken for a running one
+/// because of an older "another smurg daemon is running" line in the log.
+#[cfg(target_os = "linux")]
+#[test]
+fn concurrent_background_starts_give_one_daemon() {
+    let tmp = tempfile::Builder::new().prefix("sc").tempdir_in("/tmp").unwrap();
+    let home = tmp.path().join("h");
+    let fake_home = tmp.path().join("fh");
+    std::fs::create_dir_all(home.join("run")).unwrap();
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let smurg = |args: &[&str]| -> std::process::Child {
+        let mut c = std::process::Command::new(SMURG);
+        without_session_env(&mut c);
+        c.args(args)
+            .env("SMURG_HOME", &home)
+            .env("SMURG_CLAUDE_BIN", FAKE)
+            .env("HOME", &fake_home)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+
+    // An older lock refusal in the log, and a daemon that cannot start (a bad machine name).
+    std::fs::write(
+        home.join("run/daemon.log"),
+        "smurg daemon: another smurg daemon is running (old)\n",
+    )
+    .unwrap();
+    std::fs::write(home.join("config.json"), r#"{"machine_name": "bad name!"}"#).unwrap();
+    let o = smurg(&["daemon", "--background"]).wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", out_of(&o));
+    assert!(
+        err_of(&o).contains("the daemon ended at its start"),
+        "{}",
+        err_of(&o)
+    );
+    assert!(read_marker(&home).is_none());
+    std::fs::remove_file(home.join("config.json")).unwrap();
+
+    let _guard = StopGuard {
+        home: home.clone(),
+        fake_home: fake_home.clone(),
+    };
+    let both = [
+        smurg(&["daemon", "--background"]),
+        smurg(&["daemon", "--background"]),
+    ];
+    let outs: Vec<Output> = both.into_iter().map(|c| c.wait_with_output().unwrap()).collect();
+    for o in &outs {
+        assert_eq!(o.status.code(), Some(0), "{}{}", out_of(o), err_of(o));
+    }
+    let st = {
+        let mut c = std::process::Command::new(SMURG);
+        without_session_env(&mut c);
+        let o = c
+            .args(["--json", "status"])
+            .env("SMURG_HOME", &home)
+            .env("HOME", &fake_home)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<StatusResult>(&o.stdout).unwrap()
+    };
+    let (pid, _) = read_marker(&home).expect("run/daemon.started");
+    assert_eq!(pid, st.pid, "the marker names the daemon that runs");
+    assert!(!proc_gone(pid));
+    // One of them started it; the other found it running.
+    let said: Vec<String> = outs.iter().map(out_of).collect();
+    assert_eq!(
+        said.iter()
+            .filter(|s| s.contains(&format!("started in the background (pid {pid})")))
+            .count()
+            + said
+                .iter()
+                .filter(|s| s.contains(&format!("is running already (pid {pid})")))
+                .count(),
+        2,
+        "{said:?}"
+    );
+    // Exactly one daemon of this state folder (the losing child ends at once).
+    let daemons = || {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+            .filter(|p| {
+                std::fs::read_link(format!("/proc/{p}/exe")).is_ok_and(|x| x == Path::new(SMURG))
+                    && !proc_gone(*p)
+            })
+            .filter(|p| {
+                let env = std::fs::read(format!("/proc/{p}/environ")).unwrap_or_default();
+                let cmd = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
+                env.split(|b| *b == 0)
+                    .any(|kv| kv == format!("SMURG_HOME={}", home.display()).as_bytes())
+                    && String::from_utf8_lossy(&cmd).contains("--detached-child")
+            })
+            .count()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while daemons() != 1 {
+        assert!(Instant::now() < deadline, "{} daemons run", daemons());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// `smurg daemon --background`: the daemon leaves the command's session, gets the command's
 /// environment minus Claude Code's and smurg's session variables (its sessions lose `SMURG_HOME` and
 /// `SMURG_CLAUDE_BIN` too), logs to `run/daemon.log`, and is named by `run/daemon.started` until a
@@ -4906,6 +5048,9 @@ fn old_daemon(run: &Path, mode: OldDaemon) -> Arc<std::sync::Mutex<Vec<String>>>
                                 "status": "working", "folder": "/tmp", "created_at": 1, "external": true},
                             "workspace": WorkspaceId::from_random_bytes([1; 16]).to_string(),
                             "address": "old-box/claude-1", "hooks": true}}),
+                        "members" if mode == OldDaemon::Status => serde_json::json!({"id": id,
+                            "ok": true, "result": {"roster_version": 1, "members": [],
+                            "removed_machines": []}}),
                         _ => serde_json::json!({"id": id, "ok": false,
                             "error": {"code": "bad_request", "message": "unknown op"}}),
                     };
@@ -4988,6 +5133,17 @@ fn setup_against_an_older_daemon() {
     );
     assert!(!asked.lock().unwrap().iter().any(|o| o.starts_with("login")));
 
+    // `smurg members` does not claim the default of a daemon that knows none.
+    let o = smurg(&["members"], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    assert!(
+        out_of(&o).starts_with(
+            "default for members without a grant of their own: unknown (the daemon runs an older smurg)\n"
+        ),
+        "{}",
+        out_of(&o)
+    );
+
     // A stand-in `claude` that records each call.
     let calls = tmp.path().join("claude-calls");
     let stand_in = tmp.path().join("claude");
@@ -5059,6 +5215,39 @@ fn setup_against_an_older_daemon() {
     assert!(!tmp.path().join("h3/plugin.installed").exists());
     let ops = asked3.lock().unwrap().clone();
     assert!(ops.iter().all(|o| o == "status" || o == "session.me"), "{ops:?}");
+
+    // `smurg daemon --background` and `smurg plugin install|uninstall` call such a refusal an older
+    // smurg only when `session.me` answers without a standing; a refused link gets the error.
+    let o = smurg(
+        &["daemon", "--background"],
+        &session_vars(&run2, &tmp.path().join("h2")),
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    assert!(
+        out_of(&o).contains("smurg daemon is running already (an older smurg)"),
+        "{}",
+        out_of(&o)
+    );
+    let o = smurg(
+        &["daemon", "--background"],
+        &session_vars(&run3, &tmp.path().join("h3")),
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", out_of(&o));
+    assert!(err_of(&o).contains("error: owner_only:"), "{}", err_of(&o));
+    assert!(!out_of(&o).contains("an older"), "{}", out_of(&o));
+    let o = smurg(
+        &["plugin", "uninstall"],
+        &session_vars(&run2, &tmp.path().join("h2")),
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    assert!(!tmp.path().join("h2/plugin.installed").exists());
+    let o = smurg(
+        &["plugin", "install"],
+        &session_vars(&run3, &tmp.path().join("h3")),
+    );
+    assert_eq!(o.status.code(), Some(1), "{}", out_of(&o));
+    assert!(err_of(&o).contains("error: owner_only:"), "{}", err_of(&o));
+    assert!(!tmp.path().join("h3/plugin.installed").exists());
 }
 
 /// A background start that fails before the daemon runs (here `run/` cannot be made) says why, in

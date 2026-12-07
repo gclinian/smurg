@@ -296,6 +296,16 @@ impl Client {
         Ok(m)
     }
 
+    /// True when `e` is the `owner_only` of a daemon that runs an older smurg: such a daemon refuses a
+    /// registered Claude Code the owner token, and its `session.me` answers without a standing (it
+    /// cannot judge the standing). Any other refusal stands.
+    pub fn refused_by_older(&mut self, e: &CliError) -> Result<bool, CliError> {
+        if e.code != ErrorCode::OwnerOnly {
+            return Ok(false);
+        }
+        Ok(self.session_me()?.is_some_and(|m| m.standing.is_none()))
+    }
+
     /// Refuses when this process acts as a session that works for another member (the standing check
     /// of the local-only people commands, such as `smurg plugin install`).
     pub fn require_owner_standing(&mut self, what: &str) -> Result<(), CliError> {
@@ -305,13 +315,19 @@ impl Client {
         Ok(())
     }
 
-    /// `bad_request` when the daemon runs an older smurg than this command (its `status.api` is below
-    /// [`smurg_proto::local::LOCAL_API`]). Asked once.
-    pub fn require_api(&mut self) -> Result<(), CliError> {
+    /// The daemon's local API number (`status.api`, asked once; a daemon of 0.8.3 answers none: 0).
+    pub fn daemon_api(&mut self) -> Result<u32, CliError> {
         if self.status.is_none() {
             let st = self.call(StatusParams {})?;
             self.status = Some(st);
         }
+        Ok(self.status.as_ref().map_or(0, |s| s.api))
+    }
+
+    /// `bad_request` when the daemon runs an older smurg than this command (its `status.api` is below
+    /// [`smurg_proto::local::LOCAL_API`]). Asked once.
+    pub fn require_api(&mut self) -> Result<(), CliError> {
+        self.daemon_api()?;
         if let Some(st) = &self.status
             && st.api < smurg_proto::local::LOCAL_API
         {
