@@ -110,6 +110,49 @@ describe('settings: invites and removals (the owner’s machine)', () => {
   });
 });
 
+describe('settings: the default grant', () => {
+  it('shows everyone else first, sets the default without the agent role, and marks members who follow it', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp();
+    renderApp(<Settings />);
+    const rows = screen.getAllByRole('button', { expanded: false }).filter((b) => b.classList.contains('member-row'));
+    expect(rows[0]?.textContent).toContain('Everyone else in the workspace');
+    expect(rows[0]?.textContent).toContain('Let it through');
+    // Sofia has no grant of her own: her row says "default"; Ravi has his own.
+    const sofia = screen.getByText('Sofia').closest('button') as HTMLElement;
+    expect(within(sofia).getByText('default')).toBeTruthy();
+    const ravi = screen.getByText('Ravi').closest('button') as HTMLElement;
+    expect(within(ravi).queryByText('default')).toBeNull();
+
+    await user.click(rows[0] as HTMLElement);
+    const form = screen.getByRole('form', { name: 'Default grant on ian-laptop' });
+    expect(screen.getByText(/Members you did not set a grant for get this on ian-laptop, in every workspace/)).toBeTruthy();
+    const roles = within(form).getByRole('group', { name: 'What everyone else may do here' });
+    expect(within(roles).queryByRole('radio', { name: /Agent/ })).toBeNull();
+    const mail = within(form).getByRole('group', { name: 'Mail and tasks from everyone else and their agents' });
+    expect(within(mail).getByRole('radio', { name: /Let it through/ })).toHaveProperty('checked', true);
+    await user.click(within(mail).getByRole('radio', { name: /Ask me/ }));
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mock.log.find((l) => l.op === 'grant.default')?.params).toEqual({ mail: 'ask' }));
+    await said('Saved the default grant on ian-laptop.');
+    expect(services.model.roster.get().members.find((m) => m.name === 'Sofia')?.grant).toEqual({ role: 'viewer', mail: 'ask' });
+  });
+
+  it('shows a default another window or the command just changed', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock } = await withApp();
+    renderApp(<Settings />);
+    const row = screen.getByText('Everyone else in the workspace').closest('button') as HTMLElement;
+    await user.click(row);
+    const mail = screen.getByRole('group', { name: 'Mail and tasks from everyone else and their agents' });
+    await act(async () => {
+      await mock.request('grant.default', { mail: 'ask' });
+    });
+    await waitFor(() => expect(within(mail).getByRole('radio', { name: /Ask me/ })).toHaveProperty('checked', true));
+    expect(row.textContent).toContain('Ask me');
+  });
+});
+
 describe('settings: what changed elsewhere, and a member’s only computer', () => {
   it('reads the invites again when the roster changes (someone joined with one)', async () => {
     const user = userEvent.setup();

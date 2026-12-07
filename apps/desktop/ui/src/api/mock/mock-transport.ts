@@ -9,14 +9,17 @@ import type {
   Event,
   FileEntry,
   FileRef,
+  Grant,
   InboxItem,
   InviteView,
   MachineId,
+  MailPolicy,
   MailView,
   MemberView,
   MembersResult,
   OpName,
   RemovedMachineView,
+  Role,
   SessionInfo,
   Task,
   Topic,
@@ -103,6 +106,8 @@ export class MockTransport extends BaseTransport {
   private seq = 100;
   private loginPending = false;
   private rosterVersion = fx.WORKSPACE.roster_version;
+  /** The machine's default grant for members without a grant of their own (`grant.default`). */
+  defaultGrant: Grant = { ...fx.MEMBER_DEFAULT };
   private invites: InviteView[] = [];
   /** Removed machine keys the roster remembers, newest first (`machine.forgive` lets one join again). */
   readonly removedKeys: RemovedMachineView[];
@@ -424,7 +429,7 @@ export class MockTransport extends BaseTransport {
 
   /** The `members` answer, as the daemon gives it (also after `member.remove`, `machine.remove` and `machine.forgive`). */
   private membersResult(): MembersResult {
-    return { roster_version: this.rosterVersion, members: structuredClone(this.roster), removed_machines: structuredClone(this.removedKeys), invites_revoked: null, default_grant: { role: 'viewer', mail: 'allow' } };
+    return { roster_version: this.rosterVersion, members: structuredClone(this.roster), removed_machines: structuredClone(this.removedKeys), invites_revoked: null, default_grant: { ...this.defaultGrant } };
   }
 
   /** As the daemon: a removed machine key is remembered with its name, its member and when. */
@@ -495,7 +500,7 @@ export class MockTransport extends BaseTransport {
     const params = p as Record<string, unknown>;
     switch (op) {
       case 'status':
-        return { version: '0.8.0-mock', protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242 };
+        return { version: '0.8.0-mock', protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242, api: 1, default_grant: { ...this.defaultGrant }, auto_register: true };
       case 'workspace.list':
         return { workspaces: this.workspaces };
       case 'workspace.create': {
@@ -519,12 +524,26 @@ export class MockTransport extends BaseTransport {
       case 'grant.set': {
         const member = this.roster.find((m) => m.user_id === params['member'] || m.name === params['member']);
         if (!member || member.you) throw new TransportError('not_found', 'no such member');
-        const grant = { ...(member.grant ?? { role: 'viewer', mail: 'ask' }) };
-        if (params['role']) grant.role = params['role'] as typeof grant.role;
-        if (params['mail']) grant.mail = params['mail'] as typeof grant.mail;
+        if (params['reset'] && (params['role'] || params['mail'])) throw new TransportError('bad_request', '--reset cannot be combined with --role or --mail');
+        // As the daemon: a reset follows the machine's default again; a partial set fills the other field from the
+        // member's effective grant (their own, or the default).
+        const grant: Grant = params['reset'] ? { ...this.defaultGrant } : { ...(member.grant ?? this.defaultGrant) };
+        if (params['role']) grant.role = params['role'] as Role;
+        if (params['mail']) grant.mail = params['mail'] as MailPolicy;
         member.grant = grant;
+        member.grant_is_default = Boolean(params['reset']);
         this.emitRoster();
         return { user_id: member.user_id, grant };
+      }
+      case 'grant.default': {
+        if (params['role'] === 'agent') throw new TransportError('bad_request', 'the default cannot be agent: typing into your terminals needs a grant per member (smurg grant <member> --role agent)');
+        if (params['role']) this.defaultGrant.role = params['role'] as Role;
+        if (params['mail']) this.defaultGrant.mail = params['mail'] as MailPolicy;
+        if (params['role'] || params['mail']) {
+          for (const m of this.roster) if (!m.you && m.grant_is_default) m.grant = { ...this.defaultGrant };
+          this.emitRoster();
+        }
+        return { grant: { ...this.defaultGrant } };
       }
       case 'invite.create': {
         if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine can invite');
@@ -826,8 +845,6 @@ export class MockTransport extends BaseTransport {
       else this.rememberRemoved(k.machine_id, k.machine_name, member);
       this.emitRoster();
     }
-    // As the daemon: a task from a member without the agent role always asks, so "always" means nothing for it.
-    if (answer === 'always' && k.kind === 'held_task') throw new TransportError('bad_request', 'a held task is allowed once or denied');
     if (k.kind === 'held_mail') {
       const m = this.mail.find((x) => x.mail.id === k.mail.id);
       if (m) {
@@ -843,11 +860,13 @@ export class MockTransport extends BaseTransport {
         this.later(() => this.emit({ event: 'tasks', data: { workspace: fx.WORKSPACE.id, task: { ...task } } }));
       }
     }
-    if (answer === 'always' && k.kind === 'held_mail') {
-      const from = k.mail.from_user;
+    // As the daemon: "always" on held mail or a held task sets mail: allow for that member (keeping the role).
+    if (answer === 'always' && (k.kind === 'held_mail' || k.kind === 'held_task')) {
+      const from = k.kind === 'held_mail' ? k.mail.from_user : k.task.from_user;
       const member = this.roster.find((m) => m.user_id === from);
-      if (member?.grant) {
-        member.grant = { ...member.grant, mail: 'allow' };
+      if (member && !member.you) {
+        member.grant = { ...(member.grant ?? this.defaultGrant), mail: 'allow' };
+        member.grant_is_default = false;
         this.emitRoster();
       }
     }

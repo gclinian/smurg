@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { setLocale } from '../i18n/i18n.ts';
 import { withApp } from '../testing/render.tsx';
+import { MockTransport } from '../api/mock/mock-transport.ts';
 import { InboxPanel } from './InboxPanel.tsx';
 
 const RAVI_MAIL = 'Mail from Ravi waiting for your allow';
@@ -50,11 +51,35 @@ describe('the inbox', () => {
     await waitFor(() => expect(mock.roster.find((m) => m.name === 'Ravi')?.grant?.mail).toBe('allow'));
 
     const task = screen.getByRole('article', { name: 'Task from Ravi waiting for your allow' });
-    // A held task offers no "always": a task from someone without the agent role always asks.
-    expect(within(task).queryByRole('button', { name: 'Always allow' })).toBeNull();
+    // A held task offers "always" too: it lets Ravi's tasks run from now on.
+    expect(within(task).getByRole('button', { name: 'Always allow' })).toBeTruthy();
+    expect(task.textContent).toContain('Always allow lets Ravi’s tasks run from now on.');
     await user.click(within(task).getByRole('button', { name: 'Deny' }));
     await waitFor(() => expect(answers(mock.log).at(-1)).toMatchObject({ item: 'i_0000000000000002', answer: 'deny' }));
     expect(mock.tasks.find((t) => t.id === 't_00000000000000a3')?.state).toBe('refused');
+  });
+
+  it('Always allow on a held task runs it and lets mail and tasks from that member through', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock } = await withApp();
+    renderApp(<InboxPanel />);
+    const task = screen.getByRole('article', { name: 'Task from Ravi waiting for your allow' });
+    expect(task.textContent).toContain('ravi-linux/infra (Ravi) asks this computer to run a task.');
+    await user.click(within(task).getByRole('button', { name: 'Always allow' }));
+    await waitFor(() => expect(answers(mock.log).at(-1)).toMatchObject({ item: 'i_0000000000000002', answer: 'always' }));
+    expect(mock.tasks.find((t) => t.id === 't_00000000000000a3')?.state).toBe('running');
+    expect(mock.roster.find((m) => m.name === 'Ravi')?.grant).toEqual({ role: 'viewer', mail: 'allow' });
+    await waitFor(() => expect(screen.queryByRole('article', { name: 'Task from Ravi waiting for your allow' })).toBeNull());
+  });
+
+  it('a held task for a running agent names that agent', async () => {
+    const mock = new MockTransport();
+    for (const item of mock.inbox) if (item.item.kind === 'held_task') item.item.task.to_agent = { name: 'api', session: 's_1a00000000000001' };
+    const { renderApp } = await withApp(mock);
+    renderApp(<InboxPanel />);
+    const task = screen.getByRole('article', { name: 'Task from Ravi waiting for your allow' });
+    expect(task.textContent).toContain('Ravi asks your agent api to do a task. Allowing it gives the task to that agent.');
+    expect(task.textContent).not.toContain('starts a new Claude Code session');
   });
 
   it('answers mail addressed to this person; the reply clears the item without a dismiss', async () => {

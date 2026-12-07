@@ -230,7 +230,8 @@ describe('the desktop interface against two real daemons', () => {
       const held = A.getByRole('article', { name: `Task from ${BO.name} waiting for your allow` });
       await visible(held, 'the held task in A’s inbox');
       await expect(held.innerText()).resolves.toContain('Runs in a new worktree: fix1.');
-      expect(await held.getByRole('button', { name: 'Always allow' }).count()).toBe(0);
+      // A held task offers "Always allow" too (it would let Bo's tasks run from now on); A runs this one once.
+      expect(await held.getByRole('button', { name: 'Always allow' }).count()).toBe(1);
       await held.getByRole('button', { name: 'Run the task' }).click();
       await gone(held, 'the task answered');
       for (const page of [A, B]) await visible(sessionButton(page, aName, /^task-/), 'the worker session in the tree');

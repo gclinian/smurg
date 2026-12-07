@@ -48,4 +48,18 @@ describe('the grants form', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mock.log.find((l) => l.op === 'grant.set')?.params).toEqual({ workspace: expect.any(String), member: 'u_ravi', mail: 'allow' }));
   });
+
+  it('a member without a grant of their own shows the machine’s default, and saving makes it their own', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp();
+    const sofia = services.model.roster.get().members.find((m) => m.name === 'Sofia')!;
+    renderApp(<GrantsForm member={sofia} machineName="ian-laptop" />);
+    const mail = screen.getByRole('group', { name: 'Mail from Sofia and their agents' });
+    expect(within(mail).getByRole('radio', { name: /Let it through/ })).toHaveProperty('checked', true);
+    expect(within(mail).getByText('Mail and tasks from Sofia’s agents reach your agents directly and wake them.')).toBeTruthy();
+    await user.click(screen.getByRole('radio', { name: /Editor/ }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mock.log.find((l) => l.op === 'grant.set')?.params).toEqual({ workspace: expect.any(String), member: 'u_sofia', role: 'editor' }));
+    expect(services.model.roster.get().members.find((m) => m.name === 'Sofia')).toMatchObject({ grant: { role: 'editor', mail: 'allow' }, grant_is_default: false });
+  });
 });

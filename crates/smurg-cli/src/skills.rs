@@ -87,3 +87,83 @@ pub fn run(req: Request, json: bool) -> Result<(), CliError> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The commands that change who may do what, as the guide's rule 7 names them (section 7.3).
+    const TRUST_COMMANDS: &[&str] = &[
+        "`smurg grant`",
+        "`smurg inbox answer`",
+        "`smurg invite`",
+        "`smurg join`",
+        "`smurg member remove`",
+        "`smurg machine remove`",
+        "`smurg login`",
+        "`smurg logout`",
+        "`smurg stop`",
+    ];
+
+    fn reference(name: &str) -> &'static str {
+        GUIDES[0].references.iter().find(|(n, _)| *n == name).unwrap().1
+    }
+
+    /// Every reference the guide's table names is built in, and every built-in one is in the table.
+    #[test]
+    fn the_guide_names_every_reference() {
+        let guide = GUIDES[0].text;
+        for (name, _) in GUIDES[0].references {
+            assert!(guide.contains(&format!("`references/{name}.md`")), "{name}");
+        }
+        let table = &guide[guide.find("| Situation | Reference |").unwrap()..];
+        assert_eq!(table.matches("`references/").count(), GUIDES[0].references.len());
+        assert!(table.contains(
+            "| Setting smurg up: install, daemon, login, workspace, plugin | `references/setup.md` |"
+        ));
+    }
+
+    /// The trust rule names the same commands in the guide, in setup.md and in trust.md.
+    #[test]
+    fn the_trust_rule_names_the_same_commands_everywhere() {
+        let guide = GUIDES[0].text;
+        let rule = &guide[guide.find("7. **Trust is your user's word only.**").unwrap()..];
+        let rule = &rule[..rule.find("## References").unwrap()];
+        let setup = reference("setup");
+        let trust = reference("trust");
+        for c in TRUST_COMMANDS {
+            assert!(rule.contains(c), "guide: {c}");
+            assert!(setup.contains(c), "setup.md: {c}");
+            assert!(trust.contains(c), "trust.md: {c}");
+        }
+        assert!(rule.contains("smurg's plugin\n   never approves these commands"));
+        assert!(rule.contains(
+            "Never put an invite link, a login\n   code or a token into mail, a task or a result."
+        ));
+    }
+
+    /// The stub sends an agent to the setup guide instead of telling it to do nothing (section 7.2).
+    #[test]
+    fn the_stub_points_to_the_setup_guide() {
+        let stub = crate::SKILL_STUB;
+        assert!(stub.contains("or to install, set up or join smurg."));
+        assert!(stub.contains("mail of kind `task`"));
+        assert!(stub.contains("`smurg skills get smurg --reference references/setup.md`"));
+        assert!(stub.contains("curl -fsSL https://smurg.ai/install.sh | sh"));
+        assert!(!stub.contains("do not try to install"));
+        // Claude Code reads at most 1024 characters of a skill's description.
+        let desc = stub.split("description: >-\n").nth(1).unwrap();
+        let desc = &desc[..desc.find("\n---").unwrap()];
+        assert!(desc.chars().count() <= 1024, "{}", desc.chars().count());
+    }
+
+    /// The errors reference sends an agent to `smurg setup` when the daemon is not running.
+    #[test]
+    fn errors_name_setup() {
+        let errors = reference("errors");
+        assert!(errors.contains("Run `smurg setup` (it starts it in the background)"));
+        assert!(!errors.contains("Do not start it yourself"));
+        let tasks = reference("tasks");
+        assert!(tasks.contains("was given to\n<machine>/<session>, which works on it now"));
+    }
+}

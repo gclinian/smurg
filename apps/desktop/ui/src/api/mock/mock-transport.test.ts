@@ -47,6 +47,31 @@ describe('the mock daemon applies the rules the screens depend on', () => {
     await expect(mock.request('inbox.answer', { item: held.id, answer: 'always' })).rejects.toMatchObject({ code: 'not_found' });
   });
 
+  it('“always allow” on a held task runs it and sets the requester’s mail policy to allow', async () => {
+    const mock = await connected();
+    const held = mock.inbox.find((i) => i.item.kind === 'held_task')!;
+    await mock.request('inbox.answer', { item: held.id, answer: 'always' });
+    expect(mock.roster.find((m) => m.user_id === 'u_ravi')?.grant).toEqual({ role: 'viewer', mail: 'allow' });
+    expect(mock.tasks.find((t) => t.id === 't_00000000000000a3')?.state).toBe('running');
+  });
+
+  it('keeps a default grant for members without their own, never agent; a reset follows it again', async () => {
+    const mock = await connected();
+    expect((await mock.request('members', {})).default_grant).toEqual({ role: 'viewer', mail: 'allow' });
+    await expect(mock.request('grant.default', { role: 'agent' })).rejects.toMatchObject({ code: 'bad_request' });
+    expect(await mock.request('grant.default', { mail: 'ask' })).toEqual({ grant: { role: 'viewer', mail: 'ask' } });
+    const sofia = () => mock.roster.find((m) => m.user_id === 'u_sofia')!;
+    expect(sofia()).toMatchObject({ grant: { role: 'viewer', mail: 'ask' }, grant_is_default: true });
+    // A partial set fills the other field from the effective grant, and the grant is her own from then on.
+    await mock.request('grant.set', { member: 'u_sofia', role: 'editor' });
+    expect(sofia()).toMatchObject({ grant: { role: 'editor', mail: 'ask' }, grant_is_default: false });
+    await mock.request('grant.default', { mail: 'allow' });
+    expect(sofia().grant).toEqual({ role: 'editor', mail: 'ask' });
+    await mock.request('grant.set', { member: 'u_sofia', reset: true });
+    expect(sofia()).toMatchObject({ grant: { role: 'viewer', mail: 'allow' }, grant_is_default: true });
+    await expect(mock.request('grant.set', { member: 'u_sofia', reset: true, mail: 'ask' })).rejects.toMatchObject({ code: 'bad_request' });
+  });
+
   it('refuses unknown ops like the daemon would', async () => {
     const mock = await connected();
     await expect(mock.request('stop', {})).rejects.toMatchObject({ code: 'unknown_op' });

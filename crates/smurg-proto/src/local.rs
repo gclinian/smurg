@@ -2160,6 +2160,10 @@ pub struct RosterEvent {
     pub members: Vec<MemberView>,
     /// The removed machines the roster remembers, as in [`MembersResult::removed_machines`].
     pub removed_machines: Vec<RemovedMachineView>,
+    /// The machine's default grant, as in [`MembersResult::default_grant`]: the app shows a default that
+    /// another window or `smurg grant --default` just changed.
+    #[serde(default = "member_default")]
+    pub default_grant: Grant,
 }
 
 /// `presence` event data.

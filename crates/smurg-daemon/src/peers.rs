@@ -1027,6 +1027,7 @@ impl Daemon {
                     roster_version: m.roster_version,
                     members: m.members,
                     removed_machines: m.removed_machines,
+                    default_grant: m.default_grant,
                 },
             ));
         }

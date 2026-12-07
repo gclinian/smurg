@@ -5,6 +5,7 @@ import { fromBase64 } from '../api/base64.ts';
 import type {
   Event,
   FilesEvent,
+  Grant,
   InboxAnswer,
   InboxItem,
   InboxItemId,
@@ -32,7 +33,13 @@ export interface RosterState {
   readonly members: readonly MemberView[];
   /** Machines the owner removed whose keys the signed roster still refuses (newest first). */
   readonly removed: readonly RemovedMachineView[];
+  /** This machine's default grant for members without a grant of their own (DESIGN.md section 3 rule 2). */
+  readonly defaultGrant: Grant;
 }
+
+/** The built-in default grant (`Grant::MEMBER_DEFAULT`), until the daemon says which one this machine has. */
+export const MEMBER_DEFAULT: Grant = { role: 'viewer', mail: 'allow' };
+const EMPTY_ROSTER: RosterState = { version: 0, members: [], removed: [], defaultGrant: MEMBER_DEFAULT };
 
 export interface LoadState {
   readonly state: 'idle' | 'loading' | 'ready' | 'error';
@@ -61,7 +68,7 @@ export class AppModel {
   readonly connection: Store<ConnectionState>;
   readonly status = createStore<StatusResult | null>(null);
   readonly workspaceId = createStore<WorkspaceId | null>(null);
-  readonly roster = createStore<RosterState>({ version: 0, members: [], removed: [] });
+  readonly roster = createStore<RosterState>(EMPTY_ROSTER);
   readonly sessions = createStore<Readonly<Record<MachineId, readonly SessionInfo[]>>>({});
   /**
    * Every session seen per machine, never removed while the app runs: when a machine goes offline its daemon's list
@@ -176,12 +183,12 @@ export class AppModel {
   }
 
   /** The roster as a `members` answer (or a `roster` event) says it is. */
-  setRoster(r: Pick<MembersResult, 'roster_version' | 'members' | 'removed_machines'>): void {
-    this.roster.set({ version: r.roster_version, members: r.members, removed: r.removed_machines });
+  setRoster(r: Pick<MembersResult, 'roster_version' | 'members' | 'removed_machines'> & { default_grant?: Grant }): void {
+    this.roster.set({ version: r.roster_version, members: r.members, removed: r.removed_machines, defaultGrant: r.default_grant ?? MEMBER_DEFAULT });
   }
 
   private clearWorkspace(): void {
-    this.roster.set({ version: 0, members: [], removed: [] });
+    this.roster.set(EMPTY_ROSTER);
     this.inbox.set([]);
     this.mail.set([]);
     this.tasks.set([]);
@@ -387,7 +394,16 @@ export class AppModel {
     if (change.role) params.role = change.role;
     if (change.mail) params.mail = change.mail;
     const result = await this.transport.request('grant.set', params);
-    this.roster.set((r) => ({ ...r, members: r.members.map((m) => (m.user_id === result.user_id ? { ...m, grant: result.grant } : m)) }));
+    this.roster.set((r) => ({ ...r, members: r.members.map((m) => (m.user_id === result.user_id ? { ...m, grant: result.grant, grant_is_default: false } : m)) }));
+  }
+
+  /** Sets this machine's default grant for members without a grant of their own (every workspace). */
+  async setDefaultGrant(change: { role?: Role; mail?: MailPolicy }): Promise<void> {
+    const params: Params<'grant.default'> = {};
+    if (change.role) params.role = change.role;
+    if (change.mail) params.mail = change.mail;
+    const { grant } = await this.transport.request('grant.default', params);
+    this.roster.set((r) => ({ ...r, defaultGrant: grant, members: r.members.map((m) => (m.grant_is_default && !m.you ? { ...m, grant } : m)) }));
   }
 
   async startSession(params: Params<'session.start'>): Promise<SessionInfo> {

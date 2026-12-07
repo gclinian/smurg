@@ -39,6 +39,8 @@ export const WORKSPACE: WorkspaceInfo = {
 };
 
 const viewerAsk: Grant = { role: 'viewer', mail: 'ask' };
+/** The machine's built-in default grant for members without a grant of their own (`Grant::MEMBER_DEFAULT`). */
+export const MEMBER_DEFAULT: Grant = { role: 'viewer', mail: 'allow' };
 
 /** A computer the owner removed before the app started: the signed roster still refuses its key. */
 export function removedMachines(): RemovedMachineView[] {
@@ -108,8 +110,8 @@ export function members(): MemberView[] {
       email: 'sofia@example.com',
       role: 'member',
       you: false,
-      grant: viewerAsk,
-      grant_is_default: false,
+      grant: MEMBER_DEFAULT,
+      grant_is_default: true,
       machines: [{ machine_id: M.sofia, name: 'sofia-air', online: false, this_machine: false, grants_for_you: null }],
     },
   ];

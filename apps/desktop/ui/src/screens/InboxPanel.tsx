@@ -121,7 +121,9 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
             <Badge tone="warn">{t('inbox.kindHeldTask')}</Badge>
             {when}
           </header>
-          <p className="card-lead">{t('inbox.heldTaskLead', { member: k.from_member, from: k.task.from })}</p>
+          <p className="card-lead">
+            {k.task.to_agent ? t('inbox.heldTaskToAgentLead', { member: k.from_member, agent: k.task.to_agent.name }) : t('inbox.heldTaskLead', { member: k.from_member, from: k.task.from })}
+          </p>
           <h3 className="card-title">{k.task.title}</h3>
           <pre className="card-text">{k.task.spec}</pre>
           {more}
@@ -129,6 +131,9 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
           <div className="card-actions">
             <Button variant="primary" size="sm" disabled={busy} onClick={() => void answer('allow')}>
               {t('inbox.runTask')}
+            </Button>
+            <Button size="sm" disabled={busy} onClick={() => void answer('always')} title={t('inbox.taskAlwaysNote', { member: k.from_member })}>
+              {t('inbox.alwaysAllow')}
             </Button>
             <Button variant="danger" size="sm" disabled={busy} onClick={() => void answer('deny')}>
               {t('inbox.deny')}
