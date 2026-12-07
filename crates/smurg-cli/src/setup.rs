@@ -230,7 +230,7 @@ fn read_started(path: &Path) -> Option<(u32, u64)> {
 }
 
 /// True while a process with this id exists.
-fn pid_alive(pid: u32) -> bool {
+pub fn pid_alive(pid: u32) -> bool {
     let Some(p) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) else {
         return false;
     };
@@ -1163,6 +1163,7 @@ fn later_steps(
             name: args.name.clone(),
             title: None,
             claude_pid,
+            auto: false,
         });
         match r {
             Ok(r) => {

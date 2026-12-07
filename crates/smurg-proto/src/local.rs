@@ -1408,7 +1408,8 @@ pub struct SessionCloseParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionRegisterParams {
-    /// The workspace. Left out: the one whose folder (or worktrees folder) holds `cwd`, else the only one.
+    /// The workspace. Left out: the one whose folder (or worktrees folder) holds `cwd`, else the only
+    /// one (not with `auto`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceId>,
     /// The working directory of that Claude Code (absolute).
@@ -1421,6 +1422,13 @@ pub struct SessionRegisterParams {
     pub title: Option<String>,
     /// The process id of that Claude Code (`CLAUDE_PID`). The session ends when the process does.
     pub claude_pid: u32,
+    /// The plugin's hook registers its Claude Code by itself (section 7a): only in a workspace folder
+    /// or its worktrees folder (never the only-workspace fallback, never a workspace whose folder is
+    /// or holds the home folder), not while the machine's `auto_register` is off, and not again for a
+    /// Claude Code that left. With `workspace` (a register again after a daemon restart) the folder
+    /// is not matched. The new session is idle.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto: bool,
 }
 
 /// `session.register` result.

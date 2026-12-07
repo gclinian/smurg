@@ -199,6 +199,13 @@ pub struct SessionRec {
     /// of smurg 0.8.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standing: Option<Standing>,
+    /// The process id of a registered Claude Code (`None` for a session smurg started).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_pid: Option<u32>,
+    /// True once that registered Claude Code ran `smurg session leave`: the plugin does not register it
+    /// again by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
 }
 
 /// An inbox item as stored (`inbox.json`): mail and tasks by reference.
@@ -1059,6 +1066,8 @@ mod tests {
             cwd: d.to_path_buf(),
             task: None,
             standing: Some(Standing::Owner),
+            claude_pid: None,
+            left: false,
         }
     }
 

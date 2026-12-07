@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod approve;
 mod attach;
 mod client;
 mod hook;
@@ -698,6 +699,7 @@ fn session_register(
         name,
         title,
         claude_pid,
+        auto: false,
     })?;
     if json {
         return print_json(&r);

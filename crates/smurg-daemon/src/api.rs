@@ -6,7 +6,7 @@ use crate::mail::Caller;
 use crate::pty::AttachData;
 use crate::sessions::StartReq;
 use crate::state::{WorkspaceMeta, Ws, WsFiles, json_bytes};
-use crate::{Daemon, util, worktree};
+use crate::{Daemon, Save, util, worktree};
 use serde::Serialize;
 use smurg_proto::Base64Bytes;
 use smurg_proto::ErrorCode;
@@ -186,12 +186,16 @@ impl Daemon {
             return Some(respond(id, Err(e)));
         }
         // A registered session has no terminal whose output shows that it lives: its `smurg` commands
-        // and hooks do. A command (not a hook) means that it is in a turn.
+        // and hooks do. A command (not a hook) means that it is in a turn. `session.me` does not: the
+        // plugin's `hook wait` asks it between turns.
         if let Caller::Session(s) = &caller
             && s.pty.is_detached()
         {
             crate::lock(&s.meta).last_active = std::time::Instant::now();
-            if !matches!(op, Op::Hook(_) | Op::SessionWait(_) | Op::SessionLeave(_)) {
+            if !matches!(
+                op,
+                Op::Hook(_) | Op::SessionWait(_) | Op::SessionLeave(_) | Op::SessionMe(_)
+            ) {
                 self.set_status(s, SessionStatus::Working);
             }
         }
@@ -204,8 +208,11 @@ impl Daemon {
                 let out = conn.out.clone();
                 let closed = conn.closed.clone();
                 tokio::spawn(async move {
-                    let unread = d.session_wait(&s, closed).await;
-                    let _ = out.send(respond(id, ok(&SessionWaitResult { unread }))).await;
+                    let r = d
+                        .session_wait(&s, closed)
+                        .await
+                        .and_then(|unread| ok(&SessionWaitResult { unread }));
+                    let _ = out.send(respond(id, r)).await;
                 });
                 None
             }
@@ -810,6 +817,16 @@ impl Daemon {
                     return Err(ApiError::forbidden(
                         "smurg started this session: it ends when its program exits; only a Claude Code that registered itself leaves",
                     ));
+                }
+                // The plugin does not register this Claude Code again by itself.
+                {
+                    let mut st = self.state();
+                    if let Some(ws) = st.workspaces.get_mut(&s.workspace)
+                        && let Some(r) = ws.sessions.iter_mut().find(|r| r.info.id == s.id)
+                    {
+                        r.left = true;
+                        self.save(ws, Save::Sessions);
+                    }
                 }
                 s.pty.end_detached();
                 empty()

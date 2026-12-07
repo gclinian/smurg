@@ -30,6 +30,10 @@ pub(crate) enum Woken {
 /// The most live sessions of one workspace on a machine.
 pub(crate) const MAX_LIVE_SESSIONS: usize = 32;
 
+/// The refusal of a Claude Code that the plugin would register by itself outside every workspace
+/// folder (or in one whose folder is the home folder or holds it).
+const NO_WORKSPACE_HERE: &str = "this folder is in no workspace";
+
 /// A session of this machine.
 pub struct Session {
     /// The id.
@@ -401,6 +405,8 @@ impl Daemon {
                     cwd,
                     task: req.task,
                     standing: Some(req.standing),
+                    claude_pid: None,
+                    left: false,
                 });
                 ws.trim_sessions();
                 self.save(ws, Save::Sessions);
@@ -455,11 +461,12 @@ impl Daemon {
 
     /// The workspace a registering Claude Code belongs to and the folder name shown for it: the
     /// workspace asked for; else the one whose folder or worktrees folder holds `cwd` (the deepest
-    /// folder wins); else the only workspace of this machine.
+    /// folder wins); else, with `fallback`, the only workspace of this machine.
     fn place_of(
         &self,
         wanted: Option<WorkspaceId>,
         cwd: &std::path::Path,
+        fallback: bool,
     ) -> ApiResult<(WorkspaceId, String)> {
         let st = self.state();
         // (workspace, folder, the name shown) of every workspace that holds `cwd`.
@@ -503,6 +510,9 @@ impl Daemon {
             None => {
                 if let Some((id, _, n)) = holding.iter().max_by_key(|(_, depth, _)| *depth) {
                     return Ok((*id, n.clone()));
+                }
+                if !fallback {
+                    return Err(ApiError::not_found(NO_WORKSPACE_HERE));
                 }
                 let mut ids = st.workspaces.keys();
                 match (ids.next(), ids.next()) {
@@ -584,7 +594,10 @@ impl Daemon {
                 p.claude_pid
             )));
         }
-        let (ws_id, display) = self.place_of(p.workspace, &cwd)?;
+        let (ws_id, display) = self.place_of(p.workspace, &cwd, !p.auto)?;
+        if p.auto {
+            self.may_register_by_itself(&p, ws_id)?;
+        }
         {
             let live = self
                 .all_sessions()
@@ -606,8 +619,13 @@ impl Daemon {
             name: name.clone(),
             machine: self.machine_id,
             kind: SessionKind::Claude,
-            // It registers from a tool call: it is in a turn.
-            status: SessionStatus::Working,
+            // It registers from a tool call: it is in a turn. The plugin's hook registers it between
+            // turns (`auto`): idle, so that mail wakes it at once.
+            status: if p.auto {
+                SessionStatus::Idle
+            } else {
+                SessionStatus::Working
+            },
             title: p.title.clone(),
             folder: display,
             branch,
@@ -661,6 +679,8 @@ impl Daemon {
                         cwd,
                         task: None,
                         standing: Some(Standing::Owner),
+                        claude_pid: Some(p.claude_pid),
+                        left: false,
                     });
                     ws.trim_sessions();
                     self.save(ws, Save::Sessions);
@@ -691,6 +711,43 @@ impl Daemon {
         })
     }
 
+    /// The guards of a Claude Code that the plugin registers by itself (section 7a): the machine's
+    /// `auto_register` is on, this Claude Code did not leave, and (unless the workspace was named, as
+    /// in a register again after a restart) the workspace's folder is not the home folder and does
+    /// not hold it.
+    fn may_register_by_itself(&self, p: &SessionRegisterParams, ws: WorkspaceId) -> ApiResult<()> {
+        if !self.settings().auto_register {
+            return Err(ApiError::conflict("auto-register is off on this machine"));
+        }
+        let st = self.state();
+        let newest = st
+            .workspaces
+            .values()
+            .flat_map(|w| w.sessions.iter())
+            .filter(|r| r.claude_pid == Some(p.claude_pid))
+            .max_by_key(|r| r.info.created_at);
+        if newest.is_some_and(|r| r.left) {
+            return Err(ApiError::conflict(
+                "this Claude Code left the workspace: smurg session register joins it again",
+            ));
+        }
+        if p.workspace.is_none() {
+            let home = self.cfg.home_dir.clone().or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|h| !h.is_empty())
+                    .map(std::path::PathBuf::from)
+            });
+            if let (Some(home), Some(w)) = (home, st.workspaces.get(&ws)) {
+                let home = std::fs::canonicalize(&home).unwrap_or(home);
+                let folder = std::fs::canonicalize(&w.meta.folder).unwrap_or_else(|_| w.meta.folder.clone());
+                if home.starts_with(&folder) {
+                    return Err(ApiError::not_found(NO_WORKSPACE_HERE));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Marks a Claude Code process id as being registered. When another register of it runs, waits
     /// (every 50 ms, at most 5 s) until that one is done; `None` when it still runs after that.
     async fn registering_guard(&self, pid: u32) -> Option<Registering<'_>> {
@@ -714,25 +771,36 @@ impl Daemon {
     /// `session.wait`: answers with the number of unread messages once the wake engine finds this
     /// registered session idle with mail it was not told about; with 0 when a newer `session.wait` of
     /// the session took over, the session ended or the caller went away. A session with a terminal
-    /// gets 0 at once (the note is typed there).
-    pub(crate) async fn session_wait(&self, s: &Arc<Session>, mut closed: watch::Receiver<bool>) -> u32 {
+    /// gets 0 at once (the note is typed there). While the daemon stops (`smurg stop`), the session's
+    /// end answers `unavailable` instead of 0, so the plugin's hook registers its Claude Code again
+    /// with the next daemon.
+    pub(crate) async fn session_wait(
+        &self,
+        s: &Arc<Session>,
+        mut closed: watch::Receiver<bool>,
+    ) -> ApiResult<u32> {
         if !s.pty.is_detached() || s.pty.has_exited() {
-            return 0;
+            return Ok(0);
         }
         let (tx, rx) = oneshot::channel();
         if let Some(old) = lock(&s.meta).waker.replace(tx) {
             let _ = old.send(0);
         }
         self.poke_wake();
+        let stopping = || *self.shutdown.borrow();
         tokio::select! {
-            r = rx => r.unwrap_or(0),
+            r = rx => match r {
+                Ok(n) => Ok(n),
+                Err(_) if stopping() => Err(ApiError::unavailable("the daemon stops")),
+                Err(_) => Ok(0),
+            },
             _ = async {
                 while !*closed.borrow() {
                     if closed.changed().await.is_err() {
                         break;
                     }
                 }
-            } => 0,
+            } => if stopping() { Err(ApiError::unavailable("the daemon stops")) } else { Ok(0) },
         }
     }
 

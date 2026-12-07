@@ -40,6 +40,8 @@ mod worktree;
 
 pub use config::{Config, StatePaths, Timings};
 pub use error::{ApiError, ApiResult};
+/// The worktrees folder of a workspace folder (the CLI matches a Claude Code's folder by the same rule).
+pub use worktree::worktrees_dir;
 
 use crate::state::{
     Credentials, Damaged, LoadedWs, MailKey, NodeConfig, Ws, WsFiles, json_bytes, json_compact,
@@ -185,7 +187,8 @@ impl DaemonHandle {
 
     /// Ends every session, stops the servers and writes the state.
     pub async fn shutdown(self) {
-        let _ = self.daemon.shutdown.send(true);
+        // `send_replace`: the value is set also when nobody subscribes (`session_wait` reads it).
+        self.daemon.shutdown.send_replace(true);
         self.daemon.stop_rooms();
         self.daemon.close_all_sessions();
         for t in &self.tasks {
@@ -370,7 +373,7 @@ impl Daemon {
     }
 
     pub(crate) fn request_stop(&self) {
-        let _ = self.shutdown.send(true);
+        self.shutdown.send_replace(true);
     }
 
     pub(crate) fn poke_wake(&self) {

@@ -2990,10 +2990,15 @@ impl OwnClaude {
     }
 
     fn command(&self, e: &Env, args: &[&str]) -> tokio::process::Command {
+        self.command_in(e, &e.proj, args)
+    }
+
+    /// [`OwnClaude::command`] in another working folder.
+    fn command_in(&self, e: &Env, dir: &Path, args: &[&str]) -> tokio::process::Command {
         let mut c = tokio::process::Command::new(SMURG);
         without_session_env(c.as_std_mut());
         c.args(args)
-            .current_dir(&e.proj)
+            .current_dir(dir)
             .env("SMURG_HOME", &e.home)
             .env("CLAUDECODE", "1")
             .env("CLAUDE_PID", self.pid().to_string())
@@ -3023,7 +3028,12 @@ impl OwnClaude {
 
     /// The `asyncRewake` hook, left running.
     fn waiter(&self, e: &Env) -> tokio::process::Child {
-        self.command(e, &["hook", "wait"])
+        self.waiter_in(e, &e.proj)
+    }
+
+    /// [`OwnClaude::waiter`] in another working folder.
+    fn waiter_in(&self, e: &Env, dir: &Path) -> tokio::process::Child {
+        self.command_in(e, dir, &["hook", "wait"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -3096,7 +3106,7 @@ async fn a_claude_code_registers_itself_and_leaves() {
     let link = e.home.join(format!("run/external/{}.json", c.pid()));
 
     // not an agent yet: the agent commands say how to become one, `agents` answers as the owner, the
-    // hooks answer at once
+    // hooks answer at once (outside the workspace folder the plugin does not register it by itself)
     let o = c.cli(&e, &["agents"]).await;
     assert!(o.status.success(), "{}", err_of(&o));
     let o = c.cli(&e, &["check"]).await;
@@ -3106,7 +3116,7 @@ async fn a_claude_code_registers_itself_and_leaves() {
         c.hook(&e, "Stop", serde_json::json!({})).await,
         serde_json::json!({})
     );
-    let (code, said) = waiter_ends(c.waiter(&e), 5).await;
+    let (code, said) = waiter_ends(c.waiter_in(&e, &e.root), 5).await;
     assert_eq!((code, said.as_str()), (Some(0), ""));
     // and a person's terminal cannot register anything
     let o = e.cli(&["session", "register"]).await;
@@ -3225,7 +3235,10 @@ async fn a_claude_code_registers_itself_and_leaves() {
     e.wait_status(&s.id, SessionStatus::Idle).await;
     let o = c.cli(&e, &["session", "me"]).await;
     assert!(out_of(&o).contains("hooks: seen"), "{}", out_of(&o));
-    // a command means a turn
+    // a command means a turn (`session me` does not: the plugin's hook asks it between turns)
+    assert_eq!(e.info(&s.id).status, SessionStatus::Idle);
+    let o = c.cli(&e, &["agents"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
     e.wait_status(&s.id, SessionStatus::Working).await;
 
     let o = c.cli(&e, &["session", "leave"]).await;
@@ -3778,6 +3791,13 @@ async fn stolen_session_token_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_registers_give_one_session() {
     let e = env().await;
+    // By `smurg setup` (or `smurg session register`), and by the plugin's hook (`auto`).
+    for auto in [false, true] {
+        concurrent_registers(&e, auto).await;
+    }
+}
+
+async fn concurrent_registers(e: &Env, auto: bool) {
     let c = OwnClaude::start();
     let pid = c.pid();
     let mut calls = Vec::new();
@@ -3795,6 +3815,7 @@ async fn concurrent_registers_give_one_session() {
                         name: None,
                         title: None,
                         claude_pid: pid,
+                        auto,
                     },
                     auth,
                 )
@@ -3817,6 +3838,237 @@ async fn concurrent_registers_give_one_session() {
     assert_eq!(live.len(), 1, "{live:?}");
     let links = std::fs::read_dir(e.home.join("run/external")).unwrap().count();
     assert_eq!(links, 1);
+    // End it before the next round.
+    let o = c.cli(e, &["session", "leave"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    e.wait_status(&id, SessionStatus::Exited).await;
+    wait_for("the link file to go", 5, || {
+        std::fs::read_dir(e.home.join("run/external")).unwrap().count() == 0
+    })
+    .await;
+}
+
+impl Env {
+    /// Stops the daemon as `smurg stop` does (the stop is announced before the sessions end) and
+    /// starts it again on the same home, with the home folder of [`self_registering_env`].
+    async fn stop_and_start(&mut self) {
+        if let Some(h) = self.handle.take() {
+            h.shutdown().await;
+        }
+        let mut cfg = config(&self.home, Timings::default(), None);
+        cfg.home_dir = Some(self.root.join("hm"));
+        let h = Daemon::start(cfg).await.unwrap();
+        self.d = h.daemon().clone();
+        self.handle = Some(h);
+    }
+
+    /// The live session of that name, when there is one.
+    fn live(&self, name: &str) -> Option<SessionInfo> {
+        self.d
+            .local_sessions(&self.ws)
+            .into_iter()
+            .find(|s| s.name == name && s.status != SessionStatus::Exited)
+    }
+}
+
+/// An [`env`] whose daemon takes `<root>/hm` for the person's home folder.
+async fn self_registering_env() -> Env {
+    env_custom(false, Timings::default(), None, |cfg| {
+        cfg.home_dir = cfg.state_dir.parent().map(|r| r.join("hm"));
+    })
+    .await
+}
+
+/// The hook input of a Claude Code that starts in a folder.
+fn session_start(dir: &Path) -> serde_json::Value {
+    serde_json::json!({"hook_event_name": "SessionStart", "source": "startup",
+        "cwd": dir.to_string_lossy()})
+}
+
+/// A Claude Code opened in a workspace folder becomes an agent by itself through the plugin's `hook
+/// wait` (idle, with a notice at `SessionStart`), not outside a workspace folder, not in a workspace
+/// whose folder is the home folder, not while auto-register is off, and not again after it left. After
+/// a clean stop and a new daemon, the waiting hook registers it again under the same name, also one
+/// that was registered by hand from a folder outside the workspace. The plugin's `PreToolUse` hook
+/// approves read-only smurg commands, also for a Claude Code that is not an agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claude_code_registers_by_itself() {
+    let mut e = self_registering_env().await;
+    let hm = e.root.join("hm");
+    let outside = e.root.join("out");
+    std::fs::create_dir_all(&hm).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let ws_name = e.api(StatusParams {}).await.unwrap().workspaces[0].name.clone();
+
+    // The approval needs no session: read-only commands of this smurg, nothing else.
+    let c = OwnClaude::start();
+    let bash = |command: String| {
+        serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+            "tool_input": {"command": command}})
+    };
+    let allow = serde_json::json!({"hookSpecificOutput":
+        {"hookEventName": "PreToolUse", "permissionDecision": "allow"}});
+    assert_eq!(
+        c.hook(&e, "PreToolUse", bash(format!("{SMURG} check --peek")))
+            .await,
+        allow
+    );
+    for no in [
+        format!("{SMURG} setup"),
+        format!("{SMURG} send --to {MACHINE}/x --subject s --body b"),
+        format!("{SMURG} check; id"),
+    ] {
+        assert_eq!(
+            c.hook(&e, "PreToolUse", bash(no.clone())).await,
+            serde_json::json!({}),
+            "{no}"
+        );
+    }
+
+    // The notice at the start, then `hook wait` registers it: idle, in the list.
+    let said = c.hook(&e, "SessionStart", session_start(&e.proj)).await;
+    assert_eq!(
+        said,
+        serde_json::json!({"systemMessage": format!(
+            "smurg: this Claude Code becomes an agent of the workspace {ws_name}; other members' mail and tasks can wake it (smurg session leave to stop)"
+        )})
+    );
+    let home = e.home.clone();
+    let link = |c: &OwnClaude| home.join(format!("run/external/{}.json", c.pid()));
+    let mut waiting = c.waiter(&e);
+    wait_for("the plugin to register it", 10, || link(&c).exists()).await;
+    let s =
+        e.d.local_sessions(&e.ws)
+            .into_iter()
+            .find(|s| s.status != SessionStatus::Exited)
+            .unwrap();
+    assert!(s.external);
+    assert_eq!(s.status, SessionStatus::Idle);
+    let me = c.cli(&e, &["--json", "session", "me"]).await;
+    let me: SessionMeResult = serde_json::from_slice(&me.stdout).unwrap();
+    assert_eq!(me.session.id, s.id);
+    assert_eq!(me.standing, Some(Standing::Owner));
+    let o = e.cli(&["session", "list"]).await;
+    assert!(out_of(&o).contains(&me.session.name), "{}", out_of(&o));
+    // the hook waits for mail
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), waiting.wait())
+            .await
+            .is_err()
+    );
+    // an agent's `PreToolUse` is approved too (after the status hook)
+    assert_eq!(
+        c.hook(&e, "PreToolUse", bash(format!("{SMURG} agents"))).await,
+        allow
+    );
+
+    // Outside every workspace folder (one workspace): no notice, no register.
+    let c2 = OwnClaude::start();
+    assert_eq!(
+        c2.hook(&e, "SessionStart", session_start(&outside)).await,
+        serde_json::json!({})
+    );
+    let (code, said) = waiter_ends(c2.waiter_in(&e, &outside), 5).await;
+    assert_eq!((code, said.as_str()), (Some(0), ""));
+    assert!(!link(&c2).exists());
+
+    // A workspace whose folder is the home folder: no notice, no register.
+    let o = e.cli(&["workspace", "create", hm.to_str().unwrap()]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    let mut notice = c2.command_in(&e, &hm, &["hook", "SessionStart"]);
+    notice
+        .env("HOME", &hm)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut child = notice.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(session_start(&hm).to_string().as_bytes())
+        .await
+        .unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().await.unwrap();
+    assert_eq!(out_of(&out).trim(), "{}");
+    let (code, _) = waiter_ends(c2.waiter_in(&e, &hm), 5).await;
+    assert_eq!(code, Some(0));
+    assert!(!link(&c2).exists());
+
+    // Auto-register off: no notice, no register; on again: it registers.
+    let o = e.cli(&["settings", "--auto-register", "off"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    assert_eq!(
+        c2.hook(&e, "SessionStart", session_start(&e.proj)).await,
+        serde_json::json!({})
+    );
+    let (code, _) = waiter_ends(c2.waiter(&e), 5).await;
+    assert_eq!(code, Some(0));
+    assert!(!link(&c2).exists());
+    let o = e.cli(&["settings", "--auto-register", "on"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+
+    // After `smurg session leave` it is not registered by itself again (by hand it may).
+    let o = c.cli(&e, &["session", "leave"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    let (code, _) = waiter_ends(waiting, 5).await;
+    assert_eq!(code, Some(0));
+    wait_for("the link file to go", 5, || !link(&c).exists()).await;
+    let (code, _) = waiter_ends(c.waiter(&e), 5).await;
+    assert_eq!(code, Some(0));
+    assert!(!link(&c).exists());
+    let o = c.cli(&e, &["session", "register"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    let o = c.cli(&e, &["session", "leave"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+
+    // A clean stop and a new daemon: the waiting hooks register their Claude Codes again under the
+    // same names, the one the plugin registered and one registered by hand outside the workspace.
+    let c3 = OwnClaude::start();
+    let w3 = c3.waiter(&e);
+    wait_for("the plugin to register it", 10, || link(&c3).exists()).await;
+    let name3 =
+        e.d.local_sessions(&e.ws)
+            .into_iter()
+            .find(|s| s.status != SessionStatus::Exited && s.external)
+            .unwrap()
+            .name;
+    let c4 = OwnClaude::start();
+    let o = c4
+        .command_in(
+            &e,
+            &outside,
+            &[
+                "session",
+                "register",
+                "--name",
+                "by-hand",
+                "--workspace",
+                &e.ws.to_string(),
+            ],
+        )
+        .output()
+        .await
+        .unwrap();
+    assert!(o.status.success(), "{}", err_of(&o));
+    let w4 = c4.waiter_in(&e, &outside);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    e.stop_and_start().await;
+    let t0 = Instant::now();
+    let d = e.d.clone();
+    let ws = e.ws;
+    let live = |name: &str| {
+        d.local_sessions(&ws)
+            .into_iter()
+            .any(|s| s.name == name && s.status != SessionStatus::Exited)
+    };
+    wait_for("both to be registered again", 10, || {
+        live(&name3) && live("by-hand")
+    })
+    .await;
+    assert!(t0.elapsed() < Duration::from_secs(10));
+    assert_eq!(e.live(&name3).unwrap().status, SessionStatus::Idle);
+    assert!(e.live("by-hand").unwrap().external);
+    drop((w3, w4));
+    assert!(link(&c3).exists() && link(&c4).exists());
 }
 
 /// Mail an agent of this account writes while it works for another member is marked as that member's
@@ -4995,6 +5247,181 @@ fn background_daemon_detaches_with_a_clean_environment() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(read_marker(&home).is_none(), "smurg stop left the marker");
+}
+
+/// A child process that is killed when dropped.
+#[cfg(target_os = "linux")]
+struct Killed(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The plugin starts a daemon that was started in the background again when it is gone (a restart of
+/// the computer), then registers its Claude Code; not without the marker (`smurg stop` removes it),
+/// not while auto-register is off, not in a run nobody attends and not in a session smurg started. A
+/// waiting hook registers its Claude Code again under the same name after a `kill -9` of the daemon
+/// and a new start.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_plugin_starts_the_daemon_again() {
+    let tmp = tempfile::Builder::new().prefix("sp").tempdir_in("/tmp").unwrap();
+    let home = tmp.path().join("h");
+    let fake_home = tmp.path().join("fh");
+    let proj = tmp.path().join("p");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    std::fs::create_dir_all(&proj).unwrap();
+    let _guard = StopGuard {
+        home: home.clone(),
+        fake_home: fake_home.clone(),
+    };
+    let base = |args: &[&str]| -> std::process::Command {
+        let mut c = std::process::Command::new(SMURG);
+        without_session_env(&mut c);
+        c.args(args)
+            .current_dir(&proj)
+            .env("SMURG_HOME", &home)
+            .env("SMURG_CLAUDE_BIN", FAKE)
+            .env("HOME", &fake_home);
+        c
+    };
+    let smurg = |args: &[&str]| -> Output { base(args).output().unwrap() };
+    let sock = home.join("run/daemon.sock");
+    let running = || std::os::unix::net::UnixStream::connect(&sock).is_ok();
+    let wait_until = |what: &str, secs: u64, f: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while !f() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let stop_by = |pid: u32, signal: &str| {
+        let st = std::process::Command::new("kill")
+            .args([signal, &pid.to_string()])
+            .status()
+            .unwrap();
+        assert!(st.success());
+        wait_until("the daemon to end", 15, &|| proc_gone(pid));
+    };
+    // A Claude Code (a `sleep`) and its `hook wait`, started in the workspace folder.
+    let claude = || Killed(std::process::Command::new("sleep").arg("600").spawn().unwrap());
+    let hook_wait = |c: &Killed, extra: &[(&str, &str)]| -> Killed {
+        let mut cmd = base(&["hook", "wait"]);
+        cmd.env("CLAUDECODE", "1")
+            .env("CLAUDE_PID", c.0.id().to_string())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        for (k, v) in extra {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().unwrap();
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            let _ = stdin.write_all(session_start(&proj).to_string().as_bytes());
+        }
+        Killed(child)
+    };
+    let link = |c: &Killed| home.join(format!("run/external/{}.json", c.0.id()));
+    let ends_with_0 = |mut w: Killed| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(st) = w.0.try_wait().unwrap() {
+                assert_eq!(st.code(), Some(0));
+                return;
+            }
+            assert!(Instant::now() < deadline, "the hook did not end");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let names = || out_of(&smurg(&["session", "list"]));
+
+    // A state folder with a workspace, a marker whose daemon is gone, no daemon.
+    let o = smurg(&["daemon", "--background"]);
+    assert!(o.status.success(), "{}", err_of(&o));
+    let o = smurg(&["workspace", "create", proj.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err_of(&o));
+    let (pid, _) = read_marker(&home).unwrap();
+    stop_by(pid, "-TERM");
+    assert!(read_marker(&home).is_some());
+    assert!(!running());
+
+    // Not in a run nobody attends, not in a session smurg started.
+    let c0 = claude();
+    ends_with_0(hook_wait(&c0, &[("CLAUDE_CODE_SESSION_ATTENDED", "0")]));
+    ends_with_0(hook_wait(
+        &c0,
+        &[
+            ("SMURG_SESSION", "s_0123456789abcdef"),
+            ("SMURG_SESSION_TOKEN", "made-up"),
+        ],
+    ));
+    assert!(!running());
+
+    // Not while auto-register is off in config.json.
+    let config = home.join("config.json");
+    let mut cfg: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config).unwrap_or_else(|_| b"{}".to_vec())).unwrap();
+    cfg["auto_register"] = false.into();
+    std::fs::write(&config, cfg.to_string()).unwrap();
+    ends_with_0(hook_wait(&c0, &[]));
+    assert!(!running());
+    cfg.as_object_mut().unwrap().remove("auto_register");
+    std::fs::write(&config, cfg.to_string()).unwrap();
+
+    // The plugin starts it again and registers its Claude Code.
+    let c1 = claude();
+    let _w1 = hook_wait(&c1, &[]);
+    wait_until("the daemon and the register", 30, &|| {
+        running() && link(&c1).exists()
+    });
+    let (pid, _) = read_marker(&home).unwrap();
+    assert!(!proc_gone(pid));
+    let listed = names();
+    assert!(listed.contains("claude (registered)"), "{listed}");
+    let name = {
+        let o = base(&["--json", "session", "me"])
+            .env("CLAUDECODE", "1")
+            .env("CLAUDE_PID", c1.0.id().to_string())
+            .output()
+            .unwrap();
+        serde_json::from_slice::<SessionMeResult>(&o.stdout)
+            .unwrap_or_else(|_| panic!("{}", err_of(&o)))
+            .session
+            .name
+    };
+
+    // A `kill -9` of the daemon and a new start: the waiting hook registers it again, same name.
+    stop_by(pid, "-KILL");
+    let o = smurg(&["daemon", "--background"]);
+    assert!(o.status.success(), "{}", err_of(&o));
+    wait_until("the register again", 10, &|| {
+        link(&c1).exists() && names().contains(&format!("{name} "))
+    });
+
+    // A SIGTERM leaves the marker, and a new `hook wait` starts the daemon again.
+    let (pid, _) = read_marker(&home).unwrap();
+    stop_by(pid, "-TERM");
+    assert!(read_marker(&home).is_some());
+    let c2 = claude();
+    let _w2 = hook_wait(&c2, &[]);
+    wait_until("the daemon and the register", 30, &|| {
+        running() && link(&c2).exists()
+    });
+
+    // `smurg stop` removes the marker; then the plugin starts nothing.
+    let o = smurg(&["stop"]);
+    assert!(o.status.success(), "{}", err_of(&o));
+    wait_until("the daemon to stop", 15, &|| !running() && !sock.exists());
+    assert!(read_marker(&home).is_none());
+    let c3 = claude();
+    ends_with_0(hook_wait(&c3, &[]));
+    assert!(!running());
 }
 
 /// How the stand-in of [`old_daemon`] answers `status` and `session.me`.

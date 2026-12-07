@@ -80,6 +80,9 @@ pub struct Config {
     pub skill_stub: String,
     /// The timings.
     pub timings: Timings,
+    /// The person's home folder (`$HOME` when `None`): a Claude Code does not register by itself in a
+    /// workspace whose folder is or holds it.
+    pub home_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -95,6 +98,7 @@ impl Config {
             ui_bridge: None,
             skill_stub: FALLBACK_STUB.to_string(),
             timings: Timings::default(),
+            home_dir: None,
         })
     }
 
@@ -108,6 +112,7 @@ impl Config {
             ui_bridge: None,
             skill_stub: FALLBACK_STUB.to_string(),
             timings: Timings::default(),
+            home_dir: None,
         }
     }
 }
