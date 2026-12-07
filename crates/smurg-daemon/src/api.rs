@@ -306,13 +306,10 @@ impl Daemon {
             (Some((list, found)), _) if *list == members => *found,
             (_, Some(pid)) => {
                 let list = members.clone();
-                let found = tokio::task::spawn_blocking(move || {
-                    list.iter()
-                        .find(|(_, p)| crate::peercred::belongs_to_session(pid, &[*p]))
-                        .map(|(id, _)| *id)
-                })
-                .await
-                .unwrap_or(Some(members[0].0));
+                // One lookup of the process (one `ps` snapshot on macOS) for every member session.
+                let found = tokio::task::spawn_blocking(move || crate::peercred::which_session(pid, &list))
+                    .await
+                    .unwrap_or(Some(members[0].0));
                 conn.peer_check = Some((members, found));
                 found
             }
