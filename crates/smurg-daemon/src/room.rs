@@ -118,8 +118,9 @@ pub(crate) struct Net {
     pub login_done: crate::account::LoginDone,
     /// Why the last device-code login failed, and when (shown for 10 minutes).
     pub login_error: Mutex<Option<(String, Instant)>>,
-    /// The joins that wait for the owner's machine to allow this one (`join.start`; memory only).
-    pub joins: Mutex<BTreeMap<WorkspaceId, smurg_proto::local::JoinPending>>,
+    /// The joins that wait for the owner's machine to allow this one, or gave up a short while ago
+    /// (`join.start`; memory only).
+    pub joins: Mutex<BTreeMap<WorkspaceId, crate::join::JoinEntry>>,
     pub views: Mutex<HashMap<ViewKey, broadcast::Sender<Arc<Chunk>>>>,
 }
 

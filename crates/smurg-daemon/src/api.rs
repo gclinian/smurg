@@ -1126,6 +1126,7 @@ impl Daemon {
         };
         let info = ws.info(false);
         self.state().workspaces.insert(id, ws);
+        self.forget_ended_joins();
         Ok(WorkspaceResult { workspace: info })
     }
 }

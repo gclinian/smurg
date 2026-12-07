@@ -981,16 +981,18 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     );
                     Ok(())
                 }
+                // The wait ended, or the code expired (`timeout` too): `status` tells them apart.
                 Err(e) if e.code == ErrorCode::Timeout => {
                     let st = c.call(StatusParams {})?;
+                    let said = render::login_wait_ended(&st, &e.message)
+                        .map_err(|m| CliError::new(ErrorCode::Timeout, m))?;
                     if json {
-                        return print_json(&serde_json::json!({ "waiting": st.login }));
+                        return match (&st.login, &st.account) {
+                            (None, Some(a)) => print_json(&LoginResult { account: a.clone() }),
+                            _ => print_json(&serde_json::json!({ "waiting": st.login })),
+                        };
                     }
-                    let code = st.login.map(|l| l.user_code).unwrap_or_default();
-                    say!(
-                        "still waiting for the code {}: confirm it, then run smurg login --wait 60 again",
-                        render::l(&code)
-                    );
+                    say!("{said}");
                     Ok(())
                 }
                 Err(e) => Err(e),

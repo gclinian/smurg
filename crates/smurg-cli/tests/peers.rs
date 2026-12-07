@@ -81,6 +81,11 @@ fn config(home: &Path, name: &str) -> Config {
 }
 
 async fn node(name: &str) -> Node {
+    node_with(name, |_| {}).await
+}
+
+/// A machine whose daemon config `f` changes first (for example shorter timings).
+async fn node_with(name: &str, f: impl FnOnce(&mut Config)) -> Node {
     // Short paths: a Unix socket path is limited to about 100 bytes.
     let tmp = tempfile::Builder::new().prefix("sp").tempdir_in("/tmp").unwrap();
     let home = tmp.path().join("h");
@@ -108,7 +113,9 @@ async fn node(name: &str) -> Node {
             .unwrap();
         assert!(st.success());
     }
-    let handle = Daemon::start(config(&home, name)).await.unwrap();
+    let mut cfg = config(&home, name);
+    f(&mut cfg);
+    let handle = Daemon::start(cfg).await.unwrap();
     let d = handle.daemon().clone();
     Node {
         _tmp: tmp,
@@ -4432,6 +4439,64 @@ async fn join_keeps_trying_in_the_background() {
     })
     .await;
     connected(&a, &a2).await;
+    drop((a, a2));
+    r.shutdown().await;
+}
+
+/// A join that gave up (the owner denied this machine) is shown with its reason, and is no longer a
+/// step once this machine creates a workspace instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_join_that_gave_up_goes_once_a_workspace_is_made() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    a.login(&r, "Alice").await;
+    a.create().await;
+    a.wait_online().await;
+    let a2 = node_with("a2-box", |c| c.timings.join_retry = Duration::from_millis(500)).await;
+    a2.login(&r, "Alice").await;
+    let inv = a.invite(1).await;
+    let j = a2
+        .api(JoinStartParams {
+            link: inv.link.clone(),
+            folder: a2.proj.to_string_lossy().into_owned(),
+            machine_name: None,
+        })
+        .await
+        .unwrap();
+    assert!(!j.joined, "{j:?}");
+    let item = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::MachineJoin { .. }))
+        .await;
+    a.api(InboxAnswerParams {
+        workspace: None,
+        item: item.id,
+        answer: InboxAnswer::Deny,
+    })
+    .await
+    .unwrap();
+    wait_for("the join gives up", 40, || {
+        futures_block(a2.api(StatusParams {}))
+            .unwrap()
+            .joins
+            .iter()
+            .any(|j| !j.waiting && j.error.is_some())
+    })
+    .await;
+    // Shown as long as nothing else happened.
+    let st = a2.api(StatusParams {}).await.unwrap();
+    assert_eq!(st.joins.len(), 1, "{st:?}");
+
+    // The person creates a workspace instead: the join that gave up is no longer listed.
+    let other = a2.home.parent().unwrap().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    a2.api(WorkspaceCreateParams {
+        folder: other.to_string_lossy().into_owned(),
+        name: None,
+    })
+    .await
+    .unwrap();
+    let st = a2.api(StatusParams {}).await.unwrap();
+    assert!(st.joins.is_empty(), "{st:?}");
     drop((a, a2));
     r.shutdown().await;
 }

@@ -213,11 +213,25 @@ fn pid_alive(pid: u32) -> bool {
 /// Runs one `claude` command with Claude Code's own variables removed, stdin closed, for at most
 /// [`CLAUDE_CALL`]. Returns whether it succeeded and its output lines.
 fn run_claude(claude: &str, args: &[&str]) -> Result<(bool, Vec<String>), String> {
+    run_claude_for(claude, args, CLAUDE_CALL)
+}
+
+/// After the command ended (or was killed), the longest wait for the rest of its output: a process
+/// it left behind may hold its stdout or stderr open.
+const OUTPUT_GRACE: Duration = Duration::from_secs(1);
+
+/// [`run_claude`] with its time limit. The command runs in a process group of its own, which is
+/// killed at the limit. Its output is read on threads and collected only until the command ended
+/// plus [`OUTPUT_GRACE`], so a process that inherited the pipes never holds the call up.
+fn run_claude_for(claude: &str, args: &[&str], limit: Duration) -> Result<(bool, Vec<String>), String> {
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
     let mut cmd = Command::new(claude);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .process_group(0);
     for (k, v) in std::env::vars_os() {
         if let (Some(k), Some(v)) = (k.to_str(), v.to_str())
             && smurg_daemon::config::is_child_env(k, v)
@@ -228,35 +242,90 @@ fn run_claude(claude: &str, args: &[&str]) -> Result<(bool, Vec<String>), String
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("cannot run Claude Code ({claude:?}): {e}"))?;
-    // The output is read on threads, so a full pipe never blocks the command.
-    let read = |r: Option<Box<dyn Read + Send>>| {
+    // The output is read on threads, so a full pipe never blocks the command. Each thread sends its
+    // chunks and then `None` at the end of its pipe.
+    let (tx, rx) = mpsc::channel::<(usize, Option<Vec<u8>>)>();
+    let read = |i: usize, r: Option<Box<dyn Read + Send>>| {
+        let tx = tx.clone();
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
             if let Some(mut r) = r {
-                let _ = r.read_to_end(&mut buf);
+                let mut buf = [0u8; 8192];
+                loop {
+                    match r.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if tx.send((i, Some(buf[..n].to_vec()))).is_err() {
+                                return;
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
+                    }
+                }
             }
-            buf
-        })
+            let _ = tx.send((i, None));
+        });
     };
-    let out = read(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
-    let err = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
-    let deadline = Instant::now() + CLAUDE_CALL;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
+    read(
+        0,
+        child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    read(
+        1,
+        child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    drop(tx);
+    let deadline = Instant::now() + limit;
+    let mut bufs: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+    let mut open = 2;
+    let mut status = None;
+    // Until the command ended: then until both pipes ended or the grace passed.
+    let mut read_until: Option<Instant> = None;
+    loop {
+        if read_until.is_none() {
+            match child.try_wait() {
+                Ok(Some(st)) => {
+                    status = Some(st);
+                    read_until = Some(Instant::now() + OUTPUT_GRACE);
+                }
+                Ok(None) if Instant::now() < deadline => {}
+                _ => {
+                    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
+                        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    read_until = Some(Instant::now() + OUTPUT_GRACE);
+                }
             }
         }
-    };
+        if open == 0 && read_until.is_some() {
+            break;
+        }
+        let wait = match read_until {
+            Some(t) => match t.checked_duration_since(Instant::now()) {
+                Some(d) => d.min(Duration::from_millis(50)),
+                None => break,
+            },
+            None => Duration::from_millis(50),
+        };
+        match rx.recv_timeout(wait) {
+            Ok((i, Some(chunk))) => bufs[i].extend_from_slice(&chunk),
+            Ok((_, None)) => open -= 1,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            // Both threads are gone: only the command's end is left to wait for.
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                open = 0;
+                if read_until.is_none() {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
     let mut lines = Vec::new();
-    for h in [out, err] {
-        let bytes = h.join().unwrap_or_default();
+    for bytes in &bufs {
         lines.extend(
-            String::from_utf8_lossy(&bytes)
+            String::from_utf8_lossy(bytes)
                 .lines()
                 .filter(|l| !l.trim().is_empty())
                 .map(crate::sanitize::show_line),
@@ -265,7 +334,11 @@ fn run_claude(claude: &str, args: &[&str]) -> Result<(bool, Vec<String>), String
     match status {
         Some(st) => Ok((st.success(), lines)),
         None => {
-            lines.push(format!("`claude {}` did not end in 20 s", args.join(" ")));
+            lines.push(format!(
+                "`claude {}` did not end in {} s",
+                args.join(" "),
+                limit.as_secs()
+            ));
             Ok((false, lines))
         }
     }
@@ -849,7 +922,12 @@ fn later_steps(
         s.workspace = Some(w.id.to_string());
         l.steps.push(s);
     }
-    for j in &st.joins {
+    // A join that gave up is no step once its workspace is here (it got in another way).
+    for j in st
+        .joins
+        .iter()
+        .filter(|j| j.waiting || !st.workspaces.iter().any(|w| w.id == j.workspace))
+    {
         any = true;
         let mut s = if j.waiting {
             l.join_wait.get_or_insert_with(|| render::l(&j.name));
@@ -1169,4 +1247,59 @@ pub fn which(name: &str) -> Option<PathBuf> {
         .filter(|d| d.is_absolute())
         .map(|d| d.join(name))
         .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A stand-in `claude`: a shell script in a temp folder.
+    fn script(dir: &Path, body: &str) -> String {
+        let p = dir.join("claude");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p.to_string_lossy().into_owned()
+    }
+
+    /// A process the command leaves behind with its stdout and stderr does not hold the call up:
+    /// the call ends soon after the command, with the command's own output.
+    #[test]
+    fn a_process_left_behind_does_not_hold_the_call() {
+        let tmp = tempfile::Builder::new().prefix("rc").tempdir_in("/tmp").unwrap();
+        let claude = script(tmp.path(), "echo installed\necho note >&2\nsleep 8 &\nexit 0");
+        let t0 = Instant::now();
+        let (ok, lines) = run_claude_for(&claude, &["plugin", "install"], Duration::from_secs(20)).unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+        assert!(ok);
+        assert_eq!(lines, vec!["installed".to_string(), "note".to_string()]);
+    }
+
+    /// A command that does not end is killed at the limit with what it left behind, and the call
+    /// ends soon after.
+    #[test]
+    fn a_command_that_does_not_end_is_killed_at_the_limit() {
+        let tmp = tempfile::Builder::new().prefix("rc").tempdir_in("/tmp").unwrap();
+        let pidfile = tmp.path().join("pid");
+        let claude = script(
+            tmp.path(),
+            &format!(
+                "echo started\nsleep 30 &\necho $! > {}\nsleep 30",
+                pidfile.display()
+            ),
+        );
+        let t0 = Instant::now();
+        let (ok, lines) = run_claude_for(&claude, &["plugin", "install"], Duration::from_secs(1)).unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(4), "{:?}", t0.elapsed());
+        assert!(!ok);
+        assert_eq!(lines[0], "started");
+        assert!(lines.last().unwrap().contains("did not end in 1 s"), "{lines:?}");
+        // The process it left behind is gone with its group.
+        let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while pid_alive(pid as u32) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!pid_alive(pid as u32));
+    }
 }

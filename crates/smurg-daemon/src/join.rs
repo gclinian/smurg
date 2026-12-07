@@ -143,6 +143,16 @@ const JOIN_FAST_FOR: Duration = Duration::from_secs(600);
 const JOIN_SLOW_RETRY: Duration = Duration::from_secs(60);
 /// `join.start` gives up after this long.
 const JOIN_GIVE_UP: Duration = Duration::from_secs(24 * 3600);
+/// How long a join that gave up stays in `status.joins` (unless a workspace comes first).
+const JOIN_ENDED_SHOWN: Duration = Duration::from_secs(600);
+
+/// A join of `join.start`, in memory.
+pub(crate) struct JoinEntry {
+    /// What `status.joins` shows.
+    pub view: JoinPending,
+    /// When it gave up (`view.waiting` is then false).
+    pub ended: Option<Instant>,
+}
 
 /// What the checks of a join found: the link, the folder (canonical) and the machine name.
 #[derive(Clone)]
@@ -596,6 +606,7 @@ impl Daemon {
         let joins = crate::lock(&self.net.joins);
         for j in joins
             .values()
+            .map(|j| &j.view)
             .filter(|j| j.waiting && Some(&j.workspace) != except)
         {
             let f = std::path::Path::new(&j.folder);
@@ -685,7 +696,10 @@ impl Daemon {
             joined: false,
             workspace: None,
         };
-        if crate::lock(&self.net.joins).get(&ws).is_some_and(|j| j.waiting) {
+        if crate::lock(&self.net.joins)
+            .get(&ws)
+            .is_some_and(|j| j.view.waiting)
+        {
             return Ok(waiting());
         }
         let prep = self.join_checks(&p).await?;
@@ -701,10 +715,16 @@ impl Daemon {
         // folder.
         {
             let mut joins = crate::lock(&self.net.joins);
-            if joins.get(&ws).is_some_and(|j| j.waiting) {
+            if joins.get(&ws).is_some_and(|j| j.view.waiting) {
                 return Ok(waiting());
             }
-            joins.insert(ws, entry);
+            joins.insert(
+                ws,
+                JoinEntry {
+                    view: entry,
+                    ended: None,
+                },
+            );
         }
         let (c, o) = match self.credentials() {
             Ok(x) => x,
@@ -743,8 +763,9 @@ impl Daemon {
         let mut refusals = 0u32;
         let give_up = |d: &Daemon, why: String| {
             if let Some(j) = crate::lock(&d.net.joins).get_mut(&ws) {
-                j.waiting = false;
-                j.error = Some(crate::peers::clip(&why));
+                j.view.waiting = false;
+                j.view.error = Some(crate::peers::clip(&why));
+                j.ended = Some(Instant::now());
             }
         };
         loop {
@@ -814,9 +835,22 @@ impl Daemon {
         }
     }
 
-    /// The joins that wait (or gave up), for `status`.
+    /// The joins that wait (or gave up), for `status`. A join that gave up is shown until its
+    /// workspace is on this machine (it got in another way), this machine creates or joins another
+    /// workspace, or for [`JOIN_ENDED_SHOWN`]: after that its link is no longer the next step.
     pub(crate) fn joins_pending(&self) -> Vec<JoinPending> {
-        crate::lock(&self.net.joins).values().cloned().collect()
+        let have: Vec<WorkspaceId> = self.state().workspaces.keys().copied().collect();
+        let mut joins = crate::lock(&self.net.joins);
+        joins.retain(|ws, j| match j.ended {
+            None => true,
+            Some(at) => at.elapsed() < JOIN_ENDED_SHOWN && !have.contains(ws),
+        });
+        joins.values().map(|j| j.view.clone()).collect()
+    }
+
+    /// Forgets the joins that gave up: this machine has just created or joined a workspace.
+    pub(crate) fn forget_ended_joins(&self) {
+        crate::lock(&self.net.joins).retain(|_, j| j.ended.is_none());
     }
 
     /// One join attempt: a fresh identity token, the room, the handshake with an owner machine.
@@ -1077,6 +1111,7 @@ impl Daemon {
         };
         let info = w.info(false);
         self.state().workspaces.insert(ws, w);
+        self.forget_ended_joins();
         Ok(info)
     }
 

@@ -838,10 +838,97 @@ pub fn task(t: &Task) {
     }
 }
 
+/// What `smurg login --wait` says when its wait ended without an answer: still waiting for the
+/// code, or (the login finished just then) the account. `Err` is the message of a `timeout` error
+/// when no login waits any more (the code expired): a new code is needed. `why` is the daemon's
+/// message.
+pub fn login_wait_ended(st: &StatusResult, why: &str) -> Result<String, String> {
+    let again = "run smurg login --no-wait (or smurg setup) for a new code";
+    if let Some(p) = &st.login {
+        return Ok(format!(
+            "still waiting for the code {}: confirm it, then run smurg login --wait 60 again",
+            l(&p.user_code)
+        ));
+    }
+    if let Some(e) = &st.login_error {
+        return Err(format!("{}: {again}", l(e)));
+    }
+    match &st.account {
+        Some(a) => Ok(format!(
+            "logged in as {} <{}> at {}",
+            l(&a.name),
+            l(&a.email),
+            l(&a.relay)
+        )),
+        None => Err(format!("{}: {again}", l(why))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    fn status() -> StatusResult {
+        StatusResult {
+            version: "0.8.3".into(),
+            protocol: 8,
+            machine_id: smurg_proto::ids::MachineId::from_noise_key(&[7; 32]),
+            machine_name: "me-box".into(),
+            account: None,
+            workspaces: Vec::new(),
+            pid: 1,
+            api: LOCAL_API,
+            default_grant: Grant::MEMBER_DEFAULT,
+            auto_register: true,
+            login: None,
+            login_error: None,
+            joins: Vec::new(),
+            problems: Vec::new(),
+            log: None,
+        }
+    }
+
+    /// `smurg login --wait` says "still waiting" only while a code waits; an expired code is an
+    /// error that asks for a new one, not "still waiting" with no code.
+    #[test]
+    fn login_wait_tells_an_expired_code_from_a_wait() {
+        let mut st = status();
+        st.login = Some(smurg_proto::local::LoginPending {
+            relay: "https://relay.smurg.ai".into(),
+            user_code: "ABCD-EFGH".into(),
+            verification_uri: "https://relay.smurg.ai/device".into(),
+            expires_in: 300,
+        });
+        let said = login_wait_ended(&st, "the login was not completed in time").unwrap();
+        assert!(said.contains("still waiting for the code ABCD-EFGH"), "{said}");
+
+        let mut st = status();
+        st.login_error = Some("the login code expired before it was confirmed".into());
+        let e = login_wait_ended(&st, "the login code expired before it was confirmed").unwrap_err();
+        assert_eq!(
+            e,
+            "the login code expired before it was confirmed: run smurg login --no-wait (or smurg setup) for a new code"
+        );
+        // Also with an older account: the new login failed.
+        st.account = Some(smurg_proto::local::Account {
+            user_id: smurg_proto::ids::UserId::new("u-ann").unwrap(),
+            name: "Ann".into(),
+            email: "ann@example.com".into(),
+            relay: "https://relay.smurg.ai".into(),
+        });
+        assert!(login_wait_ended(&st, "x").is_err());
+
+        // The login finished just as the wait ended.
+        st.login_error = None;
+        assert_eq!(
+            login_wait_ended(&st, "x").unwrap(),
+            "logged in as Ann <ann@example.com> at https://relay.smurg.ai"
+        );
+        let e = login_wait_ended(&status(), "the login code expired before it was confirmed").unwrap_err();
+        assert!(e.contains("for a new code"), "{e}");
+        assert!(!e.contains("still waiting"));
+    }
 
     fn result(subject: &str, body: &str, kind: &str, task: bool) -> MailCheckResult {
         let mut mail = serde_json::json!({
