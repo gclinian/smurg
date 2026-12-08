@@ -1267,6 +1267,12 @@ async fn tasks_across_machines() {
         "run: smurg task start --to a-box --title fix-it --worktree new:fix1 --spec 'task-done: succeeded all-good-here'\r",
     )
     .await;
+    // Nothing wakes Bob's agent when the task is allowed and starts: the line names the result.
+    b.wait_output(
+        &b1.id,
+        "End your turn now; smurg wakes you with the result, or when it is refused. Do not poll.",
+    )
+    .await;
     let held = a
         .wait_inbox(|i| matches!(i.item, InboxItemKind::HeldTask { .. }))
         .await;
