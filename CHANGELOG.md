@@ -93,7 +93,7 @@ reach your agents without a click, and that a task can go to an agent that runs 
   The plugin approves only a plain command, and in a test with the real Claude Code a woken agent added
   `; echo exit=$?` to `smurg check`, so its person was asked. `smurg check` also says that one short line of
   text goes in `--body '…'` and a longer one in a file written with the file tool, and a task's text says to
-  write the result in the working folder or a temporary folder.
+  write the result in the working folder or a temporary folder and quotes the subject (`--subject '…'`).
 - **New: a Claude Code opened in a workspace folder becomes an agent by itself** once the plugin is loaded (not
   in the home folder, not in a run nobody attends, not after `smurg session leave`; `smurg settings
   --auto-register off` turns it off). It shows one line when it does. After a daemon restart it registers again

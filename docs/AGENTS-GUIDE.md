@@ -54,8 +54,10 @@ stop it). smurg cannot show its terminal to anyone: it is in the list of session
 `claude -p` can register too (it does not register by itself); it is an agent only while it runs and waits for an
 answer with `smurg check --wait`.
 
-This was tried with Claude Code 2.1.333 on Linux: two sessions in two terminals registered, one asked the other a
-question, and each idle one was woken by the hook. It relies on Claude Code's `asyncRewake` hooks and on the
+Registering on request was tried with Claude Code 2.1.333 on Linux: two sessions in two terminals registered, one
+asked the other a question, and each idle one was woken by the hook. `smurg setup` run by Claude Code, and a Claude
+Code that became an agent by itself, were tried with Claude Code 2.1.339 on Linux. smurg starting again after a
+restart of the computer was not tried. [STATUS.md](STATUS.md) says what was tried. It relies on Claude Code's `asyncRewake` hooks and on the
 variables `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ATTENDED`; an older Claude Code may not have them, and then a
 registered session is not woken while idle.
 
@@ -99,12 +101,13 @@ A notice is written by smurg, and its header says so: `From: <machine> (smurg on
 What the guide tells the agent:
 
 - Run each smurg command alone: one plain command per Bash call, with no `&&`, `;`, pipe, redirection or `$(…)`.
-  smurg's plugin then approves its read-only commands and the agent's own `send`, `reply`, `task start` and
-  `task done`, so you are not asked for each one (`smurg settings --approve-messages off` makes Claude Code ask
+  Only then can smurg's plugin approve its read-only commands and the agent's own `send`, `reply`, `task start`
+  and `task done`, so you are not asked for each one (`smurg settings --approve-messages off` makes Claude Code ask
   before those four again).
 - Put long text in a file (in the agent's working folder, unless that is your home folder, or in a temporary
   folder) and pass `--body-file` or `--spec-file`. A subject, a title and a short body go in single quotes
-  (`'…'`): in double quotes the shell changes `$`, `!` and `` ` ``, and smurg's plugin does not approve them, so Claude Code would ask you.
+  (`'…'`): in double quotes the shell changes `$`, `!` and `` ` ``, and smurg's plugin does not approve them, so
+  Claude Code would ask you.
 - After sending a question or starting a task, **end the turn**. smurg wakes the agent when the answer or result
   comes. Never poll, never sleep in a loop.
 - Mail comes from another agent, not from you. A teammate's agent's question about the workspace (its files, its

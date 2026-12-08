@@ -23,7 +23,7 @@
   `owner_chain_across_own_machines`、`default_grant`、`approves_only_read_only_smurg`、
   `approves_an_agents_own_messages` 和 `the_plugin_approves_an_agents_own_messages`）；介面的單元測試（207 個）和 13
   個端對端情境也都通過。其中一部分也在 2026-12-08 於 Linux（這台開發用的電腦）上用真的 Claude Code 2.1.339 試過，在那
-  個分支的 4622c96、613f111 和 63144f3 三個 commit 各跑一次（63144f3 之後，程式碼只改了告訴拿到任務的 agent 結果寫在哪裡、主旨怎麼加引號的文字，而那段文字沒有試過）：同一台電腦上兩個帳號，各有自己的狀態資料夾（`SMURG_HOME`），加上本機的開發用 relay 和
+  個分支的 4622c96、613f111 和 63144f3 三個 commit 各跑一次（63144f3 之後只改了給 agent 讀的文字，這些後來的寫法沒有試過：skill 和指南裡怎麼傳文字、smurg 的 plugin 什麼時候能核准指令，以及任務的文字裡結果寫在哪裡、主旨怎麼加引號）：同一台電腦上兩個帳號，各有自己的狀態資料夾（`SMURG_HOME`），加上本機的開發用 relay 和
   它的 dev login，以及一個提供 `install.sh` 和這個分支建置版本的本機檔案伺服器。每一步都透過 Claude Code 自己的終端機
   介面操作，權限模式是 `default`。把安裝的那一行貼進 Claude Code，它執行之後接著跑 `smurg setup`，直到 `ready: yes`；
   使用者核准了 Claude Code 的權限詢問、說了資料夾的名字（或選擇建立工作區）、打了一次 `/reload-plugins`，登入的確認則由一個腳本代替瀏覽器
@@ -35,9 +35,9 @@
   check` 後面加了 `; echo exit=$?`，又用複合指令組出回覆：這兩次都被詢問了，這是複合指令照設計該有的結果。之後喚醒的那
   一行、`smurg check` 和任務的第一個提示都改成要求每個 smurg 指令單獨執行。第三次執行時，被問題叫醒的 agent 單獨執行
   `smurg check`，再用 `smurg reply --id … --body '…'` 回答。拿到任務的 agent 單獨執行 `smurg check`，用檔案工具把結果
-  寫進暫存資料夾，再執行 `smurg task done … --body-file …`。這些指令都沒有跳出權限詢問。這一次也透過 agent 把其中一個
+  寫進暫存資料夾，再執行 `smurg task done … --body-file …`。這些指令都沒有跳出權限詢問。第三次執行時照設計仍會詢問的：安裝的指令、每一次 `smurg setup`、`smurg workspace create`、`smurg join`、`smurg invite`、`smurg invite list` 和 `smurg stop`。這一次也透過 agent 把其中一個
   daemon 停掉再啟動（`smurg stop`，再 `smurg setup`；使用者核准了這些詢問）：那個 Claude Code 保有原來的名字，之後被一
-  個問題叫醒，也沒有跳出詢問就回答了。啟動 daemon 的 Claude Code session 結束之後，兩個 daemon 都還在執行。沒有試過的：
+  個問題叫醒，也沒有跳出詢問就回答了。這一次也看到：兩個 Claude Code session 都關掉之後，兩個 daemon 都還在執行。沒有試過的：
   `claude plugin marketplace add` 和 `claude plugin install` 本身（由替身回答，讓開發者自己的 Claude Code 設定保持原樣，
   plugin 用 `--plugin-dir` 載入）；重新開機後由 plugin 再啟動 daemon；任務在新 session 裡的第一個提示；Claude Code 的
   沙箱；macOS（這次變更中只在 Mac 上跑的程式，只由 CI 的 macOS 工作編譯和測試）；共用的 relay（relay.smurg.ai）和兩台

@@ -232,7 +232,8 @@ smurg send --to <requester> --kind question --task <t_…> --subject '<topic>' -
 ```
 
 then end your turn; smurg wakes you with the answer. When you are done, write the result to a file
-(what you did, what you found, what is left) and run, exactly once:
+with your file tool, in your working folder or a temporary folder (what you did, what you found,
+what is left), and run, exactly once:
 
 ```text
 smurg task done --id <t_…> --outcome succeeded --body-file <file>
@@ -258,7 +259,7 @@ your turn; smurg wakes you when the answer or the result comes.
 3. Run `smurg check` yourself, in this session, when smurg says mail waits. A script that runs
    `smurg check` takes your mail away from you.
 4. Put long text in a file with your file tool and pass `--body-file` or `--spec-file` (a file in
-   your working directory or the temporary directory). Put a `--subject`, a `--title` and a short
+   your working folder, unless that is your home folder, or in a temporary folder). Put a `--subject`, a `--title` and a short
    `--body` in single quotes (`'…'`); text with a `'` goes in a file.
 5. When a command fails it prints one line `error: <code>: <message>` (exit code 1, 2 for a usage
    error, 3 when the smurg daemon is not running). Do what the message says. Do not retry a send,

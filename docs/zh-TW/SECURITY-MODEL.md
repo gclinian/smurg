@@ -265,12 +265,11 @@ smurg 會自己刪除的東西（啟動時和每小時一次）：超過 30 天�
 - `smurg setup`、背景 daemon、自己註冊的 Claude Code、重新開機後由 plugin 再啟動 daemon、唯讀指令和 agent 自己訊息的核
   准，以及交給正在跑的 agent 的任務，都有自動測試，在 Linux 上以 Claude Code 的替身跑過。其中一部分在 2026-12-08 用真
   的 Claude Code（2.1.339）試過，只在 Linux 上：同一台電腦上兩個帳號，加上開發用 relay，權限模式是 `default`，用這個分
-  支的建置版本跑了三次（最後一次在 commit 63144f3；之後，程式碼只改了告訴拿到任務的 agent 結果寫在哪裡、主旨怎麼加引號的文字，而那段文字沒有試過）。Claude Code 執行了安裝的那一行和 `smurg setup`；在工作區資料夾裡打開的 Claude Code 自己註冊（第一次）；給
+  支的建置版本跑了三次（最後一次在 commit 63144f3；之後只改了給 agent 讀的文字，這些後來的寫法沒有試過：skill 和指南裡怎麼傳文字、smurg 的 plugin 什麼時候能核准指令，以及任務的文字裡結果寫在哪裡、主旨怎麼加引號）。Claude Code 執行了安裝的那一行和 `smurg setup`；在工作區資料夾裡打開的 Claude Code 自己註冊（第一次）；給
   另一個帳號閒置的 agent 的問題，和給它正在跑的 agent 的任務，都叫醒了它，它的回答也叫醒了發問的一方。plugin 對訊息的
   核准有實際看到生效：唯讀指令和 agent 單純的 `send`、`reply`、`task start`、`task done` 都沒有跳出權限詢問就執行了。
-  複合指令（`smurg check; echo exit=$?`，以及用 `;` 組出的回覆）則被詢問，這是照設計該有的結果。喚醒的那一行和 `smurg
-  check` 改成要求每個 smurg 指令單獨執行之後，第三次執行時被叫醒的 agent 和拿到任務的 agent 都照著做了，那些指令都沒有
-  跳出權限詢問。沒有用真的 Claude Code 試過的：`claude plugin marketplace add` 和 `claude plugin install` 本身（由替身
+  複合指令（`smurg check; echo exit=$?`，以及用 `;` 組出的回覆）則被詢問，這是照設計該有的結果。喚醒的那一行、`smurg check` 和任務的第一個提示改成要求每個 smurg 指令單獨執行之後，第三次執行時被叫醒的 agent 和拿到任務的 agent 都照著做了，那些指令都沒有
+  跳出權限詢問。第三次執行時照設計仍會詢問的：安裝的指令、每一次 `smurg setup`、`smurg workspace create`、`smurg join`、`smurg invite`、`smurg invite list` 和 `smurg stop`。沒有用真的 Claude Code 試過的：`claude plugin marketplace add` 和 `claude plugin install` 本身（由替身
   回答）、重新開機後由 plugin 再啟動 daemon、任務在新 session 裡的第一個提示、Claude Code 的沙箱、macOS、共用的 relay、
   兩台電腦，以及會開新 session 的任務。macOS 上沿著父行程往上找（讀一次 `ps` 快照）有單元測試；在 Mac 上只由 CI 的 macOS 工作執行，也沒有在那裡用真的 Claude Code 試過。
 - smurg 指令的核准檢查的是 hook 自己的 `PATH`，不是 Claude Code 的 Bash 工具確切的 `PATH`（hook 看不到）：只在 Bash 工具的

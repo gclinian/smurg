@@ -339,25 +339,26 @@ kept. Removed machine keys: at most 256.
   their row in the app's window. They rely on Claude Code's `asyncRewake` hooks and on the variables `CLAUDE_PID`
   and `CLAUDE_CODE_SESSION_ATTENDED` (the second is not in Claude Code's documentation).
 - macOS on Intel and Linux on arm64 were never run.
-- `smurg setup`, the background daemon, a Claude Code that registers itself, the plugin that starts the daemon
-  again after a restart, the approval of read-only commands and of an agent's own messages, and tasks to a running
-  agent have automated tests, run on Linux with a stand-in for Claude Code. Some of them were tried with the real
-  Claude Code (2.1.339) on 2026-12-08, on Linux only, on one computer with two accounts and the dev relay, in
-  permission mode `default`, in three runs with builds of this branch (the last at commit 63144f3; after it the
-  code changed only in the text that tells an agent with a task where to write its result and how to quote a
-  subject, which was not tried): Claude Code ran
-  the install line and `smurg setup`, a Claude Code opened in a workspace folder registered itself (first run), and
-  a question to the other account's idle agent and a task to its running agent each woke it and its answer woke the
-  asker. The plugin's approval of messages was seen to work: read-only commands and an agent's plain `send`,
-  `reply`, `task start` and `task done` ran without a permission prompt. A compound command (`smurg check; echo
-  exit=$?`, and a reply built with `;`) was asked, as designed. After the wake line and `smurg check` were made to
-  say to run each smurg command alone, the woken agent and the agent that got the task in the third run did so, and
-  those commands brought no permission prompt. Not tried with the real Claude Code: `claude plugin marketplace add`
-  and `claude plugin install` themselves (a stand-in answered them), the plugin that starts the daemon again after
-  a restart of the computer, the first prompt of a task in a new session, Claude Code's sandbox, macOS, the shared
-  relay, two computers, and a task that starts a new session. The walk up a process's parents on macOS (one `ps`
-  snapshot) has unit tests; on a Mac they are run only by CI's macOS job, and it was not tried there with the real
-  Claude Code.
+- `smurg setup`, the background daemon, a Claude Code that registers itself, the plugin that starts the daemon again
+  after a restart, the approval of read-only commands and of an agent's own messages, and tasks to a running agent
+  have automated tests, run on Linux with a stand-in for Claude Code. Some of them were tried with the real Claude
+  Code (2.1.339) on 2026-12-08, on Linux only, on one computer with two accounts and the dev relay, in permission mode
+  `default`, in three runs with builds of this branch (the last at commit 63144f3; after it only texts that an agent
+  reads changed, and those later wordings were not tried: the skill and the guides on how to pass a text and when
+  smurg's plugin can approve a command, and a task's text on where to write the result and how to quote a subject):
+  Claude Code ran the install line and `smurg setup`, a Claude Code opened in a workspace folder registered itself
+  (first run), and a question to the other account's idle agent and a task to its running agent each woke it and its
+  answer woke the asker. The plugin's approval of messages was seen to work: read-only commands and an agent's plain
+  `send`, `reply`, `task start` and `task done` ran without a permission prompt. A compound command (`smurg check;
+  echo exit=$?`, and a reply built with `;`) was asked, as designed. After the wake line, `smurg check` and a task's
+  first prompt were made to say to run each smurg command alone, the woken agent and the agent that got the task in
+  the third run did so, and those commands brought no permission prompt. Still asked in the third run, as designed:
+  the install commands, every `smurg setup`, `smurg workspace create`, `smurg join`, `smurg invite`, `smurg invite
+  list` and `smurg stop`. Not tried with the real Claude Code: `claude plugin marketplace add` and `claude plugin
+  install` themselves (a stand-in answered them), the plugin that starts the daemon again after a restart of the
+  computer, the first prompt of a task in a new session, Claude Code's sandbox, macOS, the shared relay, two
+  computers, and a task that starts a new session. The walk up a process's parents on macOS (one `ps` snapshot) has
+  unit tests; on a Mac they are run only by CI's macOS job, and it was not tried there with the real Claude Code.
 - The approval of smurg's commands checks the hook's own `PATH`, not the exact `PATH` of Claude Code's Bash
   tool, which the hook cannot see: a `smurg` that comes first only in the Bash tool's `PATH` is not noticed. In
   the same way a relative `--body-file` is taken against the working folder Claude Code reports to the hook, and
