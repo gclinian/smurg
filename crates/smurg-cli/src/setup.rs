@@ -2245,18 +2245,21 @@ mod tests {
     }
 
     /// A program whose file is still open for writing for a moment (`Text file busy`) runs once
-    /// the file is closed, instead of failing the call.
+    /// the file is closed, instead of failing the call. Linux refuses to run such a file; macOS
+    /// runs it, so there only the outcome is checked.
     #[test]
     fn a_program_still_open_for_writing_runs_once_it_is_closed() {
         let tmp = tempfile::Builder::new().prefix("rb").tempdir_in("/tmp").unwrap();
         let claude = script(tmp.path(), "echo ran");
         let held = std::fs::OpenOptions::new().write(true).open(&claude).unwrap();
-        // While it is held, the program cannot run.
-        let busy = Command::new(&claude).output().unwrap_err();
-        assert_eq!(
-            busy.raw_os_error(),
-            Some(rustix::io::Errno::TXTBSY.raw_os_error())
-        );
+        // While it is held, the program cannot run (on Linux).
+        if cfg!(target_os = "linux") {
+            let busy = Command::new(&claude).output().unwrap_err();
+            assert_eq!(
+                busy.raw_os_error(),
+                Some(rustix::io::Errno::TXTBSY.raw_os_error())
+            );
+        }
         let closer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(200));
             drop(held);
