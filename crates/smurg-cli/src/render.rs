@@ -758,7 +758,7 @@ pub fn check(r: &MailCheckResult, waited: Option<u64>, peek: bool, token: &str) 
                 );
                 let _ = writeln!(
                     o,
-                    "Write the result to that file first: what you did, what you found, what is left. \
+                    "Write the result to that file first, with your file tool: what you did, what you found, what is left. \
                      `--outcome failed` means only that you could not do the task."
                 );
                 let _ = writeln!(
@@ -818,9 +818,9 @@ pub fn check(r: &MailCheckResult, waited: Option<u64>, peek: bool, token: &str) 
 
 /// The last line of `smurg check` when mail is shown: how to run smurg commands so the plugin approves them.
 const CHECK_PLAIN_COMMANDS: &str = "Run each smurg command alone, with nothing added (no ; && | > or $(…), no \
-     `; echo $?`): smurg's plugin then approves smurg's read-only commands and your own messages without asking \
-     your user. Write a text to a file in your working folder or a temporary folder with your file tool first, \
-     then pass --body-file.";
+     `; echo $?`): only then can smurg's plugin approve it without asking your user. One short line of text goes in \
+     --body '…' (single quotes, no ' in the text). A longer text goes in a file that you write with your file tool \
+     in your working folder or a temporary folder, passed with --body-file.";
 
 /// The answer of `smurg task start`. `cannot_wake`: the running agent it was given to has not loaded
 /// the plugin, so smurg cannot wake it.
@@ -1103,9 +1103,10 @@ mod tests {
     #[test]
     fn check_says_to_run_each_command_alone() {
         let line = "Run each smurg command alone, with nothing added (no ; && | > or $(…), no `; echo $?`): \
-                    smurg's plugin then approves smurg's read-only commands and your own messages without \
-                    asking your user. Write a text to a file in your working folder or a temporary folder with \
-                    your file tool first, then pass --body-file.";
+                    only then can smurg's plugin approve it without asking your user. One short line of text \
+                    goes in --body '…' (single quotes, no ' in the text). A longer text goes in a file that you \
+                    write with your file tool in your working folder or a temporary folder, passed with \
+                    --body-file.";
         let out = check(&result("s", "b", "question", false), None, false, "t");
         assert_eq!(out.lines().last(), Some(line), "{out}");
         let mut none = result("s", "b", "question", false);

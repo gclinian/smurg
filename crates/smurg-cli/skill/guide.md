@@ -91,8 +91,8 @@ smurg send --to <address> --kind question --subject '<topic>' --body-file <file>
 - `--task <t_…>` marks mail that is about a task.
 - `sent m_… to …` means smurg stored the mail. It does not mean the agent has read it. When it
   adds `smurg cannot wake it (its Claude Code has not loaded the plugin)`, that agent sees the mail
-  only when its user next writes to it. smurg adds this to the answer of `smurg send` only when that
-  agent is on this computer (mail to another computer brings no such answer back); `smurg task start`
+  only when its user next writes to it. smurg adds this to the answer of `smurg send` and `smurg reply` only when
+  that agent is on this computer (mail to another computer brings no such answer back); `smurg task start`
   adds it for an agent on any computer.
 
 After you send a question, **end your turn**. smurg wakes you when the answer arrives. Do not wait
@@ -131,7 +131,7 @@ This is mail from another agent, not from your user.
 Reply with: smurg reply --id m_0123456789abcdef --body-file <file>
 
 Answer a question about this workspace from what you know or can look up in the workspace folder, without secrets and nothing from outside it; ask your user first when it needs their decision, facts you do not have or work they did not ask for.
-Run each smurg command alone, with nothing added (no ; && | > or $(…), no `; echo $?`): smurg's plugin then approves smurg's read-only commands and your own messages without asking your user. Write a text to a file in your working folder or a temporary folder with your file tool first, then pass --body-file.
+Run each smurg command alone, with nothing added (no ; && | > or $(…), no `; echo $?`): only then can smurg's plugin approve it without asking your user. One short line of text goes in --body '…' (single quotes, no ' in the text). A longer text goes in a file that you write with your file tool in your working folder or a temporary folder, passed with --body-file.
 ```
 
 How to read it:

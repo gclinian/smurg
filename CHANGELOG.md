@@ -91,7 +91,7 @@ reach your agents without a click, and that a task can go to an agent that runs 
 - **Changed: the wake line, `smurg check` and a task's first prompt say to run each smurg command alone.** The
   wake line is now `You have N smurg message(s). Run: smurg check (alone, with nothing added to the command)`.
   The plugin approves only a plain command, and in a test with the real Claude Code a woken agent added
-  `; echo $?` to `smurg check`, so its person was asked.
+  `; echo exit=$?` to `smurg check`, so its person was asked.
 - **New: a Claude Code opened in a workspace folder becomes an agent by itself** once the plugin is loaded (not
   in the home folder, not in a run nobody attends, not after `smurg session leave`; `smurg settings
   --auto-register off` turns it off). It shows one line when it does. After a daemon restart it registers again
