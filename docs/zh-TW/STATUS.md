@@ -16,7 +16,7 @@
   登入、會一直重試的加入）、給人用的指令在你自己的 Claude Code 裡可以用，以及在替別的成員做事的 session 裡被拒絕、這台機器的
   預設授權和同時管任務的 mail 設定、交給正在跑的 agent 的任務（單機和跨機器，以及對沒有這項功能的對端會被拒絕）、自己註冊的
   Claude Code、由 plugin 再啟動 daemon，以及唯讀指令和 agent 自己訊息的核准。每一項在 Rust workspace 裡都有自動測試，在 Linux 上以 Claude Code
-  的替身和開發用 relay 跑過：2026-12-08 在那個分支上跑一次 `cargo test --workspace`，373 個測試通過、0 個失敗、1 個略過（其中包括 `setup_from_nothing`、`setup_against_an_older_daemon`、`background_daemon_detaches_with_a_clean_environment`、`the_plugin_starts_the_daemon_again`、`a_claude_code_registers_by_itself`、`task_to_a_running_agent`、`task_to_a_remote_running_agent`、`owner_chain_across_own_machines`、`default_grant`、`approves_only_read_only_smurg`、`approves_an_agents_own_messages` 和 `the_plugin_approves_an_agents_own_messages`）；介面的單元測試（207 個）和 13 個端對端情境也都通過。
+  的替身和開發用 relay 跑過：2026-12-08 在那個分支上跑一次 `cargo test --workspace`，374 個測試通過、0 個失敗、1 個略過（其中包括 `setup_from_nothing`、`setup_against_an_older_daemon`、`background_daemon_detaches_with_a_clean_environment`、`the_plugin_starts_the_daemon_again`、`a_claude_code_registers_by_itself`、`task_to_a_running_agent`、`task_to_a_remote_running_agent`、`owner_chain_across_own_machines`、`default_grant`、`approves_only_read_only_smurg`、`approves_an_agents_own_messages` 和 `the_plugin_approves_an_agents_own_messages`）；介面的單元測試（207 個）和 13 個端對端情境也都通過。
   其中一部分也在 2026-12-08 於 Linux（這台開發用的電腦）上用真的 Claude Code 2.1.339 試過，在那個分支的 4622c96 和 613f111 兩個 commit
   各跑一次（都在最後幾個修正之前）：同一台電腦上兩個帳號，各有自己的狀態資料夾（`SMURG_HOME`），加上本機的開發用 relay 和它的
   dev login，以及一個提供 `install.sh` 和這個分支建置版本的本機檔案伺服器。每一步都透過 Claude Code 自己的終端機介面操作，

@@ -352,6 +352,30 @@ pub fn run_claude(claude: &str, args: &[&str]) -> Result<(bool, Vec<String>), St
 /// it left behind may hold its stdout or stderr open.
 const OUTPUT_GRACE: Duration = Duration::from_secs(1);
 
+/// How often [`spawn_when_not_busy`] tries, and the pause between tries.
+const BUSY_TRIES: u32 = 20;
+/// The pause between two tries of [`spawn_when_not_busy`].
+const BUSY_PAUSE: Duration = Duration::from_millis(50);
+
+/// Spawns `cmd`, trying again for about a second while the program's file is still open for writing
+/// somewhere (`ETXTBSY`): a file that was just written, for example while another thread forked and
+/// its child still held the written file open.
+fn spawn_when_not_busy(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+    let mut tries = 1;
+    loop {
+        match cmd.spawn() {
+            Err(e)
+                if e.raw_os_error() == Some(rustix::io::Errno::TXTBSY.raw_os_error())
+                    && tries < BUSY_TRIES =>
+            {
+                tries += 1;
+                std::thread::sleep(BUSY_PAUSE);
+            }
+            other => return other,
+        }
+    }
+}
+
 /// [`run_claude`] with its time limit. The command runs in a process group of its own, which is
 /// killed at the limit. Its output is read on threads and collected only until the command ended
 /// plus [`OUTPUT_GRACE`], so a process that inherited the pipes never holds the call up.
@@ -371,9 +395,8 @@ fn run_claude_for(claude: &str, args: &[&str], limit: Duration) -> Result<(bool,
             cmd.env_remove(k);
         }
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("cannot run Claude Code ({claude:?}): {e}"))?;
+    let mut child =
+        spawn_when_not_busy(&mut cmd).map_err(|e| format!("cannot run Claude Code ({claude:?}): {e}"))?;
     // The output is read on threads, so a full pipe never blocks the command. Each thread sends its
     // chunks and then `None` at the end of its pipe.
     let (tx, rx) = mpsc::channel::<(usize, Option<Vec<u8>>)>();
@@ -2219,6 +2242,29 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
         assert!(ok);
         assert_eq!(lines, vec!["installed".to_string(), "note".to_string()]);
+    }
+
+    /// A program whose file is still open for writing for a moment (`Text file busy`) runs once
+    /// the file is closed, instead of failing the call.
+    #[test]
+    fn a_program_still_open_for_writing_runs_once_it_is_closed() {
+        let tmp = tempfile::Builder::new().prefix("rb").tempdir_in("/tmp").unwrap();
+        let claude = script(tmp.path(), "echo ran");
+        let held = std::fs::OpenOptions::new().write(true).open(&claude).unwrap();
+        // While it is held, the program cannot run.
+        let busy = Command::new(&claude).output().unwrap_err();
+        assert_eq!(
+            busy.raw_os_error(),
+            Some(rustix::io::Errno::TXTBSY.raw_os_error())
+        );
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        let (ok, lines) = run_claude_for(&claude, &["plugin", "install"], Duration::from_secs(5)).unwrap();
+        closer.join().unwrap();
+        assert!(ok);
+        assert_eq!(lines, vec!["ran".to_string()]);
     }
 
     /// A command that does not end is killed at the limit with what it left behind, and the call

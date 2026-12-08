@@ -51,9 +51,11 @@ reach your agents without a click, and that a task can go to an agent that runs 
   "tell your user", and the agent and wake steps say `skip … not inside Claude Code`; `--json` carries both
   texts (`next.text` for an agent, `next.person`). A join that waits says how long (`for 3 min`, not a clock)
   and why (`last try: …`, for example that no machine of the workspace's owner is online), in `smurg setup` and
-  `smurg status`; a second join of that workspace into another folder is refused while it waits. A daemon that
+  `smurg status`; a second join of that workspace into another folder is refused while it waits, and the refusal
+  says how to start over: run `smurg stop` first (it ends every session smurg started), then join again. A daemon that
   runs but does not answer in 20 s is named with its pid and its last log lines, and `Next:` says how to stop it
-  (the same for `smurg daemon --background`). A background start that misses its 15 s ends the process it
+  (the same for `smurg daemon --background`); the later steps of `smurg setup` then say `not checked (the daemon
+  did not answer)`, not `not checked (no daemon)`. A background start that misses its 15 s ends the process it
   started. When the plugin was loaded once and its line stays, `Next:` says to run `smurg plugin install` and
   `/reload-plugins` again. A person whose run installed the plugin is told on that line to type `/reload-plugins` in each
   Claude Code that is open.
