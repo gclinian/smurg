@@ -263,6 +263,7 @@ mod tests {
             enter_last: false,
             last_active: Instant::now(),
             waker: None,
+            waited: false,
         };
         let q = Duration::from_secs(3);
         assert!(!blocked(&m, q));

@@ -4674,9 +4674,14 @@ async fn setup_from_nothing() {
     line(&said, "todo workspace: none on this computer");
     line(&said, "skip agent: not inside Claude Code");
     line(&said, "skip wake: not inside Claude Code");
-    line(
+    // It speaks to the person who runs it, not to an agent.
+    let default = line(
         &said,
         "ok default: members without a grant of their own: viewer, mail allow",
+    );
+    assert!(
+        default.contains("(to make them wait for you: ") && default.ends_with(" grant --default --mail ask)"),
+        "{default}"
     );
     line(&said, "ready: no");
     let next = line(&said, "Next: ");
@@ -4734,6 +4739,7 @@ async fn setup_from_nothing() {
     line(&said, "note workspace: p (");
     line(&said, "done agent: s-box/sam");
     line(&said, "note wake: checked on the next smurg setup");
+    assert!(said.contains("(to make them wait for your user: "), "{said}");
     // Not ready yet: whether smurg can wake it shows on the next run, which the `Next:` line asks for.
     line(&said, "ready: no");
     assert!(line(&said, "Next: ").ends_with("setup"), "{said}");
@@ -4999,7 +5005,7 @@ async fn join_keeps_trying_in_the_background() {
     assert_eq!(
         err.message,
         format!(
-            "a join of this workspace already waits, into {}: wait for it, or stop it with smurg stop and start again",
+            "a join of this workspace already waits, into {}: wait for it, or (only if your user agrees: every session smurg started ends) smurg stop and join again",
             std::fs::canonicalize(&a2.proj).unwrap().display()
         )
     );

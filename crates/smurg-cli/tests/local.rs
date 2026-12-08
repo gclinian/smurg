@@ -4397,6 +4397,70 @@ async fn the_sender_is_told_when_smurg_cannot_wake_the_agent() {
     assert!(!out_of(&o).contains("cannot wake"), "{}", out_of(&o));
 }
 
+/// A Claude Code the plugin's `hook wait` registered has sent no other hook yet, but its hook waits:
+/// mail and a task for it say nothing about waking, and the hook is woken. The same after a daemon
+/// restart, when the waiting hook registered it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claude_code_the_plugin_registered_can_be_woken() {
+    let mut e = self_registering_env().await;
+    let c = OwnClaude::start();
+    let home = e.home.clone();
+    let link = home.join(format!("run/external/{}.json", c.pid()));
+    let w = c.waiter(&e);
+    wait_for("the plugin to register it", 10, || link.exists()).await;
+    let name =
+        e.d.local_sessions(&e.ws)
+            .into_iter()
+            .find(|s| s.status != SessionStatus::Exited && s.external)
+            .unwrap()
+            .name;
+    let to = Env::addr(&name);
+    let (a2, t2) = start_with_token(&e, "a2").await;
+    let o = e.cli_as(&a2, &t2, &["send", "--to", &to, "--body", "hi"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    assert!(!out_of(&o).contains("cannot wake"), "{}", out_of(&o));
+    let (code, said) = waiter_ends(w, 20).await;
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("smurg message"), "{said}");
+
+    // Its hook waits again; a task for it says nothing about waking either.
+    let w = c.waiter(&e);
+    let o = e
+        .cli_as(
+            &a2,
+            &t2,
+            &[
+                "--json", "task", "start", "--to", &to, "--spec", "hold: 1", "--title", "q",
+            ],
+        )
+        .await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(v.get("cannot_wake").is_none(), "{v}");
+    drop(w);
+
+    // Registered again by its waiting hook after a restart: still nothing about waking.
+    let w = c.waiter(&e);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    e.stop_and_start().await;
+    let d = e.d.clone();
+    let ws = e.ws;
+    wait_for("it to be registered again", 10, || {
+        d.local_sessions(&ws)
+            .into_iter()
+            .any(|s| s.name == name && s.status != SessionStatus::Exited)
+    })
+    .await;
+    let (b2, tb) = start_with_token(&e, "b2").await;
+    let o = e
+        .cli_as(&b2, &tb, &["send", "--to", &to, "--body", "hi again"])
+        .await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    assert!(!out_of(&o).contains("cannot wake"), "{}", out_of(&o));
+    let (code, said) = waiter_ends(w, 20).await;
+    assert_eq!(code, Some(2), "{said}");
+}
+
 /// A registered Claude Code that gave a task keeps it after the daemon restarted: registered again
 /// under the same name (also without naming it), it is the requester (its stored session has ended),
 /// sees the task in `task list` and `task show` and may send about it. Another name may not.

@@ -77,6 +77,9 @@ pub(crate) struct Meta {
     /// A registered session only: the `session.wait` that tells it about mail while it is idle. A newer
     /// one replaces it (the older gets 0).
     pub waker: Option<oneshot::Sender<u32>>,
+    /// A registered session only: the plugin's hook registered it (`auto`) or a `session.wait` came
+    /// from it once, so smurg can wake it although no other hook came yet.
+    pub waited: bool,
 }
 
 /// What a person typed into a session that may still be in its prompt (section 7).
@@ -391,6 +394,7 @@ impl Daemon {
                 enter_last: false,
                 last_active: Instant::now(),
                 waker: None,
+                waited: false,
             }),
             mail_notify: Notify::new(),
         });
@@ -683,6 +687,8 @@ impl Daemon {
                 enter_last: false,
                 last_active: Instant::now(),
                 waker: None,
+                // Only the plugin's `hook wait` registers with `auto`, and it waits next.
+                waited: p.auto,
             }),
             mail_notify: Notify::new(),
         });
@@ -806,10 +812,14 @@ impl Daemon {
     }
 
     /// True when smurg cannot wake this live session: a registered Claude Code (no terminal to type
-    /// the note into) from which no hook ever came (it has not loaded the plugin).
+    /// the note into) from which no hook and no `session.wait` ever came (it has not loaded the
+    /// plugin). A Claude Code registered by the plugin's `hook wait`, or registered again after a
+    /// restart, has sent only `session.wait` so far: that is the part that wakes it.
     pub(crate) fn cannot_wake(&self, sid: &SessionId) -> bool {
-        self.session(sid)
-            .is_some_and(|s| s.pty.is_detached() && !s.pty.has_exited() && lock(&s.meta).last_hook.is_none())
+        self.session(sid).is_some_and(|s| {
+            let m = lock(&s.meta);
+            s.pty.is_detached() && !s.pty.has_exited() && m.last_hook.is_none() && !m.waited
+        })
     }
 
     /// `<machine>/<session>` of a local session, as text.
@@ -832,8 +842,12 @@ impl Daemon {
             return Ok(0);
         }
         let (tx, rx) = oneshot::channel();
-        if let Some(old) = lock(&s.meta).waker.replace(tx) {
-            let _ = old.send(0);
+        {
+            let mut m = lock(&s.meta);
+            m.waited = true;
+            if let Some(old) = m.waker.replace(tx) {
+                let _ = old.send(0);
+            }
         }
         self.poke_wake();
         let stopping = || *self.shutdown.borrow();

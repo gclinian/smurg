@@ -198,10 +198,12 @@ fn reserved_in(
     Ok(())
 }
 
-/// The refusal of a second join of a workspace into another folder than the join that waits.
+/// The refusal of a second join of a workspace into another folder than the join that waits. Only a
+/// daemon restart drops a waiting join, and `smurg stop` ends every session smurg started: an agent
+/// runs it only on its user's word (the guide's rule for `stop`).
 fn already_waits(folder: &str) -> ApiError {
     ApiError::conflict(format!(
-        "a join of this workspace already waits, into {folder}: wait for it, or stop it with smurg stop and start again"
+        "a join of this workspace already waits, into {folder}: wait for it, or (only if your user agrees: every session smurg started ends) smurg stop and join again"
     ))
 }
 
