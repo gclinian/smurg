@@ -723,7 +723,7 @@ impl Daemon {
                         session: t.task.session.clone(),
                         result: t.task.result.clone(),
                         updated_at: t.task.updated_at,
-                        for_member: t.worker_is_member(w),
+                        for_member: t.worker_is_member(w, &self.machine_id),
                     },
                 )
             })

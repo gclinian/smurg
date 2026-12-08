@@ -498,13 +498,13 @@ impl Daemon {
     }
 
     /// The `TaskUpdate` of a task this machine runs, for its requester's machine: its state, its
-    /// worker's address, its result, and whether its worker works for another member.
+    /// worker's address, its result, and (for a requester of this machine's own account only) whether
+    /// its worker works for another member.
     pub(crate) fn task_update(&self, ws: &WorkspaceId, t: &Task) -> TaskUpdate {
-        let for_member = self
-            .state()
-            .workspaces
-            .get(ws)
-            .and_then(|w| w.task_get(&t.id).and_then(|r| r.worker_is_member(w)));
+        let for_member = self.state().workspaces.get(ws).and_then(|w| {
+            w.task_get(&t.id)
+                .and_then(|r| r.worker_is_member(w, &self.machine_id))
+        });
         TaskUpdate {
             id: t.id,
             state: t.state,

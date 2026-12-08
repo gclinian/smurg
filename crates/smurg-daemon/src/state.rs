@@ -184,9 +184,14 @@ pub struct TaskRec {
 }
 
 impl TaskRec {
-    /// For a task this machine runs: whether its worker session works for another member (its standing
-    /// is `member`), from the session's record; `None` while it has no worker.
-    pub fn worker_is_member(&self, w: &Ws) -> Option<bool> {
+    /// For a task this machine runs (`TaskUpdate.for_member`): whether its worker session works for
+    /// another member (its standing is `member`), from the session's record; `None` while it has no
+    /// worker, and always `None` when the task came from another account than that of the machine
+    /// `me`: a standing never leaves the account (only a requester of the same account reads it).
+    pub fn worker_is_member(&self, w: &Ws, me: &MachineId) -> Option<bool> {
+        if !w.own_account(me, &self.task.from_user) {
+            return None;
+        }
         let worker = self.worker?;
         let rec = w.sessions.iter().find(|r| r.info.id == worker)?;
         Some(rec.standing == Some(smurg_proto::local::Standing::Member))
@@ -1166,6 +1171,51 @@ pub(crate) mod tests {
             "{names:?}"
         );
         assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
+    }
+
+    #[test]
+    fn a_workers_standing_goes_only_to_its_own_account() {
+        use smurg_proto::types::{Address, Task, TaskState, WorktreeSpec};
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join(WorkspaceId::from_random_bytes([1; 16]).to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        let (id, _) = fixture(&d);
+        let LoadedWs::Ok(mut ws, _) = load_workspace(&d, &mut || Ok(())).unwrap() else {
+            panic!("damaged")
+        };
+        let me = MachineId::from_noise_key(&[7; 32]);
+        let mut worker = rec(&d);
+        worker.standing = Some(Standing::Member);
+        ws.sessions.push(worker);
+        let task = |from_user: &str| TaskRec {
+            task: Task {
+                id: TaskId::derive("s", from_user),
+                workspace: id,
+                from: Address::Machine("other".into()),
+                from_user: UserId::new(from_user).unwrap(),
+                on_machine: me,
+                spec: String::new(),
+                worktree: WorktreeSpec::Current,
+                title: String::new(),
+                state: TaskState::Running,
+                session: None,
+                result: None,
+                created_at: 0,
+                updated_at: 0,
+            },
+            worker: Some(SessionId::from_random_bytes([1; 8])),
+            requester: None,
+            requester_machine: Some(MachineId::from_noise_key(&[9; 32])),
+            update_pending: true,
+            depth: 1,
+            owner_chain: false,
+            to_agent: None,
+            worker_for_member: None,
+        };
+        // The requester is of this machine's account: it learns that the worker works for a member.
+        assert_eq!(task("local").worker_is_member(&ws, &me), Some(true));
+        // Another account (Bob gave a task to Alice's running agent) never learns a standing.
+        assert_eq!(task("bob").worker_is_member(&ws, &me), None);
     }
 
     #[test]

@@ -656,8 +656,9 @@ pub struct TaskUpdate {
     /// ms since the epoch.
     pub updated_at: u64,
     /// True when the session that works on it has standing `member` (it works for another member), so
-    /// its text is that member's. Filled by the machine that runs the task; a requester of the same
-    /// account takes it from that machine only. Absent from smurg 0.8.3, which never gives a task to a
+    /// its text is that member's. Filled by the machine that runs the task, only for a requester of
+    /// its own account (a standing never goes to another account); that requester takes it from a
+    /// machine of its account only. Absent from smurg 0.8.3, which never gives a task to a
     /// running agent: a worker's standing then follows the chain (`TaskSpec.owner_chain`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_member: Option<bool>,
