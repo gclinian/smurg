@@ -56,7 +56,8 @@ the next release. The model it is held to is [docs/SECURITY-MODEL.md](docs/SECUR
   seeing the command first; `off` brings the question back. Prompt injection through mail and tasks is not solved
   by smurg.
 - **By default every member can start Claude Code sessions on your computer through tasks**, and give tasks to
-  your running agents (`smurg grant --default --mail ask` closes it).
+  your running agents (`smurg grant --default --mail ask` closes it for members without a grant of their own;
+  `smurg grant <member> --mail ask` for the others).
 - **Hooks fail open**: when the daemon cannot be reached, Claude Code goes on as if smurg were not there.
 - **The relay sees metadata**: accounts, IP addresses, workspace and machine ids, sizes and timing, never content.
   It can refuse or delay service, and it says which account a joining machine belongs to.

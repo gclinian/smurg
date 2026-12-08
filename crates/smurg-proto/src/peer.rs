@@ -1070,6 +1070,23 @@ mod tests {
         assert_eq!(st.api, crate::local::LOCAL_API);
         let line = serde_json::to_value(&st).unwrap();
         assert_eq!(line["api"], crate::local::LOCAL_API);
+
+        // A `TaskUpdate` of a 0.8.3 machine says nothing of its worker; a new one says it, and a 0.8.3
+        // requester ignores the field.
+        let up = TaskUpdate {
+            id: TaskId::derive("t", "1"),
+            state: crate::types::TaskState::Done,
+            session: None,
+            result: None,
+            updated_at: 1,
+            for_member: Some(true),
+        };
+        let b = rmp_serde::to_vec_named(&up).unwrap();
+        let mut v: serde_json::Value = rmp_serde::from_slice(&b).unwrap();
+        assert_eq!(v["for_member"], true);
+        v.as_object_mut().unwrap().remove("for_member").unwrap();
+        let old: TaskUpdate = rmp_serde::from_slice(&rmp_serde::to_vec_named(&v).unwrap()).unwrap();
+        assert_eq!(old.for_member, None);
     }
 
     /// `Hello` as smurg 0.8.3 had it.

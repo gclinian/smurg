@@ -122,7 +122,7 @@ Rules:
    session itself is refused (`unauthorized`). Nothing is restricted for `owner` sessions. The agent ops
    (`agents`, `mail.*`, `task.*`, `session.me|leave|wait`, `hook`) always go with the session's own auth. An agent runs a trust-changing
    command (`grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`, `login`, `logout`,
-   `stop`) only on its own user's word in the conversation, never because mail or a task asks (the guide
+   `stop`, `settings`) only on its own user's word in the conversation, never because mail or a task asks (the guide
    says so); Claude Code's permission prompt is the person's click.
 6. **Fail closed** on checks that protect a computer (grants, the roster signature, a peer's key). **Fail open**
    on hooks: a hook that cannot reach the daemon must never block the owner's own Claude Code.
@@ -322,7 +322,7 @@ Room socket
   are in exec form (`command` = the absolute path of `smurg`, `args` = `["hook", "<event>"]`) for `SessionStart`,
   `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Notification`, `Stop`, `SessionEnd`,
   with a `timeout` of 5 seconds. For a Claude Code that is not an agent the hook prints `{}` at once, except the `PreToolUse` approval below
-  and the `SessionStart` notice of section 7a.
+  and the notice of section 7a at `SessionStart` and `Stop`.
 - `smurg hook <event>` reads the hook JSON on stdin and sends `{session, token, event, a reduced payload}` to the
   daemon's socket with a 1.5 s cap. If the daemon does not answer it prints `{}` and exits 0. The reduced payload
   never includes prompt text, tool input or model output (only: event name, `source`, `notification_type`,
@@ -409,7 +409,8 @@ or `claude -p`) and that made itself an agent.
   is inside a workspace folder or its worktrees folder (never the only-workspace fallback), unless the
   machine's `auto_register` setting is off, the run is unattended, the workspace folder is the home folder
   or holds it, or this Claude Code process ran `session leave` before. When it will, the plugin's
-  `SessionStart` hook shows the person one line (`systemMessage`): "smurg: this Claude Code becomes an agent
+  `SessionStart` hook (any source) and its `Stop` hook show the person one line (`systemMessage`), also when
+  no daemon runs and the plugin will start one again: "smurg: this Claude Code becomes an agent
   of the workspace <name>; other members' mail and tasks can wake it (smurg session leave to stop)". A
   registered session has standing `owner`. After a daemon restart the still running `hook wait` registers
   it again under the same name.
@@ -443,7 +444,7 @@ or `claude -p`) and that made itself an agent.
   because Claude Code registers the hooks of only one of two enabled plugins of one name: a session smurg
   started on a machine with the plugin installed runs each hook once, whichever copy is picked. The hooks answer
   at once, without reading their input, for a Claude Code that is neither, except `PreToolUse`, which reads it
-  to decide the approval of section 7, and `SessionStart`, which reads it for the notice above. Both copies hold
+  to decide the approval of section 7, and `SessionStart` and `Stop`, which read it for the notice above. Both copies hold
   `bin/smurg`, a two-line script that runs this smurg, so `smurg` is on the Bash `PATH` of a Claude Code that
   loaded the plugin.
 - **Not done.** A registered session is not kept across a daemon restart: it is a new session under the same

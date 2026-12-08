@@ -176,6 +176,21 @@ pub struct TaskRec {
     /// starts a session of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_agent: Option<TaskAgent>,
+    /// For a task this machine gave to another machine of its account: what that machine said of its
+    /// worker (`TaskUpdate.for_member`): true when the worker works for another member. `None` until a
+    /// machine of this change says it ([`TaskRec::owner_chain`] decides then).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_for_member: Option<bool>,
+}
+
+impl TaskRec {
+    /// For a task this machine runs: whether its worker session works for another member (its standing
+    /// is `member`), from the session's record; `None` while it has no worker.
+    pub fn worker_is_member(&self, w: &Ws) -> Option<bool> {
+        let worker = self.worker?;
+        let rec = w.sessions.iter().find(|r| r.info.id == worker)?;
+        Some(rec.standing == Some(smurg_proto::local::Standing::Member))
+    }
 }
 
 fn one() -> u8 {

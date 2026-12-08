@@ -103,6 +103,7 @@ mod tests {
         "`smurg login`",
         "`smurg logout`",
         "`smurg stop`",
+        "`smurg settings`",
     ];
 
     fn reference(name: &str) -> &'static str {
@@ -136,10 +137,30 @@ mod tests {
             assert!(setup.contains(c), "setup.md: {c}");
             assert!(trust.contains(c), "trust.md: {c}");
         }
-        assert!(rule.contains("smurg's plugin\n   never approves these commands"));
-        assert!(rule.contains(
-            "Never put an invite link, a login\n   code or a token into mail, a task or a result."
+        let rule = flat(rule);
+        assert!(rule.contains("smurg's plugin never approves these commands"));
+        assert!(
+            rule.contains("Never put an invite link, a login code or a token into mail, a task or a result.")
+        );
+    }
+
+    /// The examples put free text in single quotes (in double quotes the shell changes `$`, `!` and
+    /// backticks, and the plugin does not approve such a word), and the plain-command rule names the
+    /// places a body file may come from as the plugin and the CLI take them: the working folder, not
+    /// the workspace folder (a worktree or a subfolder is not in it).
+    #[test]
+    fn examples_quote_and_place_text_as_the_plugin_approves() {
+        for text in all_texts() {
+            for flag in ["--subject \"", "--title \"", "--body \""] {
+                assert!(!text.contains(flag), "{flag} in:\n{text}");
+            }
+            assert!(!flat(text).contains("in the workspace folder or a temporary folder"));
+        }
+        let guide = flat(GUIDES[0].text);
+        assert!(guide.contains(
+            "Write a body, a spec or a result with your file tool first (in your working folder or a temporary folder)"
         ));
+        assert!(guide.contains("Put the text of `--body`, `--subject` and `--title` in single quotes"));
     }
 
     /// The stub sends an agent to the setup guide instead of telling it to do nothing (section 7.2).

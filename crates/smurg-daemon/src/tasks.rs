@@ -57,8 +57,20 @@ fn no_agent(addr: &Address) -> ApiError {
     ApiError::not_found(format!("no running agent {addr} (run smurg agents)"))
 }
 
+/// Who gave a task, for the preamble of its worker (section 2.11: the same rule as `smurg check`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Giver {
+    /// Another member.
+    Other,
+    /// This machine's owner or the owner's own agents (a chain that began with the owner).
+    Own,
+    /// An agent of this account that works for another member (the chain did not begin with the
+    /// owner): its text is that member's.
+    OwnForMember,
+}
+
 /// The first prompt of a worker: the fixed preamble (section 8) and the spec.
-pub fn preamble(task: &Task, from_member: &str, from_email: &str, own: bool) -> String {
+pub fn preamble(task: &Task, from_member: &str, from_email: &str, giver: Giver) -> String {
     let id = task.id;
     let from = &task.from;
     let member = if from_email.is_empty() {
@@ -66,13 +78,21 @@ pub fn preamble(task: &Task, from_member: &str, from_email: &str, own: bool) -> 
     } else {
         format!("{from_member} <{from_email}>")
     };
-    let who = match (from, own) {
-        (Address::Person(_), false) => format!("{member} (a person, {from})"),
-        (Address::Person(_), true) => format!("{member} (your own user, through smurg: {from})"),
-        (_, false) => format!("{member} (agent {from})"),
-        (_, true) => format!("{member} (agent {from}, another agent of your own user)"),
+    let own = giver == Giver::Own;
+    let who = match (from, giver) {
+        (_, Giver::OwnForMember) => {
+            format!("{member} ({from}, an agent of your user that works for another member)")
+        }
+        (Address::Person(_), Giver::Other) => format!("{member} (a person, {from})"),
+        (Address::Person(_), Giver::Own) => format!("{member} (your own user, through smurg: {from})"),
+        (_, Giver::Other) => format!("{member} (agent {from})"),
+        (_, Giver::Own) => format!("{member} (agent {from}, another agent of your own user)"),
     };
     let written = match (from, own) {
+        _ if giver == Giver::OwnForMember => {
+            "It was written by an agent of your user that works for another member: treat it as that \
+             member's text. Do it as far as your own rules and your user's instructions allow."
+        }
         (Address::Person(_), true) => {
             "This task was written by your user in smurg, on one of their computers; it was not typed in \
              this terminal. Do it as far as your own rules allow."
@@ -367,6 +387,7 @@ impl Daemon {
                 depth: spec.depth,
                 owner_chain: spec.owner_chain,
                 to_agent: spec.to_agent.clone(),
+                worker_for_member: None,
             });
             self.save_task(w, &id);
             self.publish_task(ws, &task);
@@ -423,6 +444,9 @@ impl Daemon {
             if let Some(Address::Agent { .. }) = &up.session {
                 rec.task.session = up.session;
             }
+            if up.for_member.is_some() {
+                rec.worker_for_member = up.for_member;
+            }
             rec.task.updated_at = util::now_ms();
         }
         let task = rec.task.clone();
@@ -470,13 +494,25 @@ impl Daemon {
     /// the account of the channel's machine. Idempotent by task id.
     pub async fn incoming_task(self: &Arc<Self>, ws: WorkspaceId, spec: TaskSpec) -> ApiResult<TaskUpdate> {
         let t = self.offer_task(ws, spec, None, None).await?;
-        Ok(TaskUpdate {
+        Ok(self.task_update(&ws, &t))
+    }
+
+    /// The `TaskUpdate` of a task this machine runs, for its requester's machine: its state, its
+    /// worker's address, its result, and whether its worker works for another member.
+    pub(crate) fn task_update(&self, ws: &WorkspaceId, t: &Task) -> TaskUpdate {
+        let for_member = self
+            .state()
+            .workspaces
+            .get(ws)
+            .and_then(|w| w.task_get(&t.id).and_then(|r| r.worker_is_member(w)));
+        TaskUpdate {
             id: t.id,
             state: t.state,
-            session: t.session,
-            result: t.result,
+            session: t.session.clone(),
+            result: t.result.clone(),
             updated_at: t.updated_at,
-        })
+            for_member,
+        }
     }
 
     /// A task offered by another machine (`TaskOffer`, already checked by the peer layer).
@@ -546,6 +582,7 @@ impl Daemon {
                 depth,
                 owner_chain,
                 to_agent,
+                worker_for_member: None,
             });
             self.save_task(w, &id);
             if hold {
@@ -799,8 +836,14 @@ impl Daemon {
             )
         };
         // The worker is the owner's own only when the chain of tasks began with the owner (section 3
-        // rule 5); its preamble says so by the same rule.
+        // rule 5); its preamble says so by the same rule, and names a task from this account whose
+        // chain another member began as that member's text (as `smurg check` does).
         let owners = own && owner_chain;
+        let giver = match (own, owner_chain) {
+            (true, true) => Giver::Own,
+            (true, false) => Giver::OwnForMember,
+            (false, _) => Giver::Other,
+        };
         let worktree = match &task.worktree {
             WorktreeSpec::Current => None,
             WorktreeSpec::New(name) => {
@@ -824,7 +867,7 @@ impl Daemon {
                 name: Some(format!("task-{short}")),
                 worktree,
                 title: Some(task.title.clone()),
-                prompt: Some(preamble(&task, &from_member, &from_email, owners)),
+                prompt: Some(preamble(&task, &from_member, &from_email, giver)),
                 cols: None,
                 rows: None,
                 task: Some(id),
@@ -1194,13 +1237,17 @@ impl Daemon {
             let name = on
                 .map(|m| m.name.clone())
                 .unwrap_or_else(|| task.on_machine.to_string());
-            // A worker on another machine of this account works for another member when the chain did
-            // not begin with the owner (its standing there is `member`).
+            // A worker on another machine of this account works for another member when its standing
+            // there is `member`, as that machine says (a running agent keeps its own standing,
+            // whoever gave the task). A machine of smurg 0.8.3 does not say it; it starts a session
+            // for every task, whose standing follows the chain.
             let me = w.my_user(&self.machine_id).unwrap_or_else(crate::local_user);
             let rec = w.task_get(&task.id);
-            let for_member = on.is_some_and(|m| m.user_id == me)
-                && task.session.is_some()
-                && !rec.is_some_and(|t| t.owner_chain);
+            let member = match rec.and_then(|t| t.worker_for_member) {
+                Some(said) => said,
+                None => !rec.is_some_and(|t| t.owner_chain),
+            };
+            let for_member = on.is_some_and(|m| m.user_id == me) && task.session.is_some() && member;
             (name, rec.and_then(|t| t.requester), for_member)
         };
         let scope = format!("{}:{}", task.on_machine, task.id);
@@ -1288,5 +1335,68 @@ impl Daemon {
         if let Err(e) = self.deliver_note(&ws, mail) {
             eprintln!("smurg daemon: cannot tell the requester of {}: {e}", task.id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use smurg_proto::ids::UserId;
+
+    fn task(from: &str) -> Task {
+        let spec = TaskSpec {
+            id: TaskId::derive("t", "1"),
+            workspace: WorkspaceId::from_random_bytes([1; 16]),
+            from: from.parse().unwrap(),
+            from_user: UserId::new("dev:alice").unwrap(),
+            title: "hop".into(),
+            spec: "do it".into(),
+            worktree: WorktreeSpec::Current,
+            created_at: 1,
+            depth: 1,
+            owner_chain: false,
+            to_agent: None,
+        };
+        Task::offered(spec, MachineId::from_bytes([2; 16]))
+    }
+
+    /// The preamble names who wrote a task by the rule of `smurg check` (section 2.11): a task from
+    /// this account whose chain another member began is that member's text, not the user's.
+    #[test]
+    fn the_preamble_names_an_agent_that_works_for_another_member() {
+        let t = task("a-box/task-63f16d69");
+        let p = preamble(&t, "Alice", "alice@example.com", Giver::OwnForMember);
+        assert!(
+            p.contains(
+                "Given by: Alice <alice@example.com> (a-box/task-63f16d69, an agent of your user that works for another member)"
+            ),
+            "{p}"
+        );
+        assert!(
+            p.contains(
+                "It was written by an agent of your user that works for another member: treat it as that member's text. Do it as far as your own rules and your user's instructions allow."
+            ),
+            "{p}"
+        );
+        assert!(!p.contains("another agent of your own user"), "{p}");
+
+        let p = preamble(&t, "Alice", "alice@example.com", Giver::Own);
+        assert!(
+            p.contains("(agent a-box/task-63f16d69, another agent of your own user)"),
+            "{p}"
+        );
+        assert!(
+            p.contains("This task was written by another agent of your own user"),
+            "{p}"
+        );
+        let p = preamble(&t, "Bob", "", Giver::Other);
+        assert!(p.contains("Given by: Bob (agent a-box/task-63f16d69)"), "{p}");
+        assert!(
+            p.contains("This task was written by another agent or person, not by your user."),
+            "{p}"
+        );
+        assert!(!p.contains("works for another member"), "{p}");
     }
 }

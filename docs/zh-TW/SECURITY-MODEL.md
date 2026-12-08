@@ -71,7 +71,7 @@ worktree 的哪裡：
 Claude Code 執行時也一樣：你自己啟動的，以及 smurg 為你啟動的 session，就算它接過別的成員的任務也是。替別的成員做事的 session
 （smurg 為別的成員發起的任務啟動的，或別的成員啟動的）用不了它：給人用的指令在那裡會回 `owner_only`。指南要求你自己的 agent，
 只有在你於對話中開口時，才執行會改變信任的指令（`smurg grant`、`inbox answer`、`invite`、`join`、`member remove`、
-`machine remove`、`login`、`logout`、`stop`），絕不因為 mail 或任務要求就照做。smurg 的 plugin 從不替你核准這些指令，
+`machine remove`、`login`、`logout`、`stop`、`settings`），絕不因為 mail 或任務要求就照做。smurg 的 plugin 從不替你核准這些指令，
 所以由 Claude Code 自己的權限規則決定；在它的預設模式下，它會先問你。
 這能防止 agent 不小心或用簡單的方法做這些事，但擋不住一個可以執行任意 shell 指令的 agent（見下方「smurg 防不了的事」）。
 
@@ -200,7 +200,7 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   你的帳號能讀的檔案裡（smurg 狀態目錄的 `run/external/<pid>.json`），所以你帳號的任何程序都能以它的身分行事，這點跟 smurg 啟動的
   session 一樣，也能藉此取得你的身分；上面的程序檢查只是讓這件事變難一點。smurg 沒有註冊 session 的終端機：不管授權是什麼，
   沒有人能透過 smurg 看它或對它打字。安裝的 plugin 的 hook 會在你這個使用者的每個 Claude Code 裡執行。對不是 agent 的
-  Claude Code，它們不會連到這台電腦以外的地方：`PreToolUse` 會讀輸入和 `config.json`（為了核准 smurg 的唯讀指令和 agent 自己的訊息），`SessionStart` 會向本機的
+  Claude Code，它們不會連到這台電腦以外的地方：`PreToolUse` 會讀輸入和 `config.json`（為了核准 smurg 的唯讀指令和 agent 自己的訊息），`SessionStart` 和 `Stop` 會向本機的
   daemon 查詢狀態（為了那一行說明），`hook wait` 在它跑在工作區資料夾裡時會幫它註冊（電腦重新開機後，可能會先把原本在背景啟動的
   daemon 再啟動）；其他 hook 立刻回答。
 - **`viewer` 讀得到你的終端機和檔案。** viewer 看得到你終端機印出的一切，包括出現在畫面上的任何秘密，也讀得到工作區資料夾和

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { setLocale } from '../i18n/i18n.ts';
 import { withApp } from '../testing/render.tsx';
 import { MockTransport } from '../api/mock/mock-transport.ts';
+import { notices } from '../state/notices.ts';
 import { InboxPanel } from './InboxPanel.tsx';
 
 const RAVI_MAIL = 'Mail from Ravi waiting for your allow';
@@ -88,6 +89,40 @@ describe('the inbox', () => {
     expect(task.textContent).not.toContain('starts a new Claude Code session');
     // The agent works where it is: no folder is named.
     expect(task.textContent).not.toContain('Runs in');
+  });
+
+  it('a held task for an agent that has exited says that allowing it fails the task, and says so after a click', async () => {
+    const user = userEvent.setup();
+    const mock = new MockTransport();
+    for (const item of mock.inbox) {
+      if (item.item.kind === 'held_task') {
+        item.item.task.to_agent = { name: 'api', session: 's_1a00000000000001' };
+        item.item.task.worktree = 'current';
+      }
+    }
+    for (const list of Object.values(mock.sessions)) for (const s of list) if (s.id === 's_1a00000000000001') s.status = 'exited';
+    const { renderApp } = await withApp(mock);
+    renderApp(<InboxPanel />);
+    const task = screen.getByRole('article', { name: 'Task from Ravi waiting for your allow' });
+    expect(task.textContent).toContain('Ravi asked your agent api to do a task, but that agent has exited: allowing it fails the task.');
+    expect(task.textContent).not.toContain('Allowing it gives the task to that agent.');
+    // Deny is the plain answer now.
+    expect(within(task).getByRole('button', { name: 'Deny' }).className).toContain('btn-primary');
+    expect(within(task).getByRole('button', { name: 'Run the task' }).className).not.toContain('btn-primary');
+    await user.click(within(task).getByRole('button', { name: 'Run the task' }));
+    await waitFor(() => expect(answers(mock.log).at(-1)).toMatchObject({ item: 'i_0000000000000002', answer: 'allow' }));
+    expect(mock.tasks.find((t) => t.id === 't_00000000000000a3')?.state).toBe('failed');
+    await waitFor(() => expect(notices.get().some((n) => n.tone === 'error' && n.text.includes('your agent api had exited'))).toBe(true));
+  });
+
+  it('mail for this person from an agent of theirs that works for another member is not shown as their own', async () => {
+    const mock = new MockTransport();
+    for (const item of mock.inbox) if (item.item.kind === 'person_mail') item.item.mail.for_member = true;
+    const { renderApp } = await withApp(mock);
+    renderApp(<InboxPanel />);
+    expect(screen.queryByRole('article', { name: 'Mail for you from Mei' })).toBeNull();
+    const card = screen.getByRole('article', { name: 'Mail for you from an agent of yours that works for another member' });
+    expect(card.textContent).toContain('mei-mbp/checkout, an agent of yours that works for another member, wrote to you: it is that member’s text, not yours.');
   });
 
   it('answers mail addressed to this person; the reply clears the item without a dismiss', async () => {

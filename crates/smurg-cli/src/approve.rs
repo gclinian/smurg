@@ -65,14 +65,14 @@ impl Ctx {
         })
     }
 
-    /// The canonical forms of the two programs that are this smurg: the executable and the plugin's
-    /// `bin/smurg`.
+    /// The real paths ([`real_path`]) of the two programs that are this smurg: the executable and the
+    /// plugin's `bin/smurg`.
     fn ours(&self) -> Vec<PathBuf> {
         let mut v = Vec::new();
-        if let Ok(p) = std::fs::canonicalize(&self.exe) {
+        if let Some(p) = real_path(&self.exe) {
             v.push(p);
         }
-        if let Some(p) = self.plugin_bin().and_then(|b| std::fs::canonicalize(b).ok()) {
+        if let Some(p) = self.plugin_bin().as_deref().and_then(real_path) {
             v.push(p);
         }
         v
@@ -82,11 +82,13 @@ impl Ctx {
         Some(self.plugin_root.as_ref()?.join("bin").join("smurg"))
     }
 
-    /// True when the program word names this smurg.
+    /// True when the program word names this smurg. Its path is resolved by [`real_path`], never
+    /// through `/proc` or `/dev`: `/proc/self/exe` is this smurg in the hook's process but the shell
+    /// itself in the Bash tool's, which would run the next word as a script.
     fn is_ours(&self, program: &str) -> bool {
         let ours = self.ours();
         if program.starts_with('/') {
-            return std::fs::canonicalize(program).is_ok_and(|p| ours.contains(&p));
+            return real_path(Path::new(program)).is_some_and(|p| ours.contains(&p));
         }
         if program != "smurg" {
             return false;
@@ -101,10 +103,59 @@ impl Ctx {
             .map(|d| Path::new(d).join("smurg"))
             .find(|p| is_executable(p))
         {
-            Some(found) => std::fs::canonicalize(found).is_ok_and(|p| ours.contains(&p)),
+            Some(found) => real_path(&found).is_some_and(|p| ours.contains(&p)),
             None => self.plugin_bin().is_some_and(|b| b.is_file()),
         }
     }
+}
+
+/// The real path of an absolute `path` (symbolic links resolved, as `std::fs::canonicalize` does),
+/// or `None` when it does not exist, is not absolute, takes too many links, or passes through `/proc`
+/// or `/dev` on the way. What a path there names depends on the process that opens it
+/// (`/proc/self/…`, `/proc/thread-self/…`, `/dev/fd/…`, `/dev/stdin`): the hook would judge one file and
+/// the Bash tool's shell use another.
+fn real_path(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut todo: Vec<std::ffi::OsString> = Vec::new();
+    let push = |todo: &mut Vec<std::ffi::OsString>, p: &Path| {
+        for c in p.components().rev() {
+            match c {
+                Component::Normal(n) => todo.push(n.to_os_string()),
+                Component::ParentDir => todo.push("..".into()),
+                Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+            }
+        }
+    };
+    push(&mut todo, path);
+    let mut out = PathBuf::from("/");
+    let mut links = 0;
+    while let Some(c) = todo.pop() {
+        if c == ".." {
+            out.pop();
+            continue;
+        }
+        out.push(&c);
+        if out.starts_with("/proc") || out.starts_with("/dev") {
+            return None;
+        }
+        let meta = std::fs::symlink_metadata(&out).ok()?;
+        if meta.file_type().is_symlink() {
+            links += 1;
+            if links > 40 {
+                return None;
+            }
+            let target = std::fs::read_link(&out).ok()?;
+            out.pop();
+            if target.is_absolute() {
+                out = PathBuf::from("/");
+            }
+            push(&mut todo, &target);
+        }
+    }
+    Some(out)
 }
 
 /// The canonical temporary folders: `std::env::temp_dir()` (`$TMPDIR`), `/tmp` (on macOS both
@@ -178,8 +229,7 @@ pub fn decide(v: &serde_json::Value, ctx: &Ctx) -> bool {
             let cwd = v
                 .get("cwd")
                 .and_then(|c| c.as_str())
-                .filter(|c| c.starts_with('/'))
-                .and_then(|c| std::fs::canonicalize(c).ok());
+                .and_then(|c| real_path(Path::new(c)));
             message(rest, &Files { ctx, cwd })
         });
     approved && ctx.is_ours(&program.text)
@@ -449,7 +499,9 @@ impl Files<'_> {
         if named.is_empty() || smurg_files::is_secret_path(named) || in_git(Path::new(named)) {
             return false;
         }
-        let Ok(real) = std::fs::canonicalize(cwd.join(named)) else {
+        // Resolved here as the shell resolves it there: never through `/proc` or `/dev`, whose
+        // `self` is another process for the shell (`/proc/self/cwd/…` is the hook's working folder).
+        let Some(real) = real_path(&cwd.join(named)) else {
             return false;
         };
         let Some(real_s) = real.to_str() else {
@@ -616,6 +668,94 @@ mod tests {
         ));
         c.plugin_root = None;
         assert!(!decide(&bash("smurg check"), &c));
+    }
+
+    /// A path through `/proc` or `/dev` names one file in the hook's process and another in the
+    /// shell's: `/proc/self/exe` is this smurg for the hook, but the shell itself in the Bash tool,
+    /// which then runs a file named `check` in the working folder as a script. Never approved, nor a
+    /// link that leads there, nor a file named that way.
+    #[test]
+    fn paths_through_proc_and_dev_are_never_approved() {
+        let exe = std::env::current_exe().unwrap();
+        let mut m = Msg::new();
+        m.ctx.exe = exe.clone();
+        // The test's own working folder as a temporary folder: `/proc/self/cwd/…` would lead there.
+        let here = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        m.ctx.temp_dirs.push(here.clone());
+        let in_here = std::fs::read_dir(&here)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|f| f.file_type().is_ok_and(|t| t.is_file()))
+            .unwrap()
+            .file_name()
+            .into_string()
+            .unwrap();
+        assert!(m.ok(&format!("{} check", exe.display())));
+        let e = exe.display();
+        assert!(m.ok(&format!(
+            "{e} reply --id m_1 --body-file {}/{in_here}",
+            here.display()
+        )));
+        let link = m.cwd.join("self-exe");
+        std::os::unix::fs::symlink("/proc/self/exe", &link).unwrap();
+        std::os::unix::fs::symlink("/proc/self/cwd", m.cwd.join("self-cwd")).unwrap();
+        std::os::unix::fs::symlink("/dev/stdin", m.cwd.join("stdin.txt")).unwrap();
+        for no in [
+            "/proc/self/exe check".to_string(),
+            "/proc/self/exe version".to_string(),
+            "/proc/thread-self/exe status".to_string(),
+            "/proc/thread-self/exe send --to a/b --body x".to_string(),
+            format!("/proc/{}/exe check", std::process::id()),
+            "'/proc/self/exe' check".to_string(),
+            format!("{} check", link.display()),
+            format!("/proc/self/cwd/{in_here} check"),
+            format!("{e} reply --id m_1 --body-file /proc/self/cwd/{in_here}"),
+            format!("{e} reply --id m_1 --body-file self-cwd/{in_here}"),
+            format!("{e} reply --id m_1 --body-file /dev/stdin"),
+            format!("{e} reply --id m_1 --body-file /dev/fd/0"),
+            format!("{e} reply --id m_1 --body-file stdin.txt"),
+        ] {
+            assert!(!m.ok(&no), "{no:?}");
+        }
+        // A `smurg` on PATH that leads to `/proc/self/exe`.
+        let bin = m.outside.join("procbin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink("/proc/self/exe", bin.join("smurg")).unwrap();
+        m.ctx.path = format!("{}:/usr/bin", bin.display());
+        assert!(!m.ok("smurg check"));
+        // A cwd in the input that is a path through `/proc`: no file is approved.
+        let mut v = m.input(&format!("{e} reply --id m_1 --body-file {in_here}"));
+        v["cwd"] = here.display().to_string().into();
+        assert!(decide(&v, &m.ctx));
+        v["cwd"] = "/proc/self/cwd".into();
+        assert!(!decide(&v, &m.ctx));
+    }
+
+    #[test]
+    fn real_paths_follow_links_like_canonicalize() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("a/b/f"), "x").unwrap();
+        std::os::unix::fs::symlink(root.join("a/b"), root.join("abs")).unwrap();
+        std::os::unix::fs::symlink("a/b/f", root.join("rel")).unwrap();
+        std::os::unix::fs::symlink("../a/b/f", root.join("a/up")).unwrap();
+        std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
+        for p in [
+            "a/b/f",
+            "abs/f",
+            "rel",
+            "a/up",
+            "a/b/../b/f",
+            "abs/../b/f",
+            "./a/b/f",
+        ] {
+            let p = root.join(p);
+            assert_eq!(real_path(&p), std::fs::canonicalize(&p).ok(), "{}", p.display());
+        }
+        assert_eq!(real_path(&root.join("missing")), None);
+        assert_eq!(real_path(&root.join("loop")), None);
+        assert_eq!(real_path(Path::new("a/b/f")), None);
     }
 
     #[test]

@@ -83,7 +83,7 @@ you started, and a session smurg started for you, also after it was given a task
 that works for another member (one smurg started for a task that began with another member, or one another member
 started) cannot use it: the people commands answer `owner_only` there. The guide tells your own agents to run the
 commands that change trust (`smurg grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`,
-`login`, `logout`, `stop`) only when you ask for that in the conversation, never because mail or a task asks. smurg's
+`login`, `logout`, `stop`, `settings`) only when you ask for that in the conversation, never because mail or a task asks. smurg's
 plugin never approves them, so Claude Code's own permission rules decide; in its default mode it asks you first.
 This keeps an agent from doing it by accident or the easy way; it does not stop an agent that may run any shell
 command
@@ -261,7 +261,7 @@ Said plainly:
   registered session: nobody watches or types into it through smurg, whatever their grant. The installed plugin's
   hooks run in every Claude Code of your user. For one that is not an agent they contact nothing outside this
   computer: `PreToolUse` reads its input and `config.json` (for the approval of smurg's read-only commands and an
-  agent's own messages), `SessionStart` asks the
+  agent's own messages), `SessionStart` and `Stop` ask the
   local daemon for its status (for the one-line notice), and `hook wait` registers it when it runs in a workspace
   folder (after a restart of the computer it may first start a daemon that was started in the background); the
   other hooks answer at once.

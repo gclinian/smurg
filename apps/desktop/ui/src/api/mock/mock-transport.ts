@@ -863,7 +863,14 @@ export class MockTransport extends BaseTransport {
     if (k.kind === 'held_task') {
       const task = this.tasks.find((t) => t.id === k.task.id);
       if (task) {
-        task.state = answer === 'deny' ? 'refused' : 'running';
+        // As the daemon (`give_task`): a task for a running agent that has exited since fails when allowed.
+        const agent = k.task.to_agent;
+        const gone = agent ? !Object.values(this.sessions).some((list) => list.some((s) => s.id === agent.session && s.status !== 'exited')) : false;
+        if (answer === 'deny') task.state = 'refused';
+        else if (gone && agent) {
+          task.state = 'failed';
+          task.result = { outcome: 'failed', body: `the agent ${agent.name} exited before the task was allowed`, mail: null };
+        } else task.state = 'running';
         task.updated_at = Date.now();
         this.later(() => this.emit({ event: 'tasks', data: { workspace: fx.WORKSPACE.id, task: { ...task } } }));
       }

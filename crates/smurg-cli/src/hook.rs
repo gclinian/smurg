@@ -3,7 +3,8 @@
 //! on any failure it prints `{}` and exits 0. For a Claude Code that is not an agent it prints `{}` at
 //! once, except two answers it gives without a session: the `PreToolUse` approval of smurg's read-only
 //! commands and an agent's own messages ([`crate::approve`]; it reads `config.json` itself, never the
-//! daemon) and the `SessionStart` notice that this Claude Code becomes an agent by itself.
+//! daemon) and the notice at `SessionStart` and `Stop` that this Claude Code becomes an agent by
+//! itself.
 //!
 //! The session is the one smurg started this Claude Code in (its variables), else the registered
 //! session of this Claude Code (its link file, found by `CLAUDE_PID`).
@@ -12,8 +13,8 @@
 //! until its registered session is idle and has mail, then prints the fixed note on stderr and exits
 //! with 2, which wakes Claude Code. A Claude Code in a workspace folder that is not an agent yet is
 //! registered here first (section 7a); when the daemon restarts, the waiting hook registers it again
-//! under the same name; after a restart of the computer it starts a daemon that was started in the
-//! background again (E2b). In every other case it exits with 0 and says nothing: a session smurg
+//! under the same name; after a restart of the computer, or when its link file outlived a daemon that
+//! crashed, it starts a daemon that was started in the background again (E2b). In every other case it exits with 0 and says nothing: a session smurg
 //! started (the note is typed there), no session, a newer `wait` of the same session, the session's
 //! end, and a run nobody attends (`claude -p`), which would otherwise not end while the hook waits.
 
@@ -23,7 +24,7 @@ use smurg_proto::ids::{SessionId, WorkspaceId};
 use smurg_proto::local::{
     Auth, HOOK_TIMEOUT_MS, HookEvent, HookParams, HookPayload, HookResult, LOCAL_API, LocalOp, Request,
     RequestId, ServerMessage, SessionMeParams, SessionRegisterParams, SessionWaitParams, StatusParams,
-    WorkspaceInfo, wake_note,
+    wake_note,
 };
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -143,6 +144,9 @@ fn wait() -> i32 {
 
     // A Claude Code in a workspace folder becomes an agent by itself.
     let mut ident = identity();
+    // The workspace of a link file: a link that outlived its daemon (a crash, a `kill -9`) is stale,
+    // and its Claude Code is registered again there (below).
+    let mut stale_link = client::registered_session().map(|l| l.workspace);
     if ident.is_none() {
         let (Some(pid), Some(cwd)) = (pid, cwd.as_deref()) else {
             return 0;
@@ -156,6 +160,8 @@ fn wait() -> i32 {
         return 0;
     };
     loop {
+        // Only the first connect (as for a Claude Code with no link), not the reconnect loop.
+        let link_ws = stale_link.take();
         let mut remembered: Option<(String, WorkspaceId)> = None;
         let r = (|| {
             let auth = || Auth::Session {
@@ -178,6 +184,23 @@ fn wait() -> i32 {
                 let _ = writeln!(stderr, "{}", wake_note(w.unread as usize));
                 let _ = stderr.flush();
                 return 2;
+            }
+            // A link file whose daemon is gone without a clean stop (a crash or a `kill -9` leaves
+            // the links): start that daemon again when it was started in the background (E2b, the
+            // same rule as for a Claude Code with no link), and register this Claude Code again in
+            // the link's workspace.
+            Err(e) if e.code == ErrorCode::DaemonNotRunning && remembered.is_none() => {
+                let (Some(pid), Some(cwd), Some(ws)) = (pid, cwd.as_deref(), link_ws) else {
+                    return 0;
+                };
+                if register(cwd, pid, Some(ws), None, true).is_err() {
+                    return 0;
+                }
+                match identity() {
+                    Some((s, t, k)) => (session, token, socket) = (s, t, k),
+                    None => return 0,
+                }
+                continue;
             }
             // The daemon stops or went away: register again with the next one, under the same name.
             Err(e) if matches!(e.code, ErrorCode::Unavailable | ErrorCode::DaemonNotRunning) => {}
@@ -304,9 +327,15 @@ fn answer(event_arg: Option<&str>) -> Option<String> {
     let cap = Duration::from_millis(HOOK_TIMEOUT_MS);
     let ident = identity();
     let arg_event = event_arg.and_then(HookEvent::parse);
-    // Without a session only `PreToolUse` (the approval) and `SessionStart` (the notice) read their
-    // input; every other hook answers at once.
-    if ident.is_none() && !matches!(arg_event, Some(HookEvent::PreToolUse | HookEvent::SessionStart)) {
+    // Without a session only `PreToolUse` (the approval), and `SessionStart` and `Stop` (the notice:
+    // `hook wait` registers a Claude Code by itself at either) read their input; every other hook
+    // answers at once.
+    if ident.is_none()
+        && !matches!(
+            arg_event,
+            Some(HookEvent::PreToolUse | HookEvent::SessionStart | HookEvent::Stop)
+        )
+    {
         return None;
     }
     let v = read_input(cap.checked_sub(start.elapsed())?);
@@ -317,7 +346,7 @@ fn answer(event_arg: Option<&str>) -> Option<String> {
         if approved {
             return Some(ALLOW.to_string());
         }
-        if event == HookEvent::SessionStart {
+        if matches!(event, HookEvent::SessionStart | HookEvent::Stop) {
             return notice(&v, start, cap);
         }
         return None;
@@ -339,9 +368,12 @@ fn answer(event_arg: Option<&str>) -> Option<String> {
     out
 }
 
-/// The `SessionStart` notice of a Claude Code that is not an agent yet: when `hook wait` will register
-/// it by itself (its folder is in a workspace folder that is not the home folder, auto-register is on,
-/// and it did not leave), one line for the person.
+/// The notice of a Claude Code that is not an agent yet, at `SessionStart` (whatever its source) and
+/// at `Stop`: the two events at which `hook wait` registers it by itself, so the person sees the line
+/// whenever that can happen (also when the plugin was loaded or the workspace made after this Claude
+/// Code started). It is given when `hook wait` will register it: its folder is in a workspace folder
+/// that is not the home folder, auto-register is on, and it did not leave. With no daemon running, when
+/// `hook wait` will start it again (E2b), the workspaces and the setting are read from the state folder.
 fn notice(v: &serde_json::Value, start: Instant, cap: Duration) -> Option<String> {
     let claude_pid = client::claude_pid()?;
     if unattended() {
@@ -355,10 +387,6 @@ fn notice(v: &serde_json::Value, start: Instant, cap: Duration) -> Option<String
     if left.exists() {
         return None;
     }
-    let source = v.get("source")?.as_str()?;
-    if !matches!(source, "startup" | "resume" | "clear") {
-        return None;
-    }
     let cwd = v
         .get("cwd")
         .and_then(|c| c.as_str())
@@ -366,20 +394,32 @@ fn notice(v: &serde_json::Value, start: Instant, cap: Duration) -> Option<String
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok())?;
     let left = cap.checked_sub(start.elapsed())?;
-    let st = call(
-        &client::socket_path().ok()?,
-        client::owner_auth().ok()?,
-        StatusParams {},
-        Some(left.max(Duration::from_millis(1))),
-    )
-    .ok()?;
-    if st.api < LOCAL_API || !st.auto_register {
-        return None;
-    }
     let home = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from);
-    let name = workspace_of(&cwd, &st.workspaces, home.as_deref())?;
+    let status = client::owner_auth().and_then(|auth| {
+        call(
+            &client::socket_path()?,
+            auth,
+            StatusParams {},
+            Some(left.max(Duration::from_millis(1))),
+        )
+    });
+    let folders: Vec<(String, PathBuf)> = match status {
+        Ok(st) => {
+            if st.api < LOCAL_API || !st.auto_register {
+                return None;
+            }
+            st.workspaces
+                .iter()
+                .filter(|w| w.damaged.is_none())
+                .map(|w| (w.name.clone(), PathBuf::from(&w.folder)))
+                .collect()
+        }
+        Err(e) if e.code == ErrorCode::DaemonNotRunning && start_again_wanted() => stored_workspaces(),
+        Err(_) => return None,
+    };
+    let name = workspace_of(&cwd, &folders, home.as_deref())?;
     Some(
         serde_json::json!({
             "systemMessage": format!(
@@ -390,15 +430,33 @@ fn notice(v: &serde_json::Value, start: Instant, cap: Duration) -> Option<String
     )
 }
 
+/// The names and folders of the workspaces in the state folder (`workspaces/<id>/workspace.json`),
+/// read without the daemon. One that cannot be read is left out.
+fn stored_workspaces() -> Vec<(String, PathBuf)> {
+    let Ok(state) = client::daemon_state_dir() else {
+        return Vec::new();
+    };
+    let Ok(dirs) = std::fs::read_dir(smurg_daemon::StatePaths::new(state).workspaces()) else {
+        return Vec::new();
+    };
+    dirs.filter_map(Result::ok)
+        .filter_map(|d| {
+            let bytes = std::fs::read(d.path().join("workspace.json")).ok()?;
+            let meta: smurg_daemon::state::WorkspaceMeta = serde_json::from_slice(&bytes).ok()?;
+            Some((meta.name, meta.folder))
+        })
+        .collect()
+}
+
 /// The name of the workspace whose folder or worktrees folder holds `cwd` (the deepest folder wins),
 /// by the daemon's rule for a Claude Code that registers by itself: no only-workspace fallback, and
 /// not a workspace whose folder is the home folder or holds it.
-fn workspace_of(cwd: &Path, workspaces: &[WorkspaceInfo], home: Option<&Path>) -> Option<String> {
+fn workspace_of(cwd: &Path, workspaces: &[(String, PathBuf)], home: Option<&Path>) -> Option<String> {
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let cwd = canon(cwd);
-    let mut best: Option<(usize, &WorkspaceInfo, PathBuf)> = None;
-    for w in workspaces.iter().filter(|w| w.damaged.is_none()) {
-        let folder = canon(Path::new(&w.folder));
+    let mut best: Option<(usize, &str, PathBuf)> = None;
+    for (name, folder) in workspaces {
+        let folder = canon(folder);
         let depth = if cwd.starts_with(&folder) {
             folder.components().count()
         } else {
@@ -409,14 +467,14 @@ fn workspace_of(cwd: &Path, workspaces: &[WorkspaceInfo], home: Option<&Path>) -
             }
         };
         if best.as_ref().is_none_or(|(d, _, _)| depth > *d) {
-            best = Some((depth, w, folder));
+            best = Some((depth, name, folder));
         }
     }
-    let (_, w, folder) = best?;
+    let (_, name, folder) = best?;
     if home.map(canon).is_some_and(|h| h.starts_with(&folder)) {
         return None;
     }
-    Some(w.name.clone())
+    Some(name.to_string())
 }
 
 /// The reduced payload: never prompt text, tool input, a notification's message or model output.

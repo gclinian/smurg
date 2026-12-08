@@ -124,7 +124,8 @@ relay `https://relay.smurg.ai`（用 Google 登入）已經在運作；你也可
   工作區層級的角色能讓一個成員在別人的電腦上做事。
 - **授權**以「每台機器 × 每位成員」為單位：`viewer`（預設：列出 session、看終端機、讀檔案）、`editor`（還能改檔案）、
   `agent`（還能在終端機打字、開 session）。mail 的設定是 `allow`（預設）或 `ask`，任務也照這個設定。
-  `smurg grant --default --mail ask` 會讓所有東西都先等你決定。
+  `smurg grant --default --mail ask` 會讓沒有自己授權的成員寄來的 mail 和任務先等你決定；你給過授權的成員照他自己的授權
+  （`smurg grant <member> --mail ask`）。
 - **工作區擁有者的金鑰**決定誰是成員、哪些機器屬於誰（簽章過的名冊），但不決定任何人電腦上發生的事。
 - **relay** 看得到工作區 id、機器 id、帳號、資料大小和時間，看不到內容。
 - **mail 絕不會被當成文字打進終端機。** smurg 只會告訴 agent 有信在等；agent 用 `smurg check` 讀信，每封信都標明是誰寄的。

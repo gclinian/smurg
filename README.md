@@ -129,7 +129,9 @@ the shared relay beyond logins.
   its owner gave that member. No workspace role lets one member act on another member's computer.
 - **Grants** are per machine and per member: `viewer` (the default: list sessions, watch terminals, read files),
   `editor` (also edit files), `agent` (also type into terminals and start sessions). Mail is `allow` (the
-  default) or `ask`; it governs tasks too. `smurg grant --default --mail ask` makes everything wait for you.
+  default) or `ask`; it governs tasks too. `smurg grant --default --mail ask` makes mail and tasks from members
+  without a grant of their own wait for you; a member you gave a grant keeps theirs (`smurg grant <member> --mail
+  ask`).
 - **The workspace owner's key** decides who is a member and which machines are theirs (the signed roster). It
   does not decide what happens on anyone's computer.
 - **The relay** sees workspace ids, machine ids, accounts, sizes and timing, never content.

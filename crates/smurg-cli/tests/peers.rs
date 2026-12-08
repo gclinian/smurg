@@ -1799,6 +1799,7 @@ async fn hostile_peer_is_refused_and_others_are_unaffected() {
         session: None,
         result: None,
         updated_at: 1,
+        for_member: None,
     };
     let res = ask(&mut e, &mut ch, PeerReq::TaskUpdate(up)).await;
     assert_eq!(res.unwrap_err().code, smurg_proto::ErrorCode::Forbidden);
@@ -3075,6 +3076,7 @@ async fn f3_task_id_opens_mail_only_from_worker_to_requester() {
                 session: Some("eve-box/w".parse().unwrap()),
                 result: None,
                 updated_at: 1,
+                for_member: None,
             };
             e.send_msg(
                 &mut ch,
@@ -3168,6 +3170,7 @@ async fn f3_task_id_opens_mail_only_from_worker_to_requester() {
             mail: None,
         }),
         updated_at: 2,
+        for_member: None,
     };
     e.ask(&mut ch, am, 130, PeerReq::TaskUpdate(done)).await.unwrap();
     let m4 = with_task(eve_mail(ws, &eve, "4", "eve-box/w", &requester, MailKind::Status));
@@ -3507,6 +3510,69 @@ async fn owner_chain_across_own_machines() {
     assert!(out.contains("people commands: no"), "{out}");
     let out = worker_standing(&a2, "hop").await;
     assert!(out.contains("people commands: no"), "{out}");
+    // Its preamble names the requester as an agent of Alice's that works for another member.
+    assert!(
+        out.contains("an agent of your user that works for another member)"),
+        "{out}"
+    );
+
+    // Alice gives that running worker of Bob's chain a task of her own (an owner chain). It keeps
+    // its standing, so its result is Bob's text: A1 marks it so, as A2 says in its `TaskUpdate`.
+    let hop = a2.tasks().await.into_iter().find(|t| t.title == "hop").unwrap();
+    let Some(Address::Agent {
+        session: hop_name, ..
+    }) = hop.session.clone()
+    else {
+        panic!("{hop:?}")
+    };
+    let hop_s =
+        a2.d.local_sessions(&a2.ws())
+            .into_iter()
+            .find(|s| s.name == hop_name)
+            .unwrap();
+    a2.wait_status(&hop_s.id, SessionStatus::Idle).await;
+    let hop_addr = format!("a2-box/{hop_name}");
+    wait_for("A1 knows the worker", 30, || knows_agent(&a, &hop_addr)).await;
+    // (A request id of its own: the task id is derived from it.)
+    let rid = RequestId::Str("to-member".into());
+    let start = Request::new(
+        rid.clone(),
+        TaskStartParams {
+            workspace: None,
+            to: hop_addr.parse().unwrap(),
+            spec: "say hi".into(),
+            title: Some("to-member".into()),
+            worktree: WorktreeSpec::Current,
+        },
+        a.owner(),
+    );
+    let mut c = a.conn().await;
+    c.w.write_all(start.to_line().unwrap().as_bytes()).await.unwrap();
+    let given: TaskOneResult = c.response(&rid).await.into_result().unwrap();
+    let given = given.task;
+    a2.wait_output(&hop_s.id, "smurg gave you this task.").await;
+    a2.input(
+        &hop_s.id,
+        &format!(
+            "run: smurg task done --id {} --outcome succeeded --body from-bobs-chain\r",
+            given.id
+        ),
+    )
+    .await;
+    task_in(&a, "to-member", TaskState::Done).await;
+    wait_for("the result on A1", 30, || {
+        futures_block(a.mail())
+            .iter()
+            .any(|m| m.mail.kind == MailKind::Result && m.mail.subject.contains("to-member"))
+    })
+    .await;
+    let res = a
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.kind == MailKind::Result && m.mail.subject.contains("to-member"))
+        .unwrap();
+    assert!(res.mail.for_member && !res.from_own, "{res:?}");
 
     // A chain that began with Bob, Bob's machine's owner, sent from Bob's machine over the wire: it
     // carries `owner_chain: true`, which Alice's machine takes only from Alice's own account.
@@ -3862,6 +3928,7 @@ async fn task_to_agent_refused_towards_an_old_peer() {
                 session: None,
                 result: None,
                 updated_at: 1,
+                for_member: None,
             };
             e.send_msg(
                 &mut ch,
@@ -3963,6 +4030,7 @@ async fn task_offers_for_an_agent_are_checked_both_ways() {
                 session: None,
                 result: None,
                 updated_at: 1,
+                for_member: None,
             };
             e.send_msg(
                 &mut ch,
@@ -4622,6 +4690,8 @@ async fn setup_from_nothing() {
     line(&said, "note workspace: p (");
     line(&said, "done agent: s-box/sam");
     line(&said, "note wake: checked on the next smurg setup");
+    // Not ready yet: whether smurg can wake it shows on the next run, which the `Next:` line asks for.
+    line(&said, "ready: no");
     assert!(line(&said, "Next: ").ends_with("setup"), "{said}");
     assert!(st().await.login.is_none(), "a login was started while logged in");
 

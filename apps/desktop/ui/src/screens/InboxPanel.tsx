@@ -49,6 +49,8 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
   const t = useT();
   const members = useStore(model.roster, (r) => r.members);
   const me = useStore(model.status, (s) => s?.account?.user_id ?? null);
+  const here = useStore(model.status, (s) => s?.machine_id ?? null);
+  const sessionsHere = useStore(model.sessions, (all) => (here ? all[here] : undefined));
   const [busy, setBusy] = useState(false);
   const [whole, setWhole] = useState<InboxItem | null>(null);
   const [loadingWhole, setLoadingWhole] = useState(false);
@@ -76,12 +78,15 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
     </p>
   ) : null;
 
-  const answer = async (value: InboxAnswer): Promise<void> => {
+  /** Answers the item; false when the answer failed (a notice says why). */
+  const answer = async (value: InboxAnswer): Promise<boolean> => {
     setBusy(true);
     try {
       await model.answerInbox(item.id, value);
+      return true;
     } catch (error) {
       notify(t('inbox.answerFailed', { message: explainError(error) }), 'error');
+      return false;
     } finally {
       setBusy(false);
     }
@@ -114,7 +119,16 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
           <p className="card-note">{t('inbox.alwaysHint', { member: k.from_member })}</p>
         </article>
       );
-    case 'held_task':
+    case 'held_task': {
+      // A task for a running agent of this machine whose session has ended: allowing it fails the task (the
+      // daemon cannot give it to an agent that is gone), so the card says so and denying is the plain answer.
+      const target = k.task.to_agent;
+      const gone = target !== null && target !== undefined && sessionsHere !== undefined && !sessionsHere.some((s) => s.id === target.session && s.status !== 'exited');
+      const answerTask = async (value: InboxAnswer): Promise<void> => {
+        if (!(await answer(value)) || !target || value === 'deny') return;
+        const after = model.tasks.get().find((x) => x.id === k.task.id);
+        if (gone || after?.state === 'failed') notify(t('inbox.taskToAgentFailed', { agent: target.name }), 'error');
+      };
       return (
         <article className="card card-attn" aria-label={t('inbox.heldTaskTitle', { member: k.from_member })}>
           <header className="card-head">
@@ -122,7 +136,9 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
             {when}
           </header>
           <p className="card-lead">
-            {k.task.to_agent ? t('inbox.heldTaskToAgentLead', { member: k.from_member, agent: k.task.to_agent.name }) : t('inbox.heldTaskLead', { member: k.from_member, from: k.task.from })}
+            {target
+              ? t(gone ? 'inbox.heldTaskToGoneAgentLead' : 'inbox.heldTaskToAgentLead', { member: k.from_member, agent: target.name })
+              : t('inbox.heldTaskLead', { member: k.from_member, from: k.task.from })}
           </p>
           <h3 className="card-title">{k.task.title}</h3>
           <pre className="card-text">{k.task.spec}</pre>
@@ -132,19 +148,27 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
             <p className="card-meta">{k.task.worktree === 'current' ? t('inbox.taskWhereCurrent') : t('inbox.taskWhereNew', { name: k.task.worktree.replace(/^new:/, '') })}</p>
           )}
           <div className="card-actions">
-            <Button variant="primary" size="sm" disabled={busy} onClick={() => void answer('allow')}>
+            {gone && (
+              <Button variant="primary" size="sm" disabled={busy} onClick={() => void answerTask('deny')}>
+                {t('inbox.deny')}
+              </Button>
+            )}
+            <Button variant={gone ? 'secondary' : 'primary'} size="sm" disabled={busy} onClick={() => void answerTask('allow')}>
               {t('inbox.runTask')}
             </Button>
-            <Button size="sm" disabled={busy} onClick={() => void answer('always')} title={t('inbox.taskAlwaysNote', { member: k.from_member })}>
+            <Button size="sm" disabled={busy} onClick={() => void answerTask('always')} title={t('inbox.taskAlwaysNote', { member: k.from_member })}>
               {t('inbox.alwaysAllow')}
             </Button>
-            <Button variant="danger" size="sm" disabled={busy} onClick={() => void answer('deny')}>
-              {t('inbox.deny')}
-            </Button>
+            {!gone && (
+              <Button variant="danger" size="sm" disabled={busy} onClick={() => void answerTask('deny')}>
+                {t('inbox.deny')}
+              </Button>
+            )}
           </div>
           <p className="card-note">{t('inbox.taskAlwaysNote', { member: k.from_member })}</p>
         </article>
       );
+    }
     case 'person_mail':
       return <PersonMailCard item={item} mail={k.mail} fromMember={k.from_member} onDismiss={() => void answer('dismiss')} busy={busy} more={more} />;
     case 'waiting_session': {
@@ -312,13 +336,15 @@ function PersonMailCard({ item, mail, fromMember, onDismiss, busy, more }: { ite
       setSending(false);
     }
   };
+  // Written by an agent of this account that works for another member: that member's text, not the person's own.
+  const forMember = mail.for_member === true;
   return (
-    <article className="card card-person" aria-label={t('inbox.personTitle', { member: fromMember })}>
+    <article className="card card-person" aria-label={forMember ? t('inbox.personForMemberTitle') : t('inbox.personTitle', { member: fromMember })}>
       <header className="card-head">
         <Badge tone="accent">{t('inbox.kindPerson')}</Badge>
         <time className="card-time">{formatAgo(item.created_at)}</time>
       </header>
-      <p className="card-lead">{t('inbox.personLead', { member: fromMember, from: mail.from })}</p>
+      <p className="card-lead">{forMember ? t('inbox.personForMemberLead', { from: mail.from }) : t('inbox.personLead', { member: fromMember, from: mail.from })}</p>
       <MailBody mail={mail} />
       {more}
       {replying ? (

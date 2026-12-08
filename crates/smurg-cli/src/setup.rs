@@ -654,8 +654,7 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
     // 1. command
     let exe = std::env::current_exe()?;
     let exe_c = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
-    let on_path = which("smurg").and_then(|p| std::fs::canonicalize(p).ok());
-    let cmd = if on_path.as_ref() == Some(&exe_c) {
+    let cmd = if which("smurg").is_some_and(|p| runs_this_smurg(&p, &exe, &exe_c)) {
         steps.push(step("command", "ok", "smurg is on PATH"));
         "smurg".to_string()
     } else {
@@ -918,7 +917,15 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
         )),
     }
 
-    let ready = !older && !steps.iter().any(|s| matches!(s.state, "fail" | "wait" | "todo"));
+    let ready = is_ready(older, &steps);
+    // An older daemon that refused `status` (the owner token) to this Claude Code refuses it `stop`
+    // too: a 0.8.3 daemon counts the processes of every registered Claude Code as an agent's.
+    let older = match (older, &status) {
+        (false, _) => Older::No,
+        (true, Some(_)) => Older::Api,
+        (true, None) if client::started_session().is_some() => Older::RefusedInSession,
+        (true, None) => Older::RefusedRegistered,
+    };
     let next = next_step(&NextIn {
         cmd: &cmd,
         daemon_fail,
@@ -950,6 +957,16 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
     say!("ready: {}", if report.ready { "yes" } else { "no" });
     say!("Next: {}", report.next.text);
     Ok(())
+}
+
+/// `ready`: no step failed, waits or is left to do, the daemon is not an older smurg, and the wake
+/// step is not left for the next run (`note wake`: this run registered this Claude Code, so whether
+/// smurg can wake it shows only then).
+fn is_ready(older: bool, steps: &[Step]) -> bool {
+    !older
+        && !steps
+            .iter()
+            .any(|s| matches!(s.state, "fail" | "wait" | "todo") || (s.step == "wake" && s.state == "note"))
 }
 
 /// Step 3's questions to a daemon that took the connection: the standing of this process's session,
@@ -1267,11 +1284,27 @@ fn later_steps(
     Ok(())
 }
 
+/// Whether the daemon runs an older smurg, and how setup found out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Older {
+    /// It does not.
+    No,
+    /// `status` answered with a lower `api`: `smurg stop` works from here.
+    Api,
+    /// `status` was refused to a Claude Code that registered itself (a 0.8.3 daemon refuses the owner
+    /// token to the processes of every registered Claude Code): `smurg stop` works only after `smurg
+    /// session leave`.
+    RefusedRegistered,
+    /// `status` was refused in a session that daemon started: `smurg stop` is refused here; the user
+    /// runs it in a terminal of their own.
+    RefusedInSession,
+}
+
 /// What the `Next:` line is chosen from.
 struct NextIn<'a> {
     cmd: &'a str,
     daemon_fail: bool,
-    older: bool,
+    older: Older,
     claude_fail: bool,
     plugin_fail: bool,
     later: &'a Later,
@@ -1302,13 +1335,29 @@ fn next_step(n: &NextIn<'_>) -> Next {
             run: Some(format!("{cmd} setup")),
         };
     }
-    if n.older {
-        let a = "whether to restart smurg's daemon (the sessions smurg started end)".to_string();
+    let a = "whether to restart smurg's daemon (the sessions smurg started end)".to_string();
+    let run = match n.older {
+        Older::No => None,
+        Older::Api => Some(format!("{cmd} stop, then {cmd} setup")),
+        Older::RefusedRegistered => Some(format!("{cmd} session leave, then {cmd} stop, then {cmd} setup")),
+        Older::RefusedInSession => {
+            let t = format!(
+                "smurg's daemon runs an older smurg, which refuses {cmd} stop in this session. If they want it restarted (the sessions smurg started end, this one too), they run \"{cmd} stop\" in a terminal of their own, then \"{cmd} setup\""
+            );
+            return Next {
+                text: format!("tell your user: {t}"),
+                tell_user: Some(t),
+                ask_user: None,
+                run: None,
+            };
+        }
+    };
+    if let Some(run) = run {
         return Next {
-            text: format!("ask your user {a}. Only if they say yes, run: {cmd} stop, then {cmd} setup"),
+            text: format!("ask your user {a}. Only if they say yes, run: {run}"),
             tell_user: None,
             ask_user: Some(a),
-            run: Some(format!("{cmd} stop, then {cmd} setup")),
+            run: Some(run),
         };
     }
     if let Some((uri, code)) = &l.login_wait {
@@ -1446,6 +1495,26 @@ fn next_step(n: &NextIn<'_>) -> Next {
     }
 }
 
+/// True when the `smurg` found on `PATH` runs this smurg: it is this executable, or the plugin's
+/// `bin/smurg`, a script that runs it (Claude Code puts a loaded plugin's `bin/` on the Bash tool's
+/// `PATH`).
+fn runs_this_smurg(found: &Path, exe: &Path, exe_c: &Path) -> bool {
+    use std::io::Read;
+    if std::fs::canonicalize(found).is_ok_and(|p| p == exe_c) {
+        return true;
+    }
+    let mut text = String::new();
+    if std::fs::File::open(found)
+        .and_then(|f| f.take(4096).read_to_string(&mut text))
+        .is_err()
+    {
+        return false;
+    }
+    [exe, exe_c]
+        .iter()
+        .any(|e| text == smurg_daemon::plugin::bin_script(&e.to_string_lossy()))
+}
+
 /// The first executable `name` on `PATH`.
 pub fn which(name: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
@@ -1515,7 +1584,7 @@ mod tests {
         let n = next_step(&NextIn {
             cmd: "smurg",
             daemon_fail: false,
-            older: false,
+            older: Older::No,
             claude_fail: false,
             plugin_fail: false,
             later: &later,
@@ -1532,7 +1601,7 @@ mod tests {
         let n = next_step(&NextIn {
             cmd: "/x/smurg",
             daemon_fail: false,
-            older: false,
+            older: Older::No,
             claude_fail: false,
             plugin_fail: false,
             later: &later,
@@ -1573,7 +1642,7 @@ mod tests {
             next_step(&NextIn {
                 cmd: "smurg",
                 daemon_fail: false,
-                older: false,
+                older: Older::No,
                 claude_fail: false,
                 plugin_fail: false,
                 later: l,
@@ -1614,6 +1683,107 @@ mod tests {
             ..Later::default()
         };
         assert_eq!(next(&l), "run: smurg setup");
+    }
+
+    /// `ready` is no while this run registered the Claude Code (`note wake`): the next run says
+    /// whether smurg can wake it, and the `Next:` line asks for it.
+    #[test]
+    fn a_wake_left_for_the_next_run_is_not_ready() {
+        let ok = vec![step("agent", "done", "box/claude-1"), step("default", "ok", "x")];
+        assert!(is_ready(false, &ok));
+        assert!(!is_ready(true, &ok));
+        let mut noted = ok.clone();
+        noted.push(step("wake", "note", "checked on the next smurg setup"));
+        assert!(!is_ready(false, &noted));
+        // A `note` of another step (a folder without git) does not count.
+        let mut other = ok.clone();
+        other.push(step(
+            "workspace",
+            "note",
+            "p (w_1) in /p (not a git repository: …)",
+        ));
+        other.push(step("wake", "ok", "smurg can wake this Claude Code"));
+        assert!(is_ready(false, &other));
+        let later = Later {
+            wake_note: true,
+            ..Later::default()
+        };
+        let n = next_step(&NextIn {
+            cmd: "smurg",
+            daemon_fail: false,
+            older: Older::No,
+            claude_fail: false,
+            plugin_fail: false,
+            later: &later,
+            ready: false,
+        });
+        assert_eq!(n.text, "run: smurg setup");
+    }
+
+    /// An older daemon that refused `status` to a registered Claude Code refuses it `stop` too: the
+    /// `Next:` line leaves the workspace first; in a session that daemon started, the user stops it.
+    #[test]
+    fn an_older_daemon_that_refuses_the_owner_token_is_stopped_after_leave() {
+        let later = Later::default();
+        let next = |older| {
+            next_step(&NextIn {
+                cmd: "smurg",
+                daemon_fail: false,
+                older,
+                claude_fail: false,
+                plugin_fail: false,
+                later: &later,
+                ready: false,
+            })
+        };
+        let n = next(Older::Api);
+        assert_eq!(
+            n.text,
+            "ask your user whether to restart smurg's daemon (the sessions smurg started end). Only if they say yes, run: smurg stop, then smurg setup"
+        );
+        let n = next(Older::RefusedRegistered);
+        assert_eq!(
+            n.text,
+            "ask your user whether to restart smurg's daemon (the sessions smurg started end). Only if they say yes, run: smurg session leave, then smurg stop, then smurg setup"
+        );
+        let n = next(Older::RefusedInSession);
+        assert!(n.text.starts_with("tell your user: smurg's daemon runs an older smurg, which refuses smurg stop in this session."), "{}", n.text);
+        assert!(
+            n.text.contains("\"smurg stop\" in a terminal of their own"),
+            "{}",
+            n.text
+        );
+        assert_eq!(n.run, None);
+    }
+
+    /// The plugin's `bin/smurg` on `PATH` runs this smurg: step 1 says `ok` for it, not for another
+    /// script or program.
+    #[test]
+    fn the_plugins_bin_smurg_runs_this_smurg() {
+        let tmp = tempfile::Builder::new().prefix("rs").tempdir_in("/tmp").unwrap();
+        let exe = tmp.path().join("real-smurg");
+        std::fs::write(&exe, "binary").unwrap();
+        let exe_c = std::fs::canonicalize(&exe).unwrap();
+        let wrapper = tmp.path().join("smurg");
+        std::fs::write(
+            &wrapper,
+            smurg_daemon::plugin::bin_script(&exe_c.to_string_lossy()),
+        )
+        .unwrap();
+        assert!(runs_this_smurg(&exe, &exe, &exe_c));
+        assert!(runs_this_smurg(&wrapper, &exe, &exe_c));
+        std::fs::write(&wrapper, smurg_daemon::plugin::bin_script("/elsewhere/smurg")).unwrap();
+        assert!(!runs_this_smurg(&wrapper, &exe, &exe_c));
+        std::fs::write(
+            &wrapper,
+            format!(
+                "{}echo more\n",
+                smurg_daemon::plugin::bin_script(&exe_c.to_string_lossy())
+            ),
+        )
+        .unwrap();
+        assert!(!runs_this_smurg(&wrapper, &exe, &exe_c));
+        assert!(!runs_this_smurg(&tmp.path().join("missing"), &exe, &exe_c));
     }
 
     /// A process the command leaves behind with its stdout and stderr does not hold the call up:

@@ -26,7 +26,7 @@ The worker sees only the preamble and your spec, not your conversation. Write th
 Then:
 
 ```text
-smurg task start --to <machine> --spec-file <file> --title "<short title>" --worktree new:<name>
+smurg task start --to <machine> --spec-file <file> --title '<short title>' --worktree new:<name>
 ```
 
 `<name>` is 1 to 64 of `A-Z a-z 0-9 . _ -`. The worktree is `<folder>.worktrees/<name>` next to the
@@ -49,7 +49,7 @@ with one of these mails, each with `Task: t_…` in its header:
   to be asked first).
 
 While it runs you can send the worker a question or extra facts:
-`smurg send --to <worker> --kind question --task <t_…> --subject "<topic>" --body-file <file>`,
+`smurg send --to <worker> --kind question --task <t_…> --subject '<topic>' --body-file <file>`,
 where `<worker>` is the address in the start answer (`<machine>/task-…` or the agent you named).
 It answers with `smurg reply`.
 

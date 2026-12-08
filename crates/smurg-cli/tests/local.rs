@@ -3118,7 +3118,7 @@ async fn a_claude_code_registers_itself_and_leaves() {
     assert_eq!(o.status.code(), Some(1));
     assert!(err_of(&o).contains("smurg setup"), "{}", err_of(&o));
     assert_eq!(
-        c.hook(&e, "Stop", serde_json::json!({})).await,
+        c.hook(&e, "Stop", serde_json::json!({"cwd": e.root})).await,
         serde_json::json!({})
     );
     let (code, said) = waiter_ends(c.waiter_in(&e, &e.root), 5).await;
@@ -4030,6 +4030,22 @@ async fn a_claude_code_registers_by_itself() {
     let (code, said) = waiter_ends(c2.waiter_in(&e, &outside), 5).await;
     assert_eq!((code, said.as_str()), (Some(0), ""));
     assert!(!link(&c2).exists());
+
+    // `hook wait` registers at every `SessionStart` and at `Stop`, also in a Claude Code that started
+    // before the plugin was loaded or the workspace made: the person is told at each of them.
+    let notice = serde_json::json!({"systemMessage": format!(
+        "smurg: this Claude Code becomes an agent of the workspace {ws_name}; other members' mail and tasks can wake it (smurg session leave to stop)"
+    )});
+    let c5 = OwnClaude::start();
+    for source in ["compact", "fork", "resume"] {
+        let mut v = session_start(&e.proj);
+        v["source"] = source.into();
+        assert_eq!(c5.hook(&e, "SessionStart", v).await, notice, "{source}");
+    }
+    let stop = |dir: &Path| serde_json::json!({"hook_event_name": "Stop", "cwd": dir.to_string_lossy()});
+    assert_eq!(c5.hook(&e, "Stop", stop(&e.proj)).await, notice);
+    assert_eq!(c2.hook(&e, "Stop", stop(&outside)).await, serde_json::json!({}));
+    drop(c5);
 
     // Registered by hand from a folder outside the workspace while there is only one workspace: the
     // only-workspace fallback (the waiting hook registers it again after a restart, below).
@@ -5409,6 +5425,22 @@ fn the_plugin_starts_the_daemon_again() {
         }
         Killed(child)
     };
+    // The plugin's `SessionStart` hook of that Claude Code: what it prints.
+    let notice = |c: &Killed| -> String {
+        let mut cmd = base(&["hook", "SessionStart"]);
+        cmd.env("CLAUDECODE", "1")
+            .env("CLAUDE_PID", c.0.id().to_string())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let mut child = cmd.spawn().unwrap();
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            let _ = stdin.write_all(session_start(&proj).to_string().as_bytes());
+        }
+        out_of(&child.wait_with_output().unwrap()).trim().to_string()
+    };
     let link = |c: &Killed| home.join(format!("run/external/{}.json", c.0.id()));
     let ends_with_0 = |mut w: Killed| {
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -5456,8 +5488,18 @@ fn the_plugin_starts_the_daemon_again() {
     cfg.as_object_mut().unwrap().remove("auto_register");
     std::fs::write(&config, cfg.to_string()).unwrap();
 
-    // The plugin starts it again and registers its Claude Code.
+    // The plugin starts it again and registers its Claude Code; the person is told so at the start,
+    // while no daemon runs yet (the workspaces are read from the state folder).
     let c1 = claude();
+    let ws_name = proj.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        notice(&c1),
+        serde_json::json!({"systemMessage": format!(
+            "smurg: this Claude Code becomes an agent of the workspace {ws_name}; other members' mail and tasks can wake it (smurg session leave to stop)"
+        )})
+        .to_string()
+    );
+    assert!(!running());
     let _w1 = hook_wait(&c1, &[]);
     wait_until("the daemon and the register", 30, &|| {
         running() && link(&c1).exists()
@@ -5494,6 +5536,16 @@ fn the_plugin_starts_the_daemon_again() {
     assert_eq!(again.name, first.name);
     assert_ne!(again.status, SessionStatus::Exited);
 
+    // A `kill -9` leaves the link files. The next `hook wait` of a Claude Code that has one (its next
+    // `Stop`) does not take the stale link for a session: it starts the daemon again and registers it.
+    let (pid, _) = read_marker(&home).unwrap();
+    stop_by(pid, "-KILL");
+    assert!(link(&c1).exists());
+    let _w1b = hook_wait(&c1, &[]);
+    wait_until("the daemon and the register after a crash", 30, &|| {
+        running() && me(&c1).is_some_and(|s| s.id != again.id)
+    });
+
     // A SIGTERM leaves the marker, and a new `hook wait` starts the daemon again.
     let (pid, _) = read_marker(&home).unwrap();
     stop_by(pid, "-TERM");
@@ -5513,6 +5565,7 @@ fn the_plugin_starts_the_daemon_again() {
     assert!(read_marker(&home).is_none());
     wait_until("the hook to reap its daemon", 15, &|| reaped(pid));
     let c3 = claude();
+    assert_eq!(notice(&c3), "{}");
     ends_with_0(hook_wait(&c3, &[]));
     assert!(!running());
 
@@ -5581,6 +5634,11 @@ fn old_daemon(run: &Path, mode: OldDaemon) -> Arc<std::sync::Mutex<Vec<String>>>
                     let answer = match op.as_str() {
                         "status" if mode != OldDaemon::Status => serde_json::json!({"id": id, "ok": false,
                             "error": {"code": "owner_only", "message": "status needs the owner token"}}),
+                        // A 0.8.3 daemon refuses every owner op to a process of a Claude Code it
+                        // counts as an agent's.
+                        "stop" if mode != OldDaemon::Status => serde_json::json!({"id": id, "ok": false,
+                            "error": {"code": "owner_only",
+                            "message": "stop is for the machine's owner only, not for an agent"}}),
                         "session.me" if mode == OldDaemon::LinkRefused => serde_json::json!({"id": id,
                             "ok": false, "error": {"code": "unauthorized",
                             "message": "this session's token was used from a process of another session"}}),
@@ -5823,15 +5881,53 @@ fn setup_against_an_older_daemon() {
             "{text}"
         );
     }
-    assert!(text.contains("Next: ask your user whether to restart"), "{text}");
+    // In a session that daemon started, `smurg stop` is refused as well: the user runs it.
+    assert!(
+        text.contains("Next: tell your user: smurg's daemon runs an older smurg, which refuses"),
+        "{text}"
+    );
+    assert!(text.contains("stop\" in a terminal of their own"), "{text}");
     let ops = asked2.lock().unwrap().clone();
     assert!(ops.iter().all(|o| o == "status" || o == "session.me"), "{ops:?}");
+    let o = smurg(&["stop"], &session_vars(&run2, &tmp.path().join("h2")));
+    assert!(err_of(&o).contains("error: owner_only:"), "{}", err_of(&o));
     let ran = std::fs::read_to_string(&calls).unwrap();
     assert!(
         ran.lines().any(|l| l.starts_with("plugin install smurg@")),
         "{ran}"
     );
     std::fs::remove_file(&calls).unwrap();
+
+    // A Claude Code registered with that daemon (its link file): `smurg stop` is refused to it, so the
+    // `Next:` line has it leave first (the daemon then no longer counts it as an agent).
+    let run4 = tmp.path().join("h4/run");
+    let _asked4 = old_daemon(&run4, OldDaemon::StatusRefused);
+    std::fs::create_dir_all(run4.join("external")).unwrap();
+    std::fs::write(
+        run4.join("external/4321.json"),
+        serde_json::json!({"session": SessionId::from_random_bytes([7; 8]).to_string(),
+            "token": "made-up", "workspace": WorkspaceId::from_random_bytes([1; 16]).to_string()})
+        .to_string(),
+    )
+    .unwrap();
+    let registered = vec![
+        ("SMURG_HOME", tmp.path().join("h4").to_string_lossy().into_owned()),
+        ("CLAUDE_PID", "4321".to_string()),
+        ("CLAUDECODE", "1".to_string()),
+    ];
+    let o = smurg(&["setup"], &registered);
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let text = out_of(&o);
+    assert!(text.contains("ok daemon: running (an older smurg)"), "{text}");
+    let next = text.lines().find(|l| l.starts_with("Next: ")).unwrap();
+    assert!(
+        next.starts_with("Next: ask your user whether to restart smurg's daemon (the sessions smurg started end). Only if they say yes, run: ")
+            && next.contains(" session leave, then ")
+            && next.contains(" stop, then "),
+        "{text}"
+    );
+    let o = smurg(&["stop"], &registered);
+    assert!(err_of(&o).contains("error: owner_only:"), "{}", err_of(&o));
 
     // A link the daemon refuses (`session.me` answers `unauthorized`: a stale or stolen one) with
     // `status` refused is no older daemon: setup ends with `owner_only`, and no `claude` runs.

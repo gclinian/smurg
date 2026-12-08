@@ -295,13 +295,7 @@ impl Daemon {
                     .offer_task_from(*ws, spec, Some(caller.machine.machine_id))
                     .await
                     .map_err(api)?;
-                Ok(PeerRes::Task(TaskUpdate {
-                    id: t.id,
-                    state: t.state,
-                    session: t.session,
-                    result: t.result,
-                    updated_at: t.updated_at,
-                }))
+                Ok(PeerRes::Task(self.task_update(ws, &t)))
             }
             PeerReq::TaskUpdate(up) => {
                 if let Some(task) = self.apply_task_update(ws, &caller.machine, up)? {
@@ -615,6 +609,11 @@ impl Daemon {
             if up.result.is_some() {
                 rec.task.result = up.result;
             }
+            // Taken only from a machine of this account (`task_final_note` checks whose machine it
+            // is before it reads it).
+            if up.for_member.is_some() {
+                rec.worker_for_member = up.for_member;
+            }
             rec.task.updated_at = util::now_ms();
             let t = rec.task.clone();
             self.save_task(w, &up.id);
@@ -724,6 +723,7 @@ impl Daemon {
                         session: t.task.session.clone(),
                         result: t.task.result.clone(),
                         updated_at: t.task.updated_at,
+                        for_member: t.worker_is_member(w),
                     },
                 )
             })
