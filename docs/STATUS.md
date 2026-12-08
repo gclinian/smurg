@@ -20,14 +20,14 @@ Verified
   that governs tasks, tasks to a running agent (on one machine and across machines, and refused towards a peer
   without the feature), a Claude Code that registers by itself, the plugin that starts the daemon again, and the
   approval of read-only commands and of an agent's own messages. Each has automated tests in the Rust workspace, run on Linux with the stand-in for
-  Claude Code and the dev relay: in one run of `cargo test --workspace` on that branch on 2026-12-08, 372 tests pass,
+  Claude Code and the dev relay: in one run of `cargo test --workspace` on that branch on 2026-12-08, 373 tests pass,
   none fail and one is ignored (among them `setup_from_nothing`, `setup_against_an_older_daemon`,
   `background_daemon_detaches_with_a_clean_environment`, `the_plugin_starts_the_daemon_again`,
   `a_claude_code_registers_by_itself`, `task_to_a_running_agent`, `task_to_a_remote_running_agent`,
   `owner_chain_across_own_machines`, `default_grant`, `approves_only_read_only_smurg`, `approves_an_agents_own_messages` and
   `the_plugin_approves_an_agents_own_messages`); the interface's unit tests (207) and the 13 end-to-end scenarios pass too.
-  On 2026-12-08 it was also tried with the real Claude Code 2.1.339 on Linux (this development computer), in two
-  runs at commits 4622c96 and 613f111 of that branch (before its last fixes): two accounts on one computer, each
+  On 2026-12-08 parts of it were also tried with the real Claude Code 2.1.339 on Linux (this development computer),
+  as follows, in two runs at commits 4622c96 and 613f111 of that branch (before its last fixes): two accounts on one computer, each
   with its own state folder (`SMURG_HOME`), the local dev relay with its dev login, and a local file server that
   served `install.sh` and a build of the branch. Each step was driven through Claude Code's own terminal interface
   in permission mode `default`. The install line was pasted into Claude Code, which ran it and then `smurg setup`
@@ -42,7 +42,8 @@ Verified
   designed for a compound command. Since then the wake line, `smurg check` and a task's first prompt say to run each
   smurg command alone; that was not yet run with the real Claude Code. Not tried: `claude plugin marketplace add`
   and `claude plugin install` themselves (a stand-in answered them, so that the developer's own Claude Code
-  settings stayed untouched, and the plugin was loaded with `--plugin-dir`); macOS (the Mac-only code paths of this
+  settings stayed untouched, and the plugin was loaded with `--plugin-dir`); the plugin that starts the daemon again
+  after a restart of the computer; macOS (the Mac-only code paths of this
   change are compiled and tested by CI's macOS job only); the shared relay (relay.smurg.ai) and two real computers;
   a task that starts a new real Claude Code session; and the desktop app's new parts against a real daemon on a
   screen.
@@ -145,7 +146,7 @@ Not verified
   an account each on two computers, sleep and changing networks were not tried.
 - macOS on Intel was never run, and neither was Linux on arm64: their release builds come from GitHub's runners.
 - Of 0.8.4: `smurg setup` run by the real Claude Code on a Mac; `claude plugin marketplace add` and `claude plugin
-  install` themselves; whether a daemon started in the background from a Claude Code tool call outlives the Claude
+  install` themselves; the plugin that starts the daemon again after a restart of the computer; whether a daemon started in the background from a Claude Code tool call outlives the Claude
   Code session, and Claude Code's sandbox; the shared relay, and waking an agent and a task to a running agent
   across two computers; a task that starts a new real Claude Code session; the desktop app's new parts against a
   real daemon on a screen; the wake line, `smurg check` and a task's first prompt that say to run each smurg command

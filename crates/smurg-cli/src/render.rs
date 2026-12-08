@@ -818,8 +818,9 @@ pub fn check(r: &MailCheckResult, waited: Option<u64>, peek: bool, token: &str) 
 
 /// The last line of `smurg check` when mail is shown: how to run smurg commands so the plugin approves them.
 const CHECK_PLAIN_COMMANDS: &str = "Run each smurg command alone, with nothing added (no ; && | > or $(…), no \
-     `; echo $?`): smurg's plugin then approves it and your user is not asked. Write a text to a file with your \
-     file tool first, then pass --body-file.";
+     `; echo $?`): smurg's plugin then approves smurg's read-only commands and your own messages without asking \
+     your user. Write a text to a file in your working folder or a temporary folder with your file tool first, \
+     then pass --body-file.";
 
 /// The answer of `smurg task start`. `cannot_wake`: the running agent it was given to has not loaded
 /// the plugin, so smurg cannot wake it.
@@ -1102,7 +1103,8 @@ mod tests {
     #[test]
     fn check_says_to_run_each_command_alone() {
         let line = "Run each smurg command alone, with nothing added (no ; && | > or $(…), no `; echo $?`): \
-                    smurg's plugin then approves it and your user is not asked. Write a text to a file with \
+                    smurg's plugin then approves smurg's read-only commands and your own messages without \
+                    asking your user. Write a text to a file in your working folder or a temporary folder with \
                     your file tool first, then pass --body-file.";
         let out = check(&result("s", "b", "question", false), None, false, "t");
         assert_eq!(out.lines().last(), Some(line), "{out}");
@@ -1110,6 +1112,16 @@ mod tests {
         none.messages.clear();
         let out = check(&none, None, false, "t");
         assert_eq!(out, "No unread smurg mail.\n");
+    }
+
+    /// The guide an agent reads shows the same closing lines of `smurg check` as the program prints
+    /// for one question from another member.
+    #[test]
+    fn guide_sample_of_check_ends_as_the_program_does() {
+        let out = check(&result("s", "b", "question", false), None, false, "t");
+        let tail = &out[out.find("Reply with: ").unwrap()..];
+        let guide = include_str!("../skill/guide.md");
+        assert!(guide.contains(&format!("{tail}```")), "{tail}");
     }
 
     /// V4: smurg's own sentence about a task result is printed only for mail bound to a task.

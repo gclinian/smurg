@@ -255,7 +255,12 @@ mod tests {
                 }
                 // The commands in code blocks, and the inline ones (between backticks) that start
                 // with `smurg `.
+                // The closing line of a sample of `smurg check` names the forms to avoid: it is
+                // output, not a command.
                 let commands: Vec<&str> = if fenced {
+                    if line.starts_with("Run each smurg command alone, with nothing added (no ;") {
+                        continue;
+                    }
                     vec![line]
                 } else {
                     line.split('`')
