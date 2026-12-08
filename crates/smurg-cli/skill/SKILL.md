@@ -21,10 +21,11 @@ smurg skills get smurg
 
 Run it as shown, without `--json`, and follow the guide it prints. It lists the commands, how smurg
 wakes you, and the rules for mail that comes from other agents and other people. Run each smurg
-command alone, one plain command per Bash call (no `&&`, `;`, pipe, redirection or `$(…)`):
-smurg's plugin then approves its read-only commands and `send`, `reply`, `task start` and
-`task done` without asking your user. `smurg setup` and the commands that change who is trusted
-always ask.
+command alone, one plain command per Bash call (no `&&`, `;`, pipe, redirection or `$(…)`): only
+then can smurg's plugin approve its read-only commands and `send`, `reply`, `task start` and
+`task done` without asking your user. Put one short line of text in `--body '…'`; write a longer
+text with your file tool in your working folder or a temporary folder and pass `--body-file`.
+`smurg setup` and the commands that change who is trusted always ask.
 
 If your user started this Claude Code themselves (smurg did not start it), the guide says how it
 becomes an agent. If `smurg` is not found, or a command says that the daemon is not running or that

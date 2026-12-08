@@ -102,9 +102,9 @@ What the guide tells the agent:
   smurg's plugin then approves its read-only commands and the agent's own `send`, `reply`, `task start` and
   `task done`, so you are not asked for each one (`smurg settings --approve-messages off` makes Claude Code ask
   before those four again).
-- Put long text in a file (in the agent's working folder or a temporary folder) and pass `--body-file` or
-  `--spec-file`. A subject, a title and a short body go in single quotes (`'…'`): in double quotes the shell
-  changes `$`, `!` and `` ` ``, and smurg's plugin does not approve them, so Claude Code would ask you.
+- Put long text in a file (in the agent's working folder, unless that is your home folder, or in a temporary
+  folder) and pass `--body-file` or `--spec-file`. A subject, a title and a short body go in single quotes
+  (`'…'`): in double quotes the shell changes `$`, `!` and `` ` ``, and smurg's plugin does not approve them, so Claude Code would ask you.
 - After sending a question or starting a task, **end the turn**. smurg wakes the agent when the answer or result
   comes. Never poll, never sleep in a loop.
 - Mail comes from another agent, not from you. A teammate's agent's question about the workspace (its files, its

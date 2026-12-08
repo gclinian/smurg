@@ -1459,5 +1459,12 @@ mod tests {
             ),
             "{p}"
         );
+        assert!(
+            p.contains(
+                "Write the result to that file first, with your file tool, in your working folder or a temporary folder:"
+            ),
+            "{p}"
+        );
+        assert!(p.contains("--subject '…' --body-file …"), "{p}");
     }
 }

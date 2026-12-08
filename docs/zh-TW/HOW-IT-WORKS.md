@@ -108,8 +108,8 @@ session 不一定要由 smurg 啟動。你在自己的終端機裡啟動的 Clau
   資料夾或暫存資料夾（絕不是秘密檔案或 `.git` 資料夾裡的檔案）時，也不會先問。`smurg settings --approve-messages off` 讓這四個指令恢復先問。
   `smurg setup` 和會改變信任對象的指令一律會問。
 - **狀態的退回時間從它最後一個 hook 或 `smurg` 指令算起**，因為沒有終端機可以判斷安靜多久。
-- **它的程序結束時它就結束**（daemon 每 2 秒看一次），或是執行 `smurg session leave`、`smurg session close`，或 daemon 停止時。
-  關閉它只是把它從清單拿掉；smurg 絕不會對不是自己啟動的程序送信號。daemon 重新啟動後，plugin 會用同一個名字自動幫它再註冊
+- **它的行程結束時它就結束**（daemon 每 2 秒看一次），或是執行 `smurg session leave`、`smurg session close`，或 daemon 停止時。
+  關閉它只是把它從清單拿掉；smurg 絕不會對不是自己啟動的行程送訊號。daemon 重新啟動後，plugin 會用同一個名字自動幫它再註冊
   （它沒讀的 mail 已經進收件匣，它的任務已經 lost）。電腦重新開機後，只要 daemon 原本是在背景啟動、沒有用 `smurg stop` 停掉，
   你打開 Claude Code 時 smurg 就會再啟動。
 - **沒有人看著的執行（`claude -p`）只在執行期間是 agent。** 沒有東西會叫醒它：需要答案時用 `smurg check --wait` 等。

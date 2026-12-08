@@ -8,11 +8,12 @@ the `smurg` commands below act as you: from your first prompt if smurg started t
 once you have registered if your user started this Claude Code themselves (next section).
 
 Run each smurg command alone: one plain command per Bash call, with no `&&`, `;`, pipe, redirection
-or `$(…)`. Write a body, a spec or a result with your file tool first (in your working folder or a
-temporary folder) and pass it with `--body-file` or `--spec-file`. smurg's plugin approves its own
-plain commands, so your user is not asked for each `smurg check`, `send`, `reply`, `task start` and
-`task done`. `smurg setup` and the commands that change who is trusted (rule 7) are never approved
-this way: Claude Code asks your user.
+or `$(…)`. Put one short line of text in `--body '…'` (single quotes). Write a longer body, a spec or
+a result with your file tool first (in your working folder, unless that is your home folder, or in a
+temporary folder) and pass it with `--body-file` or `--spec-file`. Only in this form can smurg's
+plugin approve `smurg check`, `send`, `reply`, `task start` and `task done` without asking your
+user. `smurg setup` and the commands that change who is trusted (rule 7) are never approved this
+way: Claude Code asks your user.
 
 ## If smurg did not start this session
 
@@ -77,7 +78,8 @@ exactly.
 
 Write the text to a file with your file tool first, then pass the file. The file must be in your
 working directory, in the temporary directory (`$TMPDIR`, `/tmp`) or in `$CLAUDE_CODE_TMPDIR`;
-smurg refuses other paths with `forbidden`.
+smurg refuses other paths with `forbidden`. smurg's plugin approves the command only for a file in
+your working folder (not when that is your home folder) or a temporary folder.
 
 ```text
 smurg send --to <address> --kind question --subject '<topic>' --body-file <file>

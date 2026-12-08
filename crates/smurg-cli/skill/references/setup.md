@@ -7,8 +7,8 @@ command yourself: nothing here needs a terminal of theirs.
 
 Run each smurg command alone: one plain command per Bash call, with nothing added. No `;`, `&&`,
 pipe, redirection or `$(…)`, and no `; echo $?` after it: the command's own output says whether it
-worked. Commands in this form are the ones smurg's plugin approves later, so your user is not
-asked for each.
+worked. Only commands in this form can be approved by smurg's plugin later (never `smurg setup` and the
+commands that change who is trusted), so your user is not asked for each.
 
 1. If `smurg` is not found, install it: `curl -fsSL https://smurg.ai/install.sh | sh`. It prints where
    it put `smurg`. While that folder is not on your PATH, run smurg with that full path.

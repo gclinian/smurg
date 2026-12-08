@@ -171,7 +171,7 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
 - 本機 API 是 smurg 狀態目錄底下的一個 Unix socket，權限 0600。狀態檔案也以 0600 的權限寫入，但在磁碟上沒有加密。
 - 一個狀態目錄只會有一個 daemon：第二個會直接結束，不改動任何東西。
 - 開發用的 WebSocket 橋接（`smurg daemon --ui-bridge <port>`）只聽 127.0.0.1，需要擁有者 token，並拒絕不是來自這台電腦的網頁。
-- daemon 只會對自己啟動並記錄下來的程序送信號。
+- daemon 只會對自己啟動並記錄下來的行程送訊號。
 - **同一台電腦上的其他帳號看得到 session 的第一個提示。** session 的第一個提示是放在 `claude` 的命令列上交給它的，而這台電腦上
   每個帳號都能列出命令列（`ps`）。如果是任務，那就是任務的全文，加上派任務的人的名字和 email。在別人也會登入的電腦上，
   不要把機密寫進任務。
@@ -188,10 +188,10 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   能做的事，在 smurg session 裡一樣能做。
 - **可以執行任意 shell 指令的 agent，就能以你的身分行事，對 smurg 也一樣。** 它可以讀擁有者 token（smurg 狀態目錄裡的
   `run/owner.token`），做 app 能做的所有事：改授權、回覆你的收件匣、邀請和移除人。你自己的 agent 本來就可以這樣做（給人用的指令對它們有效）。
-  對替別的成員做事的 session，smurg 加了一道減速丘：daemon 會拒絕來自這種 `member` session 的程序、送到它 socket 的擁有者
-  token，也會拒絕從另一個 `member` session 的程序拿來用的 session token（它用 `SO_PEERCRED` 檢查呼叫者：session id 或程序群組，
-  或上層程序鏈；在 Linux 上讀 `/proc`，在 macOS 上讀一次 `ps` 的快照，這份快照最多沿用一秒，所以一秒內被重複使用的程序 id 可能會漏掉）。daemon 說這個 session 是 `member` 時，CLI 也會拒絕給人用的
-  指令。對你自己的 session 什麼都不限制。它擋不住在 session 之外啟動的程序（`setsid -f`、`nohup`），也擋不住停掉 daemon、再啟動
+  對替別的成員做事的 session，smurg 加了一道減速丘：daemon 會拒絕來自這種 `member` session 的行程、送到它 socket 的擁有者
+  token，也會拒絕從另一個 `member` session 的行程拿來用的 session token（它用 `SO_PEERCRED` 檢查呼叫者：session id 或行程群組，
+  或上層行程鏈；在 Linux 上讀 `/proc`，在 macOS 上讀一次 `ps` 的快照，這份快照最多沿用一秒，所以一秒內被重複使用的行程 id 可能會漏掉）。daemon 說這個 session 是 `member` 時，CLI 也會拒絕給人用的
+  指令。對你自己的 session 什麼都不限制。它擋不住在 session 之外啟動的行程（`setsid -f`、`nohup`），也擋不住停掉 daemon、再啟動
   一個新 daemon 的 agent。真正把關的是 Claude Code 自己的權限規則：如果你不願意讓 agent 改你的 smurg 設定，就不要讓它執行任意指令。
 - **你自己開的 Claude Code 可以讓自己變成 agent，smurg 也可以讓它變成 agent。** 在不是 smurg 啟動的 Claude Code 裡執行
   `smurg setup` 或 `smurg session register`，會以你的身分把它註冊成這台機器上某個工作區的 agent：它保有給人用的指令。能不能執行，
@@ -201,8 +201,8 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   電腦重新開機後，如果 daemon 原本是在背景啟動的（`smurg setup`、`smurg daemon --background`），而且沒有用 `smurg stop` 停掉；
   `smurg stop` 會讓它保持停止。註冊之後，它能做你其他 agent 能做的事：寄 mail，派任務在你的機器上、以及願意放行的隊友機器上
   啟動 session。別的成員寄給它的 mail 和任務，依照跟你其他 agent 相同的規則送達，並且會叫醒它。它的 session token 放在只有
-  你的帳號能讀的檔案裡（smurg 狀態目錄的 `run/external/<pid>.json`），所以你帳號的任何程序都能以它的身分行事，這點跟 smurg 啟動的
-  session 一樣，也能藉此取得你的身分；上面的程序檢查只是讓這件事變難一點。smurg 沒有註冊 session 的終端機：不管授權是什麼，
+  你的帳號能讀的檔案裡（smurg 狀態目錄的 `run/external/<pid>.json`），所以你帳號的任何行程都能以它的身分行事，這點跟 smurg 啟動的
+  session 一樣，也能藉此取得你的身分；上面的行程檢查只是讓這件事變難一點。smurg 沒有註冊 session 的終端機：不管授權是什麼，
   沒有人能透過 smurg 看它或對它打字。安裝的 plugin 的 hook 會在你這個使用者的每個 Claude Code 裡執行。對不是 agent 的
   Claude Code，它們不會連到這台電腦以外的地方：`PreToolUse` 會讀輸入和 `config.json`（為了核准 smurg 的唯讀指令和 agent 自己的訊息），`SessionStart` 和 `Stop` 會向本機的
   daemon 查詢狀態（為了那一行說明），`hook wait` 在它跑在工作區資料夾裡時會幫它註冊（電腦重新開機後，可能會先把原本在背景啟動的
@@ -265,16 +265,14 @@ smurg 會自己刪除的東西（啟動時和每小時一次）：超過 30 天�
 - `smurg setup`、背景 daemon、自己註冊的 Claude Code、重新開機後由 plugin 再啟動 daemon、唯讀指令和 agent 自己訊息的核
   准，以及交給正在跑的 agent 的任務，都有自動測試，在 Linux 上以 Claude Code 的替身跑過。其中一部分在 2026-12-08 用真
   的 Claude Code（2.1.339）試過，只在 Linux 上：同一台電腦上兩個帳號，加上開發用 relay，權限模式是 `default`，用這個分
-  支的建置版本跑了三次（最後一次在 commit 63144f3；之後程式碼只改了任務在新 session 裡的第一個提示的文字，而那個提示沒
-  有試過）。Claude Code 執行了安裝的那一行和 `smurg setup`；在工作區資料夾裡打開的 Claude Code 自己註冊（第一次）；給
+  支的建置版本跑了三次（最後一次在 commit 63144f3；之後，程式碼只改了告訴拿到任務的 agent 結果寫在哪裡、主旨怎麼加引號的文字，而那段文字沒有試過）。Claude Code 執行了安裝的那一行和 `smurg setup`；在工作區資料夾裡打開的 Claude Code 自己註冊（第一次）；給
   另一個帳號閒置的 agent 的問題，和給它正在跑的 agent 的任務，都叫醒了它，它的回答也叫醒了發問的一方。plugin 對訊息的
   核准有實際看到生效：唯讀指令和 agent 單純的 `send`、`reply`、`task start`、`task done` 都沒有跳出權限詢問就執行了。
   複合指令（`smurg check; echo exit=$?`，以及用 `;` 組出的回覆）則被詢問，這是照設計該有的結果。喚醒的那一行和 `smurg
   check` 改成要求每個 smurg 指令單獨執行之後，第三次執行時被叫醒的 agent 和拿到任務的 agent 都照著做了，那些指令都沒有
   跳出權限詢問。沒有用真的 Claude Code 試過的：`claude plugin marketplace add` 和 `claude plugin install` 本身（由替身
   回答）、重新開機後由 plugin 再啟動 daemon、任務在新 session 裡的第一個提示、Claude Code 的沙箱、macOS、共用的 relay、
-  兩台電腦，以及會開新 session 的任務。macOS 上沿著父行程往上找（讀一次 `ps` 快照）有單元測試，但這次的變更沒有在 Mac
-  上跑過，也沒有在那裡用真的 Claude Code 試過。
+  兩台電腦，以及會開新 session 的任務。macOS 上沿著父行程往上找（讀一次 `ps` 快照）有單元測試；在 Mac 上只由 CI 的 macOS 工作執行，也沒有在那裡用真的 Claude Code 試過。
 - smurg 指令的核准檢查的是 hook 自己的 `PATH`，不是 Claude Code 的 Bash 工具確切的 `PATH`（hook 看不到）：只在 Bash 工具的
   `PATH` 裡排在前面的 `smurg`，它不會發現。同樣地，相對路徑的 `--body-file` 是以 Claude Code 告訴 hook 的工作資料夾為準，而且
   檔案在核准之後、讀取之前仍可能改變。

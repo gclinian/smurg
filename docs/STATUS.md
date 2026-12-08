@@ -29,13 +29,13 @@ Verified
   `the_plugin_approves_an_agents_own_messages`); the interface's unit tests (207) and the 13 end-to-end scenarios
   pass too. On 2026-12-08 parts of it were also tried with the real Claude Code 2.1.339 on Linux (this development
   computer), as follows, in three runs at commits 4622c96, 613f111 and 63144f3 of that branch (after 63144f3 the
-  code changed only in the text of a task's first prompt in a new session, which was not tried): two accounts on
-  one computer, each with its own state folder (`SMURG_HOME`), the local dev relay with its dev login, and a local
-  file server that served `install.sh` and a build of the branch. Each step was driven through Claude Code's own
-  terminal interface in permission mode `default`. The install line was pasted into Claude Code, which ran it and
-  then `smurg setup` until `ready: yes`; the person approved Claude Code's permission prompts, named the folder and
-  typed `/reload-plugins` once, and a script confirmed the login against the dev relay in the browser's place. One
-  agent made an invite and the other joined with the link. A question to the other member's idle agent: smurg woke
+  code changed only in the text that tells an agent with a task where to write its result and how to quote a
+  subject, which was not tried): two accounts on one computer, each with its own state folder (`SMURG_HOME`), the
+  local dev relay with its dev login, and a local file server that served `install.sh` and a build of the branch.
+  Each step was driven through Claude Code's own terminal interface in permission mode `default`. The install line
+  was pasted into Claude Code, which ran it and then `smurg setup` until `ready: yes`; the person approved Claude
+  Code's permission prompts, named the folder (or chose to create a workspace) and typed `/reload-plugins` once, and a
+  script confirmed the login against the dev relay in the browser's place. One agent made an invite and the other joined with the link. A question to the other member's idle agent: smurg woke
   it, it answered, and the answer woke the asker. A task given to the other member's running agent (`smurg task
   start --to <machine>/<session>`): smurg woke it, it did the task, and the result woke the requester. In the first
   run a Claude Code opened in a workspace folder became an agent by itself, was told so, and was woken by mail. The

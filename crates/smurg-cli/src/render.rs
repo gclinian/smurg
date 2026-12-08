@@ -758,12 +758,13 @@ pub fn check(r: &MailCheckResult, waited: Option<u64>, peek: bool, token: &str) 
                 );
                 let _ = writeln!(
                     o,
-                    "Write the result to that file first, with your file tool: what you did, what you found, what is left. \
-                     `--outcome failed` means only that you could not do the task."
+                    "Write the result to that file first, with your file tool, in your working folder or a temporary folder: \
+                     what you did, what you found, what is left. `--outcome failed` means only that you could not do \
+                     the task."
                 );
                 let _ = writeln!(
                     o,
-                    "To ask the requester: smurg send --to {from} --kind question --task {t} --subject … \
+                    "To ask the requester: smurg send --to {from} --kind question --task {t} --subject '…' \
                      --body-file … and end your turn; smurg wakes you with the answer. Do not wait in a loop."
                 );
                 let _ = writeln!(
@@ -1172,8 +1173,15 @@ mod tests {
         );
         assert!(
             out.contains(
-                "--body-file … and end your turn; smurg wakes you with the answer. Do not wait in a loop.\n\
-                 Run each smurg command alone, with nothing added to the command.\n"
+                "--subject '…' --body-file … and end your turn; smurg wakes you with the answer. Do not wait in a \
+                 loop.\nRun each smurg command alone, with nothing added to the command.\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "Write the result to that file first, with your file tool, in your working folder or a temporary \
+                 folder: what you did, what you found, what is left."
             ),
             "{out}"
         );

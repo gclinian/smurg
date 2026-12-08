@@ -344,7 +344,8 @@ kept. Removed machine keys: at most 256.
   agent have automated tests, run on Linux with a stand-in for Claude Code. Some of them were tried with the real
   Claude Code (2.1.339) on 2026-12-08, on Linux only, on one computer with two accounts and the dev relay, in
   permission mode `default`, in three runs with builds of this branch (the last at commit 63144f3; after it the
-  code changed only in the text of a task's first prompt in a new session, which was not tried): Claude Code ran
+  code changed only in the text that tells an agent with a task where to write its result and how to quote a
+  subject, which was not tried): Claude Code ran
   the install line and `smurg setup`, a Claude Code opened in a workspace folder registered itself (first run), and
   a question to the other account's idle agent and a task to its running agent each woke it and its answer woke the
   asker. The plugin's approval of messages was seen to work: read-only commands and an agent's plain `send`,
@@ -355,8 +356,8 @@ kept. Removed machine keys: at most 256.
   and `claude plugin install` themselves (a stand-in answered them), the plugin that starts the daemon again after
   a restart of the computer, the first prompt of a task in a new session, Claude Code's sandbox, macOS, the shared
   relay, two computers, and a task that starts a new session. The walk up a process's parents on macOS (one `ps`
-  snapshot) has a unit test, but it was not run on a Mac for this change, and not tried there with the real Claude
-  Code.
+  snapshot) has unit tests; on a Mac they are run only by CI's macOS job, and it was not tried there with the real
+  Claude Code.
 - The approval of smurg's commands checks the hook's own `PATH`, not the exact `PATH` of Claude Code's Bash
   tool, which the hook cannot see: a `smurg` that comes first only in the Bash tool's `PATH` is not noticed. In
   the same way a relative `--body-file` is taken against the working folder Claude Code reports to the hook, and

@@ -23,11 +23,10 @@
   `owner_chain_across_own_machines`、`default_grant`、`approves_only_read_only_smurg`、
   `approves_an_agents_own_messages` 和 `the_plugin_approves_an_agents_own_messages`）；介面的單元測試（207 個）和 13
   個端對端情境也都通過。其中一部分也在 2026-12-08 於 Linux（這台開發用的電腦）上用真的 Claude Code 2.1.339 試過，在那
-  個分支的 4622c96、613f111 和 63144f3 三個 commit 各跑一次（63144f3 之後，程式碼只改了任務在新 session 裡的第一個提示
-  的文字，而那個提示沒有試過）：同一台電腦上兩個帳號，各有自己的狀態資料夾（`SMURG_HOME`），加上本機的開發用 relay 和
+  個分支的 4622c96、613f111 和 63144f3 三個 commit 各跑一次（63144f3 之後，程式碼只改了告訴拿到任務的 agent 結果寫在哪裡、主旨怎麼加引號的文字，而那段文字沒有試過）：同一台電腦上兩個帳號，各有自己的狀態資料夾（`SMURG_HOME`），加上本機的開發用 relay 和
   它的 dev login，以及一個提供 `install.sh` 和這個分支建置版本的本機檔案伺服器。每一步都透過 Claude Code 自己的終端機
   介面操作，權限模式是 `default`。把安裝的那一行貼進 Claude Code，它執行之後接著跑 `smurg setup`，直到 `ready: yes`；
-  使用者核准了 Claude Code 的權限詢問、說了資料夾的名字、打了一次 `/reload-plugins`，登入的確認則由一個腳本代替瀏覽器
+  使用者核准了 Claude Code 的權限詢問、說了資料夾的名字（或選擇建立工作區）、打了一次 `/reload-plugins`，登入的確認則由一個腳本代替瀏覽器
   對開發用 relay 完成。一個 agent 產生邀請，另一個用連結加入。問另一位成員閒置的 agent 一個問題：smurg 叫醒它，它回答，
   回答又叫醒了發問的一方。把任務交給另一位成員正在跑的 agent（`smurg task start --to <machine>/<session>`）：smurg 叫
   醒它，它做完任務，結果叫醒了派任務的一方。第一次執行時，在工作區資料夾裡打開的 Claude Code 自己變成 agent、被告知這

@@ -546,9 +546,11 @@ Tasks
   member). A receiver takes it only from its own account; such mail is shown as written by "an
   agent of your user that works for another member", not as your own user's.
 - Preamble (fixed English): who gave the task (member name and email, agent address), the task id, "When you are done run:
-  `smurg task done --id <id> --outcome succeeded|failed --body-file <file>`", "To ask the requester a question
-  run: `smurg send --to <from> --kind question --task <id> --subject … --body-file …` and end your turn; smurg
-  wakes you with the answer", "Do not wait in a loop.", "Run each smurg command alone, with nothing added to the
+  `smurg task done --id <id> --outcome succeeded|failed --body-file <file>`", "Write the result to that file
+  first, with your file tool, in your working folder or a temporary folder: what you did, what you found, what is
+  left. `--outcome failed` means only that you could not do the task.", "To ask the requester a question
+  run: `smurg send --to <from> --kind question --task <id> --subject '…' --body-file …` and end your turn; smurg
+  wakes you with the answer.", "Do not wait in a loop.", "Run each smurg command alone, with nothing added to the
   command."
 - `task done` stores the result. The requester gets it as a `result` mail, written by the requester's own
   machine (from the `TaskUpdate` when the worker is on another machine). A task session that exits without

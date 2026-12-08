@@ -158,7 +158,12 @@ mod tests {
         }
         let guide = flat(GUIDES[0].text);
         assert!(guide.contains(
-            "Write a body, a spec or a result with your file tool first (in your working folder or a temporary folder)"
+            "Write a longer body, a spec or a result with your file tool first (in your working folder, unless that \
+             is your home folder, or in a temporary folder)"
+        ));
+        assert!(guide.contains(
+            "smurg's plugin approves the command only for a file in your working folder (not when that is your \
+             home folder) or a temporary folder."
         ));
         assert!(guide.contains("Put the text of `--body`, `--subject` and `--title` in single quotes"));
     }
@@ -231,9 +236,9 @@ mod tests {
             .unwrap();
         assert!(rule < guide.find("```").unwrap(), "before the first command");
         assert!(flat(guide).contains(
-            "smurg's plugin approves its own plain commands, so your user is not asked for each `smurg check`, \
-             `send`, `reply`, `task start` and `task done`. `smurg setup` and the commands that change who is \
-             trusted (rule 7) are never approved this way: Claude Code asks your user."
+            "Only in this form can smurg's plugin approve `smurg check`, `send`, `reply`, `task start` and \
+             `task done` without asking your user. `smurg setup` and the commands that change who is trusted \
+             (rule 7) are never approved this way: Claude Code asks your user."
         ));
         assert!(
             flat(crate::SKILL_STUB).contains("Run each smurg command alone, one plain command per Bash call")
@@ -241,9 +246,10 @@ mod tests {
         // The stub says what the plugin approves as the guide does, not that it approves every
         // command (stream S8, B1).
         assert!(flat(crate::SKILL_STUB).contains(
-            "smurg's plugin then approves its read-only commands and `send`, `reply`, `task start` and \
-             `task done` without asking your user. `smurg setup` and the commands that change who is \
-             trusted always ask."
+            "only then can smurg's plugin approve its read-only commands and `send`, `reply`, `task start` \
+             and `task done` without asking your user. Put one short line of text in `--body '…'`; write a \
+             longer text with your file tool in your working folder or a temporary folder and pass \
+             `--body-file`. `smurg setup` and the commands that change who is trusted always ask."
         ));
         assert!(!crate::SKILL_STUB.contains("approves its own commands"));
         for text in all_texts() {
