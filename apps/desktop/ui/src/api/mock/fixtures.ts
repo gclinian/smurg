@@ -39,6 +39,10 @@ export const WORKSPACE: WorkspaceInfo = {
 };
 
 const viewerAsk: Grant = { role: 'viewer', mail: 'ask' };
+/** The machine's built-in default grant for members without a grant of their own (`Grant::MEMBER_DEFAULT`). */
+export const MEMBER_DEFAULT: Grant = { role: 'viewer', mail: 'allow' };
+/** The machine's default grant after a damaged `grants.json` was set aside (`Grant::CLOSED`). */
+export const CLOSED: Grant = { role: 'viewer', mail: 'ask' };
 
 /** A computer the owner removed before the app started: the signed roster still refuses its key. */
 export function removedMachines(): RemovedMachineView[] {
@@ -54,6 +58,7 @@ export function members(): MemberView[] {
       role: 'owner',
       you: true,
       grant: null,
+      grant_is_default: false,
       machines: [
         { machine_id: M.ianLaptop, name: 'ian-laptop', online: true, this_machine: true, grants_for_you: null },
         {
@@ -72,6 +77,7 @@ export function members(): MemberView[] {
       role: 'member',
       you: false,
       grant: { role: 'editor', mail: 'allow' },
+      grant_is_default: false,
       machines: [
         {
           machine_id: M.mei,
@@ -89,6 +95,7 @@ export function members(): MemberView[] {
       role: 'member',
       you: false,
       grant: viewerAsk,
+      grant_is_default: false,
       machines: [
         {
           machine_id: M.ravi,
@@ -105,7 +112,8 @@ export function members(): MemberView[] {
       email: 'sofia@example.com',
       role: 'member',
       you: false,
-      grant: viewerAsk,
+      grant: MEMBER_DEFAULT,
+      grant_is_default: true,
       machines: [{ machine_id: M.sofia, name: 'sofia-air', online: false, this_machine: false, grants_for_you: null }],
     },
   ];
@@ -541,7 +549,14 @@ export const DAMAGED_WORKSPACE: WorkspaceInfo = {
 };
 
 /** What the demo's workspace reports (dev:mock): a damaged file that was set aside. */
-export const DEMO_PROBLEMS: string[] = ['grants.json was damaged and set aside as grants.json.damaged-1764460800000: every member has the default grant (viewer, ask) until you set it again'];
+export const DEMO_PROBLEMS: string[] = [
+  'grants.json was damaged and set aside as grants.json.damaged-1764460800000: every member is viewer with mail: ask on this machine until you open it again (smurg grant --default --mail allow); the grants you had set for single members are in the set-aside file and are not applied, so after opening it, set again those that should ask (smurg grant <member> --mail ask)',
+];
+
+/** What the daemon reports for the machine while a damaged `grants.json` keeps its default closed. */
+export const DEMO_MACHINE_PROBLEMS: string[] = [
+  'a grants.json was damaged: every member without a grant of their own is viewer with mail: ask on this machine until you open it again (smurg grant --default --mail allow)',
+];
 
 export function worktrees(): WorktreeInfo[] {
   return [

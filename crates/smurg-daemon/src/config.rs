@@ -28,6 +28,20 @@ pub struct Timings {
     pub join_wait: Duration,
     /// The pause between two join attempts while it waits (10 s).
     pub join_retry: Duration,
+    /// A pause after the relay confirmed a login and before it is stored (0; tests widen the time in
+    /// which the login is finishing).
+    pub login_finish_delay: Duration,
+    /// A pause before a task that was not held is given to the running agent it names (0; tests let
+    /// the agent exit in that time).
+    pub give_task_delay: Duration,
+    /// A pause after a `TaskUpdate` made a task final and before this machine writes its requester
+    /// the note (0; tests let the worker's account leave in that time).
+    pub final_note_delay: Duration,
+    /// How long a second register of one Claude Code waits for the first one to be done (5 s).
+    pub register_wait: Duration,
+    /// A pause inside a register of a Claude Code, while it holds that Claude Code (0; tests make a
+    /// second register run out of time).
+    pub register_hold: Duration,
 }
 
 impl Default for Timings {
@@ -43,6 +57,11 @@ impl Default for Timings {
             stop_grace: Duration::from_secs(20),
             join_wait: Duration::from_secs(100),
             join_retry: Duration::from_secs(10),
+            login_finish_delay: Duration::ZERO,
+            give_task_delay: Duration::ZERO,
+            final_note_delay: Duration::ZERO,
+            register_wait: Duration::from_secs(5),
+            register_hold: Duration::ZERO,
         }
     }
 }
@@ -68,6 +87,9 @@ pub struct Config {
     pub skill_stub: String,
     /// The timings.
     pub timings: Timings,
+    /// The person's home folder (`$HOME` when `None`): a Claude Code does not register by itself in a
+    /// workspace whose folder is or holds it.
+    pub home_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -83,6 +105,7 @@ impl Config {
             ui_bridge: None,
             skill_stub: FALLBACK_STUB.to_string(),
             timings: Timings::default(),
+            home_dir: None,
         })
     }
 
@@ -96,8 +119,57 @@ impl Config {
             ui_bridge: None,
             skill_stub: FALLBACK_STUB.to_string(),
             timings: Timings::default(),
+            home_dir: None,
         }
     }
+}
+
+/// Variables Claude Code sets in the processes it starts, and smurg's own session variables.
+pub const CHILD_ENV: &[&str] = &[
+    "CLAUDECODE",
+    "AI_AGENT",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+    "CLAUDE_ENV_FILE",
+    "CLAUDE_PROJECT_DIR",
+    "CLAUDE_JOB_DIR",
+    "TRACEPARENT",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_TMPDIR",
+    "CLAUDE_CODE_INVOKED_SKILLS",
+    "CLAUDE_CODE_BRIDGE_SESSION_ID",
+    "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS",
+    "CLAUDE_CODE_ARTIFACT",
+    "SMURG_SESSION",
+    "SMURG_SESSION_TOKEN",
+    "SMURG_SOCKET",
+    "SMURG_WORKSPACE",
+    "NoDefaultCurrentDirectoryInExePath",
+];
+
+/// Prefixes of variables Claude Code sets in the processes it starts.
+pub const CHILD_ENV_PREFIXES: &[&str] = &[
+    "CLAUDE_CODE_MESSAGING_",
+    "CLAUDE_CODE_STARTER_",
+    "CLAUDE_PLUGIN_",
+    "CLAUDE_AGENT_SDK_",
+    "CLAUDE_PREVIEW_",
+];
+
+/// True for a variable that a process smurg starts must not inherit: one of [`CHILD_ENV`], one that
+/// starts with one of [`CHILD_ENV_PREFIXES`], and `GIT_EDITOR` when it is `true` (Claude Code sets that;
+/// it would make `git commit` without `-m` abort in every terminal of the app). Settings such as
+/// `SMURG_HOME`, `CLAUDE_CODE_USE_BEDROCK`, `ANTHROPIC_*` or `HTTPS_PROXY` are not in the list.
+pub fn is_child_env(name: &str, value: &str) -> bool {
+    CHILD_ENV.contains(&name)
+        || CHILD_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
+        || (name == "GIT_EDITOR" && value == "true")
 }
 
 /// `$SMURG_HOME`, or `~/.smurg/node`.
@@ -135,6 +207,20 @@ impl StatePaths {
     pub fn owner_token(&self) -> PathBuf {
         self.run().join(smurg_proto::local::OWNER_TOKEN_NAME)
     }
+    /// `run/daemon.log`: the log of a daemon started in the background.
+    pub fn daemon_log(&self) -> PathBuf {
+        self.run().join("daemon.log")
+    }
+    /// `run/daemon.started`: a daemon was started in the background and not stopped with `smurg stop`
+    /// (two lines: the pid the background start saw and the start time in unix seconds).
+    pub fn daemon_started(&self) -> PathBuf {
+        self.run().join("daemon.started")
+    }
+    /// `plugin.installed`: `smurg setup` installed the plugin (two lines: the smurg version and the
+    /// marketplace folder).
+    pub fn plugin_installed(&self) -> PathBuf {
+        self.root.join("plugin.installed")
+    }
     /// `node.key`.
     pub fn node_key(&self) -> PathBuf {
         self.root.join("node.key")
@@ -152,7 +238,7 @@ impl StatePaths {
         self.root.join("plugin")
     }
     /// `marketplace/`: a Claude Code plugin marketplace of one plugin, for a person's own Claude Code
-    /// (`smurg plugin install`).
+    /// (`smurg setup` or `smurg plugin install`).
     pub fn marketplace(&self) -> PathBuf {
         self.root.join("marketplace")
     }
@@ -167,6 +253,14 @@ impl StatePaths {
     /// `run/external/<pid>.json`: the link file of the Claude Code with this process id.
     pub fn external_link(&self, claude_pid: u32) -> PathBuf {
         self.external().join(format!("{claude_pid}.json"))
+    }
+    /// `run/left/`: a file per Claude Code process id that left (`session.leave`).
+    pub fn left(&self) -> PathBuf {
+        self.run().join(smurg_proto::local::LEFT_DIR_NAME)
+    }
+    /// `run/left/<pid>`: the Claude Code with this process id left its workspace.
+    pub fn left_marker(&self, claude_pid: u32) -> PathBuf {
+        self.left().join(claude_pid.to_string())
     }
     /// `workspaces/`.
     pub fn workspaces(&self) -> PathBuf {

@@ -8,6 +8,137 @@ at the tag `v0.7.0`.
 
 ## [0.8.4] (unreleased)
 
+The owner asked (2026-12-07) that Claude Code sets smurg up for its person, that other members' mail and tasks
+reach your agents without a click, and that a task can go to an agent that runs already.
+
+- **New: `smurg setup`.** Paste the install line into Claude Code (or run `smurg setup` yourself): it starts the
+  daemon in the background, installs the plugin for Claude Code, starts the login, registers the Claude Code that
+  runs it as an agent, and prints one line per step, `ready: yes|no` and one `Next:` line that says what is left
+  (open the login link, join or create a workspace, `/reload-plugins`). It never repeats work that is done and
+  never asks anything; `--wait` waits for the login or a join (at most 110 s), `--json` prints one document. The
+  setup guide is `smurg skills get smurg --reference references/setup.md`; it works before the plugin is
+  installed. Against a daemon of an older smurg it calls no new op and asks your user before a restart.
+- **New: `smurg daemon --background`** starts the daemon detached, with its log in `run/daemon.log` and a marker
+  `run/daemon.started`. `smurg stop` removes the marker.
+- **New: `smurg login --no-wait` and `--wait <secs>`.** The daemon now finishes a login by itself once you
+  confirm the code; a pending code is given again instead of a new one. `smurg status` shows a pending or failed
+  login.
+- **Changed: `smurg join` returns at once** when the owner's machine must allow this one (a second computer of
+  your own account): the daemon keeps trying in the background (every 10 s for 10 minutes, then every minute,
+  for at most a day), `smurg status` and `smurg setup` show it, and the folder stays reserved for it. A daemon
+  restart forgets it: run the same `smurg join` again.
+- **New: `smurg grant --default [--role viewer|editor] [--mail ask|allow]`** sets the machine's default grant
+  for every member without a grant of their own, in every workspace (never `agent`); `smurg grant <member>
+  --reset` makes a member follow the default again; `smurg members` marks such members `(default)`. The app's
+  Settings has a first row "Everyone else in the workspace".
+- **New: `smurg settings [--auto-register on|off] [--approve-messages on|off]`.** The app's Settings has both
+  switches under "Agents on <machine>".
+- **New: a task can go to a running agent.** `smurg task start --to <machine>/<session>` gives the task to that
+  agent, on this computer or another: smurg wakes it, `smurg check` shows the task (kind `task`), and the agent
+  finishes it with `smurg task done`. When that session ends first, the task is `lost` and the requester is told.
+  At most 8 tasks wait for or run on one agent. `smurg reply` on such mail says to use `smurg task done`.
+- **New: the plugin approves smurg's read-only commands and an agent's own messages.** `smurg check`, `agents`,
+  `task list`, `task show`, `session me`, `skills`, `status`, `version` and the help forms (`smurg help …`,
+  `smurg … --help`) no longer need a click in Claude Code, and neither do an agent's own `send`, `reply`,
+  `task start` and `task done`, when the command is one plain `smurg` command (no `&&`, `;`, pipe, redirection,
+  `$(…)`, backtick, or `$` outside single quotes), `smurg` there is smurg itself, the options are the command's own, and a `--body-file` or
+  `--spec-file` is a regular file in the working folder or a temporary folder that is not a secret file and not in a `.git` folder.
+  `smurg settings --approve-messages off` (or the switch in the app) makes Claude Code ask before those four
+  again; the hook reads it from `config.json`, and a file it cannot read counts as off. `smurg setup` and the
+  commands that change who is trusted or what runs keep Claude Code's own prompt. An agent that was told
+  something false can now send text to your workspaces' members without you seeing the command first.
+- **Changed: `smurg setup` in your own terminal speaks to you.** Outside Claude Code its `Next:` line has no
+  "tell your user", and the agent and wake steps say `skip … not inside Claude Code`; `--json` carries both
+  texts (`next.text` for an agent, `next.person`). A join that waits says how long (`for 3 min`, not a clock)
+  and why (`last try: …`, for example that no machine of the workspace's owner is online), in `smurg setup` and
+  `smurg status`; a second join of that workspace into another folder is refused while it waits, and the refusal
+  says how to start over: run `smurg stop` first (it ends every session smurg started), then join again. A daemon that
+  runs but does not answer in 20 s is named with its pid and its last log lines, and `Next:` says how to stop it
+  (the same for `smurg daemon --background`); the later steps of `smurg setup` then say `not checked (the daemon
+  did not answer)`, not `not checked (no daemon)`. A background start that misses its 15 s ends the process it
+  started. When the plugin was loaded once and its line stays, `Next:` says to run `smurg plugin install` and
+  `/reload-plugins` again. A person whose run installed the plugin is told on that line to type `/reload-plugins` in each
+  Claude Code that is open.
+- **Changed: the sender is told when smurg cannot wake an agent.** A task given to a registered Claude Code that
+  has not loaded the plugin (on this computer or another), and mail to one on this computer, say `smurg cannot
+  wake it (its Claude Code has not loaded the plugin): it sees … when its user next writes to it.` The task is
+  given all the same. A held task's line now says `smurg wakes you with the result, or when it is refused`.
+- **Fixed: a Claude Code registered again after a daemon restart** got a new name (`claude-2`) and lost its tasks
+  from `smurg task list`. It now gets its earlier name and workspace back when no live session holds the name,
+  and keeps the tasks it gave. A new Claude Code that reuses the process id of one that ended or left while the
+  daemon ran gets a new name. Two registers of one Claude Code at the same moment: the second is refused (`this
+  Claude Code is being registered right now: try again`) instead of going on unguarded. The daemon the plugin
+  starts after a restart of the computer is no longer a child of the plugin's hook.
+- **Changed: the plugin's approval of messages** refuses a `--body-file` or `--spec-file` taken from the working
+  folder when that folder is your home folder or holds it (a temporary folder is still fine), accepts a
+  person's address in quotes (`--to '@Ann Lee'`), and reads `approve_messages: null` in `config.json` as on,
+  as the daemon does.
+- **Changed: an invite that was refused** says `the link may be wrong, expired or used up, or the computer that
+  made it is not running smurg now`.
+- **Changed: the installer, run by Claude Code,** tells it to ask its user before a running daemon is restarted
+  and to use the full path while the folder is not on `PATH`, instead of naming commands that stop the daemon or
+  edit a shell profile.
+- **Changed: the app** shows none of the new settings (the default row, the two switches, "Always allow" on a
+  held task) against a daemon of an older smurg, and says how to restart it instead of showing a default it
+  does not have. A member with a grant of their own has "Follow the default"; for a member who follows it, the
+  form says that saving gives them a grant of their own. "Let it through" for everyone else says that a task for
+  this computer starts a new Claude Code session here. The note under damaged files says how to open the
+  default again.
+- **Changed: the guide** asks for one plain smurg command per Bash call, tells an agent to answer another
+  member's agent's question about the workspace from the workspace folder without asking its user first (no
+  secrets, nothing from outside the folder), and says that mail from an agent of your user that works for
+  another member is that member's text. `smurg check` closes with the same rule.
+- **Changed: the wake line, `smurg check` and a task's first prompt say to run each smurg command alone.** The
+  wake line is now `You have N smurg message(s). Run: smurg check (alone, with nothing added to the command)`.
+  The plugin approves only a plain command, and in a test with the real Claude Code a woken agent added
+  `; echo exit=$?` to `smurg check`, so its person was asked. `smurg check` also says that one short line of
+  text goes in `--body '…'` and a longer one in a file written with the file tool, and a task's text says to
+  write the result in the working folder or a temporary folder and quotes the subject (`--subject '…'`).
+- **New: a Claude Code opened in a workspace folder becomes an agent by itself** once the plugin is loaded (not
+  in the home folder, not in a run nobody attends, not after `smurg session leave`; `smurg settings
+  --auto-register off` turns it off). It shows one line when it does. After a daemon restart it registers again
+  under the same name.
+- **New: smurg starts again when you open Claude Code after a restart of the computer**, when its daemon was
+  started in the background (`smurg setup`, `smurg daemon --background`) and not stopped with `smurg stop`, and
+  auto-register is on. `smurg stop` keeps it stopped.
+- **New: the plugin holds `bin/smurg`**, so `smurg` is on the Bash `PATH` of a Claude Code that loaded it, also
+  when `~/.local/bin` is not.
+- **Changed: people commands work in your own Claude Code**: one you started (registered or not), and a session
+  smurg started for you, also after it was given another member's task. They are refused (`owner_only`) only in
+  a session that works for another member: one smurg started for a task that began with another member, or one
+  another member started. `smurg session me` says which.
+- **Changed: other members' mail and tasks are delivered by default.** The machine's default grant is `viewer`
+  with mail `allow`, and the mail setting now governs tasks too: with `allow` their mail wakes your agents and
+  their tasks run; with `ask` both wait in your inbox. `mail: allow` now lets tasks run too, also in a grant
+  saved by 0.8.3; `smurg grant <member> --mail ask` makes mail and tasks wait. `smurg grant --default --mail ask`
+  makes them wait for everyone without a grant of their own. `always` now works for held tasks (it sets
+  `mail: allow`). Typing into terminals, starting sessions and making worktrees by direct request still need the
+  `agent` role.
+- **Changed: a damaged `grants.json` sets the machine's default grant to `viewer` with mail `ask`** (written to
+  `config.json`, so a restart keeps it) until you open it again with `smurg grant --default --mail allow`.
+- **Changed: sessions also lose the variables Claude Code sets for its own processes**
+  (`CLAUDE_CODE_MESSAGING_*`, `CLAUDE_PLUGIN_*`, `GIT_EDITOR=true`, …). A daemon started in the background keeps
+  the provider and proxy settings of the command that started it (`CLAUDE_CODE_USE_*`, `ANTHROPIC_*`, `AWS_*`,
+  `HTTPS_PROXY`).
+- **Changed: a session's token used from a process of a session that works for another member is refused**
+  (`unauthorized`), as the owner token is (`owner_only`). On macOS the daemon now walks a process's parents too
+  (one `ps` snapshot), as it does on Linux.
+- **Fixed: a teammate's task result was shown as your own user's.** The result mail now names the worker's
+  member.
+- **Fixed: mail from an agent that works for another member was shown as your own user's.** It is now marked as
+  that member's text.
+- **Fixed: the depth of an agent with several tasks** was taken from its first task only; it is now the deepest.
+- **Fixed: a clean `smurg stop` ended a registered Claude Code's wait for good**; the plugin now registers it
+  again when the daemon is back.
+- **Fixed: two registers of one Claude Code at the same time** (the plugin and `smurg setup`) gave two sessions;
+  they now give one.
+- **Fixed: inside a session `smurg` did not find a registered Claude Code's link file** when `SMURG_HOME` was not
+  set there; it now looks next to the daemon's socket.
+- **Compatibility.** The protocol stays 8. A 0.8.3 peer cannot take tasks for a running agent (the requester
+  says so). A task from a 0.8.3 computer of your own runs as a session that works for another member (no people
+  commands). A 0.8.3 computer of your own shows mail from such sessions as your own user's. A 0.8.3 receiver still
+  holds tasks from viewers. `grants.json` keeps its 0.8.3 shape. After the upgrade restart the daemon (`smurg
+  setup` says so).
 - **Fixed: an agent took its own person's other computer for a stranger.** Found with a real Claude Code on a
   Mac and one on a Linux server, both of one account: the Mac's agent had the answer to the server agent's
   question and held it, "because that agent belongs to another member", until its person said it was theirs.

@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod approve;
 mod attach;
 mod client;
 mod hook;
@@ -18,6 +19,7 @@ mod inside;
 mod out;
 mod render;
 mod sanitize;
+mod setup;
 mod skills;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -30,7 +32,7 @@ use smurg_proto::types::{
     Address, InboxAnswer, MailKind, MailPolicy, Role, SessionKind, TaskOutcome, WorktreeSpec,
 };
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The stub of `skills/smurg/SKILL.md`, written into the plugin directory by the daemon.
 pub const SKILL_STUB: &str = include_str!("../skill/SKILL.md");
@@ -55,8 +57,24 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Run the daemon in the foreground.
+    /// Set smurg up on this computer: start the daemon, install the plugin, start the login, make this
+    /// Claude Code an agent, and say what is left. Run it again after each step.
+    Setup {
+        /// Wait for the login or a join (seconds; 90 without a value, at most 110).
+        #[arg(long, value_name = "SECS", num_args = 0..=1)]
+        wait: Option<Option<u64>>,
+        /// The session name of this Claude Code as an agent (claude-1 … when left out).
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Run the daemon (in the foreground; `--background` starts it detached, with a log).
     Daemon {
+        /// Start the daemon detached from this terminal, with a log in run/daemon.log.
+        #[arg(long)]
+        background: bool,
+        /// Used only by the background start.
+        #[arg(long, hide = true)]
+        detached_child: bool,
         /// Also serve the local API as a WebSocket on 127.0.0.1:<port> (development and tests).
         #[arg(long, value_name = "PORT")]
         ui_bridge: Option<u16>,
@@ -65,8 +83,8 @@ enum Cmd {
     Status,
     /// Stop the daemon (its sessions end).
     Stop,
-    /// Log in at a relay (a browser page confirms the code), or at a dev relay with --dev-name and
-    /// --dev-email.
+    /// Log in at a relay: a browser page confirms the code (`--no-wait` returns at once; the daemon
+    /// finishes the login). A dev relay takes --dev-name and --dev-email.
     Login {
         /// The relay origin.
         #[arg(long)]
@@ -77,6 +95,13 @@ enum Cmd {
         /// The email for a dev relay's login.
         #[arg(long, requires = "dev_name")]
         dev_email: Option<String>,
+        /// Print the address and the code and return; the daemon finishes the login when it is
+        /// confirmed (`smurg status` shows it).
+        #[arg(long, conflicts_with_all = ["wait", "dev_name"])]
+        no_wait: bool,
+        /// Wait at most this many seconds (1 to 110) for the login in progress.
+        #[arg(long, value_name = "SECS", value_parser = clap::value_parser!(u64).range(1..=110), conflicts_with = "dev_name")]
+        wait: Option<u64>,
     },
     /// Forget the relay account.
     Logout,
@@ -101,7 +126,8 @@ enum Cmd {
     /// Remove one machine from the workspace (the owner's machine only).
     #[command(subcommand)]
     Machine(MachineCmd),
-    /// Join a workspace with an invite link.
+    /// Join a workspace with an invite link (returns at once when the owner's machine must allow this
+    /// one; smurg keeps trying in the background).
     Join {
         /// The invite link.
         link: String,
@@ -113,16 +139,34 @@ enum Cmd {
     },
     /// The members, their machines and the grants this machine gives them.
     Members,
-    /// Set what a member may do on this machine.
+    /// Set what a member may do on this machine, or the default for members without a grant of their
+    /// own.
     Grant {
         /// The member (name or account id).
-        member: String,
-        /// viewer, editor or agent.
+        #[arg(required_unless_present = "default", conflicts_with = "default")]
+        member: Option<String>,
+        /// Set this machine's default for members without a grant of their own (every workspace).
+        #[arg(long)]
+        default: bool,
+        /// Remove the member's own grant: they follow this machine's default again.
+        #[arg(long, conflicts_with_all = ["role", "mail", "default"])]
+        reset: bool,
+        /// viewer, editor or agent (the default: viewer or editor).
         #[arg(long)]
         role: Option<RoleArg>,
-        /// ask or allow.
+        /// ask or allow: the mail setting governs mail and tasks alike.
         #[arg(long)]
         mail: Option<MailArg>,
+    },
+    /// This machine's settings: the default grant, auto-register and the approval of agents' messages.
+    Settings {
+        /// A Claude Code opened in a workspace folder becomes an agent by itself.
+        #[arg(long, value_name = "on|off")]
+        auto_register: Option<OnOff>,
+        /// The plugin lets an agent's own send, reply, task start and task done run without Claude
+        /// Code's question.
+        #[arg(long, value_name = "on|off")]
+        approve_messages: Option<OnOff>,
     },
     /// The inbox: held mail and tasks, mail to you, sessions that need you.
     Inbox {
@@ -169,7 +213,7 @@ enum Cmd {
         /// The hook event, or `wait` (the background hook that wakes a registered session).
         event: String,
     },
-    /// The smurg plugin for a Claude Code you started yourself (not one smurg started).
+    /// The smurg plugin for a Claude Code you started yourself (`smurg setup` installs it).
     #[command(subcommand)]
     Plugin(PluginCmd),
     /// Print the version.
@@ -285,7 +329,8 @@ enum SessionCmd {
 
 #[derive(Subcommand)]
 enum PluginCmd {
-    /// Install the plugin in Claude Code for your user (`claude plugin install smurg@smurg`).
+    /// Install the plugin in Claude Code for your user (`claude plugin install smurg@smurg`; `smurg
+    /// setup` does it too).
     Install,
     /// Remove it again.
     Uninstall,
@@ -402,9 +447,10 @@ struct ReplyArgs {
 
 #[derive(Subcommand)]
 enum TaskCmd {
-    /// Give a task to a machine (a new claude session there).
+    /// Give a task to a machine (a new claude session there) or to a running agent.
     Start {
-        /// A machine name, or an agent address (<machine>/<session>) for that agent's machine.
+        /// A machine name (a new agent there), or an agent's address <machine>/<session> (that running
+        /// agent gets the task).
         #[arg(long)]
         to: Address,
         #[command(flatten)]
@@ -412,9 +458,10 @@ enum TaskCmd {
         /// A short title.
         #[arg(long)]
         title: Option<String>,
-        /// current (the workspace folder) or new:<name> (a new worktree).
-        #[arg(long, default_value = "current")]
-        worktree: WorktreeSpec,
+        /// current (the workspace folder; the default) or new:<name> (a new worktree). Only for a task
+        /// to a machine: a running agent works where it is.
+        #[arg(long)]
+        worktree: Option<WorktreeSpec>,
         /// Reuse the request id of an earlier try.
         #[arg(long)]
         request_id: Option<String>,
@@ -475,6 +522,31 @@ enum RoleArg {
 enum MailArg {
     Ask,
     Allow,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OnOff {
+    On,
+    Off,
+}
+
+impl RoleArg {
+    fn role(self) -> Role {
+        match self {
+            RoleArg::Viewer => Role::Viewer,
+            RoleArg::Editor => Role::Editor,
+            RoleArg::Agent => Role::Agent,
+        }
+    }
+}
+
+impl MailArg {
+    fn policy(self) -> MailPolicy {
+        match self {
+            MailArg::Ask => MailPolicy::Ask,
+            MailArg::Allow => MailPolicy::Allow,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -567,7 +639,7 @@ fn need_session(what: &str) -> Result<(), CliError> {
     }
     let message = if client::claude_pid().is_some() {
         format!(
-            "`smurg {what}` is for an agent, and this Claude Code is not one yet: run `smurg session register` first (`smurg skills get smurg` says when)"
+            "`smurg {what}` is for an agent, and this Claude Code is not one yet: run `smurg setup` (it registers it)"
         )
     } else {
         format!(
@@ -596,8 +668,7 @@ fn session_register(
             "`smurg session register` is run by a Claude Code about itself (CLAUDE_PID is not set here): ask the Claude Code you want in the workspace to run it",
         ));
     };
-    // Registered already: the daemon refuses the owner's auth from a registered session's processes,
-    // so ask as that session.
+    // Registered already: ask as that session.
     if let Some(link) = client::registered_session()
         && let Ok(mut c) = Client::connect_with(Auth::Session {
             session: link.session,
@@ -626,12 +697,13 @@ fn session_register(
         return Ok(());
     }
     let cwd = std::env::current_dir()?;
-    let r = Client::connect_with(client::owner_auth_for_register()?)?.call(SessionRegisterParams {
+    let r = Client::connect_with(client::owner_auth()?)?.call(SessionRegisterParams {
         workspace: ws,
         cwd: cwd.to_string_lossy().into_owned(),
         name,
         title,
         claude_pid,
+        auto: false,
     })?;
     if json {
         return print_json(&r);
@@ -650,48 +722,38 @@ fn session_register(
 
 /// `smurg plugin …`: the plugin for a person's own Claude Code.
 fn plugin_cmd(cmd: PluginCmd, json: bool) -> Result<(), CliError> {
-    if inside::in_session() {
-        return Err(inside::owner_only());
-    }
-    let paths = smurg_daemon::StatePaths::new(client::state_dir()?);
-    let exe = std::env::current_exe()?;
-    let write = || {
-        smurg_daemon::util::private_dir(&paths.root)?;
-        smurg_daemon::plugin::write_marketplace(&paths, &exe.to_string_lossy(), SKILL_STUB)
-    };
-    let market = paths.marketplace();
-    let plugin = format!("smurg@{}", smurg_daemon::plugin::MARKETPLACE_NAME);
-    let claude = std::env::var("SMURG_CLAUDE_BIN").unwrap_or_else(|_| "claude".to_string());
-    let run = |args: &[&str]| -> Result<bool, CliError> {
-        let out = std::process::Command::new(&claude)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|e| {
-                CliError::new(
-                    ErrorCode::NotFound,
-                    format!(
-                        "cannot run Claude Code ({claude:?}): {e}. Install it, or set SMURG_CLAUDE_BIN to its full path"
-                    ),
-                )
+    // The standing check of the people commands (section 3 rule 5): a session that works for another
+    // member may not change the plugin. `path` only reads. When the daemon runs, one owner-token round
+    // trip follows also without a session, so that the daemon's process check refuses a process of a
+    // `member` session that dropped its session variables (no daemon op guards these commands).
+    if !matches!(cmd, PluginCmd::Path) {
+        let checked = Client::connect().and_then(|mut c| {
+            c.require_owner_standing(match cmd {
+                PluginCmd::Install => "plugin install",
+                _ => "plugin uninstall",
             })?;
-        if !json {
-            for text in [&out.stdout, &out.stderr] {
-                for line in String::from_utf8_lossy(text)
-                    .lines()
-                    .filter(|l| !l.trim().is_empty())
-                {
-                    say!("  claude: {}", sanitize::show_line(line));
-                }
+            match c.call(StatusParams {}) {
+                Ok(_) => Ok(()),
+                // A daemon of an older smurg refuses a registered Claude Code the owner token and
+                // cannot judge the standing: nothing to check there.
+                Err(e) if c.refused_by_older(&e)? => Ok(()),
+                Err(e) => Err(e),
             }
+        });
+        match checked {
+            Ok(()) => {}
+            Err(e) if e.code == ErrorCode::DaemonNotRunning => {}
+            Err(e) => return Err(e),
         }
-        Ok(out.status.success())
-    };
-    let failed =
-        |what: &str| CliError::new(ErrorCode::Internal, format!("`claude {what}` failed (see above)"));
+    }
+    // Inside a session the state directory is the one of the daemon the session belongs to.
+    let paths = smurg_daemon::StatePaths::new(client::daemon_state_dir()?);
+    let claude = setup::claude_command();
     match cmd {
         PluginCmd::Path => {
-            write()?;
+            let exe = std::env::current_exe()?;
+            smurg_daemon::util::private_dir(&paths.root)?;
+            smurg_daemon::plugin::write_marketplace(&paths, &exe.to_string_lossy(), SKILL_STUB)?;
             let dir = paths.marketplace_plugin();
             if json {
                 print_json(&serde_json::json!({ "path": dir }))
@@ -701,38 +763,44 @@ fn plugin_cmd(cmd: PluginCmd, json: bool) -> Result<(), CliError> {
             }
         }
         PluginCmd::Install => {
-            write()?;
-            let market = market.to_string_lossy().into_owned();
-            // A marketplace of that name from an earlier install may point at another state folder.
-            let _ = std::process::Command::new(&claude)
-                .args([
-                    "plugin",
-                    "marketplace",
-                    "remove",
-                    smurg_daemon::plugin::MARKETPLACE_NAME,
-                ])
-                .stdin(std::process::Stdio::null())
-                .output();
-            if !run(&["plugin", "marketplace", "add", &market])? {
-                return Err(failed("plugin marketplace add"));
-            }
-            if !run(&["plugin", "install", &plugin, "--scope", "user"])? {
-                return Err(failed("plugin install"));
-            }
+            let r = setup::install_plugin(&claude)?;
             if json {
-                return print_json(&serde_json::json!({ "installed": plugin, "marketplace": market }));
+                return print_json(
+                    &serde_json::json!({ "installed": r.plugin, "marketplace": r.marketplace }),
+                );
             }
-            say!("installed {plugin} for your user (from {market})");
+            for line in &r.lines {
+                say!("  claude: {line}");
+            }
             say!(
-                "A Claude Code you start from now on has the smurg skill and hooks. To make one an agent of a"
+                "installed {} for your user (from {})",
+                r.plugin,
+                r.marketplace.display()
             );
             say!(
-                "workspace, ask it to join smurg (it runs `smurg session register`). Sessions that never register"
+                "A Claude Code opened in a workspace folder becomes an agent by itself once the plugin is loaded"
             );
-            say!("are not touched: the hooks answer at once for them.");
+            say!("(/reload-plugins or a new Claude Code); `smurg setup` registers the one that runs it.");
             Ok(())
         }
         PluginCmd::Uninstall => {
+            let plugin = format!("smurg@{}", smurg_daemon::plugin::MARKETPLACE_NAME);
+            // The same way as the install: Claude Code's own variables removed, stdin closed, at most
+            // 20 s per call.
+            let run = |args: &[&str]| -> Result<bool, CliError> {
+                let (ok, lines) = setup::run_claude(&claude, args).map_err(|e| {
+                    CliError::new(
+                        ErrorCode::NotFound,
+                        format!("{e}. Install it, or set SMURG_CLAUDE_BIN to its full path"),
+                    )
+                })?;
+                if !json {
+                    for line in lines {
+                        say!("  claude: {line}");
+                    }
+                }
+                Ok(ok)
+            };
             let a = run(&["plugin", "uninstall", &plugin])?;
             let b = run(&[
                 "plugin",
@@ -740,6 +808,7 @@ fn plugin_cmd(cmd: PluginCmd, json: bool) -> Result<(), CliError> {
                 "remove",
                 smurg_daemon::plugin::MARKETPLACE_NAME,
             ])?;
+            let _ = std::fs::remove_file(paths.plugin_installed());
             if json {
                 return print_json(&serde_json::json!({ "uninstalled": a, "marketplace_removed": b }));
             }
@@ -806,7 +875,9 @@ fn find_session_on(
 
 fn run(cli: Cli) -> Result<(), CliError> {
     let json = cli.json;
-    let ws = cli.workspace;
+    // Inside a session, the people commands act on its workspace unless `--workspace` names another.
+    let explicit_ws = cli.workspace;
+    let ws = explicit_ws.or_else(client::own_workspace);
     match cli.cmd {
         Cmd::Hook { event } => {
             // Reached only when `hook` is not the first argument (for example after --json).
@@ -828,7 +899,22 @@ fn run(cli: Cli) -> Result<(), CliError> {
             Ok(())
         }
         Cmd::Skills(cmd) => skills::run(cmd_skills(cmd), json),
-        Cmd::Daemon { ui_bridge } => run_daemon(ui_bridge),
+        Cmd::Setup { wait, name } => setup::run(setup::SetupArgs {
+            wait,
+            workspace: explicit_ws,
+            name,
+            json,
+        }),
+        Cmd::Daemon {
+            background: true,
+            ui_bridge,
+            ..
+        } => daemon_background(ui_bridge, json),
+        Cmd::Daemon {
+            detached_child,
+            ui_bridge,
+            ..
+        } => run_daemon(ui_bridge, detached_child),
         Cmd::Status => {
             let r = Client::connect()?.call(StatusParams {})?;
             if json {
@@ -845,7 +931,11 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 ),
                 None => say!("account: not logged in (local account)"),
             }
-            render::workspaces(&r.workspaces);
+            render::status_lines(&r);
+            // While a join waits, the hint to create a workspace is not the next step.
+            if !(r.workspaces.is_empty() && r.joins.iter().any(|j| j.waiting)) {
+                render::workspaces(&r.workspaces);
+            }
             Ok(())
         }
         Cmd::Stop => {
@@ -858,9 +948,82 @@ fn run(cli: Cli) -> Result<(), CliError> {
             Ok(())
         }
         Cmd::Login {
+            relay, no_wait: true, ..
+        } => {
+            let mut c = Client::connect()?;
+            c.require_api()?;
+            let s = c.call(LoginStartParams { relay })?;
+            if json {
+                return print_json(&s);
+            }
+            say!(
+                "Open {} and confirm the code {}",
+                render::l(&s.verification_uri),
+                render::l(&s.user_code)
+            );
+            say!("the daemon finishes the login when you confirm it; smurg status shows it");
+            Ok(())
+        }
+        Cmd::Login { wait: Some(secs), .. } => {
+            let mut c = Client::connect()?;
+            c.require_api()?;
+            let r = c.call_id(
+                RequestId::Str(new_request_id()),
+                LoginWaitParams {
+                    timeout_secs: Some(secs),
+                },
+                Duration::from_secs(secs + 30),
+            );
+            match r {
+                Ok(r) => {
+                    if json {
+                        return print_json(&r);
+                    }
+                    say!(
+                        "logged in as {} <{}> at {}",
+                        render::l(&r.account.name),
+                        render::l(&r.account.email),
+                        render::l(&r.account.relay)
+                    );
+                    Ok(())
+                }
+                // The wait ended, or the code expired (`timeout` too): `status` tells them apart.
+                Err(e) if e.code == ErrorCode::Timeout => {
+                    let st = c.call(StatusParams {})?;
+                    let said = render::login_wait_ended(&st, &e.message)
+                        .map_err(|m| CliError::new(ErrorCode::Timeout, m))?;
+                    if json {
+                        return match (&st.login, &st.account) {
+                            (None, Some(a)) => print_json(&LoginResult { account: a.clone() }),
+                            _ => print_json(&serde_json::json!({ "waiting": st.login })),
+                        };
+                    }
+                    say!("{said}");
+                    Ok(())
+                }
+                // No login in progress: one that failed or expired says why, and how to get a new
+                // code (not the op's own words).
+                Err(e) if e.code == ErrorCode::BadRequest => {
+                    let st = c.call(StatusParams {})?;
+                    let said = render::login_wait_ended(&st, "no login in progress")
+                        .map_err(|m| CliError::new(ErrorCode::BadRequest, m))?;
+                    if json {
+                        return match (&st.login, &st.account) {
+                            (None, Some(a)) => print_json(&LoginResult { account: a.clone() }),
+                            _ => print_json(&serde_json::json!({ "waiting": st.login })),
+                        };
+                    }
+                    say!("{said}");
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        }
+        Cmd::Login {
             relay,
             dev_name,
             dev_email,
+            ..
         } => {
             let mut c = Client::connect()?;
             let r = match (dev_name, dev_email) {
@@ -981,7 +1144,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
             Ok(())
         }
         Cmd::Member(MemberCmd::Remove { member }) => {
-            let r = Client::connect()?.call(MemberRemoveParams {
+            let mut c = Client::connect()?;
+            let r = c.call(MemberRemoveParams {
                 workspace: ws,
                 member,
             })?;
@@ -991,22 +1155,24 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if let Some(n) = r.invites_revoked {
                 say!("removed; {n} open invite(s) revoked with it");
             }
-            render::members(&r);
+            render::members(&r, c.daemon_api()? >= smurg_proto::local::LOCAL_API);
             Ok(())
         }
         Cmd::Machine(MachineCmd::Remove { machine }) => {
-            let r = Client::connect()?.call(MachineRemoveParams {
+            let mut c = Client::connect()?;
+            let r = c.call(MachineRemoveParams {
                 workspace: ws,
                 machine,
             })?;
             if json {
                 return print_json(&r);
             }
-            render::members(&r);
+            render::members(&r, c.daemon_api()? >= smurg_proto::local::LOCAL_API);
             Ok(())
         }
         Cmd::Machine(MachineCmd::Forgive { machine }) => {
-            let r = Client::connect()?.call(MachineForgiveParams {
+            let mut c = Client::connect()?;
+            let r = c.call(MachineForgiveParams {
                 workspace: ws,
                 machine: machine.clone(),
             })?;
@@ -1017,7 +1183,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 "forgave {}: it may join again with an invite",
                 render::l(&machine)
             );
-            render::members(&r);
+            render::members(&r, c.daemon_api()? >= smurg_proto::local::LOCAL_API);
             Ok(())
         }
         Cmd::Join {
@@ -1027,13 +1193,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
         } => {
             let folder = std::path::absolute(&folder)?;
             let mut c = Client::connect()?;
-            if !json {
-                // The join may wait (up to about 100 s) for the owner to approve this machine.
-                say!(
-                    "joining… when your account is already a member, this waits for the owner's approval on their machine"
-                );
-            }
-            let r = c.call(JoinParams {
+            c.require_api()?;
+            let r = c.call(JoinStartParams {
                 link,
                 folder: folder.to_string_lossy().into_owned(),
                 machine_name,
@@ -1041,40 +1202,87 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            say!("joined {} ({})", render::l(&r.workspace.name), r.workspace.id);
+            render::joined(&r);
             Ok(())
         }
         Cmd::Members => {
-            let r = Client::connect()?.call(MembersParams { workspace: ws })?;
+            let mut c = Client::connect()?;
+            let r = c.call(MembersParams { workspace: ws })?;
             if json {
                 return print_json(&r);
             }
-            render::members(&r);
+            render::members(&r, c.daemon_api()? >= smurg_proto::local::LOCAL_API);
             Ok(())
         }
-        Cmd::Grant { member, role, mail } => {
-            let r = Client::connect()?.call(GrantSetParams {
+        Cmd::Grant {
+            member,
+            default,
+            reset,
+            role,
+            mail,
+        } => {
+            let mut c = Client::connect()?;
+            let role = role.map(RoleArg::role);
+            let mail = mail.map(MailArg::policy);
+            let Some(member) = member.filter(|_| !default) else {
+                c.require_api()?;
+                let changes = role.is_some() || mail.is_some();
+                let r = c.call(GrantDefaultParams { role, mail })?;
+                if json {
+                    return print_json(&r);
+                }
+                say!(
+                    "members without a grant of their own {} role {} and mail {} on this machine (every workspace)",
+                    if changes { "now have" } else { "have" },
+                    render::role(r.grant.role),
+                    render::policy(r.grant.mail)
+                );
+                return Ok(());
+            };
+            if reset {
+                c.require_api()?;
+            }
+            let r = c.call(GrantSetParams {
                 workspace: ws,
                 member,
-                role: role.map(|r| match r {
-                    RoleArg::Viewer => Role::Viewer,
-                    RoleArg::Editor => Role::Editor,
-                    RoleArg::Agent => Role::Agent,
-                }),
-                mail: mail.map(|m| match m {
-                    MailArg::Ask => MailPolicy::Ask,
-                    MailArg::Allow => MailPolicy::Allow,
-                }),
+                role,
+                mail,
+                reset,
             })?;
             if json {
                 return print_json(&r);
             }
-            say!(
-                "{} now has role {} and mail {} on this machine",
-                r.user_id,
-                render::role(r.grant.role),
-                render::policy(r.grant.mail)
-            );
+            if reset {
+                say!(
+                    "{} follows this machine's default again (role {}, mail {})",
+                    r.user_id,
+                    render::role(r.grant.role),
+                    render::policy(r.grant.mail)
+                );
+            } else {
+                say!(
+                    "{} now has role {} and mail {} on this machine",
+                    r.user_id,
+                    render::role(r.grant.role),
+                    render::policy(r.grant.mail)
+                );
+            }
+            Ok(())
+        }
+        Cmd::Settings {
+            auto_register,
+            approve_messages,
+        } => {
+            let mut c = Client::connect()?;
+            c.require_api()?;
+            let r = c.call(SettingsSetParams {
+                auto_register: auto_register.map(|o| matches!(o, OnOff::On)),
+                approve_messages: approve_messages.map(|o| matches!(o, OnOff::On)),
+            })?;
+            if json {
+                return print_json(&r);
+            }
+            render::settings(&r);
             Ok(())
         }
         Cmd::Inbox { cmd: None } => {
@@ -1173,7 +1381,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
             Ok(())
         }
         Cmd::Plugin(cmd) => plugin_cmd(cmd, json),
-        Cmd::Session(SessionCmd::Register { name, title }) => session_register(ws, name, title, json),
+        Cmd::Session(SessionCmd::Register { name, title }) => {
+            session_register(explicit_ws, name, title, json)
+        }
         Cmd::Session(SessionCmd::Me) => {
             need_session("session me")?;
             let r = Client::connect()?.call(SessionMeParams {})?;
@@ -1194,6 +1404,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             }
             say!("workspace: {}", r.workspace);
             say!("status: {}", render::status(r.session.status));
+            say!("{}", render::people_commands(r.standing));
             if r.session.external {
                 say!(
                     "started by: your user (registered; smurg has no terminal of it). hooks: {}",
@@ -1412,6 +1623,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
             request_id,
         }) => {
             need_session("task start")?;
+            // An agent address gives the task to that running agent.
+            let to_agent = matches!(to, Address::Agent { .. } | Address::Session(_));
             let spec = read_text(
                 spec.spec,
                 spec.spec_file,
@@ -1427,7 +1640,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                         to,
                         spec,
                         title,
-                        worktree,
+                        worktree: worktree.unwrap_or_default(),
                     },
                     Duration::from_secs(180),
                 )
@@ -1435,7 +1648,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            render::task_started(&r.task);
+            render::task_started(&r.task, to_agent, r.cannot_wake);
             Ok(())
         }
         Cmd::Task(TaskCmd::List) => {
@@ -1584,7 +1797,64 @@ fn cmd_skills(cmd: SkillsCmd) -> skills::Request {
     }
 }
 
-fn run_daemon(ui_bridge: Option<u16>) -> Result<(), CliError> {
+/// `smurg daemon --background`.
+fn daemon_background(ui_bridge: Option<u16>, json: bool) -> Result<(), CliError> {
+    if ui_bridge.is_some() {
+        return Err(CliError::new(
+            ErrorCode::BadRequest,
+            "--background and --ui-bridge exclude each other (the app starts its own daemon with the bridge)",
+        ));
+    }
+    let s = setup::start_background()?;
+    let log = s.log.to_string_lossy().into_owned();
+    if s.started {
+        let pid = s.pid.unwrap_or_default();
+        if json {
+            return print_json(&serde_json::json!({
+                "started": true, "pid": pid, "version": env!("CARGO_PKG_VERSION"), "log": log,
+            }));
+        }
+        say!(
+            "smurg daemon {} started in the background (pid {pid}); log: {log}",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
+    let mut c = Client::connect()?;
+    // A daemon that took the connection and hangs is said as `smurg setup` says it, after as long.
+    c.limit_calls(Instant::now() + setup::CALL_LIMIT, setup::CALL_LIMIT);
+    let no_answer = |e: CliError| {
+        if e.code == ErrorCode::Timeout {
+            CliError::new(ErrorCode::Unavailable, setup::no_answer_detail().1)
+        } else {
+            e
+        }
+    };
+    let (version, pid) = match c.call(StatusParams {}) {
+        Ok(st) => (Some(st.version), Some(st.pid)),
+        // Only a daemon of an older smurg (its `session.me` has no standing) is reported as one;
+        // any other refusal stands.
+        Err(e) if c.refused_by_older(&e).map_err(no_answer)? => (None, None),
+        Err(e) => return Err(no_answer(e)),
+    };
+    if json {
+        return print_json(&serde_json::json!({
+            "started": false, "pid": pid, "version": version, "log": log,
+        }));
+    }
+    match (version, pid) {
+        (Some(v), Some(p)) => say!("smurg daemon {} is running already (pid {p})", render::l(&v)),
+        _ => say!("smurg daemon is running already (an older smurg)"),
+    }
+    Ok(())
+}
+
+fn run_daemon(ui_bridge: Option<u16>, detached_child: bool) -> Result<(), CliError> {
+    // The background start's child leaves the session and the process group of the command that
+    // started it, so the end of that command (a tool call of Claude Code) does not reach it.
+    if detached_child && let Err(e) = rustix::process::setsid() {
+        esay!("smurg daemon: setsid failed: {e}");
+    }
     let mut cfg = smurg_daemon::Config::from_env()?;
     cfg.ui_bridge = ui_bridge;
     cfg.skill_stub = SKILL_STUB.to_string();
@@ -1598,6 +1868,15 @@ fn run_daemon(ui_bridge: Option<u16>) -> Result<(), CliError> {
             }
         })?;
         let d = handle.daemon().clone();
+        // A daemon started in a terminal or by the app is no background start: the plugin must not
+        // start one again after it ends (a Ctrl-C is no `smurg stop`).
+        if !detached_child {
+            match std::fs::remove_file(d.paths().daemon_started()) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => esay!("smurg daemon: cannot remove run/daemon.started: {e}"),
+            }
+        }
         esay!(
             "smurg daemon {} on {} ({}), socket {}",
             env!("CARGO_PKG_VERSION"),
@@ -1618,6 +1897,7 @@ fn run_daemon(ui_bridge: Option<u16>) -> Result<(), CliError> {
             stopper.stop();
         });
         handle.wait().await;
+        esay!("smurg daemon {} stopped", env!("CARGO_PKG_VERSION"));
         Ok::<(), CliError>(())
     })
 }

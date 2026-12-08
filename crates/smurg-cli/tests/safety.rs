@@ -1,5 +1,6 @@
-//! The CLI's own safety rules, without a daemon: people commands refused inside a session (V1),
-//! `--body-file` / `--spec-file` limited inside a session (V8), and no panic on a closed output (L1).
+//! The CLI's own safety rules, without a daemon: the session markers alone refuse no people command
+//! (the daemon decides by the session's standing, section 3 rule 5), `--body-file` / `--spec-file`
+//! limited inside a session (V8), and no panic on a closed output (L1).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -15,11 +16,12 @@ const MARKERS: [&str; 5] = [
     "CLAUDE_PID",
 ];
 
-/// `smurg` with a state directory that has an owner token but no daemon, and none of the markers.
+/// `smurg` with a state directory that has an owner token but no daemon, and none of the markers nor
+/// any other variable a session or a Claude Code sets (`config::CHILD_ENV`).
 fn smurg(home: &Path) -> Command {
     let mut c = Command::new(SMURG);
     c.env("SMURG_HOME", home);
-    for k in MARKERS {
+    for k in smurg_daemon::config::CHILD_ENV {
         c.env_remove(k);
     }
     c
@@ -36,51 +38,28 @@ fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
-const OWNER_ONLY: &str = "error: owner_only: this command is for the person, not for an agent";
-
-/// V1: with no marker the CLI goes for the daemon (not running here: exit 3); with any marker set,
-/// even empty, it refuses before it reads the owner token.
+/// With no marker the CLI goes for the daemon (not running here: exit 3); with any marker set, even
+/// empty, it does the same: the variables refuse nothing by themselves.
 #[test]
-fn people_commands_are_refused_inside_a_session() {
+fn markers_alone_refuse_nothing() {
     let h = home();
     let o = smurg(h.path()).args(["inbox"]).output().unwrap();
     assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
     for k in MARKERS {
         for v in ["1", ""] {
-            if k == "SMURG_SESSION_TOKEN" && v.is_empty() {
-                continue;
-            }
             let o = smurg(h.path())
                 .args(["inbox", "answer", "i_0123456789abcdef", "always"])
                 .env(k, v)
                 .output()
                 .unwrap();
-            assert_eq!(o.status.code(), Some(1), "{k}={v:?}: {}", stderr(&o));
-            assert_eq!(stderr(&o).trim(), OWNER_ONLY, "{k}={v:?}");
+            assert_eq!(o.status.code(), Some(3), "{k}={v:?}: {}", stderr(&o));
+            assert!(
+                stderr(&o).starts_with("error: daemon_not_running:"),
+                "{k}={v:?}: {}",
+                stderr(&o)
+            );
         }
     }
-}
-
-/// V1: an agent that unsets the variables is still found through its ancestors (Linux).
-#[cfg(target_os = "linux")]
-#[test]
-fn unset_variables_do_not_leave_the_session() {
-    let h = home();
-    let mut sh = Command::new("sh");
-    sh.env("SMURG_HOME", h.path());
-    for k in MARKERS {
-        sh.env_remove(k);
-    }
-    let o = sh
-        .env("SMURG_SESSION", "s_0123456789abcdef")
-        .args([
-            "-c",
-            &format!("env -u SMURG_SESSION -u SMURG_SESSION_TOKEN {SMURG} members; exit $?"),
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
-    assert_eq!(stderr(&o).trim(), OWNER_ONLY);
 }
 
 /// V8: inside a session a body file outside the working directory and the temporary directories is

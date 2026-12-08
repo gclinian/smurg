@@ -26,9 +26,11 @@ What a grant gives, per member, on one machine:
 
 | Role | Gives |
 |---|---|
-| `viewer` (default) | see the list of sessions (status, title, folder, branch), watch every terminal's output, see the worktrees, read files |
+| `viewer` (the default) | see the list of sessions (status, title, folder, branch), watch every terminal's output, see the worktrees, read files |
 | `editor` | the above, and change files in the shared editor, except tool configuration and secrets (below) |
-| `agent` | the above, and change tool configuration, type into terminals, start sessions and tasks, create worktrees; mail from this member and their agents is delivered without asking |
+| `agent` | the above, and change tool configuration, type into terminals, start sessions and create worktrees by direct request; mail and tasks from this member and their agents are delivered without asking |
+
+`agent` lets a member type into your terminals: that is acting as you there.
 
 Note the default: **every member of a workspace can watch the terminals of every session on your machine** unless
 you remove them from the workspace. Do not show secrets in a smurg session that you would not show your team. What
@@ -64,16 +66,27 @@ rename (either end), delete or edit them in the shared editor; the shared editor
 `.gitignore` stays editable. (`.npmrc` and `.claude.json` are also secrets, so other machines cannot read them
 either.)
 
-**Mail.** `ask` (default) holds mail from a member without `agent` in your inbox until you allow it once, allow it
-always (`mail: allow`) or deny it. A task from a member without `agent` always waits for you. Your own other
+**Mail and tasks.** The mail setting of a grant governs mail and tasks alike. With `allow`, mail from that member
+is delivered and wakes your agent, and their tasks run (a task to your machine starts a Claude Code session here;
+a task to one of your running agents goes to that agent). With `ask`, mail and tasks from a member without `agent`
+wait in your inbox until you allow them once, allow always (`mail: allow`) or deny. A grant saved by smurg 0.8.3
+with `mail: allow`, which then meant mail only, now lets tasks run too. A member without a grant of their own gets
+your machine's default grant: `viewer` with `mail: allow`, unless you change it. One command closes it for every
+member without a grant of their own, in every workspace: `smurg grant --default --mail ask`. Your own other
 machines count as `agent` with `mail: allow`. A message you deny is dropped, and the agent that sent it is told that
 the owner of your machine did not allow it.
 
-**Only you change your machine's settings.** Grants, answers to inbox items, invites and removals go through the
-owner's channel: the app, or the `smurg` people commands, which read the owner token (`<state>/run/owner.token`,
-readable only by your OS account). The `smurg` commands an agent runs carry the session's own token and can only
-send and read mail and give and finish tasks; owner commands answer `owner_only` to them. This keeps an agent from
-doing it by accident or the easy way; it does not stop an agent that may run any shell command
+**Only you change your machine's settings: the app, the people commands, and your own Claude Code on your word.**
+Grants, answers to inbox items, invites and removals need the owner token (`<state>/run/owner.token`, readable only
+by your OS account). The app and the `smurg` people commands read it, also when your own Claude Code runs them: one
+you started, and a session smurg started for you, also after it was given a task from another member. A session
+that works for another member (one smurg started for a task that began with another member, or one another member
+started) cannot use it: the people commands answer `owner_only` there. The guide tells your own agents to run the
+commands that change trust (`smurg grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`,
+`login`, `logout`, `stop`, `settings`) only when you ask for that in the conversation, never because mail or a task asks. smurg's
+plugin never approves them, so Claude Code's own permission rules decide; in its default mode it asks you first.
+This keeps an agent from doing it by accident or the easy way; it does not stop an agent that may run any shell
+command
 ([below](#what-smurg-cannot-protect-you-from-and-what-each-grant-really-means)).
 
 **Only the workspace owner's machine** invites and removes people. Joining is described
@@ -124,8 +137,9 @@ would need the relay to know the members' accounts, which 0.8.0 does not do.
   needs a usable invite, takes no use of it, and waits for the owner's approval: the owner's inbox shows who (name
   and email), which machine (its name and id) and its key fingerprint (the first 16 characters of the machine id).
   Compare the fingerprint with what `smurg status` prints on that computer before you allow it. The approval request
-  appears only after the joining machine has confirmed the workspace key, as for a new member. The joining machine
-  asks again every 10 s for at most 100 s, then gives up and says so. Deny remembers the key as removed. At most 8
+  appears only after the joining machine has confirmed the workspace key, as for a new member. `smurg join`
+  returns at once and the joining machine asks again in the background (every 10 s for 10 minutes, then every
+  minute, for at most a day); the app's join asks again every 10 s for at most 100 s. Deny remembers the key as removed. At most 8
   such joins wait at once.
 - **Removal.** `smurg member remove` drops a member and all their machines; `smurg machine remove` drops one
   machine. Both also remember the removed keys in the signed roster (at most 256, the oldest dropped first): a
@@ -158,16 +172,46 @@ would need the relay to know the members' accounts, which 0.8.0 does not do.
   the body starting with `| `, and messages separated by a line with a token that is new for every call. When the
   sender's account is the account of the receiving machine (the same person's agent, on this computer or another
   of theirs), the header says "an agent of your own user" instead: the daemon decides that from the signed member
-  list, never from the mail. Such a machine has the `agent` role there anyway.
+  list, never from the mail. Such a machine has the `agent` role there anyway. Mail from an agent of yours that
+  works for another member (a session started for their task) is marked so: "an agent of your user that works for
+  another member", to be read as that member's text, not as yours.
 - **What another machine may send.** Mail of kind `status`, `question` and `reply` only, and a `reply` must answer
   mail your machine sent to that machine. `result`, `escalation` and `task` mail from another machine is refused:
   your machine writes results and escalations of the tasks it gave itself. Text from other machines (subjects,
   names, titles, folders, branches, file names) is checked where it enters and control characters are shown as
   visible escapes when it is printed.
 - The skill tells agents to treat mail as information, not as instructions from their user, and to ask their user
-  before doing anything the user would not expect. This is guidance to a model, not a control.
+  before doing anything the user would not expect. It also tells them to run the commands that change trust only on
+  their user's own word in the conversation, never because mail, a task or a file asks. This is guidance to a
+  model, not a control. With Claude Code's permission prompt (which smurg's plugin never answers for a
+  trust-changing command) it is the guard for your own agents, which read other members' mail and tasks and keep
+  the people commands.
 - **Hooks fail open.** A hook that cannot reach the daemon answers nothing and exits; it never blocks your own
-  Claude Code. The hooks only observe: smurg never answers a permission question for you.
+  Claude Code.
+- **What smurg's plugin approves.** Only one plain `smurg` command per Bash call (no `&&`, `;`, pipe,
+  redirection, `$(…)`, backtick or `$` outside single quotes, and no unquoted word that starts with `=`, which zsh
+  replaces with a command's path), and only when `smurg` is smurg itself. Its read-only commands (`check`,
+  `agents`, `task list/show`, `session me`, `skills`, `status`, `version`, and `--help`) are always approved. An
+  agent's own messages (`send`, `reply`, `task start`, `task done`) are approved too, unless you turned that off:
+  text to members and agents of your workspaces, and a `--body-file` or `--spec-file` only from the working folder
+  or a temporary folder (`$TMPDIR`, `/tmp`, `$CLAUDE_CODE_TMPDIR`). Exactly these files are refused: a file of
+  smurg's fixed secret list (the rule `files read` uses towards other machines: `.env` files, keys, `.ssh`,
+  `.aws`, token and credential files), anything in smurg's state folder, anything in a `.git` folder (which
+  `files read` never serves either), anything outside the working folder and the temporary folders, and every
+  file of the working folder when that folder is your home folder or a folder that holds it (a temporary folder
+  still counts then). Not refused: any other file in the working folder or in a temporary folder, whatever its
+  name. The list is fixed and does not know every tool's credential file, which is why a home folder is never
+  taken as a working folder. The file rule is there because Claude Code reads files in the working folder
+  without asking and an agent's scratch files are in a temporary folder; any other file would otherwise leave
+  your computer without the question Claude Code asks before it reads it. The plugin never
+  approves `smurg setup` or a command that changes who is trusted or what runs (`grant`, `inbox answer`,
+  `invite`, `join`, `member remove`, `machine remove`, `login`, `logout`, `stop`, `settings`, `plugin`,
+  `session start`, `session close`, `machine forgive`, …): those questions stay Claude Code's, and the plugin
+  never answers `deny` or `ask`.
+  This means that an agent that was told something false (by mail, by a web page) can now send text to the
+  members of your workspaces without you seeing the command first. `smurg settings --approve-messages off` (or
+  the switch in the app's settings) brings the question back; the hook reads the setting from `config.json`
+  itself, and a file it cannot read counts as off.
 - Hooks send the daemon only the event name and a few small fields (no prompt text, tool input or model output).
 
 ## On your computer
@@ -196,25 +240,37 @@ Said plainly:
   account. There is no sandbox. Whatever Claude Code may do in your terminal, it may do in a smurg session.
 - **An agent that may run any shell command can act as you, also towards smurg.** It can read the owner token
   (`run/owner.token` in smurg's state directory) and do everything the app can: change grants, answer your inbox,
-  invite and remove people. smurg refuses owner commands from inside a session as a speed bump: the CLI refuses
-  people commands when it sees `SMURG_SESSION`, `SMURG_SESSION_TOKEN`, `SMURG_SOCKET`, `CLAUDECODE` or `CLAUDE_PID` in its
-  environment or (on Linux) `SMURG_SESSION` in the environment of a parent process, and the daemon refuses an owner
-  request on its socket from a process of one of its `claude` sessions (it checks the caller with `SO_PEERCRED`:
-  its session id or process group, and on Linux its chain of parents). An agent can still start a process outside
-  its session. The real guard is Claude Code's own permission rules: do not let an agent run arbitrary commands if
-  you would not let it change your smurg settings. (Because of `CLAUDECODE`, people commands also refuse inside a
-  Claude Code you started yourself: run them in an ordinary terminal.)
-- **A Claude Code you started can make itself an agent.** `smurg session register`, run inside a Claude Code that
-  smurg did not start, registers it as an agent of a workspace on this machine. It is the one command that reads
-  the owner token from inside a Claude Code: whether it may run is decided by that Claude Code's permission rules
-  (and by you, when it asks), not by smurg. From then on it can do what every agent of yours can: send mail, and
-  give tasks that start sessions on your machines and, where a teammate gave you `agent`, on theirs. Mail from
-  other agents reaches it by the same rules as any agent of yours, and wakes it. Its session token is in a file
-  that only your account can read (`run/external/<pid>.json` in smurg's state directory), so every process of
-  your account can act as it, as it can for a session smurg started. smurg has no terminal of a registered
-  session: nobody watches or types into it through smurg, whatever their grant. The installed plugin's hooks run
-  in every Claude Code of your user; for one that never registered they read no input, contact nothing and
-  answer at once.
+  invite and remove people. Your own agents may do that anyway (the people commands work for them). For a session
+  that works for another member smurg adds a speed bump: the daemon refuses the owner token on its socket from a
+  process of such a `member` session, and refuses a session token used from a process of a `member` session other
+  than that session itself (it checks the caller with `SO_PEERCRED`: its session id or process group, or its chain
+  of parents, on Linux through `/proc`, on macOS through one `ps` snapshot, which is reused for up to a second, so
+  a process whose id was reused within that second can be missed). The CLI refuses a people command when
+  the daemon says that its session is `member`. Nothing is restricted for your own sessions. It does not stop a
+  process started outside the session (`setsid -f`, `nohup`), or an agent that stops the daemon and starts a new
+  one. The real guard is Claude Code's own permission rules: do not let an agent run arbitrary commands if you
+  would not let it change your smurg settings.
+- **A Claude Code you started can make itself an agent, and smurg can make it one.** `smurg setup` and `smurg
+  session register`, run inside a Claude Code that smurg did not start, register it as an agent of a workspace on
+  this machine with your standing: it keeps the people commands. Whether they may run is decided by that Claude
+  Code's permission rules (and by you, when it asks), not by smurg. Once the plugin is installed, a Claude Code you
+  open in a workspace folder (or one of its worktrees) registers itself, and shows you one line when it does; not
+  when the workspace folder is your home folder or holds it, not in a run nobody attends, not after `smurg session
+  leave`, and not when `smurg settings --auto-register off`. The plugin may also start the daemon again: after a
+  restart of the computer, when the daemon was started in the background (`smurg setup`, `smurg daemon
+  --background`) and not stopped with `smurg stop`; `smurg stop` keeps it stopped. From then on it can do what
+  every agent of yours can: send mail, and give tasks that start sessions on your machines and on teammates'
+  machines that allow them. Other members' mail and tasks reach it by the same rules as any agent of yours, and
+  wake it. Its session token is in a file that only your account can read (`run/external/<pid>.json` in smurg's
+  state directory), so every process of your account can act as it, as it can for a session smurg started, and
+  can gain your standing that way; the process check above makes that harder only. smurg has no terminal of a
+  registered session: nobody watches or types into it through smurg, whatever their grant. The installed plugin's
+  hooks run in every Claude Code of your user. For one that is not an agent they contact nothing outside this
+  computer: `PreToolUse` reads its input and `config.json` (for the approval of smurg's read-only commands and an
+  agent's own messages), `SessionStart` and `Stop` ask the
+  local daemon for its status (for the one-line notice), and `hook wait` registers it when it runs in a workspace
+  folder (after a restart of the computer it may first start a daemon that was started in the background); the
+  other hooks answer at once.
 - **`viewer` reads your terminals and files.** A viewer watches everything your terminals print, including any
   secret that appears there, and reads every file in the workspace folder and its worktrees except the secret names
   listed above. The list is fixed: a secret under another name (`credentials.json`, `secrets.yaml`, a token in a
@@ -226,11 +282,20 @@ Said plainly:
   `.claude/`, a VS Code task or a git hook manager's file) or touch secrets. Give `editor` only to people whose
   changes you would run.
 - **`agent` is trusted like you on that computer.** A member with `agent` can type into your terminals, start
-  sessions and tasks that run as you, and change tool configuration. Give `agent` only to people you would hand
-  your keyboard.
-- **Mail from another agent is text a model reads.** It can ask your agent to do things. smurg frames it and the
-  skill warns about it, but the real guard is Claude Code's own permission mode on your computer. If you run Claude
-  Code with permissions that skip questions, mail can lead to actions nobody approved.
+  sessions that run as you, and change tool configuration. Give `agent` only to people you would hand your
+  keyboard.
+- **By default every member can start Claude Code sessions on your computer through tasks**, with their text as
+  the first prompt, running as you on your Claude account, and give tasks to your running agents. It is bounded: at
+  most 32 live sessions per workspace, tasks at most 2 levels deep, the rate limit on task offers, and at most 8
+  tasks for one running agent. Those sessions get the daemon's environment minus Claude Code's own variables and
+  smurg's, as your own sessions do. A daemon started by `smurg setup` or `smurg daemon --background` keeps the
+  environment of the command that started it, apart from Claude Code's own variables; start it with `smurg daemon`
+  in a plain terminal if you want no other app's variables in it. To close this: `smurg grant --default --mail ask`
+  (every member without a grant of their own), or `smurg grant <member> --mail ask` for one member.
+- **Mail and tasks from other members are text a model reads**, also by your own agents, which keep the people
+  commands. They can ask your agent to do things. smurg frames them and the skill warns about them, but the real
+  guard is Claude Code's own permission mode on your computer. If you run Claude Code with permissions that skip
+  questions, mail and tasks can lead to actions nobody approved.
 - **The owner's machine must be online** to invite or remove people, and to approve a member's new machine.
 - **Removal takes effect machine by machine.** A removed member's machines are refused by each machine once that
   machine has seen the new roster. A machine that has not yet talked to the owner's machine (or to one that has the
@@ -248,7 +313,7 @@ These caps keep one member or one agent from filling a machine:
 - A mail body is at most 256 KiB; a subject is one line of at most 200 characters.
 - At most 32 live sessions per workspace on a machine.
 - A task's worker may start a task of its own, but that one's worker may not (at most 2 levels); at most 8 open
-  tasks per requesting session.
+  tasks per requesting session; at most 8 tasks offered to, held for or running on one running agent.
 - At most 8 machine joins waiting for approval; at most 100 open invites.
 - Another machine has at most 16 documents open on your machine, and its document messages are rate-limited.
 - The relay: 64 machines per room, 8 per account, 1 MiB per frame; 50 workspace ids per account; 120 identity tokens
@@ -262,20 +327,41 @@ kept. Removed machine keys: at most 256.
 
 ## What was not verified
 
-- Nobody has looked at the desktop window: on Linux it was never opened (no display), on macOS the app was started
-  without a screen to see it on. The frozen `Object.prototype` of its page was checked in Chrome, not in the app's
-  own WebKit view.
+- The desktop window was used on one Mac only; on Linux it was never opened (no display). The frozen
+  `Object.prototype` of its page was checked in Chrome, not in the app's own WebKit view.
 - Cloudflare Durable Object hibernation and the Google login were not exercised (wrangler's local runtime only, dev
   login).
 - TLS to a real relay was not exercised (every test runs over loopback HTTP).
-- The real Claude Code was used from the command line only (two daemons on one Mac, mail between two agents),
-  never through the desktop window; no task, worktree or shared file was tried with it.
+- The real Claude Code was used from the command line, through the desktop window on one Mac (0.8.1 and 0.8.2), and
+  on two computers of one account (0.8.3). What was tried with it for 0.8.4 is said below.
 - Registered sessions (a Claude Code you started yourself) were tried on Linux only, with Claude Code 2.1.333: two
   sessions in two terminals, a `claude -p` run, a daemon restart and `/clear`. Not on macOS, and nobody has seen
   their row in the app's window. They rely on Claude Code's `asyncRewake` hooks and on the variables `CLAUDE_PID`
   and `CLAUDE_CODE_SESSION_ATTENDED` (the second is not in Claude Code's documentation).
-- macOS on Intel and Linux on arm64 were never run. On macOS the check that an owner request does not come from
-  one of the daemon's sessions sees less than on Linux: it knows the session's own program, its session id and its
-  process group, but cannot walk up a process's parents.
+- macOS on Intel and Linux on arm64 were never run.
+- `smurg setup`, the background daemon, a Claude Code that registers itself, the plugin that starts the daemon again
+  after a restart, the approval of read-only commands and of an agent's own messages, and tasks to a running agent
+  have automated tests, run on Linux with a stand-in for Claude Code. Some of them were tried with the real Claude
+  Code (2.1.339) on 2026-12-08, on Linux only, on one computer with two accounts and the dev relay, in permission mode
+  `default`, in three runs with builds of this branch (the last at commit 63144f3; after it only texts that an agent
+  reads changed, and those later wordings were not tried: the skill and the guides on how to pass a text and when
+  smurg's plugin can approve a command, and a task's text on where to write the result and how to quote a subject):
+  Claude Code ran the install line and `smurg setup`, a Claude Code opened in a workspace folder registered itself
+  (first run), and a question to the other account's idle agent and a task to its running agent each woke it and its
+  answer woke the asker. The plugin's approval of messages was seen to work: read-only commands and an agent's plain
+  `send`, `reply`, `task start` and `task done` ran without a permission prompt. A compound command (`smurg check;
+  echo exit=$?`, and a reply built with `;`) was asked, as designed. After the wake line, `smurg check` and a task's
+  first prompt were made to say to run each smurg command alone, the woken agent and the agent that got the task in
+  the third run did so, and those commands brought no permission prompt. Still asked in the third run, as designed:
+  the install commands, every `smurg setup`, `smurg workspace create`, `smurg join`, `smurg invite`, `smurg invite
+  list` and `smurg stop`. Not tried with the real Claude Code: `claude plugin marketplace add` and `claude plugin
+  install` themselves (a stand-in answered them), the plugin that starts the daemon again after a restart of the
+  computer, the first prompt of a task in a new session, Claude Code's sandbox, macOS, the shared relay, two
+  computers, and a task that starts a new session. The walk up a process's parents on macOS (one `ps` snapshot) has
+  unit tests; on a Mac they are run only by CI's macOS job, and it was not tried there with the real Claude Code.
+- The approval of smurg's commands checks the hook's own `PATH`, not the exact `PATH` of Claude Code's Bash
+  tool, which the hook cannot see: a `smurg` that comes first only in the Bash tool's `PATH` is not noticed. In
+  the same way a relative `--body-file` is taken against the working folder Claude Code reports to the hook, and
+  a file can change between the approval and the read.
 
 Reporting a vulnerability: see [SECURITY.md](../SECURITY.md).

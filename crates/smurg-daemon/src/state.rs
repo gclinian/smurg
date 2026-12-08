@@ -9,16 +9,18 @@
 //! Loading never makes a workspace vanish silently: a damaged essential file (`workspace.json`,
 //! `workspace.key`, `roster.bin`) makes the workspace `damaged` (listed in `status`, every op on it
 //! refused); any other damaged file is set aside as `<name>.damaged-<time>` and reported in the
-//! workspace's `problems`. A damaged `grants.json` fails closed: every member has the default grant.
+//! workspace's `problems`. A damaged `grants.json` fails closed: the machine's default grant becomes
+//! viewer, mail: ask.
 
 use crate::config::StatePaths;
 use serde::{Deserialize, Serialize};
 use smurg_proto::ids::{InboxItemId, InviteId, MachineId, MailId, SessionId, TaskId, UserId, WorkspaceId};
 use smurg_proto::invite::InviteRecord;
-use smurg_proto::local::{Account, WorkspaceInfo};
+use smurg_proto::local::{Account, Standing, WorkspaceInfo};
 use smurg_proto::roster::{Roster, SignedRoster};
 use smurg_proto::types::{
-    Grant, InboxItem, InboxItemKind, Mail, MailView, SessionInfo, SessionStatus, Task, TaskSpec, TaskState,
+    Grant, InboxItem, InboxItemKind, Mail, MailKind, MailView, SessionInfo, SessionStatus, Task, TaskAgent,
+    TaskSpec, TaskState,
 };
 use smurg_proto::{SigningKey, VerifyingKey};
 use std::collections::BTreeMap;
@@ -165,6 +167,35 @@ pub struct TaskRec {
     /// the worker of a depth-1 task gave, ... ([`MAX_TASK_DEPTH`]).
     #[serde(default = "one")]
     pub depth: u8,
+    /// True when the chain of tasks began with the requester machine's owner (`TaskSpec.owner_chain`,
+    /// taken from a peer only when the requester is this machine's own account). A task session runs
+    /// with standing `owner` only then.
+    #[serde(default)]
+    pub owner_chain: bool,
+    /// The running agent of this machine the task is given to (`TaskSpec.to_agent`); `None`: the task
+    /// starts a session of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_agent: Option<TaskAgent>,
+    /// For a task this machine gave to another machine of its account: what that machine said of its
+    /// worker (`TaskUpdate.for_member`): true when the worker works for another member. `None` until a
+    /// machine of this change says it ([`TaskRec::owner_chain`] decides then).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_for_member: Option<bool>,
+}
+
+impl TaskRec {
+    /// For a task this machine runs (`TaskUpdate.for_member`): whether its worker session works for
+    /// another member (its standing is `member`), from the session's record; `None` while it has no
+    /// worker, and always `None` when the task came from another account than that of the machine
+    /// `me`: a standing never leaves the account (only a requester of the same account reads it).
+    pub fn worker_is_member(&self, w: &Ws, me: &MachineId) -> Option<bool> {
+        if !w.own_account(me, &self.task.from_user) {
+            return None;
+        }
+        let worker = self.worker?;
+        let rec = w.sessions.iter().find(|r| r.info.id == worker)?;
+        Some(rec.standing == Some(smurg_proto::local::Standing::Member))
+    }
 }
 
 fn one() -> u8 {
@@ -181,9 +212,24 @@ pub struct SessionRec {
     pub info: SessionInfo,
     /// The working directory (absolute; never leaves the machine).
     pub cwd: PathBuf,
-    /// The task this session works on.
+    /// The task this session was started for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskId>,
+    /// The session's standing, written when the record is made and never changed (`None` in records
+    /// of smurg 0.8.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
+    /// The process id of a registered Claude Code (`None` for a session smurg started).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_pid: Option<u32>,
+    /// True once that registered Claude Code ran `smurg session leave`: the plugin does not register it
+    /// again by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
+    /// True when the session ended because the daemon started again (it was live when the daemon
+    /// stopped); false when the daemon saw it end, and in older state files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended_by_restart: bool,
 }
 
 /// An inbox item as stored (`inbox.json`): mail and tasks by reference.
@@ -291,6 +337,9 @@ pub struct Ws {
     pub invites: Vec<InviteRecord>,
     /// Problems found at load or since (not stored): shown in `status`.
     pub problems: Vec<String>,
+    /// `grants.json` was damaged at load and set aside (not stored): the daemon then closes the
+    /// machine's default grant.
+    pub grants_damaged: bool,
 }
 
 /// The most exited sessions kept in `sessions.json`.
@@ -345,10 +394,17 @@ impl Ws {
         MailView {
             from_member: self.member_name(&r.mail.from_user),
             from_email: self.member_email(&r.mail.from_user),
-            from_own: self.own_account(me, &r.mail.from_user),
+            // Mail an agent of this account wrote for another member is that member's text.
+            from_own: self.own_account(me, &r.mail.from_user) && !r.mail.for_member,
             read: r.read,
             held: r.held || r.outbox.as_ref().is_some_and(|o| !o.held.is_empty()),
-            reply_command: format!("smurg reply --id {} --body-file <file>", r.mail.id),
+            reply_command: match (r.mail.kind, r.mail.task) {
+                // A task given to a running agent is finished with `task done`, never replied to.
+                (MailKind::Task, Some(t)) => {
+                    format!("smurg task done --id {t} --outcome succeeded|failed --body-file <file>")
+                }
+                _ => format!("smurg reply --id {} --body-file <file>", r.mail.id),
+            },
             mail: r.mail.clone(),
         }
     }
@@ -400,7 +456,8 @@ impl Ws {
     }
 
     /// The task spec of a stored task (for a held task's inbox view).
-    fn spec_of(t: &Task) -> TaskSpec {
+    fn spec_of(rec: &TaskRec) -> TaskSpec {
+        let t = &rec.task;
         TaskSpec {
             id: t.id,
             workspace: t.workspace,
@@ -410,7 +467,9 @@ impl Ws {
             spec: t.spec.clone(),
             worktree: t.worktree.clone(),
             created_at: t.created_at,
-            depth: 1,
+            depth: rec.depth,
+            owner_chain: rec.owner_chain,
+            to_agent: rec.to_agent.clone(),
         }
     }
 
@@ -435,8 +494,7 @@ impl Ws {
             StoredKind::OrphanResult { mail: k } => InboxItemKind::OrphanResult { mail: mail(k)? },
             StoredKind::HeldTask { task } => {
                 let t = self.task_get(task)?;
-                let mut spec = Self::spec_of(&t.task);
-                spec.depth = t.depth;
+                let spec = Self::spec_of(t);
                 InboxItemKind::HeldTask {
                     from_member: self.member_name(&t.task.from_user),
                     task: spec,
@@ -673,6 +731,12 @@ fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> std::io::Re
     }
 }
 
+/// True when the `grants.json` of a workspace directory exists and cannot be read (its load sets it
+/// aside and closes the machine's default grant).
+fn grants_file_damaged(dir: &Path) -> bool {
+    read_json::<BTreeMap<UserId, Grant>>(&dir.join("grants.json")).is_err()
+}
+
 /// Removes the temporary files an interrupted atomic write left (`.<name>.<hex>.tmp`) in `dir`.
 pub fn remove_temp_files(dir: &Path) {
     if let Ok(rd) = std::fs::read_dir(dir) {
@@ -795,7 +859,14 @@ pub enum LoadedWs {
 /// Loads one workspace directory (blocking). Sessions that were not `exited` are marked `exited`
 /// (sessions do not survive a daemon restart, section 7) and returned, so the daemon handles their exit
 /// (their tasks become `lost`, their unread mail goes to the inbox).
-pub fn load_workspace(dir: &Path) -> std::io::Result<LoadedWs> {
+///
+/// `close_default` runs when the essential files loaded and `grants.json` is damaged, just before that
+/// file is set aside: the daemon closes the machine's default grant there, so a daemon that dies in
+/// between has closed it already. When it fails, nothing is set aside and its error is returned.
+pub fn load_workspace(
+    dir: &Path,
+    close_default: &mut dyn FnMut() -> std::io::Result<()>,
+) -> std::io::Result<LoadedWs> {
     remove_temp_files(dir);
     let dir_id: Option<WorkspaceId> = dir
         .file_name()
@@ -862,12 +933,19 @@ pub fn load_workspace(dir: &Path) -> std::io::Result<LoadedWs> {
         Ok(r) => r,
         Err(e) => return essential("roster.bin", e.to_string(), folder),
     };
+    if grants_file_damaged(dir) {
+        close_default()?;
+    }
     let mut problems = Vec::new();
     let grants: BTreeMap<UserId, Grant> = read_or_set_aside(
         &dir.join("grants.json"),
         &mut problems,
-        "every member has the default grant (viewer, mail: ask) until you set it again",
+        "every member is viewer with mail: ask on this machine until you open it again \
+         (smurg grant --default --mail allow); the grants you had set for single members are in the \
+         set-aside file and are not applied, so after opening it, set again those that should ask \
+         (smurg grant <member> --mail ask)",
     );
+    let grants_damaged = !problems.is_empty();
     let inbox: Vec<StoredItem> =
         read_or_set_aside(&dir.join("inbox.json"), &mut problems, "the inbox starts empty");
     let mut sessions: Vec<SessionRec> = read_or_set_aside(
@@ -893,6 +971,7 @@ pub fn load_workspace(dir: &Path) -> std::io::Result<LoadedWs> {
     for s in &mut sessions {
         if s.info.status != SessionStatus::Exited {
             s.info.status = SessionStatus::Exited;
+            s.ended_by_restart = true;
             was_live.push(s.info.id);
         }
     }
@@ -910,6 +989,7 @@ pub fn load_workspace(dir: &Path) -> std::io::Result<LoadedWs> {
             sessions,
             invites,
             problems,
+            grants_damaged,
         }),
         was_live,
     ))
@@ -924,7 +1004,7 @@ pub struct Credentials {
     pub session_token: String,
 }
 
-/// `config.json`.
+/// `config.json`. Unknown fields are ignored, so an older smurg reads a newer file.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NodeConfig {
     /// This machine's name.
@@ -933,6 +1013,17 @@ pub struct NodeConfig {
     /// The relay origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<String>,
+    /// The machine's default grant for members without a grant of their own, in every workspace;
+    /// `None` is [`Grant::MEMBER_DEFAULT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_default: Option<Grant>,
+    /// A Claude Code opened in a workspace folder becomes an agent by itself; `None` is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_register: Option<bool>,
+    /// The plugin approves an agent's own messages (`send`, `reply`, `task start`, `task done`)
+    /// without Claude Code's question; `None` is on. The plugin's hook reads it from the file itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_messages: Option<bool>,
 }
 
 /// Reads `config.json` (blocking).
@@ -952,13 +1043,14 @@ pub fn load_credentials(path: &Path) -> std::io::Result<Option<Credentials>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
     use smurg_proto::roster::{Machine, Member, MemberRole};
     use smurg_proto::types::SessionKind;
 
-    fn fixture(d: &Path) -> (WorkspaceId, SignedRoster) {
+    /// Writes a loadable workspace (`workspace.json`, `roster.bin`) with the id `[1; 16]` into `d`.
+    pub(crate) fn fixture(d: &Path) -> (WorkspaceId, SignedRoster) {
         let key = SigningKey::from_bytes(&[4; 32]);
         let id = WorkspaceId::from_random_bytes([1; 16]);
         let user = UserId::new("local").unwrap();
@@ -1013,6 +1105,10 @@ mod tests {
             },
             cwd: d.to_path_buf(),
             task: None,
+            standing: Some(Standing::Owner),
+            claude_pid: None,
+            left: false,
+            ended_by_restart: false,
         }
     }
 
@@ -1023,18 +1119,19 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let (_, signed) = fixture(&d);
         std::fs::write(d.join("sessions.json"), json_bytes(&vec![rec(&d)])).unwrap();
-        let LoadedWs::Ok(ws, live) = load_workspace(&d).unwrap() else {
+        let LoadedWs::Ok(ws, live) = load_workspace(&d, &mut || Ok(())).unwrap() else {
             panic!("damaged")
         };
         assert_eq!(live.len(), 1);
         assert!(ws.key.is_none());
         assert_eq!(ws.sessions[0].info.status, SessionStatus::Exited);
+        assert!(ws.sessions[0].ended_by_restart);
         assert_eq!(ws.roster.version, 1);
         // a tampered roster makes the workspace damaged, naming the file
         let mut bad = signed.clone();
         bad.signature[0] ^= 1;
         std::fs::write(d.join("roster.bin"), bad.to_bytes().unwrap()).unwrap();
-        match load_workspace(&d).unwrap() {
+        match load_workspace(&d, &mut || Ok(())).unwrap() {
             LoadedWs::Damaged(x) => assert!(x.message.starts_with("roster.bin"), "{}", x.message),
             LoadedWs::Ok(..) => panic!("a bad roster loaded"),
         }
@@ -1050,10 +1147,21 @@ mod tests {
         std::fs::write(d.join("grants.json"), b"{nope").unwrap();
         std::fs::write(d.join("mail/x.json"), b"{").unwrap();
         std::fs::write(d.join(".inbox.json.abc123.tmp"), b"half").unwrap();
-        let LoadedWs::Ok(ws, _) = load_workspace(&d).unwrap() else {
+        // A failing close sets nothing aside.
+        assert!(load_workspace(&d, &mut || Err(std::io::Error::other("no"))).is_err());
+        assert!(d.join("grants.json").exists());
+        let mut closed = 0;
+        let LoadedWs::Ok(ws, _) = load_workspace(&d, &mut || {
+            assert!(d.join("grants.json").exists(), "closed before it is set aside");
+            closed += 1;
+            Ok(())
+        })
+        .unwrap() else {
             panic!("damaged")
         };
+        assert_eq!(closed, 1);
         assert!(ws.grants.is_empty(), "default grants");
+        assert!(ws.grants_damaged, "the load reports the machine default closed");
         assert_eq!(ws.problems.len(), 3, "{:?}", ws.problems);
         assert!(
             ws.problems
@@ -1073,13 +1181,58 @@ mod tests {
     }
 
     #[test]
+    fn a_workers_standing_goes_only_to_its_own_account() {
+        use smurg_proto::types::{Address, Task, TaskState, WorktreeSpec};
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join(WorkspaceId::from_random_bytes([1; 16]).to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        let (id, _) = fixture(&d);
+        let LoadedWs::Ok(mut ws, _) = load_workspace(&d, &mut || Ok(())).unwrap() else {
+            panic!("damaged")
+        };
+        let me = MachineId::from_noise_key(&[7; 32]);
+        let mut worker = rec(&d);
+        worker.standing = Some(Standing::Member);
+        ws.sessions.push(worker);
+        let task = |from_user: &str| TaskRec {
+            task: Task {
+                id: TaskId::derive("s", from_user),
+                workspace: id,
+                from: Address::Machine("other".into()),
+                from_user: UserId::new(from_user).unwrap(),
+                on_machine: me,
+                spec: String::new(),
+                worktree: WorktreeSpec::Current,
+                title: String::new(),
+                state: TaskState::Running,
+                session: None,
+                result: None,
+                created_at: 0,
+                updated_at: 0,
+            },
+            worker: Some(SessionId::from_random_bytes([1; 8])),
+            requester: None,
+            requester_machine: Some(MachineId::from_noise_key(&[9; 32])),
+            update_pending: true,
+            depth: 1,
+            owner_chain: false,
+            to_agent: None,
+            worker_for_member: None,
+        };
+        // The requester is of this machine's account: it learns that the worker works for a member.
+        assert_eq!(task("local").worker_is_member(&ws, &me), Some(true));
+        // Another account (Bob gave a task to Alice's running agent) never learns a standing.
+        assert_eq!(task("bob").worker_is_member(&ws, &me), None);
+    }
+
+    #[test]
     fn prune_keeps_what_is_not_done() {
         use smurg_proto::types::{Address, MailKind};
         let t = tempfile::tempdir().unwrap();
         let d = t.path().join(WorkspaceId::from_random_bytes([1; 16]).to_string());
         std::fs::create_dir_all(&d).unwrap();
         let (id, _) = fixture(&d);
-        let LoadedWs::Ok(mut ws, _) = load_workspace(&d).unwrap() else {
+        let LoadedWs::Ok(mut ws, _) = load_workspace(&d, &mut || Ok(())).unwrap() else {
             panic!("damaged")
         };
         let sid = SessionId::from_random_bytes([1; 8]);
@@ -1097,6 +1250,7 @@ mod tests {
                 thread: None,
                 task: None,
                 created_at: 0,
+                for_member: false,
             },
             seq: n,
             at,

@@ -26,11 +26,13 @@ rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 smurg-daemon = { path = "../smurg-daemon" }
+smurg-files = { path = "../smurg-files" }
 smurg-proto = { path = "../smurg-proto" }
 tokio.workspace = true
 
 [dev-dependencies]
 portable-pty.workspace = true
+rmp-serde.workspace = true
 smurg-relay-dev = { path = "../smurg-relay-dev" }
 tempfile.workspace = true
 tokio-tungstenite = { workspace = true, features = ["connect"] }

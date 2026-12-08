@@ -8,4 +8,9 @@ export type TaskOneResult = {
 /**
  * The task.
  */
-task: Task, };
+task: Task, 
+/**
+ * `task.start` of a task given to a running agent: smurg cannot wake that agent (a registered
+ * Claude Code that has not loaded the plugin); it sees the task when its user next writes to it.
+ */
+cannot_wake?: boolean, };

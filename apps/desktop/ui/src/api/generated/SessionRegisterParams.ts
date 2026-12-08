@@ -6,7 +6,8 @@ import type { WorkspaceId } from "./WorkspaceId";
  */
 export type SessionRegisterParams = { 
 /**
- * The workspace. Left out: the one whose folder (or worktrees folder) holds `cwd`, else the only one.
+ * The workspace. Left out: the one whose folder (or worktrees folder) holds `cwd`, else the only
+ * one (not with `auto`).
  */
 workspace?: WorkspaceId | null, 
 /**
@@ -24,4 +25,12 @@ title?: string | null,
 /**
  * The process id of that Claude Code (`CLAUDE_PID`). The session ends when the process does.
  */
-claude_pid: number, };
+claude_pid: number, 
+/**
+ * The plugin's hook registers its Claude Code by itself (section 7a): only in a workspace folder
+ * or its worktrees folder (never the only-workspace fallback, never a workspace whose folder is
+ * or holds the home folder), not while the machine's `auto_register` is off, and not again for a
+ * Claude Code that left. With `workspace` (a register again after a daemon restart) the folder
+ * is not matched. The new session is idle.
+ */
+auto?: boolean, };

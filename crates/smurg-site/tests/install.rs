@@ -286,7 +286,14 @@ fn the_newest_release_is_installed_and_then_replaced() {
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
     assert_eq!(std::fs::read_to_string(&installed).unwrap(), fake_smurg("9.9.8"));
     let said = out(&o);
-    assert!(said.contains("A smurg daemon is running"), "{said}");
+    // Outside Claude Code the person is told how to restart the daemon, word for word.
+    assert!(
+        said.contains(
+            "A smurg daemon is running. It stays the version it was started as. To use this one, stop it\n\
+             (smurg stop: its sessions end) and start it again.\n"
+        ),
+        "{said}"
+    );
     assert!(!said.contains("is not on your PATH"), "{said}");
     assert!(
         releases.asked()[before..]
@@ -425,4 +432,79 @@ fn a_copy_cut_short_does_nothing() {
         assert!(!home.path().join(".local").exists(), "after {keep} lines");
     }
     assert!(releases.asked().is_empty(), "{:?}", releases.asked());
+}
+
+/// For a Claude Code that runs the install line, the notes on a running daemon and on a folder off
+/// the PATH leave the restart and the shell profile to its user.
+#[test]
+fn a_claude_code_is_told_to_leave_the_daemon_and_profile_to_its_user() {
+    let releases = Releases::start();
+    releases.publish(NEWEST, &fake_smurg(NEWEST));
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join(".local/bin");
+
+    let o = Run::new(&releases, home.path()).go();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    std::fs::write(bin.join("daemon-runs"), "").unwrap();
+    let o = Run::new(&releases, home.path()).var("CLAUDECODE", "1").go();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    let said = out(&o);
+    assert!(
+        said.contains(
+            "A smurg daemon is running. It stays the version it was started as. Ask your user before\n\
+             restarting it: smurg setup says how."
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!(
+            "{d} is not on PATH here: use the full path {d}/smurg. Your user can add it to PATH in\n\
+             their shell's profile.",
+            d = bin.display()
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("smurg stop"), "{said}");
+    assert!(!said.contains(">> "), "{said}");
+    assert!(!said.contains("open a new terminal"), "{said}");
+}
+
+/// The installer's last lines name `smurg setup`: for a person, the command with its full path and a
+/// word on Claude Code; for a Claude Code that runs the install line, what to do next and where its
+/// guide is.
+#[test]
+fn the_closing_lines_name_setup() {
+    let releases = Releases::start();
+    releases.publish(NEWEST, &fake_smurg(NEWEST));
+    let home = tempfile::tempdir().unwrap();
+    let smurg = home.path().join(".local/bin/smurg");
+
+    let o = Run::new(&releases, home.path()).go();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    let said = out(&o);
+    assert!(
+        said.contains(&format!("Next: {} setup", smurg.display())),
+        "{said}"
+    );
+    assert!(said.contains("paste the install line into Claude Code"), "{said}");
+    assert!(!said.contains("Next (for Claude Code)"), "{said}");
+    assert!(!said.contains("smurg daemon "), "{said}");
+
+    let o = Run::new(&releases, home.path()).var("CLAUDECODE", "1").go();
+    assert!(o.status.success(), "{}{}", out(&o), err(&o));
+    let said = out(&o);
+    assert!(
+        said.contains(&format!(
+            "Next (for Claude Code): run {} setup and do what its Next line says;",
+            smurg.display()
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!(
+            "{} skills get smurg --reference references/setup.md",
+            smurg.display()
+        )),
+        "{said}"
+    );
 }

@@ -7,6 +7,7 @@
  */
 export type HookResult = { 
 /**
- * Set at a `Stop` with unread mail: `You have N smurg message(s). Run: smurg check`.
+ * Set at a `Stop` with unread mail:
+ * `You have N smurg message(s). Run: smurg check (alone, with nothing added to the command)`.
  */
 stop_context?: string | null, };

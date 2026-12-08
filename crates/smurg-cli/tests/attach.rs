@@ -13,18 +13,11 @@ use std::time::{Duration, Instant};
 
 const SMURG: &str = env!("CARGO_BIN_EXE_smurg");
 const FAKE: &str = env!("CARGO_BIN_EXE_smurg-test-claude");
-const MARKERS: [&str; 5] = [
-    "SMURG_SESSION",
-    "SMURG_SESSION_TOKEN",
-    "SMURG_SOCKET",
-    "CLAUDECODE",
-    "CLAUDE_PID",
-];
 
 fn cli(home: &Path, args: &[&str]) -> std::process::Output {
     let mut c = std::process::Command::new(SMURG);
     c.args(args).env("SMURG_HOME", home);
-    for k in MARKERS {
+    for k in smurg_daemon::config::CHILD_ENV {
         c.env_remove(k);
     }
     c.output().unwrap()
@@ -52,7 +45,7 @@ impl Attached {
         cmd.arg("attach");
         cmd.args(args);
         cmd.env("SMURG_HOME", home);
-        for k in MARKERS {
+        for k in smurg_daemon::config::CHILD_ENV {
             cmd.env_remove(k);
         }
         let child = pty.slave.spawn_command(cmd).unwrap();

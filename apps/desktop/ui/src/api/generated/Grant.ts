@@ -3,7 +3,8 @@ import type { MailPolicy } from "./MailPolicy";
 import type { Role } from "./Role";
 
 /**
- * A grant: per machine, per other member. The default is `viewer` with `mail: ask`.
+ * A grant: per machine, per other member. A member without one has the machine's default grant (built
+ * in: `viewer` with `mail: allow`).
  */
 export type Grant = { 
 /**

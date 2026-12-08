@@ -37,7 +37,7 @@
 curl -fsSL https://smurg.ai/install.sh | sh
 ```
 
-另外需要 [Claude Code](https://claude.com/product/claude-code) 和 git。沒有 Windows 版。
+或者把這一行貼給 Claude Code：它會幫你把 smurg 設定好。另外需要 [Claude Code](https://claude.com/product/claude-code) 和 git。沒有 Windows 版。
 
 <details>
 <summary>macOS 第一次打開、這一行做了什麼，以及其他取得 smurg 的方式</summary>
@@ -92,17 +92,18 @@ curl -fsSL https://smurg.ai/install.sh | sh
 **只用指令**，例如在伺服器上：
 
 ```sh
-smurg daemon                        # 讓它一直跑著，例如放在 tmux 裡
-smurg login                         # 印出一個網址和一組代碼：在任何裝置的瀏覽器上確認
+smurg setup                         # 在背景啟動 smurg，並印出登入網址和代碼：
+                                    # 在任何裝置的瀏覽器上確認，再執行一次 smurg setup
 smurg join '<邀請連結>' ~/code/project --machine-name build-box
 smurg session start --name api      # 由 smurg 啟動的 Claude Code；用 smurg attach api 觀看
 ```
 
-**讓你自己開的 Claude Code 當 agent**，在你自己的終端機裡，不需要 smurg 的視窗：
+**讓你自己開的 Claude Code 當 agent**，在你自己的終端機裡，不需要 smurg 的視窗：`smurg setup`（或是你貼上安裝指令的
+那個 Claude Code）會幫 Claude Code 裝好 smurg 的 plugin。之後在工作區資料夾裡打開的 Claude Code 會自己加入；在別的
+地方，就說「join the smurg workspace as api」。
 
 ```sh
-smurg plugin install                # 每台電腦一次
-claude                              # 照平常的方式啟動，然後說：join the smurg workspace as api
+cd ~/code/project && claude         # 照平常的方式啟動；第一次設定之後輸入一次 /reload-plugins
 ```
 
 所有指令：[docs/zh-TW/COMMANDS.md](docs/zh-TW/COMMANDS.md)。agent 能做的事和範例：
@@ -122,15 +123,18 @@ relay `https://relay.smurg.ai`（用 Google 登入）已經在運作；你也可
 - **每台電腦自己做主。** 別台機器送來的每個請求，daemon 都會對照這台電腦主人給那位成員的授權來檢查。沒有任何
   工作區層級的角色能讓一個成員在別人的電腦上做事。
 - **授權**以「每台機器 × 每位成員」為單位：`viewer`（預設：列出 session、看終端機、讀檔案）、`editor`（還能改檔案）、
-  `agent`（還能在終端機打字、開 session、派任務）。mail 的設定是 `ask`（預設：先放進主人的收件匣）或 `allow`。
-  沒有 `agent` 角色的成員派來的任務，一律要先問過。
+  `agent`（還能在終端機打字、開 session）。mail 的設定是 `allow`（預設）或 `ask`，任務也照這個設定。
+  `smurg grant --default --mail ask` 會讓沒有自己授權的成員寄來的 mail 和任務先等你決定；你給過授權的成員照他自己的授權
+  （`smurg grant <member> --mail ask`）。
 - **工作區擁有者的金鑰**決定誰是成員、哪些機器屬於誰（簽章過的名冊），但不決定任何人電腦上發生的事。
 - **relay** 看得到工作區 id、機器 id、帳號、資料大小和時間，看不到內容。
 - **mail 絕不會被當成文字打進終端機。** smurg 只會告訴 agent 有信在等；agent 用 `smurg check` 讀信，每封信都標明是誰寄的。
+- **信任只憑你的一句話改變。** 你自己的 agent 可以執行給人用的指令，但指南要求它們只有在你於對話中開口時，才去改授權、
+  回覆收件匣、邀請或加入，絕不因為 mail 或任務要求就照做；Claude Code 的權限提示就是你的那一下點擊。
 
 已知的限制：session 是用電腦主人的作業系統帳號、他的 Claude Code 和 Claude 帳號在跑；有 `agent` 角色的成員，在那台
-電腦上被信任的程度等同主人；別的 agent 寄來的 mail 是模型會讀的文字，對信裡要求的事，把關的是 Claude Code 自己的權限
-模式；邀請或移除成員、允許成員的新電腦時，工作區擁有者的電腦必須在線上；被移除的成員，要等每台機器各自收到新名冊後才會被拒絕。
+電腦上被信任的程度等同主人；別的成員寄來的 mail 和任務是模型會讀的文字，對其中要求的事，把關的是指南的規則和
+Claude Code 自己的權限模式；邀請或移除成員、允許成員的新電腦時，工作區擁有者的電腦必須在線上；被移除的成員，要等每台機器各自收到新名冊後才會被拒絕。
 詳見 [docs/zh-TW/SECURITY-MODEL.md](docs/zh-TW/SECURITY-MODEL.md)。
 
 ## 架構
@@ -151,7 +155,7 @@ apps/
 ```
 
 daemon 把每個 session 開在一個虛擬終端機（PTY）裡，並給它一個 plugin 目錄，裡面有 smurg 的 skill 和 Claude Code
-的 hook。hook 會把 session 的狀態告訴 daemon。你自己啟動的 Claude Code 用 `smurg session register` 加入；daemon
+的 hook。hook 會把 session 的狀態告訴 daemon。你自己啟動的 Claude Code 用 `smurg setup` 加入，或在工作區資料夾裡自己加入；daemon
 沒有它的終端機，同一個 plugin 的 hook 會回報它的狀態，並在有 mail 時叫醒它。機器之間透過 relay 轉送的 Noise 通道
 溝通。app 和 `smurg` 指令則透過 Unix socket 跟 daemon 溝通。設計文件在
 [docs/design/v0.8.0/DESIGN.md](docs/design/v0.8.0/DESIGN.md)（英文）。

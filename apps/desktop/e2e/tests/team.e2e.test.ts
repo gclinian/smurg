@@ -230,7 +230,8 @@ describe('the desktop interface against two real daemons', () => {
       const held = A.getByRole('article', { name: `Task from ${BO.name} waiting for your allow` });
       await visible(held, 'the held task in A’s inbox');
       await expect(held.innerText()).resolves.toContain('Runs in a new worktree: fix1.');
-      expect(await held.getByRole('button', { name: 'Always allow' }).count()).toBe(0);
+      // A held task offers "Always allow" too (it would let Bo's tasks run from now on); A runs this one once.
+      expect(await held.getByRole('button', { name: 'Always allow' }).count()).toBe(1);
       await held.getByRole('button', { name: 'Run the task' }).click();
       await gone(held, 'the task answered');
       for (const page of [A, B]) await visible(sessionButton(page, aName, /^task-/), 'the worker session in the tree');
@@ -241,6 +242,58 @@ describe('the desktop interface against two real daemons', () => {
       await visible(task.locator('.card-text', { hasText: 'all-good-here' }), 'the result on B');
       await closeDrawer(A);
       await closeDrawer(B);
+    }));
+
+  it('always: A answers B’s next held task with Always allow; it runs, and Bo’s row in A’s settings then says Let it through', () =>
+    step(async () => {
+      const bob = pane(B, `${B_NAME}/bob`);
+      await view(B, 'Terminals');
+      await typeInTerminal(B, bob, `run: smurg task start --to ${aName} --title always-it --spec 'task-done: succeeded always-ran'`);
+      await drawer(A, 'Inbox');
+      const held = A.getByRole('article', { name: `Task from ${BO.name} waiting for your allow` });
+      await visible(held, 'the second held task in A’s inbox');
+      await held.getByRole('button', { name: 'Always allow' }).click();
+      await gone(held, 'the task allowed always');
+      await drawer(B, 'Tasks');
+      const task = B.locator('article.task', { hasText: 'always-it' });
+      await visible(task.filter({ hasText: 'Done' }), 'the always-allowed task done on B', 45_000);
+      await closeDrawer(A);
+      await closeDrawer(B);
+      await view(A, 'Settings');
+      await settingsTab(A, 'People on this computer');
+      const row = A.locator('li.member', { has: A.locator('.member-name', { hasText: BO.name }) }).locator('button.member-row');
+      await visible(row.filter({ hasText: 'Let it through' }), 'Bo’s row says Let it through');
+    }));
+
+  it('the default: Bo follows the default again, A sets it to Ask me in Settings, and Bo’s next mail waits in A’s inbox', () =>
+    step(async () => {
+      await view(A, 'Settings');
+      await settingsTab(A, 'People on this computer');
+      const bo = A.locator('li.member', { has: A.locator('.member-name', { hasText: BO.name }) });
+      if ((await bo.locator('form.grant').count()) === 0) await bo.locator('button.member-row').click();
+      await bo.getByRole('button', { name: 'Follow the default' }).click();
+      await visible(A.locator('.notice', { hasText: `${BO.name} follows the default on ${aName} again.` }), 'Bo follows the default');
+      await visible(bo.locator('button.member-row .badge', { hasText: 'default' }), 'Bo’s row says default');
+      const everyone = A.locator('li.member', { has: A.locator('.member-name', { hasText: 'Everyone else in the workspace' }) });
+      if ((await everyone.locator('form.grant').count()) === 0) await everyone.locator('button.member-row').click();
+      await everyone.getByRole('radio', { name: /^Ask me/ }).check();
+      await everyone.getByRole('button', { name: 'Save' }).click();
+      await visible(A.locator('.notice', { hasText: `Saved the default grant on ${aName}.` }), 'the default saved');
+      await visible(bo.locator('button.member-row').filter({ hasText: 'Ask me' }), 'Bo’s row follows the closed default');
+
+      await view(B, 'Terminals');
+      const bob = pane(B, `${B_NAME}/bob`);
+      await typeInTerminal(B, bob, `run: smurg send --to ${aName}/web --kind status --subject closed-default --body 'held-by-default'`);
+      await drawer(A, 'Inbox');
+      const held = A.getByRole('article', { name: `Mail from ${BO.name} waiting for your allow` });
+      await visible(held.filter({ hasText: 'held-by-default' }), 'Bo’s mail held under the closed default');
+      await held.filter({ hasText: 'held-by-default' }).getByRole('button', { name: 'Deny' }).click();
+      await gone(held.filter({ hasText: 'held-by-default' }), 'the held mail denied');
+      await closeDrawer(A);
+      // The scenarios below start from the default opened again and Bo as a viewer who is asked first.
+      await stack.a.cli(['grant', '--default', '--mail', 'allow']);
+      await stack.a.cli(['grant', BO.name, '--role', 'viewer', '--mail', 'ask']);
+      await view(A, 'Terminals');
     }));
 
   it('code mode: B reads A’s file as a viewer; with the editor role both type in it, see each other, and the file on disk merges; a change on disk reaches both', () =>

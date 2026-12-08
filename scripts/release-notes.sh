@@ -62,6 +62,8 @@ after checking it against \`SHA256SUMS\`:
 curl -fsSL https://smurg.ai/install.sh | SMURG_VERSION=$version sh
 \`\`\`
 
+Or paste the install line into Claude Code; it runs \`smurg setup\` for you.
+
 Or unpack \`smurg-$version-<target>.tar.gz\` yourself and put \`smurg\` on your \`PATH\`, for example:
 
 \`\`\`sh

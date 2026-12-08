@@ -111,6 +111,21 @@ pub fn os_user_name() -> String {
     "me".to_string()
 }
 
+/// True when `folder` is the home folder `home` or holds it (both taken with their links resolved
+/// when they exist): a folder in or above the home folder, where a Claude Code does not register by
+/// itself and from which the plugin approves no file.
+pub fn holds_home(folder: &Path, home: &Path) -> bool {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    canon(home).starts_with(canon(folder))
+}
+
+/// The home folder: `$HOME` when it is set and not empty.
+pub fn home_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
 /// Compares two secrets in time independent of where they differ.
 pub fn secret_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());

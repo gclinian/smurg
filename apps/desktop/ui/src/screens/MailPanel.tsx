@@ -215,11 +215,17 @@ function ThreadView({ thread, me, mine, onBack }: { thread: Thread; me: string |
                 ) : (
                   <span className="message-from">
                     <span className="mono">{view.mail.from}</span>
-                    <span className="muted">
-                      {' '}
-                      · {view.from_member}
-                      {view.from_email && <span className="message-email"> &lt;{view.from_email}&gt;</span>}
-                    </span>
+                    {/* Written by an agent of this account that works for another member: that member's text, not
+                        the person's own (the daemon keeps the mark only on mail from this account). */}
+                    {view.mail.for_member ? (
+                      <span className="muted"> · {t('mail.fromForMember')}</span>
+                    ) : (
+                      <span className="muted">
+                        {' '}
+                        · {view.from_member}
+                        {view.from_email && <span className="message-email"> &lt;{view.from_email}&gt;</span>}
+                      </span>
+                    )}
                   </span>
                 )}
                 <Badge>{t(KIND[view.mail.kind])}</Badge>

@@ -6,7 +6,7 @@ use crate::mail::Caller;
 use crate::pty::AttachData;
 use crate::sessions::StartReq;
 use crate::state::{WorkspaceMeta, Ws, WsFiles, json_bytes};
-use crate::{Daemon, util, worktree};
+use crate::{Daemon, Save, util, worktree};
 use serde::Serialize;
 use smurg_proto::Base64Bytes;
 use smurg_proto::ErrorCode;
@@ -31,9 +31,14 @@ pub(crate) struct Conn {
     pub attached: HashMap<SessionId, JoinHandle<()>>,
     /// Where the connection comes from.
     pub peer: crate::server::Peer,
-    /// The last owner-process check: the session pids it was made against and its answer.
-    owner_check: Option<(Vec<u32>, bool)>,
+    /// The last process check: the live `member` sessions it was made against (sorted) and the one
+    /// the connecting process belongs to, if any. The decision is made per request from it.
+    peer_check: Option<PeerCheck>,
 }
+
+/// What [`Conn::peer_check`] remembers: the live `member` sessions (id, pid), sorted, and the one the
+/// connecting process belongs to.
+type PeerCheck = (Vec<(SessionId, u32)>, Option<SessionId>);
 
 impl Conn {
     pub fn new(out: mpsc::Sender<String>, closed: watch::Receiver<bool>, peer: crate::server::Peer) -> Self {
@@ -44,7 +49,7 @@ impl Conn {
             subs: Vec::new(),
             attached: HashMap::new(),
             peer,
-            owner_check: None,
+            peer_check: None,
         }
     }
 }
@@ -65,6 +70,13 @@ fn session_only(op: &str) -> ApiError {
     ApiError::bad(format!(
         "{op} is called by a session about itself (inside a session smurg started, or a Claude Code that registered itself)"
     ))
+}
+
+/// The refusal of a people command from a process of a `member` session (section 3 rule 5).
+pub(crate) fn member_refusal(op: &str) -> String {
+    format!(
+        "`{op}` is for the machine's owner and the owner's own agents: this session works for another member (a task from them, or a session they started)"
+    )
 }
 
 fn ok<T: Serialize>(v: &T) -> ApiResult<serde_json::Value> {
@@ -138,7 +150,7 @@ impl Daemon {
         if !op.auth().permits(auth) {
             return Err(ApiError::new(
                 ErrorCode::OwnerOnly,
-                format!("{} is for the machine's owner only, not for an agent", op.name()),
+                format!("{} needs the owner token: a session's auth was given", op.name()),
             ));
         }
         match auth {
@@ -170,18 +182,20 @@ impl Daemon {
             Ok(c) => c,
             Err(e) => return Some(respond(id, Err(e))),
         };
-        if matches!(caller, Caller::Owner)
-            && let Err(e) = self.check_owner_process(conn, &op).await
-        {
+        if let Err(e) = self.check_process(conn, &auth, &op).await {
             return Some(respond(id, Err(e)));
         }
         // A registered session has no terminal whose output shows that it lives: its `smurg` commands
-        // and hooks do. A command (not a hook) means that it is in a turn.
+        // and hooks do. A command (not a hook) means that it is in a turn. `session.me` does not: the
+        // plugin's `hook wait` asks it between turns.
         if let Caller::Session(s) = &caller
             && s.pty.is_detached()
         {
             crate::lock(&s.meta).last_active = std::time::Instant::now();
-            if !matches!(op, Op::Hook(_) | Op::SessionWait(_) | Op::SessionLeave(_)) {
+            if !matches!(
+                op,
+                Op::Hook(_) | Op::SessionWait(_) | Op::SessionLeave(_) | Op::SessionMe(_)
+            ) {
                 self.set_status(s, SessionStatus::Working);
             }
         }
@@ -194,8 +208,11 @@ impl Daemon {
                 let out = conn.out.clone();
                 let closed = conn.closed.clone();
                 tokio::spawn(async move {
-                    let unread = d.session_wait(&s, closed).await;
-                    let _ = out.send(respond(id, ok(&SessionWaitResult { unread }))).await;
+                    let r = d
+                        .session_wait(&s, closed)
+                        .await
+                        .and_then(|unread| ok(&SessionWaitResult { unread }));
+                    let _ = out.send(respond(id, r)).await;
                 });
                 None
             }
@@ -230,6 +247,16 @@ impl Daemon {
                 });
                 None
             }
+            // Not tied to the connection: a closed connection does not stop a join half way.
+            Op::JoinStart(p) => {
+                let d = self.clone();
+                let out = conn.out.clone();
+                tokio::spawn(async move {
+                    let r = d.join_start(p).await.and_then(|v| ok(&v));
+                    let _ = out.send(respond(id, r)).await;
+                });
+                None
+            }
             Op::SessionAttach(p) => match self.attach(conn, &id, p).await {
                 Ok(()) => None,
                 Err(e) => Some(respond(id, Err(e))),
@@ -248,6 +275,10 @@ impl Daemon {
                 None
             }
             Op::Stop(_) => {
+                // Only a stop the owner asked for removes the marker of a daemon started in the
+                // background: after a SIGTERM (a restart of the computer) or a crash the plugin
+                // starts it again.
+                let _ = std::fs::remove_file(self.paths().daemon_started());
                 let _ = conn.out.send(respond(id, empty())).await;
                 self.request_stop();
                 None
@@ -267,38 +298,53 @@ impl Daemon {
         }
     }
 
-    /// Defence in depth (see [`crate::peercred`]): an owner-auth request on the Unix socket from a
-    /// process of one of this daemon's `claude` sessions is refused like a session auth.
-    async fn check_owner_process(&self, conn: &mut Conn, op: &Op) -> ApiResult<()> {
+    /// Defence in depth (see [`crate::peercred`], section 3 rule 5): on the Unix socket, an owner-auth
+    /// request from a process of a live `member` session is refused (`owner_only`), and so is a session
+    /// auth used from a process of a live `member` session other than that session itself
+    /// (`unauthorized`). Nothing is restricted while no `member` session runs.
+    async fn check_process(&self, conn: &mut Conn, auth: &Auth, op: &Op) -> ApiResult<()> {
         let crate::server::Peer::Unix(pid) = conn.peer else {
             return Ok(());
         };
-        let mut pids: Vec<u32> = self
+        let own = match auth {
+            Auth::Session { session, .. } => Some(*session),
+            Auth::Owner { .. } => None,
+        };
+        let mut members: Vec<(SessionId, u32)> = self
             .all_sessions()
             .iter()
-            .filter(|s| s.kind == SessionKind::Claude && !s.pty.has_exited())
-            .filter_map(|s| s.pty.pid())
+            .filter(|s| s.standing() == Standing::Member && !s.pty.has_exited())
+            .filter(|s| Some(s.id) != own)
+            .filter_map(|s| Some((s.id, s.pty.pid()?)))
             .collect();
-        pids.sort_unstable();
-        let refused = match (&conn.owner_check, pid) {
-            (_, None) => true,
-            (Some((p, r)), _) if *p == pids => *r,
+        if members.is_empty() {
+            return Ok(());
+        }
+        members.sort_unstable();
+        let found = match (&conn.peer_check, pid) {
+            // A process that cannot be told counts as a member session's.
+            (_, None) => Some(members[0].0),
+            (Some((list, found)), _) if *list == members => *found,
             (_, Some(pid)) => {
-                let list = pids.clone();
-                let r = tokio::task::spawn_blocking(move || crate::peercred::belongs_to_session(pid, &list))
+                let list = members.clone();
+                // One lookup of the process (one `ps` snapshot on macOS) for every member session.
+                let found = tokio::task::spawn_blocking(move || crate::peercred::which_session(pid, &list))
                     .await
-                    .unwrap_or(true);
-                conn.owner_check = Some((pids, r));
-                r
+                    .unwrap_or(Some(members[0].0));
+                conn.peer_check = Some((members, found));
+                found
             }
         };
-        if refused {
-            return Err(ApiError::new(
-                ErrorCode::OwnerOnly,
-                format!("{} is for the machine's owner only, not for an agent", op.name()),
-            ));
+        if found.is_none() {
+            return Ok(());
         }
-        Ok(())
+        Err(match auth {
+            Auth::Owner { .. } => ApiError::new(ErrorCode::OwnerOnly, member_refusal(op.name())),
+            Auth::Session { .. } => ApiError::new(
+                ErrorCode::Unauthorized,
+                "this session's token was used from a process of another session",
+            ),
+        })
     }
 
     async fn attach(
@@ -560,7 +606,12 @@ impl Daemon {
     ) -> ApiResult<serde_json::Value> {
         match op {
             Op::Status(_) => ok(&self.status()),
-            Op::Stop(_) | Op::Subscribe(_) | Op::SessionAttach(_) | Op::LoginWait(_) | Op::Join(_) => empty(),
+            Op::Stop(_)
+            | Op::Subscribe(_)
+            | Op::SessionAttach(_)
+            | Op::LoginWait(_)
+            | Op::Join(_)
+            | Op::JoinStart(_) => empty(),
             Op::LoginStart(p) => ok(&self.login_start(p).await?),
             Op::LoginCancel(_) => {
                 self.login_cancel();
@@ -613,6 +664,8 @@ impl Daemon {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 ok(&self.grant_set(ws, p)?)
             }
+            Op::GrantDefault(p) => ok(&self.grant_default(p)?),
+            Op::SettingsSet(p) => ok(&self.settings_set(p)?),
             Op::InboxList(p) => {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 ok(&self.inbox_list(ws)?)
@@ -662,6 +715,8 @@ impl Daemon {
                         cols: p.cols,
                         rows: p.rows,
                         task: None,
+                        // A session the owner starts is the owner's own.
+                        standing: Standing::Owner,
                     })
                     .await?;
                 ok(&SessionResult { session: s.info() })
@@ -751,6 +806,7 @@ impl Daemon {
                     session: info,
                     workspace: s.workspace,
                     hooks: crate::lock(&s.meta).last_hook.is_some(),
+                    standing: Some(s.standing()),
                 })
             }
             Op::SessionLeave(_) => {
@@ -761,6 +817,25 @@ impl Daemon {
                     return Err(ApiError::forbidden(
                         "smurg started this session: it ends when its program exits; only a Claude Code that registered itself leaves",
                     ));
+                }
+                // The plugin does not register this Claude Code again by itself, and its notice does
+                // not say it will (`run/left/<pid>`, also after a restart of the daemon).
+                {
+                    let mut st = self.state();
+                    if let Some(ws) = st.workspaces.get_mut(&s.workspace)
+                        && let Some(r) = ws.sessions.iter_mut().find(|r| r.info.id == s.id)
+                    {
+                        r.left = true;
+                        let claude_pid = r.claude_pid;
+                        self.save(ws, Save::Sessions);
+                        if let Some(pid) = claude_pid {
+                            let marked = crate::util::private_dir(&self.paths.left())
+                                .and_then(|()| crate::util::write_atomic(&self.paths.left_marker(pid), b""));
+                            if let Err(e) = marked {
+                                eprintln!("smurg daemon: cannot mark that {pid} left: {e}");
+                            }
+                        }
+                    }
                 }
                 s.pty.end_detached();
                 empty()
@@ -886,6 +961,17 @@ impl Daemon {
         // One lock at a time: a guard held in a struct literal would deadlock `workspace_infos`.
         let account = self.state().credentials.as_ref().map(|c| c.account.clone());
         let workspaces = self.workspace_infos();
+        let settings = self.settings();
+        let mut problems = Vec::new();
+        if settings.grant_default == smurg_proto::types::Grant::CLOSED
+            && self.state().workspaces.values().any(|w| w.grants_damaged)
+        {
+            problems.push(
+                "a grants.json was damaged: every member without a grant of their own is viewer with mail: ask on this machine until you open it again (smurg grant --default --mail allow)"
+                    .to_string(),
+            );
+        }
+        let log = self.paths().daemon_log();
         StatusResult {
             version: env!("CARGO_PKG_VERSION").to_string(),
             protocol: smurg_proto::PROTOCOL,
@@ -894,6 +980,15 @@ impl Daemon {
             account,
             workspaces,
             pid: std::process::id(),
+            api: LOCAL_API,
+            default_grant: settings.grant_default,
+            auto_register: settings.auto_register,
+            approve_messages: settings.approve_messages,
+            login: self.login_pending(),
+            login_error: self.login_error(),
+            joins: self.joins_pending(),
+            problems,
+            log: log.exists().then(|| log.to_string_lossy().into_owned()),
         }
     }
 
@@ -985,6 +1080,7 @@ impl Daemon {
                 folder.display()
             )));
         }
+        self.check_reserved(&folder, None)?;
         let id = WorkspaceId::generate()?;
         let key = generate_signing_key()?;
         let account = self.account();
@@ -1053,9 +1149,11 @@ impl Daemon {
             sessions: Vec::new(),
             invites: Vec::new(),
             problems: Vec::new(),
+            grants_damaged: false,
         };
         let info = ws.info(false);
         self.state().workspaces.insert(id, ws);
+        self.forget_ended_joins();
         Ok(WorkspaceResult { workspace: info })
     }
 }

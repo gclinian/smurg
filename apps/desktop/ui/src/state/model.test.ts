@@ -100,4 +100,28 @@ describe('AppModel', () => {
     expect(mock.log.filter((l) => l.op === 'grant.set').at(-1)).toEqual({ op: 'grant.set', params: { workspace: WORKSPACE.id, member: 'u_ravi', role: 'agent' } });
     expect(model.roster.get().members.find((m) => m.user_id === 'u_ravi')?.grant).toEqual({ role: 'agent', mail: 'ask' });
   });
+
+  it('a member without a grant of their own takes the other field from the default', async () => {
+    const { model } = await loaded();
+    const sofia = () => model.roster.get().members.find((m) => m.user_id === 'u_sofia');
+    expect(sofia()).toMatchObject({ grant: { role: 'viewer', mail: 'allow' }, grant_is_default: true });
+    await model.setGrant('u_sofia', { role: 'editor' });
+    expect(sofia()).toMatchObject({ grant: { role: 'editor', mail: 'allow' }, grant_is_default: false });
+  });
+
+  it('sets the machine’s default grant; members without their own follow it, and a roster event carries it', async () => {
+    const { model, mock } = await loaded();
+    expect(model.roster.get().defaultGrant).toEqual({ role: 'viewer', mail: 'allow' });
+    await model.setDefaultGrant({ mail: 'ask' });
+    expect(mock.log.filter((l) => l.op === 'grant.default').at(-1)).toEqual({ op: 'grant.default', params: { mail: 'ask' } });
+    expect(model.roster.get().defaultGrant).toEqual({ role: 'viewer', mail: 'ask' });
+    expect(model.roster.get().members.find((m) => m.user_id === 'u_sofia')?.grant).toEqual({ role: 'viewer', mail: 'ask' });
+    // Ravi has a grant of his own: the default does not change it.
+    expect(model.roster.get().members.find((m) => m.user_id === 'u_ravi')?.grant).toEqual({ role: 'viewer', mail: 'ask' });
+    await expect(model.setDefaultGrant({ role: 'agent' })).rejects.toMatchObject({ code: 'bad_request' });
+    // Another window (or smurg grant --default) changes it: the roster event says so.
+    await mock.request('grant.default', { role: 'editor', mail: 'allow' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(model.roster.get().defaultGrant).toEqual({ role: 'editor', mail: 'allow' });
+  });
 });

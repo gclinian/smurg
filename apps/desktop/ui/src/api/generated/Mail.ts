@@ -57,4 +57,9 @@ task?: TaskId | null,
 /**
  * ms since the epoch.
  */
-created_at: number, };
+created_at: number, 
+/**
+ * True when the sending session's standing is `member`: its text comes from another member. A
+ * receiver takes it only from its own account; absent reads false.
+ */
+for_member?: boolean, };

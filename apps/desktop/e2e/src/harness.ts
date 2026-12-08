@@ -69,9 +69,10 @@ async function stopProcess(p: Started, graceMs = 10_000): Promise<void> {
 }
 
 /**
- * The environment of everything the stack starts: without smurg's variables and without Claude Code's. The `smurg`
- * people commands refuse to run inside an agent's session (`CLAUDECODE` marks one), so a test run started from a
- * Claude Code terminal must not pass it on.
+ * The environment of everything the stack starts: without smurg's variables and without Claude Code's. Inside a smurg
+ * session the commands act as that session (and the people commands answer `owner_only` in a session that works for
+ * another member), and a `CLAUDE_PID` names a Claude Code's link file, so a test run started from a Claude Code
+ * terminal must not pass them on.
  */
 function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};

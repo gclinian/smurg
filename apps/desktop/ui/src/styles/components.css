@@ -1318,6 +1318,11 @@
   font-size: var(--text-sm);
 }
 
+.member-lead {
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-2);
+}
+
 .member-machine {
   display: inline-flex;
   align-items: center;
@@ -1860,6 +1865,14 @@
   display: grid;
   gap: 8px;
   justify-items: start;
+}
+.setting-switch label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.setting-switch .field-hint {
+  margin: 2px 0 0;
 }
 
 /* ---- 0.8.2: first test in a real window ------------------------------------------------------------------------ */

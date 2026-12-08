@@ -12,6 +12,36 @@ const connected = async () => {
 };
 
 describe('the mock daemon applies the rules the screens depend on', () => {
+  it('a damaged grants.json closes the machine’s default, as the daemon does, until the owner opens it', async () => {
+    const mock = new MockTransport({ damagedGrants: true });
+    await new Promise((r) => setTimeout(r, 0));
+    const status = await mock.request('status', {});
+    expect(status.default_grant).toEqual({ role: 'viewer', mail: 'ask' });
+    expect(status.problems).toEqual([
+      'a grants.json was damaged: every member without a grant of their own is viewer with mail: ask on this machine until you open it again (smurg grant --default --mail allow)',
+    ]);
+    expect(status.workspaces[0]?.problems?.[0]).toContain('every member is viewer with mail: ask on this machine until you open it again (smurg grant --default --mail allow)');
+    const sofia = (await mock.request('members', {})).members.find((m) => m.name === 'Sofia');
+    expect(sofia).toMatchObject({ grant: { role: 'viewer', mail: 'ask' }, grant_is_default: true });
+    await mock.request('grant.default', { mail: 'allow' });
+    const after = await mock.request('status', {});
+    expect(after.default_grant).toEqual({ role: 'viewer', mail: 'allow' });
+    expect(after.problems).toEqual([]);
+  });
+
+  it('a daemon of an older smurg answers status without api and refuses the new ops', async () => {
+    const mock = new MockTransport({ older: true });
+    await new Promise((r) => setTimeout(r, 0));
+    const status = await mock.request('status', {});
+    expect(status.api).toBeUndefined();
+    expect(status.default_grant).toBeUndefined();
+    await expect(mock.request('settings.set', { approve_messages: false })).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(mock.request('grant.default', { mail: 'ask' })).rejects.toMatchObject({ code: 'bad_request' });
+    const members = await mock.request('members', {});
+    expect(members.default_grant).toBeUndefined();
+    expect(members.members.find((m) => m.name === 'Sofia')?.grant).toEqual({ role: 'viewer', mail: 'ask' });
+  });
+
   it('types only with the agent role and resizes only here', async () => {
     const mock = await connected();
     await expect(mock.request('session.input', { machine: M.ravi, session: 's_3c00000000000001', data: textToBase64('x') })).rejects.toMatchObject({ code: 'forbidden' });
@@ -45,6 +75,40 @@ describe('the mock daemon applies the rules the screens depend on', () => {
     expect(mock.roster.find((m) => m.user_id === 'u_ravi')?.grant?.mail).toBe('allow');
     expect(mock.mail.find((m) => m.mail.id === 'm_0000000000000003')?.held).toBe(false);
     await expect(mock.request('inbox.answer', { item: held.id, answer: 'always' })).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('“always allow” on a held task runs it and sets the requester’s mail policy to allow', async () => {
+    const mock = await connected();
+    const held = mock.inbox.find((i) => i.item.kind === 'held_task')!;
+    await mock.request('inbox.answer', { item: held.id, answer: 'always' });
+    expect(mock.roster.find((m) => m.user_id === 'u_ravi')?.grant).toEqual({ role: 'viewer', mail: 'allow' });
+    expect(mock.tasks.find((t) => t.id === 't_00000000000000a3')?.state).toBe('running');
+  });
+
+  it('keeps a default grant for members without their own, never agent; a reset follows it again', async () => {
+    const mock = await connected();
+    expect((await mock.request('members', {})).default_grant).toEqual({ role: 'viewer', mail: 'allow' });
+    await expect(mock.request('grant.default', { role: 'agent' })).rejects.toMatchObject({ code: 'bad_request' });
+    expect(await mock.request('grant.default', { mail: 'ask' })).toEqual({ grant: { role: 'viewer', mail: 'ask' } });
+    const sofia = () => mock.roster.find((m) => m.user_id === 'u_sofia')!;
+    expect(sofia()).toMatchObject({ grant: { role: 'viewer', mail: 'ask' }, grant_is_default: true });
+    // A partial set fills the other field from the effective grant, and the grant is her own from then on.
+    await mock.request('grant.set', { member: 'u_sofia', role: 'editor' });
+    expect(sofia()).toMatchObject({ grant: { role: 'editor', mail: 'ask' }, grant_is_default: false });
+    await mock.request('grant.default', { mail: 'allow' });
+    expect(sofia().grant).toEqual({ role: 'editor', mail: 'ask' });
+    await mock.request('grant.set', { member: 'u_sofia', reset: true });
+    expect(sofia()).toMatchObject({ grant: { role: 'viewer', mail: 'allow' }, grant_is_default: true });
+    await expect(mock.request('grant.set', { member: 'u_sofia', reset: true, mail: 'ask' })).rejects.toMatchObject({ code: 'bad_request' });
+  });
+
+  it('keeps the machine switches: both on by default, each changed alone', async () => {
+    const mock = await connected();
+    const status = await mock.request('status', {});
+    expect([status.auto_register, status.approve_messages]).toEqual([true, true]);
+    expect(await mock.request('settings.set', { approve_messages: false })).toEqual({ default_grant: { role: 'viewer', mail: 'allow' }, auto_register: true, approve_messages: false });
+    expect(await mock.request('settings.set', {})).toMatchObject({ auto_register: true, approve_messages: false });
+    expect((await mock.request('status', {})).approve_messages).toBe(false);
   });
 
   it('refuses unknown ops like the daemon would', async () => {

@@ -9,14 +9,17 @@ import type {
   Event,
   FileEntry,
   FileRef,
+  Grant,
   InboxItem,
   InviteView,
   MachineId,
+  MailPolicy,
   MailView,
   MemberView,
   MembersResult,
   OpName,
   RemovedMachineView,
+  Role,
   SessionInfo,
   Task,
   Topic,
@@ -63,6 +66,11 @@ export interface MockOptions {
   readonly latencyMs?: number;
   /** Start logged out with no workspace (the onboarding screens). */
   readonly empty?: boolean;
+  /** The demo workspace's grants.json was damaged: its problem is shown and the machine's default starts closed
+   *  (viewer, ask), as the daemon does. Defaults to `live`. */
+  readonly damagedGrants?: boolean;
+  /** The daemon runs an older smurg: `status` has no `api` and none of the settings of `LOCAL_API` 1. */
+  readonly older?: boolean;
 }
 
 const TAIL_KEEP = 256 * 1024;
@@ -103,6 +111,13 @@ export class MockTransport extends BaseTransport {
   private seq = 100;
   private loginPending = false;
   private rosterVersion = fx.WORKSPACE.roster_version;
+  /** The machine's default grant for members without a grant of their own (`grant.default`). */
+  defaultGrant: Grant = { ...fx.MEMBER_DEFAULT };
+  /** The machine's switches (`settings.set`). */
+  autoRegister = true;
+  approveMessages = true;
+  /** The demo's grants.json was damaged (dev:mock): the default starts closed and status reports it. */
+  private grantsDamaged = false;
   private invites: InviteView[] = [];
   /** Removed machine keys the roster remembers, newest first (`machine.forgive` lets one join again). */
   readonly removedKeys: RemovedMachineView[];
@@ -111,9 +126,16 @@ export class MockTransport extends BaseTransport {
     super();
     this.options = options;
     // dev:mock also shows a workspace whose roster file is damaged and a problem of the demo workspace.
-    this.workspaces = options.empty ? [] : options.live ? [{ ...fx.WORKSPACE, problems: [...fx.DEMO_PROBLEMS] }, { ...fx.DAMAGED_WORKSPACE }] : [{ ...fx.WORKSPACE }];
+    this.grantsDamaged = Boolean((options.damagedGrants ?? options.live) && !options.empty);
+    const demo: WorkspaceInfo = this.grantsDamaged ? { ...fx.WORKSPACE, problems: [...fx.DEMO_PROBLEMS] } : { ...fx.WORKSPACE };
+    this.workspaces = options.empty ? [] : options.live ? [demo, { ...fx.DAMAGED_WORKSPACE }] : [demo];
     if (options.empty) this.account = null;
     this.roster = fx.members();
+    // As the daemon: a damaged grants.json closes the machine's default (viewer, ask) until the owner opens it.
+    if (this.grantsDamaged) {
+      this.defaultGrant = { ...fx.CLOSED };
+      for (const m of this.roster) if (!m.you && m.grant_is_default) m.grant = { ...this.defaultGrant };
+    }
     this.removedKeys = options.empty ? [] : fx.removedMachines();
     this.sessions = fx.sessions();
     this.mail = fx.mail();
@@ -424,7 +446,15 @@ export class MockTransport extends BaseTransport {
 
   /** The `members` answer, as the daemon gives it (also after `member.remove`, `machine.remove` and `machine.forgive`). */
   private membersResult(): MembersResult {
-    return { roster_version: this.rosterVersion, members: structuredClone(this.roster), removed_machines: structuredClone(this.removedKeys), invites_revoked: null };
+    if (this.options.older) {
+      // smurg 0.8.3 sends neither the default grant nor which members follow it: each member's grant is filled, and
+      // a member without one of their own has that smurg's built-in viewer, ask.
+      const members = this.roster.map(({ grant_is_default: followsDefault, ...m }) =>
+        structuredClone({ ...m, grant: m.you ? null : followsDefault || !m.grant ? { ...fx.CLOSED } : m.grant }),
+      );
+      return { roster_version: this.rosterVersion, members, removed_machines: structuredClone(this.removedKeys), invites_revoked: null } as unknown as MembersResult;
+    }
+    return { roster_version: this.rosterVersion, members: structuredClone(this.roster), removed_machines: structuredClone(this.removedKeys), invites_revoked: null, default_grant: { ...this.defaultGrant } };
   }
 
   /** As the daemon: a removed machine key is remembered with its name, its member and when. */
@@ -487,15 +517,32 @@ export class MockTransport extends BaseTransport {
     throw new TransportError('not_found', `no session ${id}`);
   }
 
+  /** The machine-level problems `status` reports: a damaged grants.json while the default is still closed. */
+  private machineProblems(): string[] {
+    const closed = this.defaultGrant.role === fx.CLOSED.role && this.defaultGrant.mail === fx.CLOSED.mail;
+    return this.grantsDamaged && closed ? [...fx.DEMO_MACHINE_PROBLEMS] : [];
+  }
+
   private newId(prefix: string): string {
     return `${prefix}_${(this.seq++).toString(16).padStart(16, '0')}`;
   }
 
   private handle(op: OpName, p: unknown): unknown {
     const params = p as Record<string, unknown>;
+    if (this.options.older) {
+      // A daemon of smurg 0.8.3: no `api`, no default grant, no switches, no new ops, no "always" for a held task.
+      if (op === 'status') {
+        return { version: '0.8.3', protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242 };
+      }
+      if (op === 'grant.default' || op === 'settings.set' || op === 'join.start') throw new TransportError('bad_request', `unknown op ${op}`);
+      if (op === 'grant.set' && params['reset']) throw new TransportError('bad_request', 'unknown field `reset`');
+      if (op === 'inbox.answer' && params['answer'] === 'always' && this.inbox.find((i) => i.id === params['item'])?.item.kind === 'held_task') {
+        throw new TransportError('bad_request', 'always is for held mail and machine joins');
+      }
+    }
     switch (op) {
       case 'status':
-        return { version: '0.8.0-mock', protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242 };
+        return { version: '0.8.0-mock', protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242, api: 1, default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, problems: this.machineProblems() };
       case 'workspace.list':
         return { workspaces: this.workspaces };
       case 'workspace.create': {
@@ -519,12 +566,31 @@ export class MockTransport extends BaseTransport {
       case 'grant.set': {
         const member = this.roster.find((m) => m.user_id === params['member'] || m.name === params['member']);
         if (!member || member.you) throw new TransportError('not_found', 'no such member');
-        const grant = { ...(member.grant ?? { role: 'viewer', mail: 'ask' }) };
-        if (params['role']) grant.role = params['role'] as typeof grant.role;
-        if (params['mail']) grant.mail = params['mail'] as typeof grant.mail;
+        if (params['reset'] && (params['role'] || params['mail'])) throw new TransportError('bad_request', '--reset cannot be combined with --role or --mail');
+        // As the daemon: a reset follows the machine's default again; a partial set fills the other field from the
+        // member's effective grant (their own, or the default).
+        const grant: Grant = params['reset'] ? { ...this.defaultGrant } : { ...(member.grant ?? this.defaultGrant) };
+        if (params['role']) grant.role = params['role'] as Role;
+        if (params['mail']) grant.mail = params['mail'] as MailPolicy;
         member.grant = grant;
+        member.grant_is_default = Boolean(params['reset']);
         this.emitRoster();
         return { user_id: member.user_id, grant };
+      }
+      case 'grant.default': {
+        if (params['role'] === 'agent') throw new TransportError('bad_request', 'the default cannot be agent: typing into your terminals needs a grant per member (smurg grant <member> --role agent)');
+        if (params['role']) this.defaultGrant.role = params['role'] as Role;
+        if (params['mail']) this.defaultGrant.mail = params['mail'] as MailPolicy;
+        if (params['role'] || params['mail']) {
+          for (const m of this.roster) if (!m.you && m.grant_is_default) m.grant = { ...this.defaultGrant };
+          this.emitRoster();
+        }
+        return { grant: { ...this.defaultGrant } };
+      }
+      case 'settings.set': {
+        if (typeof params['auto_register'] === 'boolean') this.autoRegister = params['auto_register'];
+        if (typeof params['approve_messages'] === 'boolean') this.approveMessages = params['approve_messages'];
+        return { default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages };
       }
       case 'invite.create': {
         if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine can invite');
@@ -826,8 +892,6 @@ export class MockTransport extends BaseTransport {
       else this.rememberRemoved(k.machine_id, k.machine_name, member);
       this.emitRoster();
     }
-    // As the daemon: a task from a member without the agent role always asks, so "always" means nothing for it.
-    if (answer === 'always' && k.kind === 'held_task') throw new TransportError('bad_request', 'a held task is allowed once or denied');
     if (k.kind === 'held_mail') {
       const m = this.mail.find((x) => x.mail.id === k.mail.id);
       if (m) {
@@ -838,16 +902,25 @@ export class MockTransport extends BaseTransport {
     if (k.kind === 'held_task') {
       const task = this.tasks.find((t) => t.id === k.task.id);
       if (task) {
-        task.state = answer === 'deny' ? 'refused' : 'running';
+        // As the daemon (`give_task`): a task for a running agent that has exited since fails when allowed.
+        const agent = k.task.to_agent;
+        const gone = agent ? !Object.values(this.sessions).some((list) => list.some((s) => s.id === agent.session && s.status !== 'exited')) : false;
+        if (answer === 'deny') task.state = 'refused';
+        else if (gone && agent) {
+          task.state = 'failed';
+          task.result = { outcome: 'failed', body: `the agent ${agent.name} exited before the task was allowed`, mail: null };
+        } else task.state = 'running';
         task.updated_at = Date.now();
         this.later(() => this.emit({ event: 'tasks', data: { workspace: fx.WORKSPACE.id, task: { ...task } } }));
       }
     }
-    if (answer === 'always' && k.kind === 'held_mail') {
-      const from = k.mail.from_user;
+    // As the daemon: "always" on held mail or a held task sets mail: allow for that member (keeping the role).
+    if (answer === 'always' && (k.kind === 'held_mail' || k.kind === 'held_task')) {
+      const from = k.kind === 'held_mail' ? k.mail.from_user : k.task.from_user;
       const member = this.roster.find((m) => m.user_id === from);
-      if (member?.grant) {
-        member.grant = { ...member.grant, mail: 'allow' };
+      if (member && !member.you) {
+        member.grant = { ...(member.grant ?? this.defaultGrant), mail: 'allow' };
+        member.grant_is_default = false;
         this.emitRoster();
       }
     }

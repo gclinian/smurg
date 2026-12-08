@@ -45,6 +45,11 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// The serde default of a machine's default grant: [`Grant::MEMBER_DEFAULT`].
+fn member_default() -> Grant {
+    Grant::MEMBER_DEFAULT
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Envelope
 
@@ -123,7 +128,9 @@ pub enum OpAuth {
 }
 
 impl OpAuth {
-    /// True when `auth` may call an op with this rule (the token itself is checked by the daemon).
+    /// True when `auth` may call an op with this rule: the kind of auth an op takes (the token itself is
+    /// checked by the daemon). The daemon also refuses owner tokens from processes of `member` sessions
+    /// (section 3 rule 5).
     pub fn permits(self, auth: &Auth) -> bool {
         matches!(
             (self, auth),
@@ -165,7 +172,9 @@ impl Request {
         from_line(line)
     }
 
-    /// True when the auth kind may call the op (owner-only ops refuse a session auth).
+    /// True when the auth kind may call the op (owner-only ops refuse a session auth): the kind of auth
+    /// an op takes; the daemon also refuses owner tokens from processes of `member` sessions (section 3
+    /// rule 5).
     pub fn auth_permitted(&self) -> bool {
         self.op.auth().permits(&self.auth)
     }
@@ -371,10 +380,15 @@ macro_rules! ops {
             <crate::types::InboxItemKind as TS>::export_all(cfg)?;
             <crate::types::Capability as TS>::export_all(cfg)?;
             <crate::types::Delivery as TS>::export_all(cfg)?;
+            <Standing as TS>::export_all(cfg)?;
             Ok(())
         }
     };
 }
+
+/// The local API's capability number, answered in [`StatusResult::api`]. A later change that adds ops
+/// the CLI must not call on an older daemon raises it.
+pub const LOCAL_API: u32 = 1;
 
 ops! {
     /// The daemon's state.
@@ -410,10 +424,18 @@ ops! {
     MachineForgive = "machine.forgive", Owner, MachineForgiveParams => MembersResult;
     /// Join a workspace with an invite link.
     Join = "join", Owner, JoinParams => WorkspaceResult;
+    /// Join a workspace with an invite link, and return at once when the owner's machine must allow
+    /// this one first: the daemon keeps trying in the background (`status.joins`).
+    JoinStart = "join.start", Owner, JoinStartParams => JoinStartResult;
     /// The members, their machines and the grants on this machine.
     Members = "members", Owner, MembersParams => MembersResult;
     /// Set the grant of a member on this machine.
     GrantSet = "grant.set", Owner, GrantSetParams => GrantSetResult;
+    /// Set the machine's default grant: what members without a grant of their own may do here, in every
+    /// workspace.
+    GrantDefault = "grant.default", Owner, GrantDefaultParams => GrantDefaultResult;
+    /// Change the machine's settings; answers them all.
+    SettingsSet = "settings.set", Owner, SettingsSetParams => SettingsResult;
     /// The inbox.
     InboxList = "inbox.list", Owner, InboxListParams => InboxListResult;
     /// Answer an inbox item.
@@ -575,9 +597,12 @@ pub struct MemberView {
     pub you: bool,
     /// Their machines.
     pub machines: Vec<MachineView>,
-    /// The grant this machine gives them; `None` for yourself.
+    /// The grant this machine gives them (their own, or the machine's default); `None` for yourself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<Grant>,
+    /// True when they have no grant of their own on this machine: `grant` is the machine's default.
+    #[serde(default)]
+    pub grant_is_default: bool,
 }
 
 /// The `Attach` answer in the local API.
@@ -740,6 +765,92 @@ pub struct StatusResult {
     pub workspaces: Vec<WorkspaceInfo>,
     /// The daemon's process id.
     pub pid: u32,
+    /// The local API's capability number ([`LOCAL_API`]). Absent, as from smurg 0.8.3, reads 0: a newer
+    /// CLI then knows that the daemon runs an older smurg.
+    #[serde(default)]
+    pub api: u32,
+    /// The machine's default grant for members without a grant of their own.
+    #[serde(default = "member_default")]
+    pub default_grant: Grant,
+    /// A Claude Code opened in a workspace folder becomes an agent by itself.
+    #[serde(default = "yes")]
+    pub auto_register: bool,
+    /// The plugin approves an agent's own messages (`send`, `reply`, `task start`, `task done`)
+    /// without Claude Code's question. Absent, as from an older daemon, reads true.
+    #[serde(default = "yes")]
+    pub approve_messages: bool,
+    /// The device-code login in progress, while its code can still be confirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<LoginPending>,
+    /// Why the last device-code login failed (shown for 10 minutes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_error: Option<String>,
+    /// The joins that wait for the owner's machine to allow this one (`join.start`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joins: Vec<JoinPending>,
+    /// Problems of this machine the owner should know about, one line each (a damaged grants file
+    /// that closed the default grant).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+    /// The log of a daemon started in the background (`run/daemon.log`), when it exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+}
+
+/// A device-code login in progress, as `status` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct LoginPending {
+    /// The relay origin.
+    pub relay: String,
+    /// The code to confirm.
+    pub user_code: String,
+    /// The page to open.
+    pub verification_uri: String,
+    /// Seconds until the code expires.
+    pub expires_in: u64,
+}
+
+/// A join that waits for the owner's machine to allow this one (`join.start`), as `status` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct JoinPending {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The workspace's name, from the roster the owner's machine offered (the workspace id until
+    /// that machine first answered).
+    pub name: String,
+    /// The name of the owner's machine that answered and must allow this one (known once it first
+    /// answered).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// The folder on this machine for the workspace.
+    pub folder: String,
+    /// When the join started (ms since the epoch).
+    pub since: u64,
+    /// True while smurg keeps trying; false when it gave up (`error` says why).
+    pub waiting: bool,
+    /// Why the join gave up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// While it waits: the error of the last attempt in the background, when that attempt did not
+    /// reach the owner's machine (cleared by one that does).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+/// The start of a join attempt's error when no machine of the workspace's owner is online.
+pub const NO_OWNER_ONLINE: &str = "no machine of the workspace's owner is online";
+
+/// `join.start` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct JoinStartResult {
+    /// True when this machine is in the workspace now.
+    pub joined: bool,
+    /// The workspace, when joined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceInfo>,
 }
 
 /// `stop`.
@@ -766,6 +877,9 @@ pub struct LoginStartResult {
     pub verification_uri: String,
     /// Seconds until the code expires.
     pub expires_in: u64,
+    /// True when the login in progress was answered again (its code is still good).
+    #[serde(default)]
+    pub reused: bool,
 }
 
 /// `login.wait`.
@@ -971,6 +1085,29 @@ pub struct JoinParams {
     pub machine_name: Option<String>,
 }
 
+/// `join.start`: the same parameters as `join` (one params type per op).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct JoinStartParams {
+    /// The invite link.
+    pub link: String,
+    /// The folder on this machine for the workspace (absolute path).
+    pub folder: String,
+    /// The machine's name in the roster; the host name when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
+}
+
+impl From<JoinStartParams> for JoinParams {
+    fn from(p: JoinStartParams) -> JoinParams {
+        JoinParams {
+            link: p.link,
+            folder: p.folder,
+            machine_name: p.machine_name,
+        }
+    }
+}
+
 /// `members`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -994,6 +1131,9 @@ pub struct MembersResult {
     /// `member.remove`: how many open invites were revoked with it (all of them are).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invites_revoked: Option<u32>,
+    /// The machine's default grant for members without a grant of their own.
+    #[serde(default = "member_default")]
+    pub default_grant: Grant,
 }
 
 /// A removed machine, as the signed roster remembers it.
@@ -1014,7 +1154,8 @@ pub struct RemovedMachineView {
     pub removed_at: u64,
 }
 
-/// `grant.set`: changes only the fields that are given.
+/// `grant.set`: changes only the fields that are given; a member without a grant of their own takes
+/// the other fields from the machine's default. `reset` removes the member's grant instead.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct GrantSetParams {
@@ -1030,6 +1171,10 @@ pub struct GrantSetParams {
     /// The new mail policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail: Option<MailPolicy>,
+    /// Remove the member's own grant: they follow the machine's default again. Not with `role` or
+    /// `mail`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reset: bool,
 }
 
 /// `grant.set` result.
@@ -1040,6 +1185,53 @@ pub struct GrantSetResult {
     pub user_id: UserId,
     /// The grant now.
     pub grant: Grant,
+}
+
+/// `grant.default`: changes only the fields that are given; the role cannot be `agent`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GrantDefaultParams {
+    /// The new role (`viewer` or `editor`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+    /// The new mail policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<MailPolicy>,
+}
+
+/// `grant.default` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GrantDefaultResult {
+    /// The machine's default grant now.
+    pub grant: Grant,
+}
+
+/// `settings.set`: changes only the fields that are given.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsSetParams {
+    /// A Claude Code opened in a workspace folder becomes an agent by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_register: Option<bool>,
+    /// The plugin approves an agent's own messages (`send`, `reply`, `task start`, `task done`)
+    /// without Claude Code's question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_messages: Option<bool>,
+}
+
+/// The machine's settings (`settings.set` result).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SettingsResult {
+    /// The machine's default grant for members without a grant of their own.
+    pub default_grant: Grant,
+    /// A Claude Code opened in a workspace folder becomes an agent by itself.
+    pub auto_register: bool,
+    /// The plugin approves an agent's own messages (`send`, `reply`, `task start`, `task done`)
+    /// without Claude Code's question. Absent, as from an older daemon, reads true.
+    #[serde(default = "yes")]
+    pub approve_messages: bool,
 }
 
 /// `inbox.list`.
@@ -1235,7 +1427,8 @@ pub struct SessionCloseParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionRegisterParams {
-    /// The workspace. Left out: the one whose folder (or worktrees folder) holds `cwd`, else the only one.
+    /// The workspace. Left out: the one whose folder (or worktrees folder) holds `cwd`, else the only
+    /// one (not with `auto`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceId>,
     /// The working directory of that Claude Code (absolute).
@@ -1248,6 +1441,13 @@ pub struct SessionRegisterParams {
     pub title: Option<String>,
     /// The process id of that Claude Code (`CLAUDE_PID`). The session ends when the process does.
     pub claude_pid: u32,
+    /// The plugin's hook registers its Claude Code by itself (section 7a): only in a workspace folder
+    /// or its worktrees folder (never the only-workspace fallback, never a workspace whose folder is
+    /// or holds the home folder), not while the machine's `auto_register` is off, and not again for a
+    /// Claude Code that left. With `workspace` (a register again after a daemon restart) the folder
+    /// is not matched. The new session is idle.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto: bool,
 }
 
 /// `session.register` result.
@@ -1288,6 +1488,24 @@ pub struct SessionMeResult {
     /// True when a hook of this session has reached the daemon: the hooks are in place (status and,
     /// for a registered session, the wake).
     pub hooks: bool,
+    /// The session's standing (section 3 rule 5): `owner` may use the people commands, `member` works
+    /// for another member and may not. `None` from a daemon that runs an older smurg.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
+}
+
+/// The standing of a session (section 3 rule 5), set when the session is made and never changed. Local
+/// only: never sent to a peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum Standing {
+    /// The owner's own: a registered Claude Code, a session the owner started, or a task session whose
+    /// chain of tasks began with the owner.
+    Owner,
+    /// Works for another member: a task session whose chain began with another member, or a session
+    /// another member started.
+    Member,
 }
 
 /// `session.leave`.
@@ -1330,6 +1548,10 @@ impl fmt::Debug for ExternalLink {
 
 /// The directory of [`ExternalLink`] files under `run/`.
 pub const EXTERNAL_DIR_NAME: &str = "external";
+
+/// The directory under `run/` that holds one empty file per Claude Code process id that ran
+/// `smurg session leave`: the plugin does not make it an agent by itself again (nor says it will).
+pub const LEFT_DIR_NAME: &str = "left";
 
 /// `agents`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1378,6 +1600,10 @@ pub struct MailSendResult {
     pub mail: crate::types::Mail,
     /// True when the recipient's machine is not reachable now; it is resent when it is.
     pub queued: bool,
+    /// True when the recipient is an agent of this machine that smurg cannot wake (a registered
+    /// Claude Code that has not loaded the plugin); it sees the mail when its user next writes to it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cannot_wake: bool,
 }
 
 /// `mail.check`.
@@ -1483,7 +1709,8 @@ pub struct TaskStartParams {
     /// The workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceId>,
-    /// A machine or an agent address (an agent address means its machine).
+    /// A machine (a new session there) or an agent's address <machine>/<session> (that running agent
+    /// gets the task).
     pub to: crate::types::Address,
     /// The task text.
     pub spec: String,
@@ -1501,6 +1728,10 @@ pub struct TaskStartParams {
 pub struct TaskOneResult {
     /// The task.
     pub task: Task,
+    /// `task.start` of a task given to a running agent: smurg cannot wake that agent (a registered
+    /// Claude Code that has not loaded the plugin); it sees the task when its user next writes to it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cannot_wake: bool,
 }
 
 /// `task.list`.
@@ -1837,7 +2068,8 @@ pub struct HookParams {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct HookResult {
-    /// Set at a `Stop` with unread mail: `You have N smurg message(s). Run: smurg check`.
+    /// Set at a `Stop` with unread mail:
+    /// `You have N smurg message(s). Run: smurg check (alone, with nothing added to the command)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_context: Option<String>,
 }
@@ -1854,9 +2086,11 @@ impl HookResult {
     }
 }
 
-/// The fixed wake text (section 8), used in the `Stop` hook answer and the idle note.
+/// The fixed wake text (section 8), used in the `Stop` hook answer and the idle note:
+/// `You have N smurg message(s). Run: smurg check (alone, with nothing added to the command)`.
+/// It names the plain form because smurg's plugin approves only a plain command.
 pub fn wake_note(unread: usize) -> String {
-    format!("You have {unread} smurg message(s). Run: smurg check")
+    format!("You have {unread} smurg message(s). Run: smurg check (alone, with nothing added to the command)")
 }
 
 /// `subscribe`.
@@ -1960,6 +2194,10 @@ pub struct RosterEvent {
     pub members: Vec<MemberView>,
     /// The removed machines the roster remembers, as in [`MembersResult::removed_machines`].
     pub removed_machines: Vec<RemovedMachineView>,
+    /// The machine's default grant, as in [`MembersResult::default_grant`]: the app shows a default that
+    /// another window or `smurg grant --default` just changed.
+    #[serde(default = "member_default")]
+    pub default_grant: Grant,
 }
 
 /// `presence` event data.
@@ -2193,7 +2431,7 @@ mod tests {
         assert_eq!(
             r.hook_output(),
             json!({"hookSpecificOutput":{"hookEventName":"Stop",
-                "additionalContext":"You have 2 smurg message(s). Run: smurg check"}})
+                "additionalContext":"You have 2 smurg message(s). Run: smurg check (alone, with nothing added to the command)"}})
         );
         assert_eq!(HookResult::default().hook_output(), json!({}));
         for e in HookEvent::ALL {
@@ -2210,8 +2448,11 @@ mod tests {
             "status",
             "stop",
             "join",
+            "join.start",
             "members",
             "grant.set",
+            "grant.default",
+            "settings.set",
             "inbox.list",
             "inbox.answer",
             "inbox.show",

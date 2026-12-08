@@ -40,6 +40,8 @@ mod worktree;
 
 pub use config::{Config, StatePaths, Timings};
 pub use error::{ApiError, ApiResult};
+/// The worktrees folder of a workspace folder (the CLI matches a Claude Code's folder by the same rule).
+pub use worktree::worktrees_dir;
 
 use crate::state::{
     Credentials, Damaged, LoadedWs, MailKey, NodeConfig, Ws, WsFiles, json_bytes, json_compact,
@@ -69,9 +71,19 @@ pub struct Daemon {
     state: Mutex<State>,
     sessions: Mutex<HashMap<SessionId, Arc<Session>>>,
     pending: Mutex<HashMap<SessionId, Arc<Notify>>>,
+    /// The Claude Code process ids a `session.register` is working on: a second register of the same
+    /// Claude Code waits until the first is done, then finds its session.
+    registering: Mutex<std::collections::HashSet<u32>>,
+    /// The machine's settings from `config.json`.
+    settings: Mutex<Settings>,
+    /// Held while `config.json` is read, changed and written again.
+    config_lock: Mutex<()>,
     events: broadcast::Sender<Event>,
     persist: persist::Persister,
     shutdown: watch::Sender<bool>,
+    /// Set once every session is closed because the daemon stops: a registered session that ends
+    /// then ended by the restart, and its Claude Code gets its name back when it registers again.
+    closing: std::sync::atomic::AtomicBool,
     wake: Notify,
     net: room::Net,
     files: files::Files,
@@ -81,6 +93,17 @@ pub struct Daemon {
     /// `run/daemon.lock`, locked for the daemon's life (one daemon per state directory).
     /// Released by [`DaemonHandle::shutdown`] (tasks may hold the daemon a little longer).
     lock_file: Mutex<Option<std::fs::File>>,
+}
+
+/// The machine's settings (`config.json`), in effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Settings {
+    /// The grant of every member without a grant of their own, in every workspace.
+    pub grant_default: smurg_proto::types::Grant,
+    /// A Claude Code opened in a workspace folder becomes an agent by itself.
+    pub auto_register: bool,
+    /// The plugin approves an agent's own messages without Claude Code's question.
+    pub approve_messages: bool,
 }
 
 /// The daemon's in-memory state.
@@ -169,7 +192,8 @@ impl DaemonHandle {
 
     /// Ends every session, stops the servers and writes the state.
     pub async fn shutdown(self) {
-        let _ = self.daemon.shutdown.send(true);
+        // `send_replace`: the value is set also when nobody subscribes (`session_wait` reads it).
+        self.daemon.shutdown.send_replace(true);
         self.daemon.stop_rooms();
         self.daemon.close_all_sessions();
         for t in &self.tasks {
@@ -224,9 +248,13 @@ impl Daemon {
             }),
             sessions: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
+            registering: Mutex::new(std::collections::HashSet::new()),
+            settings: Mutex::new(loaded.settings),
+            config_lock: Mutex::new(()),
             events,
             persist,
             shutdown,
+            closing: std::sync::atomic::AtomicBool::new(false),
             wake: Notify::new(),
             net: room::Net::default(),
             files: files::Files::default(),
@@ -237,6 +265,7 @@ impl Daemon {
         plugin::write_plugin(&daemon).await?;
         // No registered session outlives its daemon: the link files of an earlier one name nothing.
         clear_external(&paths)?;
+        prune_left(&paths);
         daemon.after_load(was_live).await;
 
         let mut tasks = Vec::new();
@@ -297,6 +326,34 @@ impl Daemon {
         lock(&self.state)
     }
 
+    /// The machine's settings now.
+    pub(crate) fn settings(&self) -> Settings {
+        *lock(&self.settings)
+    }
+
+    /// The grant a member has on this machine in a workspace: their own, else the machine's default
+    /// (section 3 rule 2). Not for this machine's own account (see [`smurg_proto::types::Grant::OWN_MACHINE`]).
+    pub(crate) fn grant_of(&self, w: &Ws, u: &UserId) -> smurg_proto::types::Grant {
+        w.grants
+            .get(u)
+            .copied()
+            .unwrap_or_else(|| self.settings().grant_default)
+    }
+
+    /// Changes `config.json` (read, change, write atomically, under a lock) and then the settings in
+    /// effect.
+    pub(crate) fn write_config(&self, f: impl FnOnce(&mut NodeConfig)) -> ApiResult<Settings> {
+        let _g = lock(&self.config_lock);
+        let mut cfg = state::load_node_config(&self.paths.config())
+            .map_err(|e| ApiError::internal(format!("config.json: {e}")))?;
+        f(&mut cfg);
+        util::write_atomic(&self.paths.config(), &json_bytes(&cfg))
+            .map_err(|e| ApiError::internal(format!("config.json: {e}")))?;
+        let s = settings_of(&cfg);
+        *lock(&self.settings) = s;
+        Ok(s)
+    }
+
     pub(crate) fn session(&self, id: &SessionId) -> Option<Arc<Session>> {
         lock(&self.sessions).get(id).cloned()
     }
@@ -323,7 +380,7 @@ impl Daemon {
     }
 
     pub(crate) fn request_stop(&self) {
-        let _ = self.shutdown.send(true);
+        self.shutdown.send_replace(true);
     }
 
     pub(crate) fn poke_wake(&self) {
@@ -565,12 +622,14 @@ impl Daemon {
         Ok(())
     }
 
-    /// Ends every session of this daemon (signals only the process groups it spawned).
+    /// Ends every session of this daemon (signals only the process groups it spawned), as the daemon
+    /// does when it stops.
     pub fn close_sessions(&self) {
         self.close_all_sessions();
     }
 
     fn close_all_sessions(&self) {
+        self.closing.store(true, std::sync::atomic::Ordering::SeqCst);
         for s in self.all_sessions() {
             s.pty.close();
         }
@@ -586,6 +645,28 @@ fn clear_external(paths: &StatePaths) -> std::io::Result<()> {
         Err(e) => return Err(e),
     }
     util::private_dir(&dir)
+}
+
+/// Removes the marks of Claude Code processes that left and have ended since (`run/left/<pid>`). A
+/// mark outlives a daemon restart and the trimming of old session records; it goes with its process.
+fn prune_left(paths: &StatePaths) {
+    let Ok(rd) = std::fs::read_dir(paths.left()) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let alive = e
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<i32>().ok())
+            .and_then(rustix::process::Pid::from_raw)
+            .is_some_and(|p| match rustix::process::test_kill_process(p) {
+                Ok(()) => true,
+                Err(err) => err == rustix::io::Errno::PERM,
+            });
+        if !alive {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Which file of a workspace to write.
@@ -635,8 +716,35 @@ pub(crate) fn local_user() -> UserId {
     UserId::new("local").expect("\"local\" is a valid user id")
 }
 
+/// The settings a `config.json` says.
+fn settings_of(cfg: &NodeConfig) -> Settings {
+    Settings {
+        grant_default: cfg
+            .grant_default
+            .unwrap_or(smurg_proto::types::Grant::MEMBER_DEFAULT),
+        auto_register: cfg.auto_register.unwrap_or(true),
+        approve_messages: cfg.approve_messages.unwrap_or(true),
+    }
+}
+
+/// A damaged `grants.json` fails closed for good: the set-aside file reads as missing after a
+/// restart, so the closed default is written to `config.json` until the owner opens it again. The
+/// workspace load calls this just before it sets a damaged `grants.json` aside (only for a workspace
+/// whose essential files loaded), so a daemon that dies in between has closed the default already.
+fn close_default(paths: &StatePaths, cfg: &mut NodeConfig) -> std::io::Result<()> {
+    if cfg.grant_default != Some(smurg_proto::types::Grant::CLOSED) {
+        cfg.grant_default = Some(smurg_proto::types::Grant::CLOSED);
+        util::write_atomic(&paths.config(), &json_bytes(cfg))?;
+        eprintln!(
+            "smurg daemon: a grants.json was damaged: the machine's default grant is now viewer, mail: ask"
+        );
+    }
+    Ok(())
+}
+
 struct Loaded {
     relay: Option<String>,
+    settings: Settings,
     keypair: StaticKeypair,
     machine_name: String,
     credentials: Option<Credentials>,
@@ -693,7 +801,16 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
             if !dir.is_dir() {
                 continue;
             }
-            match state::load_workspace(&dir) {
+            let mut close_failed = None;
+            let loaded = state::load_workspace(&dir, &mut || {
+                close_default(paths, &mut cfg).inspect_err(|e| {
+                    close_failed = Some(std::io::Error::new(e.kind(), e.to_string()));
+                })
+            });
+            if let Some(e) = close_failed {
+                return Err(e);
+            }
+            match loaded {
                 Ok(LoadedWs::Ok(ws, live)) => {
                     if !live.is_empty() {
                         rewrites.push((dir.join("sessions.json"), json_bytes(&ws.sessions)));
@@ -710,6 +827,7 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
         }
     }
     Ok(Loaded {
+        settings: settings_of(&cfg),
         relay: cfg.relay.clone(),
         keypair,
         machine_name,
@@ -719,4 +837,63 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
         rewrites,
         was_live,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// A damaged `grants.json` closes the machine's default in `config.json` before the load sets
+    /// the file aside, and only when the workspace's essential files loaded: a workspace that is damaged
+    /// anyway keeps its `grants.json`, which must not close the default again at every start.
+    #[test]
+    fn damaged_grants_close_the_default_only_when_set_aside() {
+        let closed = Some(smurg_proto::types::Grant::CLOSED);
+        let t = tempfile::tempdir().unwrap();
+        let paths = StatePaths::new(t.path());
+        let dir = paths
+            .workspaces()
+            .join(WorkspaceId::from_random_bytes([1; 16]).to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        state::tests::fixture(&dir);
+        std::fs::write(dir.join("grants.json"), b"{nope").unwrap();
+        let l = load_node(&paths, None).unwrap();
+        assert_eq!(l.workspaces.len(), 1);
+        assert!(l.workspaces.values().all(|w| w.grants_damaged));
+        assert_eq!(l.settings.grant_default, smurg_proto::types::Grant::CLOSED);
+        let stored = state::load_node_config(&paths.config()).unwrap();
+        assert_eq!(stored.grant_default, closed);
+        assert!(!dir.join("grants.json").exists(), "set aside");
+
+        // The owner opens it again; the next start leaves it open.
+        let mut cfg = state::load_node_config(&paths.config()).unwrap();
+        cfg.grant_default = Some(smurg_proto::types::Grant::MEMBER_DEFAULT);
+        util::write_atomic(&paths.config(), &json_bytes(&cfg)).unwrap();
+        load_node(&paths, None).unwrap();
+        let stored = state::load_node_config(&paths.config()).unwrap();
+        assert_eq!(
+            stored.grant_default,
+            Some(smurg_proto::types::Grant::MEMBER_DEFAULT)
+        );
+
+        // A workspace whose roster is damaged keeps its damaged grants.json; that closes nothing, at
+        // the first start and at every later one.
+        std::fs::write(dir.join("roster.bin"), b"junk").unwrap();
+        std::fs::write(dir.join("grants.json"), b"{nope").unwrap();
+        for _ in 0..2 {
+            let l = load_node(&paths, None).unwrap();
+            assert_eq!(l.damaged.len(), 1);
+            assert_eq!(
+                l.settings.grant_default,
+                smurg_proto::types::Grant::MEMBER_DEFAULT
+            );
+            let stored = state::load_node_config(&paths.config()).unwrap();
+            assert_eq!(
+                stored.grant_default,
+                Some(smurg_proto::types::Grant::MEMBER_DEFAULT)
+            );
+            assert!(dir.join("grants.json").exists());
+        }
+    }
 }

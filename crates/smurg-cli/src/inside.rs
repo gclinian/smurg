@@ -1,10 +1,7 @@
-//! Is this process running inside an agent's session? And which files may it read there?
+//! Where a `--body-file` may come from inside a session (V8). Nothing here refuses a people command.
 //!
-//! **A speed bump, not a boundary.** Sessions run as the same operating system user as the daemon,
-//! so a determined agent can read `run/owner.token` itself, or start a process that is not a child of
-//! its session. These checks stop the easy ways (`env -u SMURG_SESSION smurg inbox answer …`) and
-//! accidents; the daemon refuses owner ops on a session's auth on its own, and the documents state
-//! the real limit (an agent runs with the user's rights on this computer).
+//! **A speed bump, not a boundary.** Sessions run as the same operating system user as the daemon, so
+//! a determined agent can read any file of that user; this stops the easy ways and accidents.
 
 use crate::client::CliError;
 use smurg_proto::ErrorCode;
@@ -76,14 +73,6 @@ fn environ_has_session(pid: u32) -> bool {
         return false;
     }
     buf.split(|b| *b == 0).any(|e| e.starts_with(b"SMURG_SESSION="))
-}
-
-/// The refusal of a people command inside a session.
-pub fn owner_only() -> CliError {
-    CliError::new(
-        ErrorCode::OwnerOnly,
-        "this command is for the person, not for an agent",
-    )
 }
 
 /// The folders a `--body-file` / `--spec-file` may be in when the command runs inside a session:

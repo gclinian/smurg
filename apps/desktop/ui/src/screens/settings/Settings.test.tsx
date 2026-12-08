@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withApp } from '../../testing/render.tsx';
+import { MockTransport } from '../../api/mock/mock-transport.ts';
 import { TransportError } from '../../api/transport.ts';
 import { notices } from '../../state/notices.ts';
 import { JoinSection, Settings, settingsTab } from './Settings.tsx';
@@ -107,6 +108,126 @@ describe('settings: invites and removals (the owner’s machine)', () => {
     await user.type(days, '90');
     await user.click(screen.getByRole('button', { name: 'Create link' }));
     await waitFor(() => expect(mock.log.find((l) => l.op === 'invite.create')?.params).toMatchObject({ days: 90 }));
+  });
+});
+
+describe('settings: the default grant', () => {
+  it('shows everyone else first, sets the default without the agent role, and marks members who follow it', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp();
+    renderApp(<Settings />);
+    const rows = screen.getAllByRole('button', { expanded: false }).filter((b) => b.classList.contains('member-row'));
+    expect(rows[0]?.textContent).toContain('Everyone else in the workspace');
+    expect(rows[0]?.textContent).toContain('Let it through');
+    // Sofia has no grant of her own: her row says "default"; Ravi has his own.
+    const sofia = screen.getByText('Sofia').closest('button') as HTMLElement;
+    expect(within(sofia).getByText('default')).toBeTruthy();
+    const ravi = screen.getByText('Ravi').closest('button') as HTMLElement;
+    expect(within(ravi).queryByText('default')).toBeNull();
+
+    await user.click(rows[0] as HTMLElement);
+    const form = screen.getByRole('form', { name: 'Default grant on ian-laptop' });
+    expect(screen.getByText(/Members you did not set a grant for get this on ian-laptop, in every workspace/)).toBeTruthy();
+    const roles = within(form).getByRole('group', { name: 'What everyone else may do here' });
+    expect(within(roles).queryByRole('radio', { name: /Agent/ })).toBeNull();
+    const mail = within(form).getByRole('group', { name: 'Mail and tasks from everyone else and their agents' });
+    expect(within(mail).getByRole('radio', { name: /Let it through/ })).toHaveProperty('checked', true);
+    await user.click(within(mail).getByRole('radio', { name: /Ask me/ }));
+    await user.click(within(form).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mock.log.find((l) => l.op === 'grant.default')?.params).toEqual({ mail: 'ask' }));
+    await said('Saved the default grant on ian-laptop.');
+    expect(services.model.roster.get().members.find((m) => m.name === 'Sofia')?.grant).toEqual({ role: 'viewer', mail: 'ask' });
+  });
+
+  it('shows a default another window or the command just changed', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock } = await withApp();
+    renderApp(<Settings />);
+    const row = screen.getByText('Everyone else in the workspace').closest('button') as HTMLElement;
+    await user.click(row);
+    const mail = screen.getByRole('group', { name: 'Mail and tasks from everyone else and their agents' });
+    await act(async () => {
+      await mock.request('grant.default', { mail: 'ask' });
+    });
+    await waitFor(() => expect(within(mail).getByRole('radio', { name: /Ask me/ })).toHaveProperty('checked', true));
+    expect(row.textContent).toContain('Ask me');
+  });
+});
+
+describe('settings: the agents on this computer', () => {
+  it('turns self-registration and the approval of messages off and on', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp();
+    renderApp(<Settings />);
+    expect(screen.getByText('Agents on ian-laptop')).toBeTruthy();
+    const auto = screen.getByRole('switch', { name: 'A Claude Code opened in a workspace folder becomes an agent by itself' });
+    const approve = screen.getByRole('switch', { name: 'Let agents send their messages without asking' });
+    expect(screen.getByText(/Commands that change who is trusted always ask/)).toBeTruthy();
+    expect(auto).toHaveProperty('checked', true);
+    expect(approve).toHaveProperty('checked', true);
+    await user.click(approve);
+    await waitFor(() => expect(mock.log.find((l) => l.op === 'settings.set')?.params).toEqual({ approve_messages: false }));
+    await waitFor(() => expect(approve).toHaveProperty('checked', false));
+    expect(services.model.status.get()?.approve_messages).toBe(false);
+    expect(mock.approveMessages).toBe(false);
+    await user.click(auto);
+    await waitFor(() => expect(mock.log.filter((l) => l.op === 'settings.set').at(-1)?.params).toEqual({ auto_register: false }));
+    await waitFor(() => expect(auto).toHaveProperty('checked', false));
+    await user.click(approve);
+    await waitFor(() => expect(approve).toHaveProperty('checked', true));
+    expect(mock.approveMessages).toBe(true);
+    expect(mock.autoRegister).toBe(false);
+  });
+});
+
+describe('settings: a refused change keeps the old value', () => {
+  it('a refused settings.set says why and leaves the switch as it was', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp();
+    const original = mock.request.bind(mock);
+    vi.spyOn(mock, 'request').mockImplementation(((op: string, params: unknown) =>
+      op === 'settings.set' ? Promise.reject(new TransportError('io', 'config.json could not be written')) : original(op as never, params as never)) as typeof mock.request);
+    renderApp(<Settings />);
+    const approve = screen.getByRole('switch', { name: 'Let agents send their messages without asking' });
+    await user.click(approve);
+    await said('Could not change the setting: config.json could not be written');
+    expect(approve).toHaveProperty('checked', true);
+    expect(services.model.status.get()?.approve_messages).toBe(true);
+    expect(mock.approveMessages).toBe(true);
+  });
+
+  it('a refused grant.default says why and keeps the default as it was', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp();
+    const original = mock.request.bind(mock);
+    vi.spyOn(mock, 'request').mockImplementation(((op: string, params: unknown) =>
+      op === 'grant.default' ? Promise.reject(new TransportError('io', 'config.json could not be written')) : original(op as never, params as never)) as typeof mock.request);
+    renderApp(<Settings />);
+    const row = screen.getByText('Everyone else in the workspace').closest('button') as HTMLElement;
+    await user.click(row);
+    const mail = screen.getByRole('group', { name: 'Mail and tasks from everyone else and their agents' });
+    await user.click(within(mail).getByRole('radio', { name: /Ask me/ }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await said('Could not save: config.json could not be written');
+    expect(services.model.roster.get().defaultGrant).toEqual({ role: 'viewer', mail: 'allow' });
+    expect(row.textContent).toContain('Let it through');
+    expect(services.model.roster.get().members.find((m) => m.name === 'Sofia')?.grant).toEqual({ role: 'viewer', mail: 'allow' });
+  });
+});
+
+describe('settings: a daemon of an older smurg', () => {
+  it('shows no default grant and no switches, guesses no default, and says how to restart the daemon', async () => {
+    const { renderApp, services } = await withApp(new MockTransport({ older: true }));
+    renderApp(<Settings />);
+    expect(screen.getByText('The smurg daemon on this computer is an older version. Restart it to use these settings: smurg stop, then smurg setup.')).toBeTruthy();
+    expect(screen.queryByText('Everyone else in the workspace')).toBeNull();
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(screen.queryByText('Agents on ian-laptop')).toBeNull();
+    expect(services.model.roster.get().defaultGrant).toBeNull();
+    // Members keep their rows with the grant that daemon gives them, and none is marked as following a default.
+    const sofia = screen.getByText('Sofia').closest('button') as HTMLElement;
+    expect(within(sofia).queryByText('default')).toBeNull();
+    expect(sofia.textContent).toContain('Ask me');
   });
 });
 

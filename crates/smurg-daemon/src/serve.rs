@@ -17,8 +17,8 @@ use smurg_proto::ids::{MachineId, MailId, SessionId, TaskId, UserId, WorkspaceId
 use smurg_proto::peer::{AttachData, PeerError, PeerEvent, PeerMsg, PeerReq, PeerRes};
 use smurg_proto::roster::Machine;
 use smurg_proto::types::{
-    Address, Capability, Grant, MAX_LINE_CHARS, MAX_MAIL_BODY, MAX_TASK_SPEC, Mail, MailKind, Role, TaskSpec,
-    TaskState, TaskUpdate, is_clean_line, is_clean_text, validate_name,
+    Address, Capability, Grant, MAX_LINE_CHARS, MAX_MAIL_BODY, MAX_TASK_SPEC, Mail, MailKind, Role, Task,
+    TaskSpec, TaskState, TaskUpdate, is_clean_line, is_clean_text, validate_name,
 };
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -97,7 +97,7 @@ impl Daemon {
         let grant = if Some(&user) == w.my_user(&self.machine_id()).as_ref() {
             Grant::OWN_MACHINE
         } else if w.roster.member(&user).is_some() {
-            w.grants.get(&user).copied().unwrap_or_default()
+            self.grant_of(w, &user)
         } else {
             return Err(forbidden("your account is not a member of this workspace"));
         };
@@ -233,6 +233,14 @@ impl Daemon {
                         "the title must be one line of at most 200 characters without control characters",
                     ));
                 }
+                // A session the owner started from another own machine is the owner's; one another member
+                // started works for that member.
+                let mine = self
+                    .state()
+                    .workspaces
+                    .get(ws)
+                    .and_then(|w| w.my_user(&self.machine_id()))
+                    .is_some_and(|me| me == caller.user);
                 let s = self
                     .start_session(StartReq {
                         ws: *ws,
@@ -244,6 +252,11 @@ impl Daemon {
                         cols: None,
                         rows: None,
                         task: None,
+                        standing: if mine {
+                            smurg_proto::local::Standing::Owner
+                        } else {
+                            smurg_proto::local::Standing::Member
+                        },
                     })
                     .await
                     .map_err(api)?;
@@ -282,16 +295,16 @@ impl Daemon {
                     .offer_task_from(*ws, spec, Some(caller.machine.machine_id))
                     .await
                     .map_err(api)?;
-                Ok(PeerRes::Task(TaskUpdate {
-                    id: t.id,
-                    state: t.state,
-                    session: t.session,
-                    result: t.result,
-                    updated_at: t.updated_at,
-                }))
+                Ok(PeerRes::Task(self.task_update(ws, &t)))
             }
             PeerReq::TaskUpdate(up) => {
-                self.apply_task_update(ws, &caller.machine, up)?;
+                if let Some(task) = self.apply_task_update(ws, &caller.machine, up)? {
+                    let delay = self.cfg.timings.final_note_delay;
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    self.task_final_note(*ws, &task);
+                }
                 Ok(PeerRes::Ok)
             }
             PeerReq::WorktreeList => {
@@ -516,6 +529,15 @@ impl Daemon {
         if spec.spec.trim().is_empty() {
             return Err(PeerError::new(ErrorCode::BadRequest, "the task is empty"));
         }
+        // The session id is checked when the spec is decoded; the name must be a session name.
+        if let Some(a) = &spec.to_agent
+            && smurg_proto::types::validate_name(&a.name).is_err()
+        {
+            return Err(PeerError::new(
+                ErrorCode::BadRequest,
+                "the task's agent is not a session name",
+            ));
+        }
         let st = self.state();
         if let Some(w) = st.workspaces.get(ws)
             && let Some(t) = w.tasks.iter().find(|t| t.task.id == spec.id)
@@ -527,8 +549,14 @@ impl Daemon {
     }
 
     /// A `TaskUpdate` from `from`: only for a task this machine offered to that machine, never back to
-    /// `offered`, and never after a final state.
-    fn apply_task_update(&self, ws: &WorkspaceId, from: &Machine, up: TaskUpdate) -> Result<(), PeerError> {
+    /// `offered`, and never after a final state. Returns the task when the update made it final (its
+    /// requester is then told).
+    fn apply_task_update(
+        &self,
+        ws: &WorkspaceId,
+        from: &Machine,
+        up: TaskUpdate,
+    ) -> Result<Option<Task>, PeerError> {
         if up.state == TaskState::Offered {
             return Err(PeerError::new(
                 ErrorCode::BadRequest,
@@ -569,7 +597,7 @@ impl Daemon {
                 _ => false,
             };
             if !allowed {
-                return Ok(());
+                return Ok(None);
             }
             rec.task.state = up.state;
             // The worker's address must name the worker's machine.
@@ -581,16 +609,18 @@ impl Daemon {
             if up.result.is_some() {
                 rec.task.result = up.result;
             }
+            // Taken only from a machine of this account (`task_final_note` checks whose machine it
+            // is before it reads it).
+            if up.for_member.is_some() {
+                rec.worker_for_member = up.for_member;
+            }
             rec.task.updated_at = util::now_ms();
             let t = rec.task.clone();
             self.save_task(w, &up.id);
             t
         };
         self.publish_task(*ws, &task);
-        if task.state.is_final() {
-            self.task_final_note(*ws, &task);
-        }
-        Ok(())
+        Ok(task.state.is_final().then_some(task))
     }
 
     // --- the outbox ---------------------------------------------------------------------------------
@@ -670,6 +700,7 @@ impl Daemon {
             thread: Some(mail.thread.unwrap_or(mail.id)),
             task: mail.task,
             created_at: util::now_ms(),
+            for_member: false,
         };
         let _ = self.send_mail(ws, note, None);
     }
@@ -692,6 +723,9 @@ impl Daemon {
                         session: t.task.session.clone(),
                         result: t.task.result.clone(),
                         updated_at: t.task.updated_at,
+                        for_member: t.worker_is_member(w, &self.machine_id),
+                        // Told in the answer to the offer; a later update changes nothing there.
+                        cannot_wake: false,
                     },
                 )
             })

@@ -5,6 +5,7 @@ import { fromBase64 } from '../api/base64.ts';
 import type {
   Event,
   FilesEvent,
+  Grant,
   InboxAnswer,
   InboxItem,
   InboxItemId,
@@ -24,6 +25,7 @@ import type {
   Topic,
   WorkspaceId,
 } from '../api/generated/index.ts';
+import { LOCAL_API } from '../api/generated/limits.ts';
 import { toTransportError, type ConnectionState, type Params, type Transport } from '../api/transport.ts';
 import { createStore, type Store } from './store.ts';
 
@@ -32,6 +34,21 @@ export interface RosterState {
   readonly members: readonly MemberView[];
   /** Machines the owner removed whose keys the signed roster still refuses (newest first). */
   readonly removed: readonly RemovedMachineView[];
+  /**
+   * This machine's default grant for members without a grant of their own (DESIGN.md section 3 rule 2); null until
+   * the daemon says it, and for a daemon of an older smurg, which has no default grant (never a guessed one).
+   */
+  readonly defaultGrant: Grant | null;
+}
+
+const EMPTY_ROSTER: RosterState = { version: 0, members: [], removed: [], defaultGrant: null };
+
+/**
+ * The daemon runs an older smurg: its `status` has no `api` (smurg 0.8.3) or a lower one than this app's. It has no
+ * default grant, no `settings.set` and no "always" for held tasks, so the app shows none of them.
+ */
+export function olderDaemon(status: Pick<StatusResult, 'api'> | null): boolean {
+  return status !== null && (status.api ?? 0) < LOCAL_API;
 }
 
 export interface LoadState {
@@ -61,7 +78,7 @@ export class AppModel {
   readonly connection: Store<ConnectionState>;
   readonly status = createStore<StatusResult | null>(null);
   readonly workspaceId = createStore<WorkspaceId | null>(null);
-  readonly roster = createStore<RosterState>({ version: 0, members: [], removed: [] });
+  readonly roster = createStore<RosterState>(EMPTY_ROSTER);
   readonly sessions = createStore<Readonly<Record<MachineId, readonly SessionInfo[]>>>({});
   /**
    * Every session seen per machine, never removed while the app runs: when a machine goes offline its daemon's list
@@ -175,13 +192,16 @@ export class AppModel {
     await this.refreshAllSessions();
   }
 
-  /** The roster as a `members` answer (or a `roster` event) says it is. */
-  setRoster(r: Pick<MembersResult, 'roster_version' | 'members' | 'removed_machines'>): void {
-    this.roster.set({ version: r.roster_version, members: r.members, removed: r.removed_machines });
+  /**
+   * The roster as a `members` answer (or a `roster` event) says it is. One without a default grant (a daemon of an
+   * older smurg) keeps the one known, which is none for such a daemon: nothing is guessed.
+   */
+  setRoster(r: Pick<MembersResult, 'roster_version' | 'members' | 'removed_machines'> & { default_grant?: Grant }): void {
+    this.roster.set({ version: r.roster_version, members: r.members, removed: r.removed_machines, defaultGrant: r.default_grant ?? this.roster.get().defaultGrant });
   }
 
   private clearWorkspace(): void {
-    this.roster.set({ version: 0, members: [], removed: [] });
+    this.roster.set(EMPTY_ROSTER);
     this.inbox.set([]);
     this.mail.set([]);
     this.tasks.set([]);
@@ -387,7 +407,28 @@ export class AppModel {
     if (change.role) params.role = change.role;
     if (change.mail) params.mail = change.mail;
     const result = await this.transport.request('grant.set', params);
-    this.roster.set((r) => ({ ...r, members: r.members.map((m) => (m.user_id === result.user_id ? { ...m, grant: result.grant } : m)) }));
+    this.roster.set((r) => ({ ...r, members: r.members.map((m) => (m.user_id === result.user_id ? { ...m, grant: result.grant, grant_is_default: false } : m)) }));
+  }
+
+  /** Removes a member's own grant: they follow this machine's default again (`smurg grant <member> --reset`). */
+  async resetGrant(member: string): Promise<void> {
+    const result = await this.transport.request('grant.set', { ...this.ws(), member, reset: true });
+    this.roster.set((r) => ({ ...r, members: r.members.map((m) => (m.user_id === result.user_id ? { ...m, grant: result.grant, grant_is_default: true } : m)) }));
+  }
+
+  /** Sets this machine's default grant for members without a grant of their own (every workspace). */
+  async setDefaultGrant(change: { role?: Role; mail?: MailPolicy }): Promise<void> {
+    const params: Params<'grant.default'> = {};
+    if (change.role) params.role = change.role;
+    if (change.mail) params.mail = change.mail;
+    const { grant } = await this.transport.request('grant.default', params);
+    this.roster.set((r) => ({ ...r, defaultGrant: grant, members: r.members.map((m) => (m.grant_is_default && !m.you ? { ...m, grant } : m)) }));
+  }
+
+  /** Sets this machine's switches (`settings.set`): self-registration and the plugin's approval of agents' messages. */
+  async setSettings(change: Params<'settings.set'>): Promise<void> {
+    const result = await this.transport.request('settings.set', change);
+    this.status.set((s) => (s ? { ...s, auto_register: result.auto_register, approve_messages: result.approve_messages } : s));
   }
 
   async startSession(params: Params<'session.start'>): Promise<SessionInfo> {

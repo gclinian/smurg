@@ -28,6 +28,22 @@ use tokio_tungstenite::tungstenite::Message;
 const SMURG: &str = env!("CARGO_BIN_EXE_smurg");
 const FAKE: &str = env!("CARGO_BIN_EXE_smurg-test-claude");
 
+/// Removes every variable a smurg session or a Claude Code gives the processes it starts
+/// (`config::CHILD_ENV`, its prefixes and `GIT_EDITOR=true`), so a `smurg` a test runs acts as no
+/// session and in no workspace of its own, also when `cargo test` runs inside a smurg session.
+fn without_session_env(c: &mut std::process::Command) {
+    for k in smurg_daemon::config::CHILD_ENV {
+        c.env_remove(k);
+    }
+    for (k, v) in std::env::vars_os() {
+        if let (Some(k), Some(v)) = (k.to_str(), v.to_str())
+            && smurg_daemon::config::is_child_env(k, v)
+        {
+            c.env_remove(k);
+        }
+    }
+}
+
 async fn relay() -> RelayHandle {
     smurg_relay_dev::spawn(DevRelayConfig::default()).await.unwrap()
 }
@@ -65,6 +81,11 @@ fn config(home: &Path, name: &str) -> Config {
 }
 
 async fn node(name: &str) -> Node {
+    node_with(name, |_| {}).await
+}
+
+/// A machine whose daemon config `f` changes first (for example shorter timings).
+async fn node_with(name: &str, f: impl FnOnce(&mut Config)) -> Node {
     // Short paths: a Unix socket path is limited to about 100 bytes.
     let tmp = tempfile::Builder::new().prefix("sp").tempdir_in("/tmp").unwrap();
     let home = tmp.path().join("h");
@@ -92,7 +113,9 @@ async fn node(name: &str) -> Node {
             .unwrap();
         assert!(st.success());
     }
-    let handle = Daemon::start(config(&home, name)).await.unwrap();
+    let mut cfg = config(&home, name);
+    f(&mut cfg);
+    let handle = Daemon::start(cfg).await.unwrap();
     let d = handle.daemon().clone();
     Node {
         _tmp: tmp,
@@ -259,6 +282,7 @@ impl Node {
             member: member.into(),
             role,
             mail,
+            reset: false,
         })
         .await
         .unwrap();
@@ -423,6 +447,22 @@ async fn team(r: &RelayHandle) -> (Node, Node) {
     (a, b)
 }
 
+/// `owner` sets `mail: ask` for `member` (whose machine is `theirs`): mail and tasks from them wait in
+/// the inbox again; returns once their machine knows it (the `Grants` push).
+async fn ask_first(owner: &Node, member: &str, theirs: &Node) {
+    owner.grant(member, None, Some(MailPolicy::Ask)).await;
+    let m = owner.d.machine_id();
+    wait_for("the member's machine knows it is asked first", 20, || {
+        futures_block(theirs.api(MembersParams::default()))
+            .unwrap()
+            .members
+            .iter()
+            .flat_map(|x| &x.machines)
+            .any(|x| x.machine_id == m && x.grants_for_you.is_some_and(|g| g.grant.mail == MailPolicy::Ask))
+    })
+    .await;
+}
+
 async fn connected(a: &Node, b: &Node) {
     wait_for("a channel between the machines", 30, || {
         a.channel_to(b) && b.channel_to(a)
@@ -478,7 +518,10 @@ async fn create_invite_join_and_rosters() {
     bad.secret[0] ^= 1;
     let e = b.join(&bad.to_link()).await.unwrap_err();
     assert_eq!(e.code, smurg_proto::ErrorCode::InvalidInvite, "{e:?}");
-    assert!(e.message.starts_with("the invite was refused"), "{}", e.message);
+    assert_eq!(
+        e.message,
+        "the invite was refused: the link may be wrong, expired or used up, or the computer that made it is not running smurg now"
+    );
     // a link whose key fingerprint is not the workspace key's: the joiner declines the owner's offer
     // before anything is committed, so the owner's machine is exactly as it was
     let inv_w = a.invite(1).await;
@@ -517,7 +560,11 @@ async fn create_invite_join_and_rosters() {
     let alice_view = m.members.iter().find(|x| !x.you).unwrap();
     assert!(alice_view.machines[0].online);
     let gv = alice_view.machines[0].grants_for_you.unwrap();
-    assert_eq!(gv.grant, Grant::default(), "Bob is a viewer on Alice's machine");
+    assert_eq!(
+        gv.grant,
+        Grant::MEMBER_DEFAULT,
+        "Bob has Alice's machine's default grant there (viewer, mail: allow)"
+    );
     assert!(!gv.own);
 
     // the spent invite is refused: for Carol, and for Bob's second machine too (F1: a spent invite is
@@ -686,6 +733,7 @@ async fn watching_and_typing_across_machines() {
     a.wait_status(&a1.id, SessionStatus::Idle).await;
     a.wait_output(&a1.id, "fake-claude ready").await;
     let am = a.d.machine_id();
+    ask_first(&a, "Bob", &b).await;
 
     // Bob lists Alice's sessions
     let list = b
@@ -849,6 +897,7 @@ async fn mail_across_machines_with_grants() {
     let a1 = a.start("a1", None).await;
     a.wait_status(&a1.id, SessionStatus::Idle).await;
     // Bob's agent asks Alice's agent; Bob is a viewer with mail: ask on Alice's machine
+    ask_first(&a, "Bob", &b).await;
     let prompt = format!(
         "run: smurg send --to {} --kind question --subject q1 --body 'reply: pong-1'",
         address(&a, "a1")
@@ -1211,10 +1260,17 @@ async fn tasks_across_machines() {
     let (a, b) = team(&r).await;
     let b1 = b.start("b1", None).await;
     b.wait_status(&b1.id, SessionStatus::Idle).await;
-    // Bob's agent gives Alice's machine a task; Bob is a viewer there: held
+    // Bob's agent gives Alice's machine a task; Alice chose to be asked first: held
+    ask_first(&a, "Bob", &b).await;
     b.input(
         &b1.id,
         "run: smurg task start --to a-box --title fix-it --worktree new:fix1 --spec 'task-done: succeeded all-good-here'\r",
+    )
+    .await;
+    // Nothing wakes Bob's agent when the task is allowed and starts: the line names the result.
+    b.wait_output(
+        &b1.id,
+        "End your turn now; smurg wakes you with the result, or when it is refused. Do not poll.",
     )
     .await;
     let held = a
@@ -1226,25 +1282,19 @@ async fn tasks_across_machines() {
             .any(|t| t.state == TaskState::Held)
     })
     .await;
-    // `always` is for mail: refused with a hint about the agent role
-    let e = a
-        .api(InboxAnswerParams {
-            workspace: None,
-            item: held.id,
-            answer: InboxAnswer::Always,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(e.code, smurg_proto::ErrorCode::BadRequest);
-    assert!(e.message.contains("agent role"), "{}", e.message);
-    // allow: it runs in a new worktree; `task done` there reaches Bob's agent as a result mail
+    // always: Bob gets mail: allow (the mail setting governs tasks too), and the task runs in a new
+    // worktree; `task done` there reaches Bob's agent as a result mail
     a.api(InboxAnswerParams {
         workspace: None,
         item: held.id,
-        answer: InboxAnswer::Allow,
+        answer: InboxAnswer::Always,
     })
     .await
     .unwrap();
+    let m = a.api(MembersParams::default()).await.unwrap();
+    let bob = m.members.iter().find(|x| x.name == "Bob").unwrap();
+    assert_eq!(bob.grant, Some(Grant::MEMBER_DEFAULT));
+    assert!(!bob.grant_is_default, "always stores Bob's own grant");
     b.wait_output(&b1.id, "Task succeeded: fix-it").await;
     b.wait_output(&b1.id, "all-good-here").await;
     wait_for("Bob's task done", 20, || {
@@ -1265,9 +1315,8 @@ async fn tasks_across_machines() {
     assert!(a.proj.parent().unwrap().join("p.worktrees/fix1").is_dir());
     b.wait_status(&b1.id, SessionStatus::Idle).await;
 
-    // with the agent role a task runs at once; a worker that exits without `task done` is lost,
-    // and Bob's agent gets an escalation
-    a.grant("Bob", Some(Role::Agent), None).await;
+    // with mail: allow a task runs at once; a worker that exits without `task done` is lost, and
+    // Bob's agent gets an escalation
     b.input(
         &b1.id,
         "run: smurg task start --to a-box --title vanish --spec exit-now\r",
@@ -1698,7 +1747,7 @@ async fn hostile_peer_is_refused_and_others_are_unaffected() {
             break h;
         }
     };
-    assert_eq!(hello.grants_for_you.grant, Grant::default());
+    assert_eq!(hello.grants_for_you.grant, Grant::MEMBER_DEFAULT);
     let gv = GrantView {
         machine: e.me,
         grant: Grant::default(),
@@ -1727,6 +1776,7 @@ async fn hostile_peer_is_refused_and_others_are_unaffected() {
         thread: None,
         task: None,
         created_at: 1,
+        for_member: false,
     };
     let mut next = 1u64;
     let mut ask = async |e: &mut Raw, ch: &mut Channel, body: PeerReq| {
@@ -1758,6 +1808,8 @@ async fn hostile_peer_is_refused_and_others_are_unaffected() {
         session: None,
         result: None,
         updated_at: 1,
+        for_member: None,
+        cannot_wake: false,
     };
     let res = ask(&mut e, &mut ch, PeerReq::TaskUpdate(up)).await;
     assert_eq!(res.unwrap_err().code, smurg_proto::ErrorCode::Forbidden);
@@ -1772,7 +1824,8 @@ async fn hostile_peer_is_refused_and_others_are_unaffected() {
     )
     .await;
     assert_eq!(res.unwrap_err().code, smurg_proto::ErrorCode::Forbidden);
-    // honest mail from Eve's own agent is taken (and held: she is a viewer with mail: ask)
+    // honest mail from Eve's own agent is taken (and held: Alice set Eve to mail: ask)
+    a.grant("Eve", None, Some(MailPolicy::Ask)).await;
     let res = ask(
         &mut e,
         &mut ch,
@@ -2227,27 +2280,21 @@ async fn files_and_shared_documents_across_machines() {
         .unwrap_err();
     assert_eq!(e.code, smurg_proto::ErrorCode::Forbidden);
     // the CLI on Bob's machine, by machine name
-    let out = tokio::process::Command::new(SMURG)
+    let mut c = tokio::process::Command::new(SMURG);
+    without_session_env(c.as_std_mut());
+    let out = c
         .args(["files", "read", "notes.txt", "--machine", "a-box"])
         .env("SMURG_HOME", &b.home)
-        .env_remove("SMURG_SESSION")
-        .env_remove("SMURG_SESSION_TOKEN")
-        .env_remove("SMURG_SOCKET")
-        .env_remove("CLAUDECODE")
-        .env_remove("CLAUDE_PID")
         .output()
         .await
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.stdout, b"hello\n");
-    let out = tokio::process::Command::new(SMURG)
+    let mut c = tokio::process::Command::new(SMURG);
+    without_session_env(c.as_std_mut());
+    let out = c
         .args(["files", "list", "--machine", "a-box", "src"])
         .env("SMURG_HOME", &b.home)
-        .env_remove("SMURG_SESSION")
-        .env_remove("SMURG_SESSION_TOKEN")
-        .env_remove("SMURG_SOCKET")
-        .env_remove("CLAUDECODE")
-        .env_remove("CLAUDE_PID")
         .output()
         .await
         .unwrap();
@@ -2635,8 +2682,8 @@ impl Raw {
         }
     }
 
-    /// `XX` plus both hellos.
-    async fn up(&mut self, peer: MachineId) -> (Channel, Hello) {
+    /// `XX` plus both hellos; without `features` this side's hello names none, as smurg 0.8.3's does.
+    async fn up_with(&mut self, peer: MachineId, features: bool) -> (Channel, Hello) {
         let mut ch = self.handshake(peer).await;
         let hello = loop {
             if let PeerMsg::Hello(h) = self.recv(&mut ch, peer, 20).await.expect("hello") {
@@ -2648,12 +2695,11 @@ impl Raw {
             grant: Grant::default(),
             own: false,
         };
-        self.send_msg(
-            &mut ch,
-            peer,
-            &PeerMsg::Hello(Hello::new(hello.roster.clone(), gv)),
-        )
-        .await;
+        let mut mine = Hello::new(hello.roster.clone(), gv);
+        if !features {
+            mine.features.clear();
+        }
+        self.send_msg(&mut ch, peer, &PeerMsg::Hello(mine)).await;
         (ch, hello)
     }
 
@@ -2691,12 +2737,19 @@ fn admit_eve(a: &Node, e: &Raw) -> UserId {
     eve
 }
 
-/// Eve: a member with the default grant on Alice's machine, driven by hand, with a channel up.
+/// Eve: a member whose mail Alice's machine holds (viewer, mail: ask), driven by hand, with a channel
+/// up.
 async fn eve(r: &RelayHandle, a: &Node) -> (Raw, Channel, UserId) {
+    eve_with(r, a, true).await
+}
+
+/// [`eve`]; without `features` her machine's hello names none (a smurg 0.8.3 machine).
+async fn eve_with(r: &RelayHandle, a: &Node, features: bool) -> (Raw, Channel, UserId) {
     let mut e = Raw::connect(r, &dev_token(r, "Eve").await, a.ws()).await;
     let user = admit_eve(a, &e);
+    a.grant("Eve", None, Some(MailPolicy::Ask)).await;
     e.presence().await;
-    let (ch, _) = e.up(a.d.machine_id()).await;
+    let (ch, _) = e.up_with(a.d.machine_id(), features).await;
     let em = e.me;
     wait_for("Alice's channel to Eve", 20, || a.d.has_channel(&a.ws(), &em)).await;
     (e, ch, user)
@@ -2716,6 +2769,7 @@ fn eve_mail(ws: WorkspaceId, eve: &UserId, id: &str, from: &str, to: &str, kind:
         thread: None,
         task: None,
         created_at: 1,
+        for_member: false,
     }
 }
 
@@ -3032,6 +3086,8 @@ async fn f3_task_id_opens_mail_only_from_worker_to_requester() {
                 session: Some("eve-box/w".parse().unwrap()),
                 result: None,
                 updated_at: 1,
+                for_member: None,
+                cannot_wake: false,
             };
             e.send_msg(
                 &mut ch,
@@ -3125,6 +3181,8 @@ async fn f3_task_id_opens_mail_only_from_worker_to_requester() {
             mail: None,
         }),
         updated_at: 2,
+        for_member: None,
+        cannot_wake: false,
     };
     e.ask(&mut ch, am, 130, PeerReq::TaskUpdate(done)).await.unwrap();
     let m4 = with_task(eve_mail(ws, &eve, "4", "eve-box/w", &requester, MailKind::Status));
@@ -3256,6 +3314,7 @@ async fn f2_held_mail_is_capped_and_the_inbox_stays_small() {
 async fn denied_and_undeliverable_mail_reaches_the_sender() {
     let r = relay().await;
     let (a, b) = team(&r).await;
+    ask_first(&a, "Bob", &b).await;
     let a1 = a.start("a1", None).await;
     let gone = a.start("gone", Some("exit-now")).await;
     a.wait_status(&a1.id, SessionStatus::Idle).await;
@@ -3371,6 +3430,1838 @@ async fn outbox_mail_to_a_removed_machine_is_failed() {
     })
     .await;
     assert!(a.d.outbox(&a.ws()).is_empty());
+    drop(a);
+    r.shutdown().await;
+}
+
+/// The worker of a task with this title on `n`, once it runs, and its output once `session me` ran.
+async fn worker_standing(n: &Node, title: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let addr = loop {
+        let t = n.tasks().await;
+        if let Some(Address::Agent { session, .. }) = t
+            .iter()
+            .find(|t| t.title == title && t.state == TaskState::Running)
+            .and_then(|t| t.session.clone())
+        {
+            break session;
+        }
+        assert!(Instant::now() < deadline, "no running task {title} on {}", n.name);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let s =
+        n.d.local_sessions(&n.ws())
+            .into_iter()
+            .find(|s| s.name == addr)
+            .unwrap();
+    n.wait_output(&s.id, "people commands:").await;
+    n.output(&s.id)
+}
+
+/// `TaskSpec.owner_chain` across the owner's own machines: a chain that began with the owner runs as
+/// the owner's own on the other machine; one that began with Bob does not, also one hop further on
+/// Alice's other machine; a forged chain from Bob's account and a spec without the field (a 0.8.3 own
+/// machine) do not either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn owner_chain_across_own_machines() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let a2 = node("a2-box").await;
+    a2.login(&r, "Alice").await;
+    let inv = a.invite(1).await;
+    let mut conn = a2.conn().await;
+    let pending = conn
+        .send(
+            JoinParams {
+                link: inv.link.clone(),
+                folder: a2.proj.to_string_lossy().into_owned(),
+                machine_name: None,
+            },
+            a2.owner(),
+        )
+        .await;
+    let item = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::MachineJoin { .. }))
+        .await;
+    a.api(InboxAnswerParams {
+        workspace: None,
+        item: item.id,
+        answer: InboxAnswer::Allow,
+    })
+    .await
+    .unwrap();
+    let _: WorkspaceResult = conn.response(&pending).await.into_result().unwrap();
+    connected(&a, &a2).await;
+    connected(&b, &a2).await;
+
+    // The owner's task from A1 to A2.
+    a.api(TaskStartParams {
+        workspace: None,
+        to: "a2-box".parse().unwrap(),
+        spec: "run: smurg session me\nhold: 30".into(),
+        title: Some("owners".into()),
+        worktree: WorktreeSpec::Current,
+    })
+    .await
+    .unwrap();
+    let out = worker_standing(&a2, "owners").await;
+    assert!(out.contains("people commands: yes"), "{out}");
+
+    // Bob's task to A1 (Bob has the machine's default grant there), and its task to A2.
+    b.api(TaskStartParams {
+        workspace: None,
+        to: "a-box".parse().unwrap(),
+        spec: "run: smurg session me\nrun: smurg task start --to a2-box --title hop --spec 'run: smurg session me'\nhold: 30"
+            .into(),
+        title: Some("bobs".into()),
+        worktree: WorktreeSpec::Current,
+    })
+    .await
+    .unwrap();
+    let out = worker_standing(&a, "bobs").await;
+    assert!(out.contains("people commands: no"), "{out}");
+    let out = worker_standing(&a2, "hop").await;
+    assert!(out.contains("people commands: no"), "{out}");
+    // Its preamble names the requester as an agent of Alice's that works for another member.
+    assert!(
+        out.contains("an agent of your user that works for another member)"),
+        "{out}"
+    );
+
+    // Alice gives that running worker of Bob's chain a task of her own (an owner chain). It keeps
+    // its standing, so its result is Bob's text: A1 marks it so, as A2 says in its `TaskUpdate`.
+    let hop = a2.tasks().await.into_iter().find(|t| t.title == "hop").unwrap();
+    let Some(Address::Agent {
+        session: hop_name, ..
+    }) = hop.session.clone()
+    else {
+        panic!("{hop:?}")
+    };
+    let hop_s =
+        a2.d.local_sessions(&a2.ws())
+            .into_iter()
+            .find(|s| s.name == hop_name)
+            .unwrap();
+    a2.wait_status(&hop_s.id, SessionStatus::Idle).await;
+    let hop_addr = format!("a2-box/{hop_name}");
+    wait_for("A1 knows the worker", 30, || knows_agent(&a, &hop_addr)).await;
+    // (A request id of its own: the task id is derived from it.)
+    let rid = RequestId::Str("to-member".into());
+    let start = Request::new(
+        rid.clone(),
+        TaskStartParams {
+            workspace: None,
+            to: hop_addr.parse().unwrap(),
+            spec: "say hi".into(),
+            title: Some("to-member".into()),
+            worktree: WorktreeSpec::Current,
+        },
+        a.owner(),
+    );
+    let mut c = a.conn().await;
+    c.w.write_all(start.to_line().unwrap().as_bytes()).await.unwrap();
+    let given: TaskOneResult = c.response(&rid).await.into_result().unwrap();
+    let given = given.task;
+    a2.wait_output(&hop_s.id, "smurg gave you this task.").await;
+    a2.input(
+        &hop_s.id,
+        &format!(
+            "run: smurg task done --id {} --outcome succeeded --body from-bobs-chain\r",
+            given.id
+        ),
+    )
+    .await;
+    task_in(&a, "to-member", TaskState::Done).await;
+    wait_for("the result on A1", 30, || {
+        futures_block(a.mail())
+            .iter()
+            .any(|m| m.mail.kind == MailKind::Result && m.mail.subject.contains("to-member"))
+    })
+    .await;
+    let res = a
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.kind == MailKind::Result && m.mail.subject.contains("to-member"))
+        .unwrap();
+    assert!(res.mail.for_member && !res.from_own, "{res:?}");
+
+    // A chain that began with Bob, Bob's machine's owner, sent from Bob's machine over the wire: it
+    // carries `owner_chain: true`, which Alice's machine takes only from Alice's own account.
+    // (A request id of its own: the task id is derived from it.)
+    let start = Request::new(
+        RequestId::Str("forged-chain".into()),
+        TaskStartParams {
+            workspace: None,
+            to: "a2-box".parse().unwrap(),
+            spec: "run: smurg session me\nhold: 30".into(),
+            title: Some("forged".into()),
+            worktree: WorktreeSpec::Current,
+        },
+        b.owner(),
+    );
+    let mut c = b.conn().await;
+    c.w.write_all(start.to_line().unwrap().as_bytes()).await.unwrap();
+    let forged: TaskOneResult = c
+        .response(&RequestId::Str("forged-chain".into()))
+        .await
+        .into_result()
+        .unwrap();
+    let forged = forged.task;
+    let out = worker_standing(&a2, "forged").await;
+    assert!(out.contains("people commands: no"), "{out}");
+    let rec = |n: &Node| -> serde_json::Value {
+        let file = n
+            .home
+            .join(format!("workspaces/{}/tasks/{}.json", n.ws(), forged.id));
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+    };
+    assert_eq!(rec(&b)["owner_chain"], true, "Bob's machine sent an owner chain");
+    assert_ne!(rec(&a2)["owner_chain"], true, "Alice's machine did not take it");
+
+    // A spec from Alice's own account as a 0.8.3 machine encodes it: MessagePack without the key.
+    let alice = a.api(StatusParams {}).await.unwrap().account.unwrap().user_id;
+    let mut old = serde_json::to_value(TaskSpec {
+        id: smurg_proto::ids::TaskId::derive("peer-test", "old"),
+        workspace: a2.ws(),
+        from: "a-box/a9".parse().unwrap(),
+        from_user: alice,
+        title: "old".into(),
+        spec: "run: smurg session me\nhold: 30".into(),
+        worktree: WorktreeSpec::Current,
+        created_at: 1,
+        depth: 1,
+        owner_chain: true,
+        to_agent: None,
+    })
+    .unwrap();
+    old.as_object_mut().unwrap().remove("owner_chain").unwrap();
+    let wire = rmp_serde::to_vec_named(&old).unwrap();
+    let spec: TaskSpec = rmp_serde::from_slice(&wire).unwrap();
+    assert!(!spec.owner_chain);
+    let up = a2.d.incoming_task(a2.ws(), spec).await.unwrap();
+    assert_eq!(up.state, TaskState::Running, "{up:?}");
+    let out = worker_standing(&a2, "old").await;
+    assert!(out.contains("people commands: no"), "{out}");
+    drop((a, b, a2));
+    r.shutdown().await;
+}
+
+/// Section 3 rule 2: a change of the machine's default grant reaches every peer (`Grants`): Bob's
+/// `agents` then says that mail to Alice's agents is held; `always` opens it for Bob again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn default_grant_reaches_the_peer() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    let held_on_b = || {
+        futures_block(b.api(AgentsParams::default()))
+            .unwrap()
+            .agents
+            .iter()
+            .find(|x| x.session.id == a1.id)
+            .map(|x| x.held)
+    };
+    wait_for("Alice's agent, delivered", 30, || held_on_b() == Some(false)).await;
+
+    let g = a
+        .api(GrantDefaultParams {
+            role: None,
+            mail: Some(MailPolicy::Ask),
+        })
+        .await
+        .unwrap();
+    assert_eq!(g.grant, Grant::CLOSED);
+    wait_for("Alice's agent, held until allowed", 20, || {
+        held_on_b() == Some(true)
+    })
+    .await;
+
+    // Bob's agent writes; the mail waits; `always` delivers it and opens Bob's mail setting
+    let b1 = b
+        .start(
+            "b1",
+            Some("run: smurg send --to a-box/a1 --kind status --subject s1 --body hello"),
+        )
+        .await;
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
+    let item = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::HeldMail { mail, .. } if mail.subject == "s1"))
+        .await;
+    a.api(InboxAnswerParams {
+        workspace: None,
+        item: item.id,
+        answer: InboxAnswer::Always,
+    })
+    .await
+    .unwrap();
+    wait_for("Alice's agent, delivered again", 20, || {
+        held_on_b() == Some(false)
+    })
+    .await;
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// True once `n` lists the running agent `addr` of another machine.
+fn knows_agent(n: &Node, addr: &str) -> bool {
+    futures_block(n.api(AgentsParams::default()))
+        .unwrap()
+        .agents
+        .iter()
+        .any(|x| x.address.to_string() == addr && x.session.status != SessionStatus::Exited)
+}
+
+/// The task with this title on `n`, once it is in `state`.
+async fn task_in(n: &Node, title: &str, state: TaskState) -> Task {
+    let what = format!("{title} {state:?} on {}", n.name);
+    wait_for(&what, 30, || {
+        futures_block(n.tasks())
+            .iter()
+            .any(|t| t.title == title && t.state == state)
+    })
+    .await;
+    n.tasks()
+        .await
+        .into_iter()
+        .find(|t| t.title == title && t.state == state)
+        .unwrap()
+}
+
+/// A task from another machine for a running agent that exits after the checks of the offer and
+/// before the task is given: the offer is refused with `conflict` "has exited", and neither machine
+/// keeps a record of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_remote_task_for_an_agent_that_exits_is_refused() {
+    let r = relay().await;
+    let a = node_with("a-box", |c| {
+        c.timings.give_task_delay = Duration::from_secs(5);
+    })
+    .await;
+    let b = node("b-box").await;
+    a.login(&r, "Alice").await;
+    b.login(&r, "Bob").await;
+    a.create().await;
+    a.wait_online().await;
+    let inv = a.invite(1).await;
+    b.join(&inv.link).await.unwrap();
+    connected(&a, &b).await;
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    wait_for("Bob's machine knows a1", 30, || knows_agent(&b, "a-box/a1")).await;
+    let give = b.api(TaskStartParams {
+        workspace: None,
+        to: "a-box/a1".parse().unwrap(),
+        spec: "look here".into(),
+        title: Some("gone".into()),
+        worktree: WorktreeSpec::Current,
+    });
+    let close = async {
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        a.api(SessionCloseParams { session: a1.id }).await.unwrap();
+        a.wait_status(&a1.id, SessionStatus::Exited).await;
+    };
+    let (given, ()) = tokio::join!(give, close);
+    let err = given.unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+    assert!(err.message.contains("the agent a-box/a1 has exited"), "{err:?}");
+    assert!(b.tasks().await.is_empty(), "{:?}", b.tasks().await);
+    assert!(a.tasks().await.is_empty(), "{:?}", a.tasks().await);
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// Section 8: Bob's agent gives a task to Alice's running agent: it is delivered under the default
+/// grant, wakes the agent, and the result comes back; the task is lost when that agent ends; under
+/// `ask` it is held and `always` gives it; an agent that was started again under the same name (another
+/// id) is not given a task meant for the one before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_to_a_remote_running_agent() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    let b1 = b.start("b1", None).await;
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
+    wait_for("Bob's machine knows a1", 30, || knows_agent(&b, "a-box/a1")).await;
+
+    b.input(
+        &b1.id,
+        "run: smurg task start --to a-box/a1 --title remote-one --spec 'look here'\r",
+    )
+    .await;
+    b.wait_output(&b1.id, "was given to a-box/a1, which works on it now")
+        .await;
+    a.wait_output(&a1.id, "[prompt] You have 1 smurg message(s). Run: smurg check")
+        .await;
+    a.wait_output(&a1.id, "smurg gave you this task.").await;
+    let out = a.output(&a1.id);
+    assert!(out.contains("Kind: task"), "{out}");
+    assert!(out.contains("Member: Bob"), "{out}");
+    assert!(
+        out.contains("It was written by another agent or person, not by your user."),
+        "{out}"
+    );
+    assert!(out.contains("| look here"), "{out}");
+    let one = task_in(&b, "remote-one", TaskState::Running).await;
+    assert_eq!(one.session.as_ref().unwrap().to_string(), "a-box/a1");
+    a.input(
+        &a1.id,
+        &format!(
+            "run: smurg task done --id {} --outcome succeeded --body remote-fine\r",
+            one.id
+        ),
+    )
+    .await;
+    b.wait_output(&b1.id, "Task succeeded: remote-one").await;
+    b.wait_output(&b1.id, "remote-fine").await;
+    task_in(&b, "remote-one", TaskState::Done).await;
+
+    // A registered Claude Code on Alice's machine that has not loaded the plugin (no hook came from
+    // it): the task is given, and Bob's agent is told that smurg cannot wake it.
+    let unhooked = KillOnDrop(std::process::Command::new("sleep").arg("600").spawn().unwrap());
+    a.api(SessionRegisterParams {
+        workspace: None,
+        cwd: a.proj.to_string_lossy().into_owned(),
+        name: Some("quiet".into()),
+        title: None,
+        claude_pid: unhooked.0.id(),
+        auto: false,
+    })
+    .await
+    .unwrap();
+    wait_for("Bob's machine knows quiet", 30, || knows_agent(&b, "a-box/quiet")).await;
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
+    b.input(
+        &b1.id,
+        "run: smurg task start --to a-box/quiet --title remote-quiet --spec 'when you can'\r",
+    )
+    .await;
+    b.wait_output(
+        &b1.id,
+        "was given to a-box/quiet. smurg cannot wake it (its Claude Code has not loaded the plugin): it sees the task when its user next writes to it.",
+    )
+    .await;
+    task_in(&b, "remote-quiet", TaskState::Running).await;
+    drop(unhooked);
+    b.wait_output(&b1.id, "Task lost: remote-quiet").await;
+
+    // Lost when the agent ends.
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
+    b.input(
+        &b1.id,
+        "run: smurg task start --to a-box/a1 --title remote-two --spec 'more'\r",
+    )
+    .await;
+    task_in(&b, "remote-two", TaskState::Running).await;
+    a.api(SessionCloseParams { session: a1.id }).await.unwrap();
+    b.wait_output(&b1.id, "Task lost: remote-two").await;
+    task_in(&b, "remote-two", TaskState::Lost).await;
+
+    // Held under `ask`; `always` gives it.
+    let a2 = a.start("a2", None).await;
+    a.wait_status(&a2.id, SessionStatus::Idle).await;
+    wait_for("Bob's machine knows a2", 30, || knows_agent(&b, "a-box/a2")).await;
+    ask_first(&a, "Bob", &b).await;
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
+    b.input(
+        &b1.id,
+        "run: smurg task start --to a-box/a2 --title remote-held --spec 'wait for it'\r",
+    )
+    .await;
+    task_in(&b, "remote-held", TaskState::Held).await;
+    let held = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::HeldTask { task, .. } if task.to_agent.is_some()))
+        .await;
+    a.api(InboxAnswerParams {
+        workspace: None,
+        item: held.id,
+        answer: InboxAnswer::Always,
+    })
+    .await
+    .unwrap();
+    let t = task_in(&b, "remote-held", TaskState::Running).await;
+    assert_eq!(t.session.as_ref().unwrap().to_string(), "a-box/a2");
+    a.wait_output(&a2.id, "smurg gave you this task.").await;
+
+    // An agent started again under the same name has another id: a task for the one before is refused.
+    let old = a.start("a3", Some("hold: 60")).await;
+    a.api(SessionCloseParams { session: old.id }).await.unwrap();
+    a.wait_status(&old.id, SessionStatus::Exited).await;
+    let new = a.start("a3", Some("hold: 60")).await;
+    assert_ne!(new.id, old.id);
+    let (mut e, mut ch, eve) = eve(&r, &a).await;
+    let am = a.d.machine_id();
+    let spec = TaskSpec {
+        id: smurg_proto::ids::TaskId::derive("eve", "restarted"),
+        workspace: a.ws(),
+        from: "eve-box/w".parse().unwrap(),
+        from_user: eve,
+        title: "t".into(),
+        spec: "do x".into(),
+        worktree: WorktreeSpec::Current,
+        created_at: 1,
+        depth: 1,
+        owner_chain: false,
+        to_agent: Some(TaskAgent {
+            name: "a3".into(),
+            session: old.id,
+        }),
+    };
+    let err = e.ask(&mut ch, am, 1, PeerReq::TaskOffer(spec)).await.unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+    assert!(err.message.contains("not the agent you saw"), "{err:?}");
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// A machine whose hello names no features (smurg 0.8.3) is never sent a task for a running agent: the
+/// requester refuses it; a task for that machine is still offered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_to_agent_refused_towards_an_old_peer() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let (mut e, mut ch, _eve) = eve_with(&r, &a, false).await;
+    let am = a.d.machine_id();
+    let err = a
+        .api(TaskStartParams {
+            workspace: None,
+            to: "eve-box/w".parse().unwrap(),
+            spec: "do x".into(),
+            title: None,
+            worktree: WorktreeSpec::Current,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::BadRequest, "{err:?}");
+    assert!(
+        err.message
+            .contains("the machine eve-box runs an older smurg that cannot give a task to a running agent"),
+        "{err:?}"
+    );
+    let sock = a.home.join("run/daemon.sock");
+    let owner = a.owner();
+    let offer = tokio::spawn(async move {
+        Client::connect(&sock)
+            .await
+            .call(
+                TaskStartParams {
+                    workspace: None,
+                    to: "eve-box".parse().unwrap(),
+                    title: Some("t".into()),
+                    spec: "do x".into(),
+                    worktree: WorktreeSpec::Current,
+                },
+                owner,
+            )
+            .await
+    });
+    let spec = loop {
+        if let PeerMsg::Req {
+            id,
+            body: PeerReq::TaskOffer(s),
+        } = e.recv(&mut ch, am, 20).await.expect("offer")
+        {
+            let up = TaskUpdate {
+                id: s.id,
+                state: TaskState::Held,
+                session: None,
+                result: None,
+                updated_at: 1,
+                for_member: None,
+                cannot_wake: false,
+            };
+            e.send_msg(
+                &mut ch,
+                am,
+                &PeerMsg::Res {
+                    id,
+                    result: Ok(PeerRes::Task(up)),
+                },
+            )
+            .await;
+            break s;
+        }
+    };
+    assert_eq!(spec.to_agent, None);
+    let t = offer.await.unwrap().unwrap().task;
+    assert_eq!(t.state, TaskState::Held);
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// A task offer between machines is checked both ways: a `TaskOffer` whose `to_agent` names an
+/// invalid session name is a `bad_request`; and a `running` answer to a task for a running agent must
+/// name that agent (an answer without an address is wrong, and the offer is dropped).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_offers_for_an_agent_are_checked_both_ways() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let am = a.d.machine_id();
+    let (mut e, mut ch, eve) = eve(&r, &a).await;
+
+    // Eve offers Alice's machine a task for an agent with an invalid name.
+    let spec = TaskSpec {
+        id: smurg_proto::ids::TaskId::derive("eve", "bad-name"),
+        workspace: a.ws(),
+        from: "eve-box/w".parse().unwrap(),
+        from_user: eve,
+        title: "t".into(),
+        spec: "do x".into(),
+        worktree: WorktreeSpec::Current,
+        created_at: 1,
+        depth: 1,
+        owner_chain: false,
+        to_agent: Some(TaskAgent {
+            name: "bad name!".into(),
+            session: "s_0123456789abcdef".parse().unwrap(),
+        }),
+    };
+    let err = e.ask(&mut ch, am, 1, PeerReq::TaskOffer(spec)).await.unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::BadRequest, "{err:?}");
+
+    // Alice gives a task to Eve's running agent `w`; Eve answers `running` without naming it.
+    let w = SessionInfo {
+        id: "s_0123456789abcdee".parse().unwrap(),
+        name: "w".into(),
+        machine: e.me,
+        kind: SessionKind::Claude,
+        status: SessionStatus::Idle,
+        title: None,
+        folder: "f".into(),
+        branch: None,
+        created_at: 1,
+        cols: 80,
+        rows: 24,
+        external: false,
+    };
+    e.send_msg(&mut ch, am, &PeerMsg::Ev(PeerEvent::Sessions(vec![w])))
+        .await;
+    wait_for("Alice's machine knows eve-box/w", 20, || {
+        knows_agent(&a, "eve-box/w")
+    })
+    .await;
+    let sock = a.home.join("run/daemon.sock");
+    let owner = a.owner();
+    let offer = tokio::spawn(async move {
+        Client::connect(&sock)
+            .await
+            .call(
+                TaskStartParams {
+                    workspace: None,
+                    to: "eve-box/w".parse().unwrap(),
+                    title: Some("t".into()),
+                    spec: "do x".into(),
+                    worktree: WorktreeSpec::Current,
+                },
+                owner,
+            )
+            .await
+    });
+    loop {
+        if let PeerMsg::Req {
+            id,
+            body: PeerReq::TaskOffer(s),
+        } = e.recv(&mut ch, am, 20).await.expect("offer")
+        {
+            assert!(s.to_agent.is_some());
+            let up = TaskUpdate {
+                id: s.id,
+                state: TaskState::Running,
+                session: None,
+                result: None,
+                updated_at: 1,
+                for_member: None,
+                cannot_wake: false,
+            };
+            e.send_msg(
+                &mut ch,
+                am,
+                &PeerMsg::Res {
+                    id,
+                    result: Ok(PeerRes::Task(up)),
+                },
+            )
+            .await;
+            break;
+        }
+    }
+    let err = offer.await.unwrap().unwrap_err();
+    assert!(err.message.contains("answered the task offer wrongly"), "{err:?}");
+    assert!(a.tasks().await.is_empty(), "{:?}", a.tasks().await);
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// A held task for a running agent whose requester was removed before the owner allowed it fails with
+/// that reason: it is not left running on an agent that was never told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn held_task_to_agent_from_a_removed_member_fails() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    let (mut e, mut ch, eve) = eve(&r, &a).await;
+    let am = a.d.machine_id();
+    let spec = TaskSpec {
+        id: smurg_proto::ids::TaskId::derive("eve", "removed"),
+        workspace: a.ws(),
+        from: "eve-box/w".parse().unwrap(),
+        from_user: eve,
+        title: "from-eve".into(),
+        spec: "do x".into(),
+        worktree: WorktreeSpec::Current,
+        created_at: 1,
+        depth: 1,
+        owner_chain: false,
+        to_agent: Some(TaskAgent {
+            name: "a1".into(),
+            session: a1.id,
+        }),
+    };
+    e.ask(&mut ch, am, 1, PeerReq::TaskOffer(spec)).await.unwrap();
+    let held = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::HeldTask { task, .. } if task.to_agent.is_some()))
+        .await;
+    a.api(MemberRemoveParams {
+        workspace: None,
+        member: "Eve".into(),
+    })
+    .await
+    .unwrap();
+    let err = a
+        .api(InboxAnswerParams {
+            workspace: None,
+            item: held.id,
+            answer: InboxAnswer::Allow,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Forbidden, "{err:?}");
+    let t = task_in(&a, "from-eve", TaskState::Failed).await;
+    assert_eq!(
+        t.result.unwrap().body,
+        "the requester is no longer a member of this workspace"
+    );
+    assert!(
+        a.mail().await.iter().all(|m| m.mail.kind != MailKind::Task),
+        "a1 was given the task"
+    );
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// The result of a task a teammate's machine ran is written in the teammate's name: Alice's agent sees
+/// Bob as its member, not her own user.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_teammates_task_result_is_not_your_own() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    a.input(
+        &a1.id,
+        "run: smurg task start --to b-box --title for-bob --spec 'task-done: succeeded bob-did-it'\r",
+    )
+    .await;
+    a.wait_output(&a1.id, "Task succeeded: for-bob").await;
+    let bob = b.api(StatusParams {}).await.unwrap().account.unwrap().user_id;
+    let m = a
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.kind == MailKind::Result)
+        .unwrap();
+    assert_eq!(m.mail.from_user, bob);
+    assert!(!m.from_own && !m.mail.for_member, "{m:?}");
+    assert_eq!(m.from_member, "Bob");
+    let out = a.output(&a1.id);
+    assert!(out.contains("Member: Bob"), "{out}");
+    assert!(out.contains("bob-did-it"), "{out}");
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// The result of a task comes after the worker machine's account left the workspace (Bob is removed
+/// between the update and the note): it is still delivered, in Bob's name, not as Alice's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_result_is_delivered_after_the_workers_account_left() {
+    let r = relay().await;
+    let a = node_with("a-box", |c| {
+        c.timings.final_note_delay = Duration::from_secs(3);
+    })
+    .await;
+    let b = node("b-box").await;
+    a.login(&r, "Alice").await;
+    b.login(&r, "Bob").await;
+    a.create().await;
+    a.wait_online().await;
+    let inv = a.invite(1).await;
+    b.join(&inv.link).await.unwrap();
+    connected(&a, &b).await;
+    let bob = b.api(StatusParams {}).await.unwrap().account.unwrap().user_id;
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    a.input(
+        &a1.id,
+        "run: smurg task start --to b-box --title for-bob --spec 'task-done: succeeded bob-did-it'\r",
+    )
+    .await;
+    // The update made the task final on Alice's machine; the note waits.
+    task_in(&a, "for-bob", TaskState::Done).await;
+    assert!(
+        a.mail().await.iter().all(|m| m.mail.kind != MailKind::Result),
+        "the note came before the pause"
+    );
+    a.api(MemberRemoveParams {
+        workspace: None,
+        member: "Bob".into(),
+    })
+    .await
+    .unwrap();
+    a.wait_output(&a1.id, "Task succeeded: for-bob").await;
+    let m = a
+        .mail()
+        .await
+        .into_iter()
+        .find(|m| m.mail.kind == MailKind::Result)
+        .unwrap();
+    assert_eq!(m.mail.from_user, bob);
+    assert!(!m.from_own, "{m:?}");
+    assert!(m.mail.body.contains("bob-did-it"), "{m:?}");
+    drop((a, b));
+    r.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Setting smurg up: the two-step login, `smurg setup`, the join that keeps trying
+
+/// The person confirms a device code in the browser, logged in at the dev relay as `person`.
+async fn confirm_code(r: &RelayHandle, user_code: &str, person: &str) {
+    let email = format!("{}%40example.com", person.to_lowercase());
+    let (st, head) = browser_post(
+        r,
+        "/auth/dev",
+        &format!("name={person}&email={email}&return_to=%2Fdevice"),
+        None,
+    )
+    .await;
+    assert_eq!(st, 303, "{head}");
+    let cookie = head
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("set-cookie: ")
+                .or_else(|| l.strip_prefix("Set-Cookie: "))
+        })
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let form = format!(
+        "code={}&decision=allow&account=dev%3A{email}",
+        user_code.replace('-', "%2D")
+    );
+    let (st, head) = browser_post(r, "/device", &form, Some(&cookie)).await;
+    assert_eq!(st, 200, "{head}");
+}
+
+/// The real `smurg` for a state folder, with a made-up `HOME` and the given variables.
+async fn smurg_at(
+    home: &Path,
+    fake_home: &Path,
+    args: &[&str],
+    vars: &[(&str, String)],
+) -> std::process::Output {
+    let mut c = tokio::process::Command::new(SMURG);
+    without_session_env(c.as_std_mut());
+    c.args(args).env("SMURG_HOME", home).env("HOME", fake_home);
+    for (k, v) in vars {
+        c.env(k, v);
+    }
+    c.output().await.unwrap()
+}
+
+fn text(o: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+/// `smurg login --no-wait` returns at once and the daemon finishes the login by itself; a second one
+/// answers the same code; `--wait` then prints the account; two waits on one login both get it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn login_in_two_steps() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let fake_home = a.home.parent().unwrap().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let cli = |args: Vec<&str>| {
+        let (home, fake_home) = (a.home.clone(), fake_home.clone());
+        let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+        async move {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            smurg_at(&home, &fake_home, &args, &[]).await
+        }
+    };
+    // No login yet: `--wait` says how to get a code, not which op to call.
+    let o = cli(vec!["login", "--wait", "5"]).await;
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(
+        text(&o).contains("no login in progress: run smurg login --no-wait (or smurg setup) for a new code"),
+        "{}",
+        text(&o)
+    );
+    assert!(!text(&o).contains("login.start"), "{}", text(&o));
+    let o = cli(vec!["login", "--relay", &r.url, "--no-wait"]).await;
+    assert!(o.status.success(), "{}", text(&o));
+    let said = text(&o);
+    assert!(
+        said.contains("the daemon finishes the login when you confirm it"),
+        "{said}"
+    );
+    let code = said
+        .split("confirm the code ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    let o = cli(vec!["--json", "login", "--relay", &r.url, "--no-wait"]).await;
+    let again: LoginStartResult = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(again.user_code, code);
+    assert!(again.reused);
+    let st = a.api(StatusParams {}).await.unwrap();
+    let pending = st.login.unwrap();
+    assert_eq!(pending.user_code, code);
+    assert_eq!(pending.relay, r.url);
+    assert!(st.account.is_none());
+
+    // Confirmed in the browser: the account appears with nobody waiting.
+    confirm_code(&r, &code, "Dora").await;
+    wait_for("the daemon finishes the login by itself", 30, || {
+        futures_block(a.api(StatusParams {})).unwrap().account.is_some()
+    })
+    .await;
+    let st = a.api(StatusParams {}).await.unwrap();
+    assert!(st.login.is_none() && st.login_error.is_none(), "{st:?}");
+    let o = cli(vec!["login", "--wait", "5"]).await;
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("logged in as Dora <dora@example.com>"),
+        "{}",
+        text(&o)
+    );
+
+    // Two waits on one login both get the account.
+    let start = a
+        .api(LoginStartParams {
+            relay: Some(r.url.clone()),
+        })
+        .await
+        .unwrap();
+    assert!(!start.reused);
+    let waits: Vec<_> = (0..2)
+        .map(|_| {
+            let (home, auth) = (a.home.clone(), a.owner());
+            tokio::spawn(async move {
+                Client::connect(&home.join("run/daemon.sock"))
+                    .await
+                    .call(
+                        LoginWaitParams {
+                            timeout_secs: Some(60),
+                        },
+                        auth,
+                    )
+                    .await
+            })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    confirm_code(&r, &start.user_code, "Dora").await;
+    for w in waits {
+        let done = tokio::time::timeout(Duration::from_secs(30), w)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.account.name, "Dora");
+    }
+    drop(a);
+    r.shutdown().await;
+}
+
+/// A login the relay confirmed stays in progress until the daemon stored the account: in that time
+/// `login.start` answers the same code again (`reused`) and `login.wait` waits for the account; a new
+/// code comes only once the account is there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finishing_login_is_still_in_progress() {
+    let r = relay().await;
+    let a = node_with("f-box", |c| {
+        c.timings.login_finish_delay = Duration::from_secs(2);
+    })
+    .await;
+    let start = a
+        .api(LoginStartParams {
+            relay: Some(r.url.clone()),
+        })
+        .await
+        .unwrap();
+    let code = start.user_code.clone();
+    // A `login.wait` after another, each for a second, until the account comes: none of them may
+    // say that no login is in progress.
+    let waits = {
+        let (home, auth) = (a.home.clone(), a.owner());
+        tokio::spawn(async move {
+            loop {
+                let r = Client::connect(&home.join("run/daemon.sock"))
+                    .await
+                    .call(
+                        LoginWaitParams {
+                            timeout_secs: Some(1),
+                        },
+                        auth.clone(),
+                    )
+                    .await;
+                match r {
+                    Ok(done) => return done.account,
+                    Err(e) if e.code == smurg_proto::ErrorCode::Timeout => {
+                        // The login may have finished between two waits.
+                        let st = Client::connect(&home.join("run/daemon.sock"))
+                            .await
+                            .call(StatusParams {}, auth.clone())
+                            .await
+                            .unwrap();
+                        if let Some(account) = st.account {
+                            return account;
+                        }
+                    }
+                    Err(e) => panic!("login.wait while the login finishes: {e:?}"),
+                }
+            }
+        })
+    };
+    confirm_code(&r, &code, "Fay").await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(Instant::now() < deadline, "the login never finished");
+        let again = a
+            .api(LoginStartParams {
+                relay: Some(r.url.clone()),
+            })
+            .await
+            .unwrap();
+        if !again.reused {
+            // A new code only after the account was stored.
+            let st = a.api(StatusParams {}).await.unwrap();
+            assert!(st.account.is_some(), "a new code while finishing: {st:?}");
+            break;
+        }
+        assert_eq!(again.user_code, code);
+        let st = a.api(StatusParams {}).await.unwrap();
+        assert!(
+            st.account.is_some() || st.login.as_ref().is_some_and(|l| l.user_code == code),
+            "neither the login nor the account: {st:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let account = tokio::time::timeout(Duration::from_secs(10), waits)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(account.name, "Fay");
+    a.api(LoginCancelParams {}).await.unwrap();
+    drop(a);
+    r.shutdown().await;
+}
+
+/// A child process that is killed and reaped when dropped.
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Runs `smurg stop` for a state folder when dropped (a daemon started in the background is not a
+/// child of the test).
+struct StopGuard {
+    home: PathBuf,
+    fake_home: PathBuf,
+}
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        let mut c = std::process::Command::new(SMURG);
+        without_session_env(&mut c);
+        let _ = c
+            .arg("stop")
+            .env("SMURG_HOME", &self.home)
+            .env("HOME", &self.fake_home)
+            .output();
+        let sock = self.home.join("run/daemon.sock");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while sock.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// The daemon stops while `smurg setup --wait` waits for the login: the waiting ends at once, and the
+/// report of the last status is printed with exit 0.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn setup_wait_ends_when_the_daemon_stops() {
+    let r = relay().await;
+    let tmp = tempfile::Builder::new().prefix("sw").tempdir_in("/tmp").unwrap();
+    let home = tmp.path().join("h");
+    let fake_home = tmp.path().join("fh");
+    let proj = tmp.path().join("p");
+    for d in [&home, &fake_home, &proj] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(
+        home.join("config.json"),
+        serde_json::json!({"machine_name": "w-box", "relay": r.url}).to_string(),
+    )
+    .unwrap();
+    let stand_in = tmp.path().join("claude");
+    std::fs::write(&stand_in, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&stand_in, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let _guard = StopGuard {
+        home: home.clone(),
+        fake_home: fake_home.clone(),
+    };
+    let run = |args: Vec<&str>| {
+        let (home, fake_home, proj, stand_in) =
+            (home.clone(), fake_home.clone(), proj.clone(), stand_in.clone());
+        let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+        async move {
+            let mut c = tokio::process::Command::new(SMURG);
+            without_session_env(c.as_std_mut());
+            c.args(&args)
+                .current_dir(&proj)
+                .env("SMURG_HOME", &home)
+                .env("HOME", &fake_home)
+                .env("SMURG_CLAUDE_BIN", &stand_in);
+            c.output().await.unwrap()
+        }
+    };
+    // The daemon is started, the plugin installed and the login started.
+    let o = run(vec!["setup"]).await;
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(text(&o).contains("wait login: open "), "{}", text(&o));
+
+    let t0 = Instant::now();
+    let waiting = tokio::spawn(run(vec!["setup", "--wait", "30"]));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let o = run(vec!["stop"]).await;
+    assert!(o.status.success(), "{}", text(&o));
+    let o = tokio::time::timeout(Duration::from_secs(40), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    let said = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{said}");
+    assert!(t0.elapsed() < Duration::from_secs(15), "{:?}", t0.elapsed());
+    assert!(said.lines().any(|l| l.starts_with("wait login: open ")), "{said}");
+    assert!(said.lines().any(|l| l.starts_with("Next: ")), "{said}");
+    r.shutdown().await;
+}
+
+/// `smurg setup` on a computer with nothing: it starts the daemon in the background, installs the
+/// plugin, starts the login and asks for a workspace; after the login and a workspace it registers
+/// the Claude Code that runs it; it repeats nothing; a daemon that is gone is started again (with the
+/// sandbox warning when it went within ten minutes and not by `smurg stop`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn setup_from_nothing() {
+    let r = relay().await;
+    let tmp = tempfile::Builder::new().prefix("su").tempdir_in("/tmp").unwrap();
+    let home = tmp.path().join("h");
+    let fake_home = tmp.path().join("fh");
+    let proj = tmp.path().join("p");
+    for d in [&home, &fake_home, &proj] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(
+        home.join("config.json"),
+        serde_json::json!({"machine_name": "s-box", "relay": r.url}).to_string(),
+    )
+    .unwrap();
+    let calls = tmp.path().join("claude-calls");
+    let stand_in = tmp.path().join("claude");
+    std::fs::write(
+        &stand_in,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stand_in, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let _guard = StopGuard {
+        home: home.clone(),
+        fake_home: fake_home.clone(),
+    };
+    // A stand-in for the Claude Code that runs setup, killed when the test ends (also on a failure).
+    let claude_code = KillOnDrop(std::process::Command::new("sleep").arg("600").spawn().unwrap());
+    let claude_pid = claude_code.0.id().to_string();
+    let setup = |args: Vec<&str>, vars: Vec<(&'static str, String)>| {
+        let (home, fake_home, proj) = (home.clone(), fake_home.clone(), proj.clone());
+        let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+        async move {
+            let mut c = tokio::process::Command::new(SMURG);
+            without_session_env(c.as_std_mut());
+            c.args(&args)
+                .current_dir(&proj)
+                .env("SMURG_HOME", &home)
+                .env("HOME", &fake_home);
+            for (k, v) in vars {
+                c.env(k, v);
+            }
+            c.output().await.unwrap()
+        }
+    };
+    let with_claude = || vec![("SMURG_CLAUDE_BIN", stand_in.to_string_lossy().into_owned())];
+
+    // From nothing.
+    let o = setup(vec!["setup"], with_claude()).await;
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let said = text(&o);
+    let line = |s: &str, prefix: &str| {
+        s.lines()
+            .find(|l| l.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no line {prefix:?} in:\n{s}"))
+            .to_string()
+    };
+    let d = line(&said, "done daemon: started in the background (pid ");
+    let pid: u32 = d
+        .split("(pid ")
+        .nth(1)
+        .unwrap()
+        .split(')')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(Path::new(&format!("/proc/{pid}")).exists() || cfg!(not(target_os = "linux")));
+    // A person in their own terminal is told about /reload-plugins on the plugin's line itself.
+    assert_eq!(
+        line(&said, "done plugin: "),
+        "done plugin: installed for Claude Code (user scope) (in each Claude Code that is open, type \
+         /reload-plugins, or start a new one)"
+    );
+    let marker = std::fs::read_to_string(home.join("plugin.installed")).unwrap();
+    assert!(
+        marker.starts_with(&format!("{}\n", env!("CARGO_PKG_VERSION"))),
+        "{marker}"
+    );
+    let called = std::fs::read_to_string(&calls).unwrap();
+    assert!(
+        called.contains("plugin install smurg@smurg --scope user"),
+        "{called}"
+    );
+    let login = line(&said, "wait login: open ");
+    assert!(
+        login.contains(&format!("(relay {}, not smurg's own)", r.url)),
+        "{login}"
+    );
+    let code = login
+        .split("confirm the code ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    line(&said, "todo workspace: none on this computer");
+    line(&said, "skip agent: not inside Claude Code");
+    line(&said, "skip wake: not inside Claude Code");
+    // It speaks to the person who runs it, not to an agent.
+    let default = line(
+        &said,
+        "ok default: members without a grant of their own: viewer, mail allow",
+    );
+    assert!(
+        default.contains("(to make them wait for you: ") && default.ends_with(" grant --default --mail ask)"),
+        "{default}"
+    );
+    line(&said, "ready: no");
+    let next = line(&said, "Next: ");
+    assert!(next.contains(&format!("confirm the code {code}")), "{next}");
+    assert!(next.contains("setup --wait"), "{next}");
+
+    // `--wait 6` while the login waits: it returns in time, with the same code still waiting.
+    let t0 = Instant::now();
+    let o = setup(vec!["setup", "--wait", "6"], with_claude()).await;
+    let said = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{said}");
+    assert!(t0.elapsed() < Duration::from_secs(9), "{:?}", t0.elapsed());
+    assert!(
+        line(&said, "wait login: open ").contains(&format!("confirm the code {code}")),
+        "{said}"
+    );
+
+    // The code is confirmed while `--wait` waits: the report then names the account.
+    let waiting = tokio::spawn(setup(vec!["setup", "--wait", "60"], with_claude()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    confirm_code(&r, &code, "Sam").await;
+    let o = tokio::time::timeout(Duration::from_secs(70), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    let said = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{said}");
+    line(&said, "ok login: Sam <sam@example.com> at ");
+    assert!(!said.contains("wait login:"), "{said}");
+
+    // A workspace is made; the Claude Code that runs setup becomes an agent.
+    let st = || {
+        let (home, fake_home) = (home.clone(), fake_home.clone());
+        async move {
+            let o = smurg_at(&home, &fake_home, &["--json", "status"], &[]).await;
+            serde_json::from_slice::<StatusResult>(&o.stdout).unwrap()
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while st().await.account.is_none() {
+        assert!(Instant::now() < deadline, "the login did not finish");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let o = setup(vec!["workspace", "create", proj.to_str().unwrap()], vec![]).await;
+    assert!(o.status.success(), "{}", text(&o));
+    let mut as_claude = with_claude();
+    as_claude.push(("CLAUDE_PID", claude_pid.clone()));
+    as_claude.push(("CLAUDECODE", "1".into()));
+    let o = setup(vec!["setup", "--name", "sam"], as_claude.clone()).await;
+    let said = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{said}");
+    line(&said, "ok daemon: running (smurg ");
+    line(&said, "ok plugin: installed");
+    line(&said, "ok login: Sam <sam@example.com> at ");
+    line(&said, "note workspace: p (");
+    line(&said, "done agent: s-box/sam");
+    line(&said, "note wake: checked on the next smurg setup");
+    assert!(said.contains("(to make them wait for your user: "), "{said}");
+    // Not ready yet: whether smurg can wake it shows on the next run, which the `Next:` line asks for.
+    line(&said, "ready: no");
+    assert!(line(&said, "Next: ").ends_with("setup"), "{said}");
+    assert!(st().await.login.is_none(), "a login was started while logged in");
+
+    // Nothing is done twice.
+    let o = setup(vec!["setup"], as_claude.clone()).await;
+    let said = text(&o);
+    assert!(!said.lines().any(|l| l.starts_with("done ")), "{said}");
+    line(&said, "ok agent: s-box/sam (people commands: yes)");
+    line(
+        &said,
+        "wait wake: the plugin is installed but not loaded in this Claude Code",
+    );
+    assert!(line(&said, "Next: ").contains("/reload-plugins"), "{said}");
+    assert!(st().await.login.is_none(), "a login was started while logged in");
+    let o = setup(vec!["--json", "setup"], as_claude.clone()).await;
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(v["machine"]["name"], "s-box");
+    assert_eq!(v["ready"], false);
+    assert!(v["next"]["text"].as_str().unwrap().contains("/reload-plugins"));
+    let steps = v["steps"].as_array().unwrap();
+    assert!(
+        steps
+            .iter()
+            .any(|s| s["step"] == "agent" && s["state"] == "ok" && s["address"] == "s-box/sam"),
+        "{v}"
+    );
+
+    // The daemon is killed (a crash: its link files stay, the next daemon empties them) and setup
+    // starts it again: this Claude Code is registered again under the name it had, unasked.
+    let pid = st().await.pid;
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while std::os::unix::net::UnixStream::connect(home.join("run/daemon.sock")).is_ok() {
+        assert!(Instant::now() < deadline, "the daemon did not end");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let o = setup(vec!["setup"], as_claude.clone()).await;
+    let said = text(&o);
+    line(&said, "done daemon: started in the background");
+    line(&said, "done agent: s-box/sam");
+
+    // A run nobody attends: the wake step names the command as step 1 says to run it (smurg is not
+    // on PATH here, so by its full path).
+    let mut unattended = as_claude.clone();
+    unattended.push(("CLAUDE_CODE_SESSION_ATTENDED", "0".into()));
+    let o = setup(vec!["setup"], unattended).await;
+    let said = text(&o);
+    line(&said, "warn command: ");
+    let abs = std::fs::canonicalize(SMURG).unwrap();
+    line(
+        &said,
+        &format!(
+            "skip wake: a run nobody attends reads mail with {} check --wait",
+            abs.display()
+        ),
+    );
+
+    // Without `claude` the plugin is skipped and the rest goes on.
+    let o = setup(
+        vec!["setup"],
+        vec![(
+            "SMURG_CLAUDE_BIN",
+            tmp.path().join("no-claude").to_string_lossy().into_owned(),
+        )],
+    )
+    .await;
+    let said = text(&o);
+    line(&said, "fail claude: the command `claude` is not found");
+    line(&said, "skip plugin:");
+    line(&said, "ok login: Sam");
+    assert!(
+        line(&said, "Next: ").contains("install Claude Code's claude command"),
+        "{said}"
+    );
+
+    // A daemon that went within ten minutes, not by `smurg stop`: the sandbox warning, then a start.
+    let gone = || {
+        let mut c = std::process::Command::new("true").spawn().unwrap();
+        c.wait().unwrap();
+        c.id()
+    };
+    let stop = |home: PathBuf, fake_home: PathBuf| async move {
+        let o = smurg_at(&home, &fake_home, &["stop"], &[]).await;
+        assert!(o.status.success(), "{}", text(&o));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while home.join("run/daemon.sock").exists() {
+            assert!(Instant::now() < deadline, "the daemon did not stop");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    stop(home.clone(), fake_home.clone()).await;
+    assert!(
+        !home.join("run/daemon.started").exists(),
+        "smurg stop left the marker"
+    );
+    std::fs::remove_file(home.join("run/daemon.log")).unwrap();
+    std::fs::write(
+        home.join("run/daemon.started"),
+        format!("{}\n{}\n", gone(), now - 120),
+    )
+    .unwrap();
+    let o = setup(vec!["setup"], with_claude()).await;
+    let said = text(&o);
+    let lines: Vec<&str> = said.lines().collect();
+    let w = lines
+        .iter()
+        .position(|l| l.starts_with("warn daemon: the daemon smurg started 2 min ago is gone"))
+        .unwrap_or_else(|| panic!("{said}"));
+    assert!(
+        lines[w + 1].starts_with("done daemon: started in the background"),
+        "{said}"
+    );
+    assert!(said.contains("run smurg outside the sandbox"), "{said}");
+
+    // The same marker two hours old (a restart of the computer): no warning, the daemon starts.
+    stop(home.clone(), fake_home.clone()).await;
+    std::fs::write(
+        home.join("run/daemon.started"),
+        format!("{}\n{}\n", gone(), now - 7200),
+    )
+    .unwrap();
+    let o = setup(vec!["setup"], with_claude()).await;
+    let said = text(&o);
+    assert!(!said.contains("warn daemon:"), "{said}");
+    line(&said, "done daemon: started in the background");
+
+    // `plugin uninstall` forgets the install.
+    let o = setup(vec!["plugin", "uninstall"], with_claude()).await;
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!home.join("plugin.installed").exists());
+
+    drop(claude_code);
+    drop(_guard);
+    r.shutdown().await;
+}
+
+/// Two `join.start` of one link at the same time for a new member: the second does not answer that
+/// the join keeps trying while the first attempt runs; it answers what that attempt gave (joined), or
+/// it came after it (this machine is in the workspace already).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_join_starts_at_once_give_the_first_outcome() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    a.login(&r, "Alice").await;
+    a.create().await;
+    a.wait_online().await;
+    let c = node("c-box").await;
+    c.login(&r, "Carol").await;
+    let inv = a.invite(1).await;
+    let start = || {
+        let (sock, owner) = (c.home.join("run/daemon.sock"), c.owner());
+        let p = JoinStartParams {
+            link: inv.link.clone(),
+            folder: c.proj.to_string_lossy().into_owned(),
+            machine_name: None,
+        };
+        tokio::spawn(async move { Client::connect(&sock).await.call(p, owner).await })
+    };
+    let (one, two) = (start(), start());
+    let mut joined = 0;
+    for r in [one.await.unwrap(), two.await.unwrap()] {
+        match r {
+            Ok(j) => {
+                assert!(j.joined, "a start said the join keeps trying: {j:?}");
+                assert!(j.workspace.is_some_and(|w| w.id == a.ws()));
+                joined += 1;
+            }
+            Err(e) => {
+                assert_eq!(e.code, smurg_proto::ErrorCode::Conflict, "{e:?}");
+                assert!(e.message.contains("already in that workspace"), "{e:?}");
+            }
+        }
+    }
+    assert!(joined >= 1);
+    assert!(c.api(StatusParams {}).await.unwrap().joins.is_empty());
+    drop((a, c));
+    r.shutdown().await;
+}
+
+/// A second machine of a member's account: `join.start` returns at once and keeps trying in the
+/// background until the owner's machine allows it; a second start of it starts nothing new, and its
+/// folder is reserved meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn join_keeps_trying_in_the_background() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    a.login(&r, "Alice").await;
+    a.create().await;
+    a.wait_online().await;
+    let a2 = node("a2-box").await;
+    a2.login(&r, "Alice").await;
+    let inv = a.invite(1).await;
+    let start = || JoinStartParams {
+        link: inv.link.clone(),
+        folder: a2.proj.to_string_lossy().into_owned(),
+        machine_name: None,
+    };
+    let j = a2.api(start()).await.unwrap();
+    assert!(!j.joined && j.workspace.is_none(), "{j:?}");
+    let st = a2.api(StatusParams {}).await.unwrap();
+    assert_eq!(st.joins.len(), 1, "{st:?}");
+    assert!(st.joins[0].waiting);
+    assert_eq!(st.joins[0].workspace, a.ws());
+    // The names come from the roster the owner's machine offered: the workspace's and its own.
+    let ws_name = a.api(StatusParams {}).await.unwrap().workspaces[0].name.clone();
+    assert_eq!(st.joins[0].name, ws_name, "{st:?}");
+    assert_eq!(st.joins[0].machine.as_deref(), Some("a-box"), "{st:?}");
+
+    // Again before the allow: at once, and still one join; the folder is reserved.
+    let t0 = Instant::now();
+    let j = a2.api(start()).await.unwrap();
+    assert!(!j.joined);
+    assert!(t0.elapsed() < Duration::from_secs(2));
+    let fake_home = a2.home.parent().unwrap().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let o = smurg_at(
+        &a2.home,
+        &fake_home,
+        &["join", &inv.link, a2.proj.to_str().unwrap()],
+        &[],
+    )
+    .await;
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("the owner's machine must allow this one (smurg inbox there)"),
+        "{}",
+        text(&o)
+    );
+    assert!(text(&o).contains("smurg keeps trying in the background"));
+    assert_eq!(a2.api(StatusParams {}).await.unwrap().joins.len(), 1);
+    let err = a2
+        .api(WorkspaceCreateParams {
+            folder: a2.proj.to_string_lossy().into_owned(),
+            name: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+    assert!(err.message.contains("reserved for joining"), "{err:?}");
+    // A second join of the workspace into another folder is refused: the first keeps its folder.
+    let other = a2.home.parent().unwrap().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let err = a2
+        .api(JoinStartParams {
+            link: inv.link.clone(),
+            folder: other.to_string_lossy().into_owned(),
+            machine_name: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+    assert_eq!(
+        err.message,
+        format!(
+            "a join of this workspace already waits, into {}: wait for it. To start over, run smurg stop first (it ends every session smurg started), then join again",
+            std::fs::canonicalize(&a2.proj).unwrap().display()
+        )
+    );
+    let o = smurg_at(&a2.home, &fake_home, &["status"], &[]).await;
+    assert!(
+        text(&o).contains(&format!(
+            "joining {ws_name}: waiting for the owner's machine to allow this one (for "
+        )),
+        "{}",
+        text(&o)
+    );
+    // While a join waits, creating a workspace is not the hint.
+    assert!(!text(&o).contains("no workspaces yet"), "{}", text(&o));
+    // `smurg setup` (no `claude`, so nothing is installed) names the workspace and the owner's
+    // machine.
+    let o = smurg_at(
+        &a2.home,
+        &fake_home,
+        &["setup"],
+        &[(
+            "SMURG_CLAUDE_BIN",
+            fake_home.join("no-claude").to_string_lossy().into_owned(),
+        )],
+    )
+    .await;
+    let said = text(&o);
+    assert!(
+        said.contains(&format!(
+            "wait workspace: joining {ws_name}: waiting for the owner's machine to allow this one (for "
+        )),
+        "{said}"
+    );
+    assert!(!said.contains(" UTC)"), "{said}");
+    // A person in a terminal of their own is spoken to; an agent is told what to tell its user.
+    assert!(
+        said.contains(
+            "Next: your computer a-box must allow this one (there: smurg inbox, or ask the Claude Code there). Then run: "
+        ),
+        "{said}"
+    );
+    let o = smurg_at(
+        &a2.home,
+        &fake_home,
+        &["--json", "setup"],
+        &[
+            (
+                "SMURG_CLAUDE_BIN",
+                fake_home.join("no-claude").to_string_lossy().into_owned(),
+            ),
+            ("CLAUDECODE", "1".into()),
+        ],
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(
+        v["next"]["text"].as_str().unwrap().starts_with(
+            "tell your user: their computer a-box must allow this one (there: smurg inbox, or ask the Claude Code there)"
+        ),
+        "{v}"
+    );
+    assert!(
+        v["next"]["person"]
+            .as_str()
+            .unwrap()
+            .starts_with("your computer a-box must allow this one"),
+        "{v}"
+    );
+
+    // The owner allows it: the workspace appears and the join is gone.
+    let item = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::MachineJoin { .. }))
+        .await;
+    assert_eq!(
+        a.inbox()
+            .await
+            .iter()
+            .filter(|i| matches!(&i.item, InboxItemKind::MachineJoin { .. }))
+            .count(),
+        1
+    );
+    a.api(InboxAnswerParams {
+        workspace: None,
+        item: item.id,
+        answer: InboxAnswer::Allow,
+    })
+    .await
+    .unwrap();
+    wait_for("the background join is in", 40, || {
+        a2.d.workspace_ids().contains(&a.ws())
+    })
+    .await;
+    wait_for("the join is no longer listed", 10, || {
+        futures_block(a2.api(StatusParams {})).unwrap().joins.is_empty()
+    })
+    .await;
+    connected(&a, &a2).await;
+    drop((a, a2));
+    r.shutdown().await;
+}
+
+/// A join that waits while no machine of the workspace's owner is online says so: `smurg status` and
+/// `smurg setup` show the last try's error, and setup's `Next:` line says that nobody can allow it now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_join_says_why_it_still_waits() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    a.login(&r, "Alice").await;
+    a.create().await;
+    a.wait_online().await;
+    let a2 = node_with("a2-box", |c| c.timings.join_retry = Duration::from_millis(500)).await;
+    a2.login(&r, "Alice").await;
+    let inv = a.invite(1).await;
+    let j = a2
+        .api(JoinStartParams {
+            link: inv.link.clone(),
+            folder: a2.proj.to_string_lossy().into_owned(),
+            machine_name: None,
+        })
+        .await
+        .unwrap();
+    assert!(!j.joined, "{j:?}");
+    assert_eq!(a2.api(StatusParams {}).await.unwrap().joins[0].last_error, None);
+    // The owner's only machine goes off.
+    drop(a);
+    wait_for("the last try finds no owner online", 40, || {
+        futures_block(a2.api(StatusParams {})).unwrap().joins[0]
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.starts_with(smurg_proto::local::NO_OWNER_ONLINE))
+    })
+    .await;
+    let fake_home = a2.home.parent().unwrap().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let o = smurg_at(&a2.home, &fake_home, &["status"], &[]).await;
+    assert!(
+        text(&o).contains("(last try: no machine of the workspace's owner is online"),
+        "{}",
+        text(&o)
+    );
+    let o = smurg_at(
+        &a2.home,
+        &fake_home,
+        &["setup"],
+        &[
+            (
+                "SMURG_CLAUDE_BIN",
+                fake_home.join("no-claude").to_string_lossy().into_owned(),
+            ),
+            ("CLAUDECODE", "1".into()),
+        ],
+    )
+    .await;
+    let said = text(&o);
+    assert!(
+        said.contains("(last try: no machine of the workspace's owner is online"),
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "Next: tell your user: no computer of the workspace's owner is online now; smurg keeps trying. Then run: "
+        ),
+        "{said}"
+    );
+    drop(a2);
+    r.shutdown().await;
+}
+
+/// A join that gave up (the owner denied this machine) is shown with its reason, and is no longer a
+/// step once this machine creates a workspace instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_join_that_gave_up_goes_once_a_workspace_is_made() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    a.login(&r, "Alice").await;
+    a.create().await;
+    a.wait_online().await;
+    let a2 = node_with("a2-box", |c| c.timings.join_retry = Duration::from_millis(500)).await;
+    a2.login(&r, "Alice").await;
+    let inv = a.invite(1).await;
+    let j = a2
+        .api(JoinStartParams {
+            link: inv.link.clone(),
+            folder: a2.proj.to_string_lossy().into_owned(),
+            machine_name: None,
+        })
+        .await
+        .unwrap();
+    assert!(!j.joined, "{j:?}");
+    let item = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::MachineJoin { .. }))
+        .await;
+    a.api(InboxAnswerParams {
+        workspace: None,
+        item: item.id,
+        answer: InboxAnswer::Deny,
+    })
+    .await
+    .unwrap();
+    wait_for("the join gives up", 40, || {
+        futures_block(a2.api(StatusParams {}))
+            .unwrap()
+            .joins
+            .iter()
+            .any(|j| !j.waiting && j.error.is_some())
+    })
+    .await;
+    // Shown as long as nothing else happened.
+    let st = a2.api(StatusParams {}).await.unwrap();
+    assert_eq!(st.joins.len(), 1, "{st:?}");
+
+    // The person creates a workspace instead: the join that gave up is no longer listed.
+    let other = a2.home.parent().unwrap().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    a2.api(WorkspaceCreateParams {
+        folder: other.to_string_lossy().into_owned(),
+        name: None,
+    })
+    .await
+    .unwrap();
+    let st = a2.api(StatusParams {}).await.unwrap();
+    assert!(st.joins.is_empty(), "{st:?}");
+    drop((a, a2));
+    r.shutdown().await;
+}
+
+/// `login.start`s that come at once with no login pending (two `smurg setup` runs, or setup while the
+/// app logs in) give one code: the first asks the relay, the others reuse it, and none is replaced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn login_starts_at_once_give_one_code() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let starts: Vec<_> = (0..4)
+        .map(|_| {
+            let (home, auth, relay) = (a.home.clone(), a.owner(), r.url.clone());
+            tokio::spawn(async move {
+                Client::connect(&home.join("run/daemon.sock"))
+                    .await
+                    .call(LoginStartParams { relay: Some(relay) }, auth)
+                    .await
+                    .unwrap()
+            })
+        })
+        .collect();
+    let mut got = Vec::new();
+    for s in starts {
+        got.push(s.await.unwrap());
+    }
+    assert!(got.iter().all(|s| s.user_code == got[0].user_code), "{got:?}");
+    assert_eq!(got.iter().filter(|s| !s.reused).count(), 1, "{got:?}");
+    let st = a.api(StatusParams {}).await.unwrap();
+    assert_eq!(st.login.unwrap().user_code, got[0].user_code);
     drop(a);
     r.shutdown().await;
 }

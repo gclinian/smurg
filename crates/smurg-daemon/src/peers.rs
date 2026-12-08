@@ -66,6 +66,8 @@ pub(crate) struct PeerHandle {
     pub grants_for_me: Mutex<GrantView>,
     /// The peer's sessions (its last `Sessions` event or `ListSessions` answer).
     pub sessions: Mutex<Vec<SessionInfo>>,
+    /// The features the peer's hello named (`Hello.features`; none from smurg 0.8.3).
+    pub features: Vec<String>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<PeerRes, PeerError>>>>,
     next_id: AtomicU64,
     /// Wakes the outbox pump.
@@ -750,6 +752,7 @@ impl Actor {
             out,
             grants_for_me: Mutex::new(h.grants_for_you),
             sessions: Mutex::new(Vec::new()),
+            features: h.features.clone(),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             outbox: Notify::new(),
@@ -916,7 +919,7 @@ impl Daemon {
         let grant = if own {
             smurg_proto::types::Grant::OWN_MACHINE
         } else {
-            w.grants.get(&user).copied().unwrap_or_default()
+            self.grant_of(w, &user)
         };
         Some(Hello::new(
             w.signed.clone(),
@@ -1024,6 +1027,7 @@ impl Daemon {
                     roster_version: m.roster_version,
                     members: m.members,
                     removed_machines: m.removed_machines,
+                    default_grant: m.default_grant,
                 },
             ));
         }

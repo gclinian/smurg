@@ -1,7 +1,7 @@
 // Settings: grants per member on this machine, invites, joining by link, the account, language and look.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isInviteLink, thisMachineName } from '../../api/adapters.ts';
-import type { InviteCreateResult, InviteView, LoginStartResult, MachineView, MemberView } from '../../api/generated/index.ts';
+import type { Grant, InviteCreateResult, InviteView, LoginStartResult, MachineView, MemberView } from '../../api/generated/index.ts';
 import { INVITE_MAX_DAYS, INVITE_MAX_USES } from '../../api/generated/limits.ts';
 import { openUrl } from '../../api/open-url.ts';
 import { explainError } from '../../api/refusals.ts';
@@ -9,6 +9,7 @@ import { toTransportError } from '../../api/transport.ts';
 import { useApp } from '../../app/context.tsx';
 import { SHORTCUTS, shortcutText } from '../../app/shortcuts.ts';
 import { setLocaleChoice, useT, localeChoice, type LocaleChoice } from '../../i18n/i18n.ts';
+import { olderDaemon } from '../../state/model.ts';
 import { notify } from '../../state/notices.ts';
 import { setThemeChoice, themeChoice, type ThemeChoice } from '../../state/prefs.ts';
 import { createStore, useStore } from '../../state/store.ts';
@@ -16,7 +17,7 @@ import { examplePath, formatTime } from '../../ui/format.ts';
 import { Icon } from '../../ui/icons.tsx';
 import { confirmAction } from '../../ui/confirm.tsx';
 import { Badge, Button, Field, IconButton, OnlineGlyph, Select, TextArea, TextInput, cx } from '../../ui/kit.tsx';
-import { GrantsForm } from './GrantsForm.tsx';
+import { DefaultGrantForm, GrantsForm } from './GrantsForm.tsx';
 
 export type SettingsTab = 'grants' | 'invites' | 'join' | 'account' | 'preferences';
 export const settingsTab = createStore<SettingsTab>('grants');
@@ -71,10 +72,16 @@ export function Settings({ noWorkspace = false }: { noWorkspace?: boolean }) {
   );
 }
 
+/** The key of the "Everyone else in the workspace" row among the member rows (no account id looks like it). */
+const DEFAULT_ROW = 'default';
+
 function GrantsSection() {
   const { model } = useApp();
   const t = useT();
   const members = useStore(model.roster, (r) => r.members);
+  const defaultGrant = useStore(model.roster, (r) => r.defaultGrant);
+  // A daemon of an older smurg has no default grant and no switches: none is shown, and nothing is guessed.
+  const older = useStore(model.status, olderDaemon);
   const machineName = thisMachineName(members, useStore(model.status, (s) => s?.machine_name ?? ''));
   const workspace = useStore(model.status, (s) => s?.workspaces.find((w) => w.id === model.workspaceId.get()) ?? null);
   const isOwner = workspace?.owner ?? false;
@@ -82,6 +89,11 @@ function GrantsSection() {
   const others = members.filter((m) => !m.you);
   const otherOwnMachines = me ? me.machines.filter((m) => !m.this_machine) : [];
   const [open, setOpen] = useState<string | null>(others[0]?.user_id ?? null);
+  const roleBadge = (grant: Grant) => (
+    <Badge tone={grant.role === 'agent' ? 'warn' : 'neutral'}>{grant.role === 'viewer' ? t('grant.roleViewer') : grant.role === 'editor' ? t('grant.roleEditor') : t('grant.roleAgent')}</Badge>
+  );
+  const mailBadge = (grant: Grant) => <Badge>{grant.mail === 'ask' ? t('grant.mailAsk') : t('grant.mailAllow')}</Badge>;
+  const defaultOpen = open === DEFAULT_ROW;
   return (
     <section aria-labelledby="grants-title">
       <h3 id="grants-title" className="section-title">
@@ -89,9 +101,23 @@ function GrantsSection() {
       </h3>
       <p className="section-lead">{t('settings.grantsLead', { machine: machineName })}</p>
       {others.length === 0 && <p className="panel-note">{t('settings.grantsNobody')}</p>}
+      {older && <p className="panel-note">{t('settings.olderDaemon')}</p>}
       <ul className="member-list">
+        {!older && defaultGrant && (
+          <li className={cx('member', defaultOpen && 'member-open')}>
+            <button type="button" className="member-row" aria-expanded={defaultOpen} onClick={() => setOpen(defaultOpen ? null : DEFAULT_ROW)}>
+              <Icon name={defaultOpen ? 'chevronDown' : 'chevronRight'} />
+              <span className="member-name">{t('settings.defaultGrantTitle')}</span>
+              <span className="member-machines" />
+              {roleBadge(defaultGrant)}
+              {mailBadge(defaultGrant)}
+            </button>
+            {defaultOpen && <p className="field-hint member-lead">{t('settings.defaultGrantLead', { machine: machineName })}</p>}
+            {defaultOpen && <DefaultGrantForm machineName={machineName} />}
+          </li>
+        )}
         {others.map((member) => {
-          const grant = member.grant ?? { role: 'viewer', mail: 'ask' };
+          const grant = member.grant ?? defaultGrant;
           const expanded = open === member.user_id;
           return (
             <li key={member.user_id} className={cx('member', expanded && 'member-open')}>
@@ -106,15 +132,17 @@ function GrantsSection() {
                     </span>
                   ))}
                 </span>
-                <Badge tone={grant.role === 'agent' ? 'warn' : 'neutral'}>{grant.role === 'viewer' ? t('grant.roleViewer') : grant.role === 'editor' ? t('grant.roleEditor') : t('grant.roleAgent')}</Badge>
-                <Badge>{grant.mail === 'ask' ? t('grant.mailAsk') : t('grant.mailAllow')}</Badge>
+                {!older && member.grant_is_default && <Badge>{t('grant.badgeDefault')}</Badge>}
+                {grant && roleBadge(grant)}
+                {grant && mailBadge(grant)}
               </button>
-              {expanded && <GrantsForm member={member} machineName={machineName} />}
+              {expanded && <GrantsForm member={member} machineName={machineName} older={older} />}
               {expanded && isOwner && <RemoveMember member={member} workspaceName={workspace?.name ?? ''} />}
             </li>
           );
         })}
       </ul>
+      {!older && <AgentSwitches machineName={machineName} />}
       <RemovedMachines isOwner={isOwner} />
       {isOwner && otherOwnMachines.length > 0 && me && (
         <div className="remove-box">
@@ -129,6 +157,46 @@ function GrantsSection() {
         </div>
       )}
     </section>
+  );
+}
+
+/** This machine's switches for its agents (`settings.set`): self-registration and the plugin's approval of messages. */
+function AgentSwitches({ machineName }: { machineName: string }) {
+  const { model } = useApp();
+  const t = useT();
+  const autoRegister = useStore(model.status, (s) => s?.auto_register ?? true);
+  const approveMessages = useStore(model.status, (s) => s?.approve_messages ?? true);
+  const [busy, setBusy] = useState(false);
+  const change = async (params: { auto_register?: boolean; approve_messages?: boolean }): Promise<void> => {
+    setBusy(true);
+    try {
+      await model.setSettings(params);
+    } catch (error) {
+      notify(t('settings.switchFailed', { message: explainError(error) }), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="remove-box" aria-labelledby="agent-switches-title">
+      <h4 id="agent-switches-title" className="field-label">
+        {t('settings.agentsTitle', { machine: machineName })}
+      </h4>
+      <SettingSwitch label={t('settings.autoRegisterLabel')} help={t('settings.autoRegisterHelp')} on={autoRegister} disabled={busy} onChange={(on) => void change({ auto_register: on })} />
+      <SettingSwitch label={t('settings.approveMessagesLabel')} help={t('settings.approveMessagesHelp')} on={approveMessages} disabled={busy} onChange={(on) => void change({ approve_messages: on })} />
+    </section>
+  );
+}
+
+/** One on/off setting: a switch with its label and a line of help. */
+function SettingSwitch({ label, help, on, disabled, onChange }: { label: string; help: string; on: boolean; disabled: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <div className="setting-switch">
+      <label>
+        <input type="checkbox" role="switch" checked={on} disabled={disabled} onChange={(e) => onChange(e.target.checked)} /> {label}
+      </label>
+      <p className="field-hint">{help}</p>
+    </div>
   );
 }
 

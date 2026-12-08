@@ -7,7 +7,8 @@ use crate::state::{SessionRec, Ws};
 use crate::{Daemon, Save, lock, util, worktree};
 use smurg_proto::ids::{InboxItemId, MailId, SessionId, TaskId, WorkspaceId};
 use smurg_proto::local::{
-    ExternalLink, HookEvent, HookParams, HookResult, SessionRegisterParams, SessionRegisterResult, wake_note,
+    ExternalLink, HookEvent, HookParams, HookResult, SessionRegisterParams, SessionRegisterResult, Standing,
+    wake_note,
 };
 use smurg_proto::types::{
     Address, MAX_LINE_CHARS, SessionInfo, SessionKind, SessionStatus, clean_line, validate_name,
@@ -29,6 +30,10 @@ pub(crate) enum Woken {
 /// The most live sessions of one workspace on a machine.
 pub(crate) const MAX_LIVE_SESSIONS: usize = 32;
 
+/// The refusal of a Claude Code that the plugin would register by itself outside every workspace
+/// folder (or in one whose folder is the home folder or holds it).
+const NO_WORKSPACE_HERE: &str = "this folder is in no workspace";
+
 /// A session of this machine.
 pub struct Session {
     /// The id.
@@ -40,6 +45,8 @@ pub struct Session {
     pub kind: SessionKind,
     /// The terminal.
     pub pty: Arc<Pty>,
+    /// The standing (section 3 rule 5), set when the session is made and never changed.
+    standing: Standing,
     pub(crate) meta: Mutex<Meta>,
     pub(crate) mail_notify: Notify,
 }
@@ -70,6 +77,9 @@ pub(crate) struct Meta {
     /// A registered session only: the `session.wait` that tells it about mail while it is idle. A newer
     /// one replaces it (the older gets 0).
     pub waker: Option<oneshot::Sender<u32>>,
+    /// A registered session only: the plugin's hook registered it (`auto`) or a `session.wait` came
+    /// from it once, so smurg can wake it although no other hook came yet.
+    pub waited: bool,
 }
 
 /// What a person typed into a session that may still be in its prompt (section 7).
@@ -107,6 +117,11 @@ impl Session {
         lock(&self.meta).info.name.clone()
     }
 
+    /// The standing (section 3 rule 5): `owner` or `member`, fixed when the session was made.
+    pub fn standing(&self) -> Standing {
+        self.standing
+    }
+
     pub(crate) fn token_matches(&self, token: &str) -> bool {
         util::secret_eq(&self.token, token)
     }
@@ -123,19 +138,46 @@ pub(crate) struct StartReq {
     pub cols: Option<u16>,
     pub rows: Option<u16>,
     pub task: Option<TaskId>,
+    /// The new session's standing (section 3 rule 5).
+    pub standing: Standing,
 }
 
-/// Inherited variables a parent Claude Code session sets; a nested `claude` must not see them.
-const DROP_ENV: &[&str] = &[
-    "CLAUDECODE",
-    "AI_AGENT",
-    "CLAUDE_PID",
-    "CLAUDE_EFFORT",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_SSE_PORT",
-    "CLAUDE_CODE_SESSION_ID",
-];
-const DROP_ENV_PREFIX: &[&str] = &["SMURG_", "CLAUDE_AGENT_SDK_", "CLAUDE_PREVIEW_"];
+/// The environment of a session: `base` (the daemon's own) without the variables Claude Code sets in the
+/// processes it starts ([`crate::config::is_child_env`]) and without every `SMURG_` variable, then
+/// smurg's own. The same for every standing.
+pub(crate) fn session_env(
+    base: impl Iterator<Item = (String, String)>,
+    path: String,
+    socket: String,
+    id: &SessionId,
+    token: &str,
+    ws: &WorkspaceId,
+) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = base
+        .filter(|(k, v)| !crate::config::is_child_env(k, v) && !k.starts_with("SMURG_"))
+        .filter(|(k, _)| k != "PATH" && k != "TERM" && k != "COLORTERM")
+        .collect();
+    env.push(("PATH".into(), path));
+    env.push(("TERM".into(), "xterm-256color".into()));
+    env.push(("COLORTERM".into(), "truecolor".into()));
+    env.push(("SMURG_SOCKET".into(), socket));
+    env.push(("SMURG_SESSION".into(), id.to_string()));
+    env.push(("SMURG_SESSION_TOKEN".into(), token.to_string()));
+    env.push(("SMURG_WORKSPACE".into(), ws.to_string()));
+    env
+}
+
+/// Takes a Claude Code process id off [`Daemon::registering`] when its register is done, on every path.
+struct Registering<'a> {
+    daemon: &'a Daemon,
+    pid: u32,
+}
+
+impl Drop for Registering<'_> {
+    fn drop(&mut self) {
+        lock(&self.daemon.registering).remove(&self.pid);
+    }
+}
 
 /// The file a program name stands for: a name with a `/` is that path; another name is the first executable
 /// file of that name in the directories of `path`.
@@ -255,7 +297,14 @@ impl Daemon {
 
         let name = self.pick_name(req.kind, req.name.as_deref())?;
 
-        let env = self.session_env(&id, &token, &req.ws);
+        let env = session_env(
+            std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
+            self.session_path(),
+            self.paths.socket().to_string_lossy().into_owned(),
+            &id,
+            &token,
+            &req.ws,
+        );
         let (program, args) = match req.kind {
             SessionKind::Claude => {
                 let mut args = vec![
@@ -331,6 +380,7 @@ impl Daemon {
             token,
             kind: req.kind,
             pty,
+            standing: req.standing,
             meta: Mutex::new(Meta {
                 info: info.clone(),
                 last_hook: None,
@@ -344,6 +394,7 @@ impl Daemon {
                 enter_last: false,
                 last_active: Instant::now(),
                 waker: None,
+                waited: false,
             }),
             mail_notify: Notify::new(),
         });
@@ -357,6 +408,10 @@ impl Daemon {
                     info: lock(&session.meta).info.clone(),
                     cwd,
                     task: req.task,
+                    standing: Some(req.standing),
+                    claude_pid: None,
+                    left: false,
+                    ended_by_restart: false,
                 });
                 ws.trim_sessions();
                 self.save(ws, Save::Sessions);
@@ -411,11 +466,12 @@ impl Daemon {
 
     /// The workspace a registering Claude Code belongs to and the folder name shown for it: the
     /// workspace asked for; else the one whose folder or worktrees folder holds `cwd` (the deepest
-    /// folder wins); else the only workspace of this machine.
+    /// folder wins); else, with `fallback`, the only workspace of this machine.
     fn place_of(
         &self,
         wanted: Option<WorkspaceId>,
         cwd: &std::path::Path,
+        fallback: bool,
     ) -> ApiResult<(WorkspaceId, String)> {
         let st = self.state();
         // (workspace, folder, the name shown) of every workspace that holds `cwd`.
@@ -459,6 +515,9 @@ impl Daemon {
             None => {
                 if let Some((id, _, n)) = holding.iter().max_by_key(|(_, depth, _)| *depth) {
                     return Ok((*id, n.clone()));
+                }
+                if !fallback {
+                    return Err(ApiError::not_found(NO_WORKSPACE_HERE));
                 }
                 let mut ids = st.workspaces.keys();
                 match (ids.next(), ids.next()) {
@@ -507,6 +566,14 @@ impl Daemon {
             .filter(|c| c.is_dir())
             .ok_or_else(|| ApiError::bad(format!("the folder {:?} does not exist", p.cwd)))?;
 
+        // Two registers of one Claude Code at the same time (the plugin and `smurg setup`) give one
+        // session: the second waits until the first is done, then finds its session below.
+        let _guard = self.registering_guard(p.claude_pid).await.ok_or_else(|| {
+            ApiError::unavailable("this Claude Code is being registered right now: try again")
+        })?;
+        if !self.cfg.timings.register_hold.is_zero() {
+            tokio::time::sleep(self.cfg.timings.register_hold).await;
+        }
         // This Claude Code is registered already: the same session again.
         let same = self
             .all_sessions()
@@ -537,7 +604,22 @@ impl Daemon {
                 p.claude_pid
             )));
         }
-        let (ws_id, display) = self.place_of(p.workspace, &cwd)?;
+        // Registered before by this Claude Code (the daemon restarted since, which emptied the link
+        // files): its earlier name, and for a register by hand its earlier workspace, unless given.
+        let earlier = if p.name.is_none() {
+            self.earlier_registration(p.claude_pid)
+        } else {
+            None
+        };
+        let wanted = match (&earlier, p.workspace) {
+            (Some((_, w)), None) if !p.auto => Some(*w),
+            _ => p.workspace,
+        };
+        let (ws_id, display) = self.place_of(wanted, &cwd, !p.auto)?;
+        if p.auto {
+            self.may_register_by_itself(&p, ws_id)?;
+        }
+        let again = earlier.filter(|(_, w)| *w == ws_id).map(|(n, _)| n);
         {
             let live = self
                 .all_sessions()
@@ -553,14 +635,19 @@ impl Daemon {
         let branch = worktree::current_branch(&cwd).await;
         let id = SessionId::from_random_bytes(util::random8()?);
         let token = util::random_hex(32)?;
-        let name = self.pick_name(SessionKind::Claude, p.name.as_deref())?;
+        let name = self.pick_name(SessionKind::Claude, p.name.as_deref().or(again.as_deref()))?;
         let info = SessionInfo {
             id,
             name: name.clone(),
             machine: self.machine_id,
             kind: SessionKind::Claude,
-            // It registers from a tool call: it is in a turn.
-            status: SessionStatus::Working,
+            // It registers from a tool call: it is in a turn. The plugin's hook registers it between
+            // turns (`auto`): idle, so that mail wakes it at once.
+            status: if p.auto {
+                SessionStatus::Idle
+            } else {
+                SessionStatus::Working
+            },
             title: p.title.clone(),
             folder: display,
             branch,
@@ -586,6 +673,8 @@ impl Daemon {
             token,
             kind: SessionKind::Claude,
             pty,
+            // A registered Claude Code is the owner's own; nothing is carried over from earlier records.
+            standing: Standing::Owner,
             meta: Mutex::new(Meta {
                 info: info.clone(),
                 last_hook: None,
@@ -599,6 +688,8 @@ impl Daemon {
                 enter_last: false,
                 last_active: Instant::now(),
                 waker: None,
+                // Only the plugin's `hook wait` registers with `auto`, and it waits next.
+                waited: p.auto,
             }),
             mail_notify: Notify::new(),
         });
@@ -611,6 +702,10 @@ impl Daemon {
                         info: info.clone(),
                         cwd,
                         task: None,
+                        standing: Some(Standing::Owner),
+                        claude_pid: Some(p.claude_pid),
+                        left: false,
+                        ended_by_restart: false,
                     });
                     ws.trim_sessions();
                     self.save(ws, Save::Sessions);
@@ -624,6 +719,8 @@ impl Daemon {
             let _ = std::fs::remove_file(self.paths.external_link(p.claude_pid));
             return Err(ApiError::not_found("no such workspace"));
         }
+        // It joined again (only an explicit register gets here after a leave).
+        let _ = std::fs::remove_file(self.paths.left_marker(p.claude_pid));
         let me = self.clone();
         let s = session.clone();
         tokio::spawn(async move {
@@ -641,6 +738,86 @@ impl Daemon {
         })
     }
 
+    /// The name and workspace of the newest record of a Claude Code process that registered before,
+    /// when that record ended because the daemon started again and that name is not taken by a live
+    /// session now (see [`earlier_in`]).
+    fn earlier_registration(&self, claude_pid: u32) -> Option<(String, WorkspaceId)> {
+        let st = self.state();
+        let recs: Vec<(WorkspaceId, &SessionRec)> = st
+            .workspaces
+            .iter()
+            .flat_map(|(id, w)| w.sessions.iter().map(move |r| (*id, r)))
+            .collect();
+        earlier_in(&recs, claude_pid)
+    }
+
+    /// The guards of a Claude Code that the plugin registers by itself (section 7a): the machine's
+    /// `auto_register` is on, this Claude Code did not leave (its newest record, or the mark in
+    /// `run/left/`), and (unless the workspace was named, as
+    /// in a register again after a restart) the workspace's folder is not the home folder and does
+    /// not hold it.
+    fn may_register_by_itself(&self, p: &SessionRegisterParams, ws: WorkspaceId) -> ApiResult<()> {
+        if !self.settings().auto_register {
+            return Err(ApiError::conflict("auto-register is off on this machine"));
+        }
+        let (left, folder) = {
+            let st = self.state();
+            let newest = st
+                .workspaces
+                .values()
+                .flat_map(|w| w.sessions.iter())
+                .filter(|r| r.claude_pid == Some(p.claude_pid))
+                .max_by_key(|r| r.info.created_at);
+            (
+                newest.is_some_and(|r| r.left),
+                st.workspaces.get(&ws).map(|w| w.meta.folder.clone()),
+            )
+        };
+        // The file system is read without the state lock. The mark of `run/left/` stays while that
+        // Claude Code runs, also when its record was trimmed away or the daemon restarted.
+        if left || self.paths.left_marker(p.claude_pid).exists() {
+            return Err(ApiError::conflict(
+                "this Claude Code left the workspace: smurg session register joins it again",
+            ));
+        }
+        if p.workspace.is_none() {
+            let home = self.cfg.home_dir.clone().or_else(crate::util::home_dir);
+            if let (Some(home), Some(folder)) = (home, folder)
+                && crate::util::holds_home(&folder, &home)
+            {
+                return Err(ApiError::not_found(NO_WORKSPACE_HERE));
+            }
+        }
+        Ok(())
+    }
+
+    /// Marks a Claude Code process id as being registered. When another register of it runs, waits
+    /// (every 50 ms, at most `register_wait`, 5 s) until that one is done; `None` when it still runs
+    /// after that.
+    async fn registering_guard(&self, pid: u32) -> Option<Registering<'_>> {
+        let deadline = Instant::now() + self.cfg.timings.register_wait;
+        loop {
+            if lock(&self.registering).insert(pid) {
+                return Some(Registering { daemon: self, pid });
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    /// True when smurg cannot wake this live session: a registered Claude Code (no terminal to type
+    /// the note into) from which no hook and no `session.wait` ever came (it has not loaded the
+    /// plugin). A Claude Code registered by the plugin's `hook wait`, or registered again after a
+    /// restart, has sent only `session.wait` so far: that is the part that wakes it.
+    pub(crate) fn cannot_wake(&self, sid: &SessionId) -> bool {
+        self.session(sid).is_some_and(|s| {
+            let m = lock(&s.meta);
+            s.pty.is_detached() && !s.pty.has_exited() && m.last_hook.is_none() && !m.waited
+        })
+    }
+
     /// `<machine>/<session>` of a local session, as text.
     pub(crate) fn address_text(&self, ws: &WorkspaceId, name: &str) -> String {
         format!("{}/{name}", self.name_in_ws(ws))
@@ -649,25 +826,40 @@ impl Daemon {
     /// `session.wait`: answers with the number of unread messages once the wake engine finds this
     /// registered session idle with mail it was not told about; with 0 when a newer `session.wait` of
     /// the session took over, the session ended or the caller went away. A session with a terminal
-    /// gets 0 at once (the note is typed there).
-    pub(crate) async fn session_wait(&self, s: &Arc<Session>, mut closed: watch::Receiver<bool>) -> u32 {
+    /// gets 0 at once (the note is typed there). While the daemon stops (`smurg stop`), the session's
+    /// end answers `unavailable` instead of 0, so the plugin's hook registers its Claude Code again
+    /// with the next daemon.
+    pub(crate) async fn session_wait(
+        &self,
+        s: &Arc<Session>,
+        mut closed: watch::Receiver<bool>,
+    ) -> ApiResult<u32> {
         if !s.pty.is_detached() || s.pty.has_exited() {
-            return 0;
+            return Ok(0);
         }
         let (tx, rx) = oneshot::channel();
-        if let Some(old) = lock(&s.meta).waker.replace(tx) {
-            let _ = old.send(0);
+        {
+            let mut m = lock(&s.meta);
+            m.waited = true;
+            if let Some(old) = m.waker.replace(tx) {
+                let _ = old.send(0);
+            }
         }
         self.poke_wake();
+        let stopping = || *self.shutdown.borrow();
         tokio::select! {
-            r = rx => r.unwrap_or(0),
+            r = rx => match r {
+                Ok(n) => Ok(n),
+                Err(_) if stopping() => Err(ApiError::unavailable("the daemon stops")),
+                Err(_) => Ok(0),
+            },
             _ = async {
                 while !*closed.borrow() {
                     if closed.changed().await.is_err() {
                         break;
                     }
                 }
-            } => 0,
+            } => if stopping() { Err(ApiError::unavailable("the daemon stops")) } else { Ok(0) },
         }
     }
 
@@ -686,27 +878,6 @@ impl Daemon {
         }
     }
 
-    fn session_env(&self, id: &SessionId, token: &str, ws: &WorkspaceId) -> Vec<(String, String)> {
-        let mut env: Vec<(String, String)> = std::env::vars_os()
-            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-            .filter(|(k, _)| {
-                !DROP_ENV.contains(&k.as_str()) && !DROP_ENV_PREFIX.iter().any(|p| k.starts_with(p))
-            })
-            .filter(|(k, _)| k != "PATH" && k != "TERM" && k != "COLORTERM")
-            .collect();
-        env.push(("PATH".into(), self.session_path()));
-        env.push(("TERM".into(), "xterm-256color".into()));
-        env.push(("COLORTERM".into(), "truecolor".into()));
-        env.push((
-            "SMURG_SOCKET".into(),
-            self.paths.socket().to_string_lossy().into_owned(),
-        ));
-        env.push(("SMURG_SESSION".into(), id.to_string()));
-        env.push(("SMURG_SESSION_TOKEN".into(), token.to_string()));
-        env.push(("SMURG_WORKSPACE".into(), ws.to_string()));
-        env
-    }
-
     async fn on_exit(self: &Arc<Self>, s: &Arc<Session>, _info: ExitInfo) {
         s.pty.close_input();
         if s.pty.is_detached() {
@@ -716,11 +887,16 @@ impl Daemon {
             // A `session.wait` of it ends with 0.
             lock(&s.meta).waker.take();
         }
+        // A registered session that ends because the daemon stops ended by the restart (A9).
+        let by_restart = s.pty.is_detached() && self.closing.load(std::sync::atomic::Ordering::SeqCst);
         {
             let mut st = self.state();
             lock(&s.meta).info.status = SessionStatus::Exited;
             if let Some(ws) = st.workspaces.get_mut(&s.workspace) {
                 update_record(ws, s);
+                if by_restart && let Some(r) = ws.sessions.iter_mut().find(|r| r.info.id == s.id) {
+                    r.ended_by_restart = true;
+                }
                 take_status_item(ws, s);
                 self.save(ws, Save::Sessions);
                 self.save(ws, Save::Inbox);
@@ -967,6 +1143,24 @@ fn no_terminal() -> ApiError {
     )
 }
 
+/// The earlier name and workspace of the Claude Code `claude_pid` among `recs`: its newest exited
+/// record counts only when that session ended because the daemon started again (the restart is the
+/// reason to give the name back) and it did not leave. When the daemon saw that Claude Code end, a
+/// new Claude Code that reuses its pid gets a new name. `None` too when a live session holds the name.
+fn earlier_in(recs: &[(WorkspaceId, &SessionRec)], claude_pid: u32) -> Option<(String, WorkspaceId)> {
+    let (ws, rec) = recs
+        .iter()
+        .filter(|(_, r)| r.claude_pid == Some(claude_pid) && r.info.status == SessionStatus::Exited)
+        .max_by_key(|(_, r)| r.info.created_at)?;
+    if !rec.ended_by_restart || rec.left {
+        return None;
+    }
+    let taken = recs
+        .iter()
+        .any(|(_, r)| r.info.name == rec.info.name && r.info.status != SessionStatus::Exited);
+    (!taken).then(|| (rec.info.name.clone(), *ws))
+}
+
 fn update_record(ws: &mut Ws, s: &Session) {
     let info = lock(&s.meta).info.clone();
     if let Some(r) = ws.sessions.iter_mut().find(|r| r.info.id == s.id) {
@@ -1017,5 +1211,119 @@ impl Daemon {
     /// The visible screen of a local session as plain text (diagnostics and tests).
     pub fn session_screen(&self, id: &SessionId) -> Option<String> {
         self.session(id).map(|s| s.pty.screen_text())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn registered(name: &str, created_at: u64, status: SessionStatus, by_restart: bool) -> SessionRec {
+        SessionRec {
+            info: SessionInfo {
+                id: SessionId::from_random_bytes([created_at as u8; 8]),
+                name: name.into(),
+                machine: smurg_proto::ids::MachineId::from_noise_key(&[7; 32]),
+                kind: SessionKind::Claude,
+                status,
+                title: None,
+                folder: "w".into(),
+                branch: None,
+                created_at,
+                cols: 80,
+                rows: 24,
+                external: true,
+            },
+            cwd: "/tmp".into(),
+            task: None,
+            standing: Some(Standing::Owner),
+            claude_pid: Some(42),
+            left: false,
+            ended_by_restart: by_restart,
+        }
+    }
+
+    /// A9 and D6: a Claude Code gets its earlier name back only when its record ended because the
+    /// daemon started again; a new Claude Code that reuses the pid of one the daemon saw end, or of
+    /// one that left, gets a new name.
+    #[test]
+    fn a_name_is_given_again_only_after_a_restart() {
+        let ws = WorkspaceId::from_random_bytes([1; 16]);
+        let restarted = registered("asker", 1, SessionStatus::Exited, true);
+        assert_eq!(earlier_in(&[(ws, &restarted)], 42), Some(("asker".into(), ws)));
+        assert_eq!(earlier_in(&[(ws, &restarted)], 43), None);
+        // The daemon saw it end: a new Claude Code with the same pid is someone else.
+        let ended = registered("asker", 1, SessionStatus::Exited, false);
+        assert_eq!(earlier_in(&[(ws, &ended)], 42), None);
+        // Registered again after a restart, then ended while the daemon ran: the newest record counts.
+        let again = registered("asker", 2, SessionStatus::Exited, false);
+        assert_eq!(earlier_in(&[(ws, &restarted), (ws, &again)], 42), None);
+        let mut left = registered("asker", 1, SessionStatus::Exited, true);
+        left.left = true;
+        assert_eq!(earlier_in(&[(ws, &left)], 42), None);
+        // A live session holds the name.
+        let mut live = registered("asker", 3, SessionStatus::Idle, false);
+        live.claude_pid = Some(7);
+        assert_eq!(earlier_in(&[(ws, &restarted), (ws, &live)], 42), None);
+    }
+
+    #[test]
+    fn session_env_is_the_same_for_every_standing() {
+        let mut base: Vec<(String, String)> = vec![
+            ("ORCA_X".into(), "1".into()),
+            ("CLAUDE_CODE_USE_BEDROCK".into(), "1".into()),
+            ("GIT_EDITOR".into(), "true".into()),
+            ("CLAUDE_CODE_MESSAGING_TOKEN".into(), "x".into()),
+            ("SMURG_HOME".into(), "/tmp/h".into()),
+            ("SMURG_CLAUDE_BIN".into(), "/tmp/claude".into()),
+            ("PATH".into(), "/old".into()),
+        ];
+        for n in crate::config::CHILD_ENV {
+            base.push(((*n).to_string(), "inherited".into()));
+        }
+        let id = SessionId::from_random_bytes([1; 8]);
+        let ws = WorkspaceId::from_random_bytes([2; 16]);
+        let env = session_env(
+            base.into_iter(),
+            "/smurg/bin:/old".into(),
+            "/s/run/daemon.sock".into(),
+            &id,
+            "tok",
+            &ws,
+        );
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("ORCA_X"), Some("1"));
+        assert_eq!(get("CLAUDE_CODE_USE_BEDROCK"), Some("1"));
+        assert_eq!(get("GIT_EDITOR"), None);
+        assert_eq!(get("CLAUDE_CODE_MESSAGING_TOKEN"), None);
+        assert_eq!(get("SMURG_HOME"), None);
+        assert_eq!(get("SMURG_CLAUDE_BIN"), None);
+        assert_eq!(get("PATH"), Some("/smurg/bin:/old"));
+        for n in crate::config::CHILD_ENV {
+            match *n {
+                // smurg sets these itself, with its own values.
+                "SMURG_SOCKET" => assert_eq!(get(n), Some("/s/run/daemon.sock")),
+                "SMURG_SESSION" => assert_eq!(get(n), Some(id.to_string().as_str())),
+                "SMURG_SESSION_TOKEN" => assert_eq!(get(n), Some("tok")),
+                "SMURG_WORKSPACE" => assert_eq!(get(n), Some(ws.to_string().as_str())),
+                _ => assert_eq!(get(n), None, "{n}"),
+            }
+        }
+        // Every name appears once.
+        let mut names: Vec<&str> = env.iter().map(|(n, _)| n.as_str()).collect();
+        names.sort_unstable();
+        let before = names.len();
+        names.dedup();
+        assert_eq!(names.len(), before);
+        // A `GIT_EDITOR` a person set stays.
+        let kept = session_env(
+            vec![("GIT_EDITOR".to_string(), "vim".to_string())].into_iter(),
+            String::new(),
+            String::new(),
+            &id,
+            "tok",
+            &ws,
+        );
+        assert!(kept.iter().any(|(n, v)| n == "GIT_EDITOR" && v == "vim"));
     }
 }
