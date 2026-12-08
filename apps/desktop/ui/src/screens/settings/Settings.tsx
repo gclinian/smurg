@@ -9,6 +9,7 @@ import { toTransportError } from '../../api/transport.ts';
 import { useApp } from '../../app/context.tsx';
 import { SHORTCUTS, shortcutText } from '../../app/shortcuts.ts';
 import { setLocaleChoice, useT, localeChoice, type LocaleChoice } from '../../i18n/i18n.ts';
+import { olderDaemon } from '../../state/model.ts';
 import { notify } from '../../state/notices.ts';
 import { setThemeChoice, themeChoice, type ThemeChoice } from '../../state/prefs.ts';
 import { createStore, useStore } from '../../state/store.ts';
@@ -79,6 +80,8 @@ function GrantsSection() {
   const t = useT();
   const members = useStore(model.roster, (r) => r.members);
   const defaultGrant = useStore(model.roster, (r) => r.defaultGrant);
+  // A daemon of an older smurg has no default grant and no switches: none is shown, and nothing is guessed.
+  const older = useStore(model.status, olderDaemon);
   const machineName = thisMachineName(members, useStore(model.status, (s) => s?.machine_name ?? ''));
   const workspace = useStore(model.status, (s) => s?.workspaces.find((w) => w.id === model.workspaceId.get()) ?? null);
   const isOwner = workspace?.owner ?? false;
@@ -98,18 +101,21 @@ function GrantsSection() {
       </h3>
       <p className="section-lead">{t('settings.grantsLead', { machine: machineName })}</p>
       {others.length === 0 && <p className="panel-note">{t('settings.grantsNobody')}</p>}
+      {older && <p className="panel-note">{t('settings.olderDaemon')}</p>}
       <ul className="member-list">
-        <li className={cx('member', defaultOpen && 'member-open')}>
-          <button type="button" className="member-row" aria-expanded={defaultOpen} onClick={() => setOpen(defaultOpen ? null : DEFAULT_ROW)}>
-            <Icon name={defaultOpen ? 'chevronDown' : 'chevronRight'} />
-            <span className="member-name">{t('settings.defaultGrantTitle')}</span>
-            <span className="member-machines" />
-            {roleBadge(defaultGrant)}
-            {mailBadge(defaultGrant)}
-          </button>
-          {defaultOpen && <p className="field-hint member-lead">{t('settings.defaultGrantLead', { machine: machineName })}</p>}
-          {defaultOpen && <DefaultGrantForm machineName={machineName} />}
-        </li>
+        {!older && defaultGrant && (
+          <li className={cx('member', defaultOpen && 'member-open')}>
+            <button type="button" className="member-row" aria-expanded={defaultOpen} onClick={() => setOpen(defaultOpen ? null : DEFAULT_ROW)}>
+              <Icon name={defaultOpen ? 'chevronDown' : 'chevronRight'} />
+              <span className="member-name">{t('settings.defaultGrantTitle')}</span>
+              <span className="member-machines" />
+              {roleBadge(defaultGrant)}
+              {mailBadge(defaultGrant)}
+            </button>
+            {defaultOpen && <p className="field-hint member-lead">{t('settings.defaultGrantLead', { machine: machineName })}</p>}
+            {defaultOpen && <DefaultGrantForm machineName={machineName} />}
+          </li>
+        )}
         {others.map((member) => {
           const grant = member.grant ?? defaultGrant;
           const expanded = open === member.user_id;
@@ -126,17 +132,17 @@ function GrantsSection() {
                     </span>
                   ))}
                 </span>
-                {member.grant_is_default && <Badge>{t('grant.badgeDefault')}</Badge>}
-                {roleBadge(grant)}
-                {mailBadge(grant)}
+                {!older && member.grant_is_default && <Badge>{t('grant.badgeDefault')}</Badge>}
+                {grant && roleBadge(grant)}
+                {grant && mailBadge(grant)}
               </button>
-              {expanded && <GrantsForm member={member} machineName={machineName} />}
+              {expanded && <GrantsForm member={member} machineName={machineName} older={older} />}
               {expanded && isOwner && <RemoveMember member={member} workspaceName={workspace?.name ?? ''} />}
             </li>
           );
         })}
       </ul>
-      <AgentSwitches machineName={machineName} />
+      {!older && <AgentSwitches machineName={machineName} />}
       <RemovedMachines isOwner={isOwner} />
       {isOwner && otherOwnMachines.length > 0 && me && (
         <div className="remove-box">

@@ -152,12 +152,16 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   單引號以外也沒有 `$`，也沒有以 `=` 開頭、沒加引號的字，因為 zsh 會把它換成某個指令的路徑），而且只在 `smurg` 確實是 smurg 本身
   時。它唯讀的指令（`check`、`agents`、`task list/show`、`session me`、`skills`、`status`、`version`，以及 `--help`）一律核准。
   agent 自己的訊息（`send`、`reply`、`task start`、`task done`）也會核准，除非你把它關掉：傳給你工作區成員和 agent 的文字，以及
-  只來自工作資料夾或暫存資料夾（`$TMPDIR`、`/tmp`、`$CLAUDE_CODE_TMPDIR`）的 `--body-file` 或 `--spec-file`，絕不來自 smurg 的狀態資料夾，也絕不是秘密檔案（依照 `files read` 對其他機器用的同一套規則：`.env` 檔、金鑰、
-  `.ssh`、`.aws`、token 和憑證檔），也絕不是 `.git` 資料夾裡的檔案（`files read` 也從不提供它們）。有這條檔案規則，是因為 Claude Code 讀工作資料夾裡的檔案不會先問，agent 的暫存檔又放在暫存
-  資料夾；少了這條規則，其他檔案就可能跳過 Claude Code 讀檔前會問你的那一步，直接離開你的電腦。plugin 從不核准 `smurg setup`，也從不
+  只來自工作資料夾或暫存資料夾（`$TMPDIR`、`/tmp`、`$CLAUDE_CODE_TMPDIR`）的 `--body-file` 或 `--spec-file`。被拒絕的檔案就是
+  這些：smurg 固定秘密清單上的檔案（`files read` 對其他機器用的同一套規則：`.env` 檔、金鑰、`.ssh`、`.aws`、token 和憑證檔）、
+  smurg 狀態資料夾裡的任何東西、`.git` 資料夾裡的任何東西（`files read` 也從不提供它們）、工作資料夾和暫存資料夾以外的任何東西，
+  以及工作資料夾是你的家目錄或包含家目錄時，工作資料夾裡的每個檔案（這時暫存資料夾照樣可以）。不會被拒絕的：工作資料夾或暫存
+  資料夾裡其他的任何檔案，不管它叫什麼名字。這份清單是固定的，不認得每一種工具的憑證檔，所以家目錄從不被當成工作資料夾。
+  有這條檔案規則，是因為 Claude Code 讀工作資料夾裡的檔案不會先問，agent 的暫存檔又放在暫存資料夾；少了這條規則，其他檔案就
+  可能跳過 Claude Code 讀檔前會問你的那一步，直接離開你的電腦。plugin 從不核准 `smurg setup`，也從不
   核准會改變信任對象或執行內容的指令（`grant`、`inbox answer`、`invite`、`join`、`member remove`、`machine remove`、`login`、
-  `logout`、`stop`、`settings`、`plugin`、`session start`、`task cancel` 等）：那些詢問仍由 Claude Code 決定，而它從不回答
-  `deny` 或 `ask`。這表示一個被騙的 agent（被 mail、被網頁）現在可以把文字傳給你工作區的成員，而你不會先看到那個指令。
+  `logout`、`stop`、`settings`、`plugin`、`session start`、`session close`、`machine forgive` 等）：那些詢問仍由 Claude Code 決定，
+  plugin 從不回答 `deny` 或 `ask`。這表示一個被騙的 agent（被 mail、被網頁）現在可以把文字傳給你工作區的成員，而你不會先看到那個指令。
   `smurg settings --approve-messages off`（或 app 設定裡的開關）會讓詢問回來；hook 自己從 `config.json` 讀這個設定，讀不到的
   檔案視為關閉。
 - hook 只把事件名稱和幾個小欄位送給 daemon（不含提示詞內容、工具輸入或模型輸出）。

@@ -4,3 +4,5 @@
 export const INVITE_MAX_USES = 100;
 /** The longest an invite lasts, in days (`invite.create`'s `days`, from 1). */
 export const INVITE_MAX_DAYS = 90;
+/** The local API's capability number (`status.api`); a daemon that answers less runs an older smurg. */
+export const LOCAL_API = 1;

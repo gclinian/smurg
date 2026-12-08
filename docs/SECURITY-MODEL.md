@@ -194,14 +194,20 @@ would need the relay to know the members' accounts, which 0.8.0 does not do.
   `agents`, `task list/show`, `session me`, `skills`, `status`, `version`, and `--help`) are always approved. An
   agent's own messages (`send`, `reply`, `task start`, `task done`) are approved too, unless you turned that off:
   text to members and agents of your workspaces, and a `--body-file` or `--spec-file` only from the working folder
-  or a temporary folder (`$TMPDIR`, `/tmp`, `$CLAUDE_CODE_TMPDIR`), never from smurg's state folder and never a
-  secret file by the rule `files read` uses towards other machines (`.env` files, keys, `.ssh`, `.aws`, token and
-  credential files), and never a file in a `.git` folder, which `files read` never serves either. The file rule is there because Claude Code reads files in the
-  working folder without asking and an agent's scratch files are in a temporary folder; any other file would
-  otherwise leave your computer without the question Claude Code asks before it reads it. The plugin never
+  or a temporary folder (`$TMPDIR`, `/tmp`, `$CLAUDE_CODE_TMPDIR`). Exactly these files are refused: a file of
+  smurg's fixed secret list (the rule `files read` uses towards other machines: `.env` files, keys, `.ssh`,
+  `.aws`, token and credential files), anything in smurg's state folder, anything in a `.git` folder (which
+  `files read` never serves either), anything outside the working folder and the temporary folders, and every
+  file of the working folder when that folder is your home folder or a folder that holds it (a temporary folder
+  still counts then). Not refused: any other file in the working folder or in a temporary folder, whatever its
+  name. The list is fixed and does not know every tool's credential file, which is why a home folder is never
+  taken as a working folder. The file rule is there because Claude Code reads files in the working folder
+  without asking and an agent's scratch files are in a temporary folder; any other file would otherwise leave
+  your computer without the question Claude Code asks before it reads it. The plugin never
   approves `smurg setup` or a command that changes who is trusted or what runs (`grant`, `inbox answer`,
   `invite`, `join`, `member remove`, `machine remove`, `login`, `logout`, `stop`, `settings`, `plugin`,
-  `session start`, `task cancel`, …): those questions stay Claude Code's, and it never answers `deny` or `ask`.
+  `session start`, `session close`, `machine forgive`, …): those questions stay Claude Code's, and the plugin
+  never answers `deny` or `ask`.
   This means that an agent that was told something false (by mail, by a web page) can now send text to the
   members of your workspaces without you seeing the command first. `smurg settings --approve-messages off` (or
   the switch in the app's settings) brings the question back; the hook reads the setting from `config.json`

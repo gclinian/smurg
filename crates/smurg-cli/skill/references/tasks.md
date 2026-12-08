@@ -37,8 +37,10 @@ every other agent there: use it for work that does not change files, or when you
 ## After you start it
 
 `task t_… is running as <machine>/task-…` means the worker started. `task t_… was given to
-<machine>/<session>, which works on it now` means that agent got it. End your turn. smurg wakes you
-with one of these mails, each with `Task: t_…` in its header:
+<machine>/<session>, which works on it now` means that agent got it. `… smurg cannot wake it (its
+Claude Code has not loaded the plugin)` means that agent got it too, but sees it only when its user
+next writes to it. `task t_… is held` means the machine's owner must allow it first. End your turn.
+smurg wakes you with one of these mails, each with `Task: t_…` in its header:
 
 - kind `result`, subject `Task succeeded: …` or `Task failed: …`: the worker ran `smurg task done`.
   The body is its report.
@@ -53,9 +55,9 @@ While it runs you can send the worker a question or extra facts:
 where `<worker>` is the address in the start answer (`<machine>/task-…` or the agent you named).
 It answers with `smurg reply`.
 
-`smurg task list` shows the tasks you gave and the one you work on, newest first, with their state:
-`offered`, `held`, `refused`, `running`, `done`, `failed` or `lost`. `smurg task show <t_…>` prints
-one task with its spec and its result.
+`smurg task list` shows the tasks you gave and the ones you work on, newest first, with their
+state: `offered`, `held`, `refused`, `running`, `done`, `failed` or `lost`. `smurg task show <t_…>`
+prints one task with its spec and its result.
 
 ## When you are the worker
 

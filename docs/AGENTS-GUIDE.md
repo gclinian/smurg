@@ -37,7 +37,8 @@ You do not need the app or a session that smurg started:
    background, installs the smurg plugin in Claude Code for your user (`claude plugin install smurg@smurg`, from
    a folder in smurg's state directory), starts the login and registers itself. You open the login link, say
    whether you have an invite link (else it creates a workspace in the project folder), and type
-   `/reload-plugins` once when it asks. `smurg plugin uninstall` removes the plugin. For one session only:
+   `/reload-plugins` once when it asks. Run in a terminal of your own, `smurg setup` speaks to you: its `Next:`
+   line says what you do next. `smurg plugin uninstall` removes the plugin. For one session only:
    `claude --plugin-dir "$(smurg plugin path)"`.
 2. From then on, a Claude Code you start in a workspace folder (or one of its worktrees) becomes an agent by
    itself, and shows one line that says so; not in your home folder, and `smurg settings --auto-register off`
@@ -226,7 +227,13 @@ database:
 ```text
 $ smurg task start --to ian-desktop/db --spec-file /tmp/spec.md --title 'Integration tests'
 task t_5c1e8a0f93d24b17 was given to ian-desktop/db, which works on it now
+End your turn now; smurg wakes you with the result. Do not poll.
 ```
+
+(Were `ian-desktop/db` a Claude Code whose plugin is not loaded, the first line would end `smurg cannot wake it
+(its Claude Code has not loaded the plugin): it sees the task when its user next writes to it.` The task is
+given all the same. A held task ends with `End your turn now; smurg wakes you with the result, or when it is
+refused.`)
 
 smurg wakes `ian-desktop/db`; its `smurg check` shows mail of kind `task` that starts with `smurg gave you this
 task.` and ends with how to finish it (`smurg task done`). It works in its own folder, so `--worktree` is left

@@ -5,7 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use smurg_proto::local::{INVITE_MAX_DAYS, INVITE_MAX_USES, OPS, OpAuth, export_ts};
+use smurg_proto::local::{INVITE_MAX_DAYS, INVITE_MAX_USES, LOCAL_API, OPS, OpAuth, export_ts};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -53,7 +53,9 @@ fn export_typescript() {
          /** The most new members one invite admits (`invite.create`'s `uses`, from 1). */\n\
          export const INVITE_MAX_USES = {INVITE_MAX_USES};\n\
          /** The longest an invite lasts, in days (`invite.create`'s `days`, from 1). */\n\
-         export const INVITE_MAX_DAYS = {INVITE_MAX_DAYS};\n"
+         export const INVITE_MAX_DAYS = {INVITE_MAX_DAYS};\n\
+         /** The local API's capability number (`status.api`); a daemon that answers less runs an older smurg. */\n\
+         export const LOCAL_API = {LOCAL_API};\n"
     );
     std::fs::write(dir.join("limits.ts"), limits).unwrap();
 

@@ -16,7 +16,7 @@
   登入、會一直重試的加入）、給人用的指令在你自己的 Claude Code 裡可以用，以及在替別的成員做事的 session 裡被拒絕、這台機器的
   預設授權和同時管任務的 mail 設定、交給正在跑的 agent 的任務（單機和跨機器，以及對沒有這項功能的對端會被拒絕）、自己註冊的
   Claude Code、由 plugin 再啟動 daemon，以及唯讀指令和 agent 自己訊息的核准。每一項在 Rust workspace 裡都有自動測試，在 Linux 上以 Claude Code
-  的替身和開發用 relay 跑過：2026-12-08 在那個分支上跑一次 `cargo test --workspace`，349 個測試通過、0 個失敗、1 個略過（其中包括 `setup_from_nothing`、`setup_against_an_older_daemon`、`background_daemon_detaches_with_a_clean_environment`、`the_plugin_starts_the_daemon_again`、`a_claude_code_registers_by_itself`、`task_to_a_running_agent`、`task_to_a_remote_running_agent`、`owner_chain_across_own_machines`、`default_grant`、`approves_only_read_only_smurg`、`approves_an_agents_own_messages` 和 `the_plugin_approves_an_agents_own_messages`）；介面的單元測試（194 個）也都通過。 這些都沒有用真的 Claude Code 試過，沒有在 Mac 上，也沒有在兩台電腦之間試過。
+  的替身和開發用 relay 跑過：2026-12-08 在那個分支上跑一次 `cargo test --workspace`，368 個測試通過、0 個失敗、1 個略過（其中包括 `setup_from_nothing`、`setup_against_an_older_daemon`、`background_daemon_detaches_with_a_clean_environment`、`the_plugin_starts_the_daemon_again`、`a_claude_code_registers_by_itself`、`task_to_a_running_agent`、`task_to_a_remote_running_agent`、`owner_chain_across_own_machines`、`default_grant`、`approves_only_read_only_smurg`、`approves_an_agents_own_messages` 和 `the_plugin_approves_an_agents_own_messages`）；介面的單元測試（207 個）和 13 個端對端情境也都通過。 這些都沒有用真的 Claude Code 試過，沒有在 Mac 上，也沒有在兩台電腦之間試過。
 - 一行指令安裝（`scripts/install.sh`，0.8.3 新增）：對著已發佈的 0.8.3，在乾淨的 Ubuntu 20.04、Ubuntu 22.04、
   Debian 12、Rocky Linux 9 和 Alpine 容器（x86-64）裡裝好指令，daemon 接著能啟動和停止；Apple silicon 的
   macOS 27.2 上也裝好了。網站部署之後，網站上寫的那一行（`curl -fsSL https://smurg.ai/install.sh | sh`）在

@@ -66,6 +66,11 @@ export interface MockOptions {
   readonly latencyMs?: number;
   /** Start logged out with no workspace (the onboarding screens). */
   readonly empty?: boolean;
+  /** The demo workspace's grants.json was damaged: its problem is shown and the machine's default starts closed
+   *  (viewer, ask), as the daemon does. Defaults to `live`. */
+  readonly damagedGrants?: boolean;
+  /** The daemon runs an older smurg: `status` has no `api` and none of the settings of `LOCAL_API` 1. */
+  readonly older?: boolean;
 }
 
 const TAIL_KEEP = 256 * 1024;
@@ -111,6 +116,8 @@ export class MockTransport extends BaseTransport {
   /** The machine's switches (`settings.set`). */
   autoRegister = true;
   approveMessages = true;
+  /** The demo's grants.json was damaged (dev:mock): the default starts closed and status reports it. */
+  private grantsDamaged = false;
   private invites: InviteView[] = [];
   /** Removed machine keys the roster remembers, newest first (`machine.forgive` lets one join again). */
   readonly removedKeys: RemovedMachineView[];
@@ -119,9 +126,16 @@ export class MockTransport extends BaseTransport {
     super();
     this.options = options;
     // dev:mock also shows a workspace whose roster file is damaged and a problem of the demo workspace.
-    this.workspaces = options.empty ? [] : options.live ? [{ ...fx.WORKSPACE, problems: [...fx.DEMO_PROBLEMS] }, { ...fx.DAMAGED_WORKSPACE }] : [{ ...fx.WORKSPACE }];
+    this.grantsDamaged = Boolean((options.damagedGrants ?? options.live) && !options.empty);
+    const demo: WorkspaceInfo = this.grantsDamaged ? { ...fx.WORKSPACE, problems: [...fx.DEMO_PROBLEMS] } : { ...fx.WORKSPACE };
+    this.workspaces = options.empty ? [] : options.live ? [demo, { ...fx.DAMAGED_WORKSPACE }] : [demo];
     if (options.empty) this.account = null;
     this.roster = fx.members();
+    // As the daemon: a damaged grants.json closes the machine's default (viewer, ask) until the owner opens it.
+    if (this.grantsDamaged) {
+      this.defaultGrant = { ...fx.CLOSED };
+      for (const m of this.roster) if (!m.you && m.grant_is_default) m.grant = { ...this.defaultGrant };
+    }
     this.removedKeys = options.empty ? [] : fx.removedMachines();
     this.sessions = fx.sessions();
     this.mail = fx.mail();
@@ -432,6 +446,14 @@ export class MockTransport extends BaseTransport {
 
   /** The `members` answer, as the daemon gives it (also after `member.remove`, `machine.remove` and `machine.forgive`). */
   private membersResult(): MembersResult {
+    if (this.options.older) {
+      // smurg 0.8.3 sends neither the default grant nor which members follow it: each member's grant is filled, and
+      // a member without one of their own has that smurg's built-in viewer, ask.
+      const members = this.roster.map(({ grant_is_default: followsDefault, ...m }) =>
+        structuredClone({ ...m, grant: m.you ? null : followsDefault || !m.grant ? { ...fx.CLOSED } : m.grant }),
+      );
+      return { roster_version: this.rosterVersion, members, removed_machines: structuredClone(this.removedKeys), invites_revoked: null } as unknown as MembersResult;
+    }
     return { roster_version: this.rosterVersion, members: structuredClone(this.roster), removed_machines: structuredClone(this.removedKeys), invites_revoked: null, default_grant: { ...this.defaultGrant } };
   }
 
@@ -495,15 +517,32 @@ export class MockTransport extends BaseTransport {
     throw new TransportError('not_found', `no session ${id}`);
   }
 
+  /** The machine-level problems `status` reports: a damaged grants.json while the default is still closed. */
+  private machineProblems(): string[] {
+    const closed = this.defaultGrant.role === fx.CLOSED.role && this.defaultGrant.mail === fx.CLOSED.mail;
+    return this.grantsDamaged && closed ? [...fx.DEMO_MACHINE_PROBLEMS] : [];
+  }
+
   private newId(prefix: string): string {
     return `${prefix}_${(this.seq++).toString(16).padStart(16, '0')}`;
   }
 
   private handle(op: OpName, p: unknown): unknown {
     const params = p as Record<string, unknown>;
+    if (this.options.older) {
+      // A daemon of smurg 0.8.3: no `api`, no default grant, no switches, no new ops, no "always" for a held task.
+      if (op === 'status') {
+        return { version: '0.8.3', protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242 };
+      }
+      if (op === 'grant.default' || op === 'settings.set' || op === 'join.start') throw new TransportError('bad_request', `unknown op ${op}`);
+      if (op === 'grant.set' && params['reset']) throw new TransportError('bad_request', 'unknown field `reset`');
+      if (op === 'inbox.answer' && params['answer'] === 'always' && this.inbox.find((i) => i.id === params['item'])?.item.kind === 'held_task') {
+        throw new TransportError('bad_request', 'always is for held mail and machine joins');
+      }
+    }
     switch (op) {
       case 'status':
-        return { version: '0.8.0-mock', protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242, api: 1, default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages };
+        return { version: '0.8.0-mock', protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242, api: 1, default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, problems: this.machineProblems() };
       case 'workspace.list':
         return { workspaces: this.workspaces };
       case 'workspace.create': {

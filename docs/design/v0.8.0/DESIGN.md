@@ -337,23 +337,27 @@ Room socket
     `version` with their own flags, and the help forms (`smurg help [words]`, `smurg [words] --help|-h`, up to
     three words of `[a-z-]+`, the help flag last and alone; not `hook`).
   - **Messages**, while the machine's `approve_messages` is on (`config.json`, absent = on; the hook reads the
-    file itself: a file that cannot be read or parsed, or a value that is not a boolean, is off):
+    file itself: `null` is absent; a file that cannot be read or parsed, or another value that is not a
+    boolean, is off):
     `send`, `reply`, `task start` and `task done`, each with only its own options (and `--json`, `--workspace`),
     each at most once, no value starting with `-`. Free text (`--subject`, `--body`, `--title`, `--spec`) may be
-    any word; an address, an id, a kind, an outcome, a workspace or a worktree choice is a plain word. A
+    any word; an address, an id, a kind, an outcome, a workspace or a worktree choice is a plain word (a
+    person's address in `--to` may also be a quoted word that starts with `@`, as `'@Ann Lee'`). A
     `--body-file` or `--spec-file` is approved only when it is a regular file whose real path (links resolved,
     a relative path taken against the hook input's `cwd`) lies in that `cwd` or in a temporary folder
     (`$TMPDIR`, `/tmp`, `$CLAUDE_CODE_TMPDIR`), not in smurg's state folder, and is not a secret file by the
-    rule `files read` uses towards other machines nor in a `.git` folder (which `files read` never serves); without a `cwd` in the input no file is approved. Claude Code reads the working
+    rule `files read` uses towards other machines nor in a `.git` folder (which `files read` never serves); without a `cwd` in the input no file is approved.
+    A `cwd` that is the home folder or holds it is not a working folder for files (the secret list knows
+    project folders, not every tool's credential file); a temporary folder still is. Claude Code reads the working
     folder without asking and an agent's scratch files are in a temporary folder; any other file would leave
     the machine without the question Claude Code asks before it reads it. `smurg settings
     --approve-messages off` turns this tier off.
 
   Every other call gets no decision, so Claude Code's own rules and prompt apply: `smurg setup` (it starts the
   daemon, installs the plugin, starts a login and registers), every command that changes who is trusted or what
-  runs (`grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`, `login`, `logout`, `stop`,
-  `settings`, `daemon`, `plugin`, `workspace …`, `session start|close|leave`, `task cancel`, `files …`) and
-  anything else. The hook never answers `deny` or `ask`.
+  runs (`grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`, `machine forgive`, `login`,
+  `logout`, `stop`, `settings`, `daemon`, `plugin`, `workspace …`, `session start|close|leave`, `worktree …`,
+  `files …`) and anything else. The hook never answers `deny` or `ask`.
 - **Status** of a `claude` session: `starting` (no hook yet: Claude Code holds every hook back until the owner
   accepts its folder trust dialog in the terminal), `idle` (after `SessionStart`, `Stop`, or a `Notification` of
   type `idle_prompt`), `working` (after `UserPromptSubmit`, `PreToolUse`, `PostToolUse`), `waiting` (after

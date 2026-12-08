@@ -1,6 +1,9 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import { MockTransport } from '../../api/mock/mock-transport.ts';
+import { setLocale } from '../../i18n/i18n.ts';
+import { notices } from '../../state/notices.ts';
 import { withApp } from '../../testing/render.tsx';
 import { GrantsForm, grantChange } from './GrantsForm.tsx';
 
@@ -61,5 +64,52 @@ describe('the grants form', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mock.log.find((l) => l.op === 'grant.set')?.params).toEqual({ workspace: expect.any(String), member: 'u_sofia', role: 'editor' }));
     expect(services.model.roster.get().members.find((m) => m.name === 'Sofia')).toMatchObject({ grant: { role: 'editor', mail: 'allow' }, grant_is_default: false });
+  });
+
+  it('a member with a grant of their own can follow the default again', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp();
+    const ravi = services.model.roster.get().members.find((m) => m.name === 'Ravi')!;
+    renderApp(<GrantsForm member={ravi} machineName="ian-laptop" />);
+    expect(screen.queryByText(/Saving gives Ravi a grant of their own/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Follow the default' }));
+    await waitFor(() => expect(mock.log.find((l) => l.op === 'grant.set')?.params).toEqual({ workspace: expect.any(String), member: 'u_ravi', reset: true }));
+    await waitFor(() => expect(services.model.roster.get().members.find((m) => m.name === 'Ravi')).toMatchObject({ grant: { role: 'viewer', mail: 'allow' }, grant_is_default: true }));
+    expect(notices.get().map((n) => n.text)).toContain('Ravi follows the default on ian-laptop again.');
+  });
+
+  it('a member who follows the default is told that saving gives them a grant of their own', async () => {
+    const { renderApp, services } = await withApp();
+    const sofia = services.model.roster.get().members.find((m) => m.name === 'Sofia')!;
+    renderApp(<GrantsForm member={sofia} machineName="ian-laptop" />);
+    expect(screen.getByText('Sofia follows the default of ian-laptop. Saving gives Sofia a grant of their own, which later changes of the default no longer reach.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Follow the default' })).toBeNull();
+  });
+
+  it('says the same in Traditional Chinese', async () => {
+    setLocale('zh-TW');
+    try {
+      const { renderApp, services } = await withApp();
+      const members = services.model.roster.get().members;
+      renderApp(
+        <>
+          <GrantsForm member={members.find((m) => m.name === 'Sofia')!} machineName="ian-laptop" />
+          <GrantsForm member={members.find((m) => m.name === 'Ravi')!} machineName="ian-laptop" />
+        </>,
+      );
+      expect(screen.getByText(/^Sofia ?目前套用 ian-laptop 的預設。儲存後 ?Sofia ?會有自己的權限，之後預設的變更就不會再套用到 ?Sofia。$/)).toBeTruthy();
+      expect(screen.getByRole('button', { name: '改回套用預設' })).toBeTruthy();
+    } finally {
+      setLocale('en');
+    }
+  });
+
+  it('a daemon of an older smurg has no default to follow', async () => {
+    const { renderApp, services } = await withApp(new MockTransport({ older: true }));
+    const ravi = services.model.roster.get().members.find((m) => m.name === 'Ravi')!;
+    renderApp(<GrantsForm member={ravi} machineName="ian-laptop" older />);
+    expect(screen.getByRole('form', { name: 'Grant of Ravi on ian-laptop' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Follow the default' })).toBeNull();
+    expect(screen.queryByText(/follows the default/)).toBeNull();
   });
 });

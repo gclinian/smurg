@@ -6,8 +6,8 @@ For people
 
 | Command | What it does |
 |---|---|
-| `smurg setup [--wait [<SECS>]] [--workspace <ID>] [--name <NAME>]` | Set smurg up on this computer: start the daemon in the background, install the plugin, start the login, make this Claude Code an agent, and say what is left (one line per step, `ready: yes\|no`, one `Next:` line). Run it again after each step; `--wait` waits for the login or a join (90 s without a value, at most 110) |
-| `smurg daemon [--background] [--ui-bridge <PORT>]` | Run the daemon in the foreground; `--background` starts it detached, with a log in `run/daemon.log`; `--ui-bridge` also serves the local API as a WebSocket on 127.0.0.1 (development and tests) |
+| `smurg setup [--wait [<SECS>]] [--workspace <ID>] [--name <NAME>]` | Set smurg up on this computer: start the daemon in the background, install the plugin, start the login, make this Claude Code an agent, and say what is left (one line per step, `ready: yes\|no`, one `Next:` line). Run it again after each step; `--wait` waits for the login or a join (90 s without a value, at most 110). The `Next:` line speaks to whoever runs it: inside Claude Code to the agent ("tell your user: …"), in a person's own terminal to that person (there the agent and wake steps say `skip … not inside Claude Code`). A daemon that runs but does not answer in 20 s is named with its pid and its last log lines; `Next:` says how to stop it |
+| `smurg daemon [--background] [--ui-bridge <PORT>]` | Run the daemon in the foreground; `--background` starts it detached, with a log in `run/daemon.log` (a daemon that runs but does not answer in 20 s is an error that names it); `--ui-bridge` also serves the local API as a WebSocket on 127.0.0.1 (development and tests) |
 | `smurg status` | The daemon's state: this machine, the account, a login or join in progress, the default grant and the workspaces |
 | `smurg stop` | Stop the daemon (its sessions end) |
 | `smurg login [--relay <RELAY>] [--no-wait \| --wait <SECS>] [--dev-name <N> --dev-email <E>]` | Log in at a relay (a browser page confirms the code), or at a dev relay with `--dev-name` and `--dev-email`. `--no-wait` prints the address and the code and returns; the daemon finishes the login when it is confirmed. `--wait <SECS>` waits at most that long (1 to 110) for the login in progress |
@@ -17,7 +17,7 @@ For people
 | `smurg invite [--uses <N>] [--days <N>]` | Make an invite link (the owner's machine only) |
 | `smurg invite list` | The invites this machine keeps |
 | `smurg invite revoke <ID>` | Revoke an invite |
-| `smurg join <LINK> <FOLDER> [--machine-name <NAME>]` | Join a workspace with an invite link. Returns at once when the owner's machine must allow this one (a computer of an account that is a member already); smurg keeps trying in the background, and `smurg setup` says when it is in |
+| `smurg join <LINK> <FOLDER> [--machine-name <NAME>]` | Join a workspace with an invite link. Returns at once when the owner's machine must allow this one (a computer of an account that is a member already); smurg keeps trying in the background, and `smurg setup` and `smurg status` say how long it waits and why (`last try: …`, for example that no machine of the workspace's owner is online). A second join of that workspace into another folder is refused while it waits |
 | `smurg members` | The members, their machines and the grants this machine gives them; `(default)` marks a member without a grant of their own |
 | `smurg member remove <MEMBER>` | Remove a member and all their machines (the owner's machine only) |
 | `smurg machine remove <MACHINE>` | Remove one machine (the owner's machine only) |
@@ -52,10 +52,10 @@ For agents (inside a session smurg started, or a Claude Code that registered its
 | Command | What it does |
 |---|---|
 | `smurg agents` | Every agent you can send mail to |
-| `smurg send --to <TO> [--kind status\|question] [--subject <S>] (--body <B> \| --body-file <FILE>) [--task <ID>] [--request-id <ID>]` | Send mail to an agent (`<machine>/<session>` or a session id) or a person (`@<member name>`) |
+| `smurg send --to <TO> [--kind status\|question] [--subject <S>] (--body <B> \| --body-file <FILE>) [--task <ID>] [--request-id <ID>]` | Send mail to an agent (`<machine>/<session>` or a session id) or a person (`@<member name>`). When the agent is a Claude Code on this computer whose plugin is not loaded, the answer says that smurg cannot wake it: it sees the mail when its user next writes to it |
 | `smurg check [--wait [--timeout <SECONDS>]] [--peek]` | Read your unread mail and mark it read (only after it was printed; `--peek` marks nothing; the longest wait is 300 s by default) |
 | `smurg reply --id <ID> (--body <B> \| --body-file <FILE>) [--request-id <ID>]` | Reply to a mail |
-| `smurg task start --to <TO> (--spec <S> \| --spec-file <FILE>) [--title <T>] [--worktree current\|new:<name>] [--request-id <ID>]` | Give a task to a machine (a new `claude` session there) or `<machine>/<session>` (that running agent gets the task; it works where it is, so no `--worktree`) |
+| `smurg task start --to <TO> (--spec <S> \| --spec-file <FILE>) [--title <T>] [--worktree current\|new:<name>] [--request-id <ID>]` | Give a task to a machine (a new `claude` session there) or `<machine>/<session>` (that running agent gets the task; it works where it is, so no `--worktree`). When that agent is a Claude Code whose plugin is not loaded, the task is given all the same and the answer says that smurg cannot wake it |
 | `smurg task list` | The tasks you gave or work on |
 | `smurg task show <ID>` | One task |
 | `smurg task done --id <ID> --outcome succeeded\|failed (--body <B> \| --body-file <FILE>)` | Finish the task you work on |

@@ -25,6 +25,7 @@ import type {
   Topic,
   WorkspaceId,
 } from '../api/generated/index.ts';
+import { LOCAL_API } from '../api/generated/limits.ts';
 import { toTransportError, type ConnectionState, type Params, type Transport } from '../api/transport.ts';
 import { createStore, type Store } from './store.ts';
 
@@ -33,13 +34,22 @@ export interface RosterState {
   readonly members: readonly MemberView[];
   /** Machines the owner removed whose keys the signed roster still refuses (newest first). */
   readonly removed: readonly RemovedMachineView[];
-  /** This machine's default grant for members without a grant of their own (DESIGN.md section 3 rule 2). */
-  readonly defaultGrant: Grant;
+  /**
+   * This machine's default grant for members without a grant of their own (DESIGN.md section 3 rule 2); null until
+   * the daemon says it, and for a daemon of an older smurg, which has no default grant (never a guessed one).
+   */
+  readonly defaultGrant: Grant | null;
 }
 
-/** The built-in default grant (`Grant::MEMBER_DEFAULT`), until the daemon says which one this machine has. */
-export const MEMBER_DEFAULT: Grant = { role: 'viewer', mail: 'allow' };
-const EMPTY_ROSTER: RosterState = { version: 0, members: [], removed: [], defaultGrant: MEMBER_DEFAULT };
+const EMPTY_ROSTER: RosterState = { version: 0, members: [], removed: [], defaultGrant: null };
+
+/**
+ * The daemon runs an older smurg: its `status` has no `api` (smurg 0.8.3) or a lower one than this app's. It has no
+ * default grant, no `settings.set` and no "always" for held tasks, so the app shows none of them.
+ */
+export function olderDaemon(status: Pick<StatusResult, 'api'> | null): boolean {
+  return status !== null && (status.api ?? 0) < LOCAL_API;
+}
 
 export interface LoadState {
   readonly state: 'idle' | 'loading' | 'ready' | 'error';
@@ -182,9 +192,12 @@ export class AppModel {
     await this.refreshAllSessions();
   }
 
-  /** The roster as a `members` answer (or a `roster` event) says it is. */
+  /**
+   * The roster as a `members` answer (or a `roster` event) says it is. One without a default grant (a daemon of an
+   * older smurg) keeps the one known, which is none for such a daemon: nothing is guessed.
+   */
   setRoster(r: Pick<MembersResult, 'roster_version' | 'members' | 'removed_machines'> & { default_grant?: Grant }): void {
-    this.roster.set({ version: r.roster_version, members: r.members, removed: r.removed_machines, defaultGrant: r.default_grant ?? MEMBER_DEFAULT });
+    this.roster.set({ version: r.roster_version, members: r.members, removed: r.removed_machines, defaultGrant: r.default_grant ?? this.roster.get().defaultGrant });
   }
 
   private clearWorkspace(): void {
@@ -395,6 +408,12 @@ export class AppModel {
     if (change.mail) params.mail = change.mail;
     const result = await this.transport.request('grant.set', params);
     this.roster.set((r) => ({ ...r, members: r.members.map((m) => (m.user_id === result.user_id ? { ...m, grant: result.grant, grant_is_default: false } : m)) }));
+  }
+
+  /** Removes a member's own grant: they follow this machine's default again (`smurg grant <member> --reset`). */
+  async resetGrant(member: string): Promise<void> {
+    const result = await this.transport.request('grant.set', { ...this.ws(), member, reset: true });
+    this.roster.set((r) => ({ ...r, members: r.members.map((m) => (m.user_id === result.user_id ? { ...m, grant: result.grant, grant_is_default: true } : m)) }));
   }
 
   /** Sets this machine's default grant for members without a grant of their own (every workspace). */

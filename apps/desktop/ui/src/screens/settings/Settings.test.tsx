@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withApp } from '../../testing/render.tsx';
+import { MockTransport } from '../../api/mock/mock-transport.ts';
 import { TransportError } from '../../api/transport.ts';
 import { notices } from '../../state/notices.ts';
 import { JoinSection, Settings, settingsTab } from './Settings.tsx';
@@ -176,6 +177,57 @@ describe('settings: the agents on this computer', () => {
     await waitFor(() => expect(approve).toHaveProperty('checked', true));
     expect(mock.approveMessages).toBe(true);
     expect(mock.autoRegister).toBe(false);
+  });
+});
+
+describe('settings: a refused change keeps the old value', () => {
+  it('a refused settings.set says why and leaves the switch as it was', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp();
+    const original = mock.request.bind(mock);
+    vi.spyOn(mock, 'request').mockImplementation(((op: string, params: unknown) =>
+      op === 'settings.set' ? Promise.reject(new TransportError('io', 'config.json could not be written')) : original(op as never, params as never)) as typeof mock.request);
+    renderApp(<Settings />);
+    const approve = screen.getByRole('switch', { name: 'Let agents send their messages without asking' });
+    await user.click(approve);
+    await said('Could not change the setting: config.json could not be written');
+    expect(approve).toHaveProperty('checked', true);
+    expect(services.model.status.get()?.approve_messages).toBe(true);
+    expect(mock.approveMessages).toBe(true);
+  });
+
+  it('a refused grant.default says why and keeps the default as it was', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp();
+    const original = mock.request.bind(mock);
+    vi.spyOn(mock, 'request').mockImplementation(((op: string, params: unknown) =>
+      op === 'grant.default' ? Promise.reject(new TransportError('io', 'config.json could not be written')) : original(op as never, params as never)) as typeof mock.request);
+    renderApp(<Settings />);
+    const row = screen.getByText('Everyone else in the workspace').closest('button') as HTMLElement;
+    await user.click(row);
+    const mail = screen.getByRole('group', { name: 'Mail and tasks from everyone else and their agents' });
+    await user.click(within(mail).getByRole('radio', { name: /Ask me/ }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await said('Could not save: config.json could not be written');
+    expect(services.model.roster.get().defaultGrant).toEqual({ role: 'viewer', mail: 'allow' });
+    expect(row.textContent).toContain('Let it through');
+    expect(services.model.roster.get().members.find((m) => m.name === 'Sofia')?.grant).toEqual({ role: 'viewer', mail: 'allow' });
+  });
+});
+
+describe('settings: a daemon of an older smurg', () => {
+  it('shows no default grant and no switches, guesses no default, and says how to restart the daemon', async () => {
+    const { renderApp, services } = await withApp(new MockTransport({ older: true }));
+    renderApp(<Settings />);
+    expect(screen.getByText('The smurg daemon on this computer is an older version. Restart it to use these settings: smurg stop, then smurg setup.')).toBeTruthy();
+    expect(screen.queryByText('Everyone else in the workspace')).toBeNull();
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(screen.queryByText('Agents on ian-laptop')).toBeNull();
+    expect(services.model.roster.get().defaultGrant).toBeNull();
+    // Members keep their rows with the grant that daemon gives them, and none is marked as following a default.
+    const sofia = screen.getByText('Sofia').closest('button') as HTMLElement;
+    expect(within(sofia).queryByText('default')).toBeNull();
+    expect(sofia.textContent).toContain('Ask me');
   });
 });
 

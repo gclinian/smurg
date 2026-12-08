@@ -89,7 +89,9 @@ smurg send --to <address> --kind question --subject '<topic>' --body-file <file>
   and smurg's plugin does not approve them. Text with a `'` goes in a file. Never use heredocs (`<<`)
   or here-strings (`<<<`) to build a body.
 - `--task <t_…>` marks mail that is about a task.
-- `sent m_… to …` means smurg stored the mail. It does not mean the agent has read it.
+- `sent m_… to …` means smurg stored the mail. It does not mean the agent has read it. When it
+  adds `smurg cannot wake it (its Claude Code has not loaded the plugin)`, that agent sees the mail
+  only when its user next writes to it.
 
 After you send a question, **end your turn**. smurg wakes you when the answer arrives. Do not wait
 in a loop, do not sleep, and do not run `smurg check` again and again.
@@ -206,8 +208,9 @@ smurg task start --to <machine>/<session> --spec-file <file> --title '<short tit
   it is done. The worker cannot see your conversation.
 
 The answer is `task t_… is running as <machine>/task-…`, `task t_… was given to <machine>/<session>,
-which works on it now`, or `task t_… is held: the owner of that machine must allow it first.` Then
-**end your turn**. smurg wakes you with mail of kind `result` (the worker finished) or `escalation`
+which works on it now`, or `task t_… is held: the owner of that machine must allow it first.` When
+that agent's Claude Code has not loaded the plugin, the answer says `smurg cannot wake it`: it has
+the task and sees it when its user next writes to it. Then **end your turn**. smurg wakes you with mail of kind `result` (the worker finished) or `escalation`
 (its session ended without a result, or the task was refused). `smurg task list` shows the tasks you
 gave or work on; `smurg task show <t_…>` shows one with its result.
 

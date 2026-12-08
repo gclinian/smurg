@@ -1,7 +1,7 @@
 // The grant one other member has on THIS machine, and this machine's default grant for members without one
 // (DESIGN.md section 3 rule 2), with what each choice lets them do said in plain words. Only changed fields are sent
 // (grant.set and grant.default change only the fields given).
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import type { Grant, MailPolicy, MemberView, Role } from '../../api/generated/index.ts';
 import { toTransportError } from '../../api/transport.ts';
 import { useApp } from '../../app/context.tsx';
@@ -55,6 +55,8 @@ function GrantChoices({
   mails,
   text,
   agentNote,
+  note,
+  action,
   onSave,
 }: {
   current: Grant;
@@ -62,6 +64,10 @@ function GrantChoices({
   mails: typeof MAIL;
   text: FormText;
   agentNote?: string;
+  /** A line under the choices (what saving means for this grant). */
+  note?: string;
+  /** One more action beside Save (a member's "Follow the default"). */
+  action?: ReactNode;
   onSave: (change: { role?: Role; mail?: MailPolicy }) => Promise<void>;
 }) {
   const t = useT();
@@ -116,6 +122,7 @@ function GrantChoices({
         ))}
         {draft.role === 'agent' && agentNote && <p className="field-hint">{agentNote}</p>}
       </fieldset>
+      {note && <p className="field-hint">{note}</p>}
       <div className="grant-actions">
         <Button variant="primary" type="submit" disabled={!change || busy}>
           {busy ? t('common.saving') : t('grant.save')}
@@ -125,18 +132,37 @@ function GrantChoices({
             {t('common.reset')}
           </Button>
         )}
+        {action}
       </div>
     </form>
   );
 }
 
-/** The grant of one other member; a member without a grant of their own shows the machine's default. */
-export function GrantsForm({ member, machineName }: { member: MemberView; machineName: string }) {
+/**
+ * The grant of one other member; a member without a grant of their own shows the machine's default. A member with a
+ * grant of their own can follow the default again (`grant.set` with `reset`, as `smurg grant <member> --reset`); for
+ * a member who follows it, the form says that saving gives them a grant of their own. `older`: the daemon runs an
+ * older smurg, which has neither a default grant nor `reset`.
+ */
+export function GrantsForm({ member, machineName, older = false }: { member: MemberView; machineName: string; older?: boolean }) {
   const { model } = useApp();
   const t = useT();
   const defaultGrant = useStore(model.roster, (r) => r.defaultGrant);
+  const [resetting, setResetting] = useState(false);
   const current = member.grant ?? defaultGrant;
+  if (!current) return null;
   const vars = { member: member.name, machine: machineName };
+  const followDefault = async (): Promise<void> => {
+    setResetting(true);
+    try {
+      await model.resetGrant(member.user_id);
+      notify(t('grant.followedDefault', vars));
+    } catch (error) {
+      notify(t('grant.saveFailed', { message: toTransportError(error).message }), 'error');
+    } finally {
+      setResetting(false);
+    }
+  };
   return (
     <GrantChoices
       current={current}
@@ -144,6 +170,14 @@ export function GrantsForm({ member, machineName }: { member: MemberView; machin
       mails={MAIL}
       text={{ label: t('grant.formLabel', vars), roleLegend: t('grant.roleLegend', vars), mailLegend: t('grant.mailLegend', vars), saved: t('grant.saved', vars), vars }}
       agentNote={t('grant.agentMailNote', vars)}
+      note={!older && member.grant_is_default ? t('grant.followsDefaultNote', vars) : undefined}
+      action={
+        !older && !member.grant_is_default ? (
+          <Button variant="ghost" disabled={resetting} onClick={() => void followDefault()} title={t('grant.followDefaultHint', vars)}>
+            {t('grant.followDefault')}
+          </Button>
+        ) : undefined
+      }
       onSave={(change) => model.setGrant(member.user_id, change)}
     />
   );
@@ -155,6 +189,7 @@ export function DefaultGrantForm({ machineName }: { machineName: string }) {
   const t = useT();
   const current = useStore(model.roster, (r) => r.defaultGrant);
   const vars = { machine: machineName };
+  if (!current) return null;
   return (
     <GrantChoices
       current={current}

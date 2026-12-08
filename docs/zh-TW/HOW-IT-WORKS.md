@@ -33,7 +33,8 @@ git repository。
 也不會用掉邀請的次數。擁有者的機器會在擁有者的收件匣放一個 `machine_join` 項目：誰在要求（名稱和 email）、哪台機器（名稱和 id），
 以及它的金鑰指紋（機器 id 的前 16 個字元）。擁有者先跟那台電腦上 `smurg status` 印出來的內容比對指紋，再回覆 `allow` 或 `deny`。
 這段期間 `smurg join` 會立刻回來，daemon 在背景繼續問（前 10 分鐘每 10 秒一次，之後每分鐘一次，最多一天）；`smurg status`
-和 `smurg setup` 會顯示這件事，daemon 重新啟動就會忘掉（再執行一次同樣的 `smurg join`）。app 的加入表單則是每 10 秒再問一次、
+和 `smurg setup` 會顯示這件事，包括已經等了多久和上一次嘗試的錯誤（例如工作區擁有者沒有一台機器在線上）；等待期間，同一個工作區
+再加入到另一個資料夾會被拒絕；daemon 重新啟動就會忘掉（再執行一次同樣的 `smurg join`）。app 的加入表單則是每 10 秒再問一次、
 最多 100 秒，會顯示「正在等主人允許…」並計算秒數。`allow` 之後，
 下一次嘗試就會拿到名冊；`deny` 之後，這把金鑰會被記為已移除。
 
@@ -99,7 +100,8 @@ session 不一定要由 smurg 啟動。你在自己的終端機裡啟動的 Clau
   也會這樣說。
 - **靠 hook 回報狀態和叫醒。** plugin 的 hook 回報它的狀態，跟其他 session 一樣。它結束一輪或開始一段對話時，會啟動一個
   背景 hook（Claude Code 的 `asyncRewake`）；它閒置時有 mail 進來，這個 hook 就用那行固定文字叫醒 Claude Code。沒有 plugin 的
-  hook 時，它沒有狀態，也不會被叫醒：mail 會等到它執行 `smurg check`。
+  hook 時，它沒有狀態，也不會被叫醒：mail 會等到它執行 `smurg check`。它還沒送過任何 hook 時，寄 mail 或派任務給它的一方
+  會被告知（`smurg cannot wake it`）。
 - **plugin 會核准 smurg 自己的單純指令。** 在你每個載入了 plugin 的 Claude Code 裡，每次 Bash 呼叫只有一個單純的 `smurg`
   指令時（沒有 `&&`、`;`、管線、重新導向或 `$(…)`），只讀的指令（`check`、`agents`、`task list/show`、`session me`、`skills`、
   `status`、`version`、`--help`）Claude Code 不會先問你；agent 自己的 `send`、`reply`、`task start`、`task done`，檔案來自工作
@@ -177,6 +179,7 @@ Reply with: smurg reply --id m_0123456789abcdef --body-file <file>
   提示詞是一段固定的前言加上任務說明。加上 `--worktree new:<name>` 時，任務會有自己的 git worktree，在新分支 `smurg/<name>` 上。
 - `smurg task start --to <機器>/<session> --spec-file <檔案>`：收件端的機器同意的話，smurg 會把任務以 `task` 類型的 mail 交給
   那個正在跑的 agent，並叫醒它。這個 agent 在原地工作（沒有 worktree）。一個 agent 最多同時有 8 個等待中或進行中的任務。
+  還沒載入 plugin 的註冊 Claude Code 一樣會拿到任務，但叫不醒：派任務的一方會被告知，agent 要等使用者下次對它說話才會看到。
   跑 smurg 0.8.3 的機器收不了這種任務，派任務的那一方會這樣說。
 
 收件端的機器放行任務的方式跟 mail 一樣：預設會放行；設成 `ask` 時，任務會先在主人的收件匣等著。

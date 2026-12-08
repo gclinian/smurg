@@ -10,6 +10,7 @@ import { explainError } from '../api/refusals.ts';
 import { toTransportError } from '../api/transport.ts';
 import { useApp } from '../app/context.tsx';
 import { useT } from '../i18n/i18n.ts';
+import { olderDaemon } from '../state/model.ts';
 import { notify } from '../state/notices.ts';
 import { useStore } from '../state/store.ts';
 import { openSession } from '../state/ui.ts';
@@ -51,6 +52,8 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
   const me = useStore(model.status, (s) => s?.account?.user_id ?? null);
   const here = useStore(model.status, (s) => s?.machine_id ?? null);
   const sessionsHere = useStore(model.sessions, (all) => (here ? all[here] : undefined));
+  // A daemon of an older smurg cannot "always" allow a held task (it refuses it): the button is not offered.
+  const older = useStore(model.status, olderDaemon);
   const [busy, setBusy] = useState(false);
   const [whole, setWhole] = useState<InboxItem | null>(null);
   const [loadingWhole, setLoadingWhole] = useState(false);
@@ -156,16 +159,18 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
             <Button variant={gone ? 'secondary' : 'primary'} size="sm" disabled={busy} onClick={() => void answerTask('allow')}>
               {t('inbox.runTask')}
             </Button>
-            <Button size="sm" disabled={busy} onClick={() => void answerTask('always')} title={t('inbox.taskAlwaysNote', { member: k.from_member })}>
-              {t('inbox.alwaysAllow')}
-            </Button>
+            {!older && (
+              <Button size="sm" disabled={busy} onClick={() => void answerTask('always')} title={t('inbox.taskAlwaysNote', { member: k.from_member })}>
+                {t('inbox.alwaysAllow')}
+              </Button>
+            )}
             {!gone && (
               <Button variant="danger" size="sm" disabled={busy} onClick={() => void answerTask('deny')}>
                 {t('inbox.deny')}
               </Button>
             )}
           </div>
-          <p className="card-note">{t('inbox.taskAlwaysNote', { member: k.from_member })}</p>
+          <p className="card-note">{older ? t('settings.olderDaemon') : t('inbox.taskAlwaysNote', { member: k.from_member })}</p>
         </article>
       );
     }

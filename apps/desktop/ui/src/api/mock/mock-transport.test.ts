@@ -12,6 +12,36 @@ const connected = async () => {
 };
 
 describe('the mock daemon applies the rules the screens depend on', () => {
+  it('a damaged grants.json closes the machine’s default, as the daemon does, until the owner opens it', async () => {
+    const mock = new MockTransport({ damagedGrants: true });
+    await new Promise((r) => setTimeout(r, 0));
+    const status = await mock.request('status', {});
+    expect(status.default_grant).toEqual({ role: 'viewer', mail: 'ask' });
+    expect(status.problems).toEqual([
+      'a grants.json was damaged: every member without a grant of their own is viewer with mail: ask on this machine until you open it again (smurg grant --default --mail allow)',
+    ]);
+    expect(status.workspaces[0]?.problems?.[0]).toContain('every member is viewer with mail: ask on this machine until you open it again (smurg grant --default --mail allow)');
+    const sofia = (await mock.request('members', {})).members.find((m) => m.name === 'Sofia');
+    expect(sofia).toMatchObject({ grant: { role: 'viewer', mail: 'ask' }, grant_is_default: true });
+    await mock.request('grant.default', { mail: 'allow' });
+    const after = await mock.request('status', {});
+    expect(after.default_grant).toEqual({ role: 'viewer', mail: 'allow' });
+    expect(after.problems).toEqual([]);
+  });
+
+  it('a daemon of an older smurg answers status without api and refuses the new ops', async () => {
+    const mock = new MockTransport({ older: true });
+    await new Promise((r) => setTimeout(r, 0));
+    const status = await mock.request('status', {});
+    expect(status.api).toBeUndefined();
+    expect(status.default_grant).toBeUndefined();
+    await expect(mock.request('settings.set', { approve_messages: false })).rejects.toMatchObject({ code: 'bad_request' });
+    await expect(mock.request('grant.default', { mail: 'ask' })).rejects.toMatchObject({ code: 'bad_request' });
+    const members = await mock.request('members', {});
+    expect(members.default_grant).toBeUndefined();
+    expect(members.members.find((m) => m.name === 'Sofia')?.grant).toEqual({ role: 'viewer', mail: 'ask' });
+  });
+
   it('types only with the agent role and resizes only here', async () => {
     const mock = await connected();
     await expect(mock.request('session.input', { machine: M.ravi, session: 's_3c00000000000001', data: textToBase64('x') })).rejects.toMatchObject({ code: 'forbidden' });

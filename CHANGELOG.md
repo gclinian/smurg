@@ -41,12 +41,45 @@ reach your agents without a click, and that a task can go to an agent that runs 
   `task list`, `task show`, `session me`, `skills`, `status`, `version` and the help forms (`smurg help …`,
   `smurg … --help`) no longer need a click in Claude Code, and neither do an agent's own `send`, `reply`,
   `task start` and `task done`, when the command is one plain `smurg` command (no `&&`, `;`, pipe, redirection,
-  `$(…)` or `$`), `smurg` there is smurg itself, the options are the command's own, and a `--body-file` or
+  `$(…)`, backtick, or `$` outside single quotes), `smurg` there is smurg itself, the options are the command's own, and a `--body-file` or
   `--spec-file` is a regular file in the working folder or a temporary folder that is not a secret file and not in a `.git` folder.
   `smurg settings --approve-messages off` (or the switch in the app) makes Claude Code ask before those four
   again; the hook reads it from `config.json`, and a file it cannot read counts as off. `smurg setup` and the
   commands that change who is trusted or what runs keep Claude Code's own prompt. An agent that was told
   something false can now send text to your workspaces' members without you seeing the command first.
+- **Changed: `smurg setup` in your own terminal speaks to you.** Outside Claude Code its `Next:` line has no
+  "tell your user", and the agent and wake steps say `skip … not inside Claude Code`; `--json` carries both
+  texts (`next.text` for an agent, `next.person`). A join that waits says how long (`for 3 min`, not a clock)
+  and why (`last try: …`, for example that no machine of the workspace's owner is online), in `smurg setup` and
+  `smurg status`; a second join of that workspace into another folder is refused while it waits. A daemon that
+  runs but does not answer in 20 s is named with its pid and its last log lines, and `Next:` says how to stop it
+  (the same for `smurg daemon --background`). A background start that misses its 15 s ends the process it
+  started. When the plugin was loaded once and its line stays, `Next:` says to run `smurg plugin install` and
+  `/reload-plugins` again.
+- **Changed: the sender is told when smurg cannot wake an agent.** A task given to a registered Claude Code that
+  has not loaded the plugin (on this computer or another), and mail to one on this computer, say `smurg cannot
+  wake it (its Claude Code has not loaded the plugin): it sees … when its user next writes to it.` The task is
+  given all the same. A held task's line now says `smurg wakes you with the result, or when it is refused`.
+- **Fixed: a Claude Code registered again after a daemon restart** got a new name (`claude-2`) and lost its tasks
+  from `smurg task list`. It now gets its earlier name and workspace back when no live session holds the name,
+  and keeps the tasks it gave. Two registers of one Claude Code at the same moment: the second is refused (`this
+  Claude Code is being registered right now: try again`) instead of going on unguarded. The daemon the plugin
+  starts after a restart of the computer is no longer a child of the plugin's hook.
+- **Changed: the plugin's approval of messages** refuses a `--body-file` or `--spec-file` taken from the working
+  folder when that folder is your home folder or holds it (a temporary folder is still fine), accepts a
+  person's address in quotes (`--to '@Ann Lee'`), and reads `approve_messages: null` in `config.json` as on,
+  as the daemon does.
+- **Changed: an invite that was refused** says `the link may be wrong, expired or used up, or the computer that
+  made it is not running smurg now`.
+- **Changed: the installer, run by Claude Code,** tells it to ask its user before a running daemon is restarted
+  and to use the full path while the folder is not on `PATH`, instead of naming commands that stop the daemon or
+  edit a shell profile.
+- **Changed: the app** shows none of the new settings (the default row, the two switches, "Always allow" on a
+  held task) against a daemon of an older smurg, and says how to restart it instead of showing a default it
+  does not have. A member with a grant of their own has "Follow the default"; for a member who follows it, the
+  form says that saving gives them a grant of their own. "Let it through" for everyone else says that a task for
+  this computer starts a new Claude Code session here. The note under damaged files says how to open the
+  default again.
 - **Changed: the guide** asks for one plain smurg command per Bash call, tells an agent to answer another
   member's agent's question about the workspace from the workspace folder without asking its user first (no
   secrets, nothing from outside the folder), and says that mail from an agent of your user that works for

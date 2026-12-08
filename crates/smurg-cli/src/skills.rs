@@ -163,6 +163,37 @@ mod tests {
         assert!(guide.contains("Put the text of `--body`, `--subject` and `--title` in single quotes"));
     }
 
+    /// The guides say what `smurg setup`, `smurg join` and `smurg task start` now print (stream S8,
+    /// B11): the plugin installed again when its line stays, a join that waits because no machine of
+    /// the owner is online, a refused invite, a daemon that does not answer, and an agent smurg
+    /// cannot wake.
+    #[test]
+    fn the_guides_follow_what_the_commands_print() {
+        let setup = flat(reference("setup"));
+        assert!(setup.contains(
+            "If `/reload-plugins` was already done and the line stays, run `smurg plugin install`, then ask your user for `/reload-plugins` again."
+        ));
+        assert!(setup.contains("no computer of the workspace's owner is online now"));
+        assert!(setup.contains("a join of the same workspace into another folder is refused"));
+        assert!(setup.contains(
+            "the link may be wrong, expired or used up, or the computer that made it is not running smurg now"
+        ));
+        assert!(setup.contains("a smurg daemon runs (with its pid) but did not answer, ask your user"));
+        let errors = flat(reference("errors"));
+        assert!(errors.contains(
+            "the link may be wrong, expired or used up, or the computer that made it is not running smurg now"
+        ));
+        assert!(errors.contains("this Claude Code is being registered right now"));
+        let guide = flat(GUIDES[0].text);
+        assert!(guide.contains("`smurg cannot wake it (its Claude Code has not loaded the plugin)`"));
+        assert!(guide.contains("the answer says `smurg cannot wake it`"));
+        assert!(
+            flat(reference("tasks"))
+                .contains("smurg cannot wake it (its Claude Code has not loaded the plugin)")
+        );
+        assert!(flat(reference("tasks")).contains("the tasks you gave and the ones you work on"));
+    }
+
     /// The stub sends an agent to the setup guide instead of telling it to do nothing (section 7.2).
     #[test]
     fn the_stub_points_to_the_setup_guide() {
@@ -207,6 +238,14 @@ mod tests {
         assert!(
             flat(crate::SKILL_STUB).contains("Run each smurg command alone, one plain command per Bash call")
         );
+        // The stub says what the plugin approves as the guide does, not that it approves every
+        // command (stream S8, B1).
+        assert!(flat(crate::SKILL_STUB).contains(
+            "smurg's plugin then approves its read-only commands and `send`, `reply`, `task start` and \
+             `task done` without asking your user. `smurg setup` and the commands that change who is \
+             trusted always ask."
+        ));
+        assert!(!crate::SKILL_STUB.contains("approves its own commands"));
         for text in all_texts() {
             let mut fenced = false;
             for line in text.lines() {

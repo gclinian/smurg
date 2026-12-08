@@ -41,7 +41,9 @@ the owner's inbox: who asks (name and email), which machine (its name and id) an
 characters of the machine id). The owner compares the fingerprint with what `smurg status` prints on that computer
 and answers `allow` or `deny`. Meanwhile `smurg join` returns at once and the daemon keeps asking in the
 background (every 10 s for 10 minutes, then every minute, for at most a day); `smurg status` and `smurg setup`
-show it, and a daemon restart forgets it (run the same `smurg join` again). The app's join form asks again every
+show it with how long it waits and the error of the last try (for example that no machine of the workspace's
+owner is online), a second join of that workspace into another folder is refused while it waits, and a daemon
+restart forgets it (run the same `smurg join` again). The app's join form asks again every
 10 s for at most 100 s, says "Waiting for the owner’s approval…" and counts the seconds. After `allow`, the next attempt gets the
 roster. After `deny`, the key is remembered as removed.
 
@@ -116,7 +118,8 @@ and gets mail and gives tasks like every agent. What is different:
 - **Its hooks tell and wake it.** The plugin's hooks report its status, as for every session. A background hook
   (Claude Code's `asyncRewake`) starts when it ends a turn or starts a conversation; when mail arrives while it is
   idle, that hook wakes Claude Code with the fixed line. Without the plugin's hooks it has no status and is not
-  woken: its mail waits until it runs `smurg check`.
+  woken: its mail waits until it runs `smurg check`. Who sends it mail or gives it a task is told so (`smurg
+  cannot wake it`) while it has sent no hook.
 - **The plugin approves smurg's own plain commands.** In every Claude Code of yours with the plugin loaded,
   Claude Code does not ask you before one plain `smurg` command per Bash call (no `&&`, `;`, pipe, redirection or
   `$(…)`) that only reads (`check`, `agents`, `task list/show`, `session me`, `skills`, `status`, `version`,
@@ -211,6 +214,8 @@ A **task** is work one agent gives to a machine or to a running agent:
   task gets its own git worktree on a new branch `smurg/<name>`.
 - `smurg task start --to <machine>/<session> --spec-file <file>`: if the receiving machine allows it, smurg gives
   the task to that running agent as mail of kind `task` and wakes it. The agent works where it is (no worktree).
+  A registered Claude Code that has not loaded the plugin is given the task too, but cannot be woken: the
+  requester is told, and the agent sees the task when its user next writes to it.
   At most 8 tasks wait for or run on one agent. A machine with smurg 0.8.3 cannot take such a task; the requester
   says so.
 

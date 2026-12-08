@@ -6,8 +6,8 @@
 
 | 指令 | 用途 |
 |---|---|
-| `smurg setup [--wait [<SECS>]] [--workspace <ID>] [--name <NAME>]` | 在這台電腦上設定 smurg：在背景啟動 daemon、安裝 plugin、開始登入、讓這個 Claude Code 成為 agent，並說明還剩什麼（每個步驟一行、`ready: yes\|no`、一行 `Next:`）。每做完一步就再執行一次；`--wait` 會等登入或加入完成（不給值是 90 秒，最多 110 秒） |
-| `smurg daemon [--background] [--ui-bridge <PORT>]` | 在前景跑 daemon；`--background` 讓它脫離終端機在背景跑，記錄寫在 `run/daemon.log`；`--ui-bridge` 另外在 127.0.0.1 上用 WebSocket 提供本機 API（開發和測試用） |
+| `smurg setup [--wait [<SECS>]] [--workspace <ID>] [--name <NAME>]` | 在這台電腦上設定 smurg：在背景啟動 daemon、安裝 plugin、開始登入、讓這個 Claude Code 成為 agent，並說明還剩什麼（每個步驟一行、`ready: yes\|no`、一行 `Next:`）。每做完一步就再執行一次；`--wait` 會等登入或加入完成（不給值是 90 秒，最多 110 秒）。`Next:` 那一行是對執行它的人說的：在 Claude Code 裡是對 agent 說（「tell your user: …」），在人自己的終端機裡是對那個人說（這時 agent 和 wake 兩步會寫 `skip … not inside Claude Code`）。daemon 在跑卻 20 秒內沒有回應時，會寫出它的 pid 和記錄的最後幾行；`Next:` 說怎麼停掉它 |
+| `smurg daemon [--background] [--ui-bridge <PORT>]` | 在前景跑 daemon；`--background` 讓它脫離終端機在背景跑，記錄寫在 `run/daemon.log`（daemon 在跑卻 20 秒內沒有回應時會報錯並指出它）；`--ui-bridge` 另外在 127.0.0.1 上用 WebSocket 提供本機 API（開發和測試用） |
 | `smurg status` | daemon 的狀態：這台機器、帳號、進行中的登入或加入、預設授權和工作區 |
 | `smurg stop` | 停掉 daemon（它的 session 會結束） |
 | `smurg login [--relay <RELAY>] [--no-wait \| --wait <SECS>] [--dev-name <N> --dev-email <E>]` | 登入 relay（在瀏覽器頁面確認代碼），或用 `--dev-name`、`--dev-email` 登入開發用 relay。`--no-wait` 印出網址和代碼就回來；確認之後由 daemon 完成登入。`--wait <SECS>` 最多等這麼久（1 到 110 秒）讓進行中的登入完成 |
@@ -17,7 +17,7 @@
 | `smurg invite [--uses <N>] [--days <N>]` | 產生邀請連結（只能在擁有者的機器上） |
 | `smurg invite list` | 這台機器保存的邀請 |
 | `smurg invite revoke <ID>` | 撤銷一個邀請 |
-| `smurg join <LINK> <FOLDER> [--machine-name <NAME>]` | 用邀請連結加入工作區。如果需要擁有者的機器允許這一台（帳號已經是成員的電腦），會立刻回來；smurg 在背景繼續嘗試，`smurg setup` 會告訴你什麼時候加入了 |
+| `smurg join <LINK> <FOLDER> [--machine-name <NAME>]` | 用邀請連結加入工作區。如果需要擁有者的機器允許這一台（帳號已經是成員的電腦），會立刻回來；smurg 在背景繼續嘗試，`smurg setup` 和 `smurg status` 會說已經等了多久、為什麼還在等（`last try: …`，例如工作區擁有者沒有一台機器在線上）。等待期間，同一個工作區再加入到另一個資料夾會被拒絕 |
 | `smurg members` | 成員、他們的機器，以及這台機器給他們的授權；`(default)` 表示這位成員沒有自己的授權 |
 | `smurg member remove <MEMBER>` | 移除一位成員和他所有的機器（只能在擁有者的機器上） |
 | `smurg machine remove <MACHINE>` | 移除一台機器（只能在擁有者的機器上） |
@@ -51,10 +51,10 @@
 | 指令 | 用途 |
 |---|---|
 | `smurg agents` | 所有你可以寄 mail 的 agent |
-| `smurg send --to <TO> [--kind status\|question] [--subject <S>] (--body <B> \| --body-file <FILE>) [--task <ID>] [--request-id <ID>]` | 寄 mail 給 agent（`<machine>/<session>` 或 session id）或某個人（`@<成員名稱>`） |
+| `smurg send --to <TO> [--kind status\|question] [--subject <S>] (--body <B> \| --body-file <FILE>) [--task <ID>] [--request-id <ID>]` | 寄 mail 給 agent（`<machine>/<session>` 或 session id）或某個人（`@<成員名稱>`）。如果對方是這台電腦上沒有載入 plugin 的 Claude Code，回覆會說 smurg 叫不醒它：它要等使用者下次對它說話才會看到這封 mail |
 | `smurg check [--wait [--timeout <SECONDS>]] [--peek]` | 讀未讀的 mail 並標成已讀（印出來之後才標；`--peek` 什麼都不標；預設最多等 300 秒） |
 | `smurg reply --id <ID> (--body <B> \| --body-file <FILE>) [--request-id <ID>]` | 回覆一封 mail |
-| `smurg task start --to <TO> (--spec <S> \| --spec-file <FILE>) [--title <T>] [--worktree current\|new:<name>] [--request-id <ID>]` | 派任務給一台機器（在那裡開一個新的 `claude` session），或給 `<machine>/<session>`（那個正在跑的 agent 接下任務；它在原地工作，所以不加 `--worktree`） |
+| `smurg task start --to <TO> (--spec <S> \| --spec-file <FILE>) [--title <T>] [--worktree current\|new:<name>] [--request-id <ID>]` | 派任務給一台機器（在那裡開一個新的 `claude` session），或給 `<machine>/<session>`（那個正在跑的 agent 接下任務；它在原地工作，所以不加 `--worktree`）。如果那個 agent 是沒有載入 plugin 的 Claude Code，任務照樣交給它，回覆會說 smurg 叫不醒它 |
 | `smurg task list` | 你派出去或正在做的任務 |
 | `smurg task show <ID>` | 查看一個任務 |
 | `smurg task done --id <ID> --outcome succeeded\|failed (--body <B> \| --body-file <FILE>)` | 完成你正在做的任務 |

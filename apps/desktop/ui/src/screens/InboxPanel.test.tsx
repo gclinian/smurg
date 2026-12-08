@@ -60,6 +60,18 @@ describe('the inbox', () => {
     expect(mock.tasks.find((t) => t.id === 't_00000000000000a3')?.state).toBe('refused');
   });
 
+  it('a daemon of an older smurg gets no Always allow on a held task, and the card says how to restart it', async () => {
+    const { renderApp } = await withApp(new MockTransport({ older: true }));
+    renderApp(<InboxPanel />);
+    const task = screen.getByRole('article', { name: 'Task from Ravi waiting for your allow' });
+    expect(within(task).queryByRole('button', { name: 'Always allow' })).toBeNull();
+    expect(within(task).getByRole('button', { name: 'Deny' })).toBeTruthy();
+    expect(task.textContent).toContain('The smurg daemon on this computer is an older version. Restart it to use these settings: smurg stop, then smurg setup.');
+    expect(task.textContent).not.toContain('Always allow lets');
+    // Held mail had "always" in that smurg too.
+    expect(within(staging()).getByRole('button', { name: 'Always allow' })).toBeTruthy();
+  });
+
   it('Always allow on a held task runs it and lets mail and tasks from that member through', async () => {
     const user = userEvent.setup();
     const { renderApp, mock } = await withApp();
