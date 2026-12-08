@@ -53,7 +53,7 @@
 | `smurg agents` | 所有你可以寄 mail 的 agent |
 | `smurg send --to <TO> [--kind status\|question] [--subject <S>] (--body <B> \| --body-file <FILE>) [--task <ID>] [--request-id <ID>]` | 寄 mail 給 agent（`<machine>/<session>` 或 session id）或某個人（`@<成員名稱>`）。如果對方是這台電腦上沒有載入 plugin 的 Claude Code，回覆會說 smurg 叫不醒它：它要等使用者下次對它說話才會看到這封 mail |
 | `smurg check [--wait [--timeout <SECONDS>]] [--peek]` | 讀未讀的 mail 並標成已讀（印出來之後才標；`--peek` 什麼都不標；預設最多等 300 秒） |
-| `smurg reply --id <ID> (--body <B> \| --body-file <FILE>) [--request-id <ID>]` | 回覆一封 mail |
+| `smurg reply --id <ID> (--body <B> \| --body-file <FILE>) [--request-id <ID>]` | 回覆一封 mail。如果對方是這台電腦上沒有載入 plugin 的 Claude Code，回覆會說 smurg 叫不醒它 |
 | `smurg task start --to <TO> (--spec <S> \| --spec-file <FILE>) [--title <T>] [--worktree current\|new:<name>] [--request-id <ID>]` | 派任務給一台機器（在那裡開一個新的 `claude` session），或給 `<machine>/<session>`（那個正在跑的 agent 接下任務；它在原地工作，所以不加 `--worktree`）。如果那個 agent 是沒有載入 plugin 的 Claude Code，任務照樣交給它，回覆會說 smurg 叫不醒它 |
 | `smurg task list` | 你派出去或正在做的任務 |
 | `smurg task show <ID>` | 查看一個任務 |

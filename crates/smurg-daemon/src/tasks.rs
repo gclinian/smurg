@@ -113,8 +113,8 @@ pub fn preamble(task: &Task, from_member: &str, from_email: &str, giver: Giver) 
          {written}\n\
          \n\
          When you are done run: `smurg task done --id {id} --outcome succeeded|failed --body-file <file>`\n\
-         Write the result to that file first, with your file tool: what you did, what you found, what is left. `--outcome failed` means only that you could not do the task.\n\
-         To ask the requester a question run: `smurg send --to {from} --kind question --task {id} --subject … --body-file …` and end your turn; smurg wakes you with the answer.\n\
+         Write the result to that file first, with your file tool, in your working folder or a temporary folder: what you did, what you found, what is left. `--outcome failed` means only that you could not do the task.\n\
+         To ask the requester a question run: `smurg send --to {from} --kind question --task {id} --subject '…' --body-file …` and end your turn; smurg wakes you with the answer.\n\
          Do not wait in a loop.\n\
          Run each smurg command alone, with nothing added to the command.\n\
          \n\

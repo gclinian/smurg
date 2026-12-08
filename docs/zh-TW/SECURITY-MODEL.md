@@ -252,27 +252,29 @@ smurg 會自己刪除的東西（啟動時和每小時一次）：超過 30 天�
 
 ## 沒有驗證過的部分
 
-- 還沒有人看過桌面視窗：在 Linux 上從來沒有打開過（沒有顯示器），在 macOS 上是在看不到畫面的情況下啟動的。頁面的
-  `Object.prototype` 凍結是在 Chrome 裡檢查的，不是在 app 自己的 WebKit 視窗裡。
+- 桌面視窗只在一台 Mac 上用過；在 Linux 上從來沒有打開過（沒有顯示器）。頁面的 `Object.prototype` 凍結是在 Chrome 裡檢
+  查的，不是在 app 自己的 WebKit 視窗裡。
 - Cloudflare Durable Object 的休眠和 Google 登入都沒有實際跑過（只用了 wrangler 的本機執行環境和 dev login）。
 - 連到真正 relay 的 TLS 沒有實際跑過（所有測試都走 loopback 的 HTTP）。
-- 真的 Claude Code 只從命令列用過（同一台 Mac 上兩個 daemon，兩個 agent 之間的信件），沒有透過桌面視窗用過；
-  那時沒有用它試過任務、worktree 或共用檔案。0.8.4 用它試過什麼，寫在下面。
+- 真的 Claude Code 用過的地方：命令列、一台 Mac 上的桌面視窗（0.8.1 和 0.8.2），以及同一個帳號的兩台電腦（0.8.3）。
+  0.8.4 用它試過什麼，寫在下面。
 - 註冊的 session（你自己啟動的 Claude Code）只在 Linux 上用 Claude Code 2.1.333 試過：兩個終端機裡的兩個 session、
   一次 `claude -p`、daemon 重新啟動和 `/clear`。macOS 上沒有試過，app 裡它的那一列也沒有人在視窗裡看過。它靠 Claude Code 的
   `asyncRewake` hook 以及 `CLAUDE_PID`、`CLAUDE_CODE_SESSION_ATTENDED` 兩個變數（後者沒有列在 Claude Code 的文件裡）。
 - Intel 的 macOS 和 arm64 的 Linux 都沒有跑過。
-- `smurg setup`、背景 daemon、自己註冊的 Claude Code、重新開機後由 plugin 再啟動 daemon、唯讀指令和 agent 自己訊息的核准，以及交給正在跑的
-  agent 的任務，都有自動測試，在 Linux 上以 Claude Code 的替身跑過。其中一部分在 2026-12-08 用真的 Claude Code（2.1.339）試過，只在 Linux 上：
-  同一台電腦上兩個帳號，加上開發用 relay，權限模式是 `default`，用這個分支的建置版本跑了三次（最後一次在 commit 63144f3，
-  也就是程式碼的最後一次變更）。Claude Code 執行了安裝的那一行和 `smurg setup`；在工作區資料夾裡打開的 Claude Code 自己註冊
-  （第一次）；給另一個帳號閒置的 agent 的問題，和給它正在跑的 agent 的任務，都叫醒了它，它的回答也叫醒了發問的一方。plugin 對訊息的
-  核准有實際看到生效：唯讀指令和 agent 單純的 `send`、`reply`、`task start`、`task done` 都沒有跳出權限詢問就執行了。複合指令
-  （`smurg check; echo exit=$?`，以及用 `;` 組出的回覆）則被詢問，這是照設計該有的結果。喚醒的那一行和 `smurg check` 改成要求
-  每個 smurg 指令單獨執行之後，第三次執行時被叫醒的 agent 照著做了，它的使用者沒有被詢問。沒有用真的 Claude Code 試過的：
-  `claude plugin marketplace add` 和 `claude plugin install` 本身（由替身回答）、重新開機後由 plugin 再啟動 daemon、任務在新
-  session 裡的第一個提示、Claude Code 的沙箱、macOS、共用的 relay、兩台電腦，以及會開新 session 的任務。macOS 上沿著父行程往上找（讀一次 `ps` 快照）有單元
-  測試，但這次的變更沒有在 Mac 上跑過，也沒有在那裡用真的 Claude Code 試過。
+- `smurg setup`、背景 daemon、自己註冊的 Claude Code、重新開機後由 plugin 再啟動 daemon、唯讀指令和 agent 自己訊息的核
+  准，以及交給正在跑的 agent 的任務，都有自動測試，在 Linux 上以 Claude Code 的替身跑過。其中一部分在 2026-12-08 用真
+  的 Claude Code（2.1.339）試過，只在 Linux 上：同一台電腦上兩個帳號，加上開發用 relay，權限模式是 `default`，用這個分
+  支的建置版本跑了三次（最後一次在 commit 63144f3；之後程式碼只改了任務在新 session 裡的第一個提示的文字，而那個提示沒
+  有試過）。Claude Code 執行了安裝的那一行和 `smurg setup`；在工作區資料夾裡打開的 Claude Code 自己註冊（第一次）；給
+  另一個帳號閒置的 agent 的問題，和給它正在跑的 agent 的任務，都叫醒了它，它的回答也叫醒了發問的一方。plugin 對訊息的
+  核准有實際看到生效：唯讀指令和 agent 單純的 `send`、`reply`、`task start`、`task done` 都沒有跳出權限詢問就執行了。
+  複合指令（`smurg check; echo exit=$?`，以及用 `;` 組出的回覆）則被詢問，這是照設計該有的結果。喚醒的那一行和 `smurg
+  check` 改成要求每個 smurg 指令單獨執行之後，第三次執行時被叫醒的 agent 和拿到任務的 agent 都照著做了，那些指令都沒有
+  跳出權限詢問。沒有用真的 Claude Code 試過的：`claude plugin marketplace add` 和 `claude plugin install` 本身（由替身
+  回答）、重新開機後由 plugin 再啟動 daemon、任務在新 session 裡的第一個提示、Claude Code 的沙箱、macOS、共用的 relay、
+  兩台電腦，以及會開新 session 的任務。macOS 上沿著父行程往上找（讀一次 `ps` 快照）有單元測試，但這次的變更沒有在 Mac
+  上跑過，也沒有在那裡用真的 Claude Code 試過。
 - smurg 指令的核准檢查的是 hook 自己的 `PATH`，不是 Claude Code 的 Bash 工具確切的 `PATH`（hook 看不到）：只在 Bash 工具的
   `PATH` 裡排在前面的 `smurg`，它不會發現。同樣地，相對路徑的 `--body-file` 是以 Claude Code 告訴 hook 的工作資料夾為準，而且
   檔案在核准之後、讀取之前仍可能改變。

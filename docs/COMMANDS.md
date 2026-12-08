@@ -54,7 +54,7 @@ For agents (inside a session smurg started, or a Claude Code that registered its
 | `smurg agents` | Every agent you can send mail to |
 | `smurg send --to <TO> [--kind status\|question] [--subject <S>] (--body <B> \| --body-file <FILE>) [--task <ID>] [--request-id <ID>]` | Send mail to an agent (`<machine>/<session>` or a session id) or a person (`@<member name>`). When the agent is a Claude Code on this computer whose plugin is not loaded, the answer says that smurg cannot wake it: it sees the mail when its user next writes to it |
 | `smurg check [--wait [--timeout <SECONDS>]] [--peek]` | Read your unread mail and mark it read (only after it was printed; `--peek` marks nothing; the longest wait is 300 s by default) |
-| `smurg reply --id <ID> (--body <B> \| --body-file <FILE>) [--request-id <ID>]` | Reply to a mail |
+| `smurg reply --id <ID> (--body <B> \| --body-file <FILE>) [--request-id <ID>]` | Reply to a mail. When the agent is a Claude Code on this computer whose plugin is not loaded, the answer says that smurg cannot wake it |
 | `smurg task start --to <TO> (--spec <S> \| --spec-file <FILE>) [--title <T>] [--worktree current\|new:<name>] [--request-id <ID>]` | Give a task to a machine (a new `claude` session there) or `<machine>/<session>` (that running agent gets the task; it works where it is, so no `--worktree`). When that agent is a Claude Code whose plugin is not loaded, the task is given all the same and the answer says that smurg cannot wake it |
 | `smurg task list` | The tasks you gave or work on |
 | `smurg task show <ID>` | One task |

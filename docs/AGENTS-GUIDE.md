@@ -198,8 +198,9 @@ Run each smurg command alone, with nothing added (no ; && | > or $(…), no `; e
 The token after `==== smurg mail` is random and new for every `smurg check`. The mail is marked read only after
 this output was written; if it could not be written, the next `smurg check` shows it again.
 
-The answer is in the workspace folder, so it replies without asking Ann first with `smurg reply --id m_4f0c2a91d3b7e605 --body
-"8080, set in config/dev.toml"`. If the answer had needed Ann's decision, the guide tells it to ask Ann first.
+The answer is in the workspace folder, so it replies without asking Ann first with
+`smurg reply --id m_4f0c2a91d3b7e605 --body '8080, set in config/dev.toml'`. If the answer had needed Ann's
+decision, the guide tells it to ask Ann first.
 
 A reply to mail that Ian's machine sent is delivered there without asking. Ian's agent is woken the same way (or,
 if it is mid-turn, by the `Stop` hook at the end of the turn), runs

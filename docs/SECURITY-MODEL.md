@@ -327,15 +327,13 @@ kept. Removed machine keys: at most 256.
 
 ## What was not verified
 
-- Nobody has looked at the desktop window: on Linux it was never opened (no display), on macOS the app was started
-  without a screen to see it on. The frozen `Object.prototype` of its page was checked in Chrome, not in the app's
-  own WebKit view.
+- The desktop window was used on one Mac only; on Linux it was never opened (no display). The frozen
+  `Object.prototype` of its page was checked in Chrome, not in the app's own WebKit view.
 - Cloudflare Durable Object hibernation and the Google login were not exercised (wrangler's local runtime only, dev
   login).
 - TLS to a real relay was not exercised (every test runs over loopback HTTP).
-- The real Claude Code was used from the command line only (two daemons on one Mac, mail between two agents),
-  never through the desktop window; no task, worktree or shared file was tried with it then. What was tried with
-  it for 0.8.4 is said below.
+- The real Claude Code was used from the command line, through the desktop window on one Mac (0.8.1 and 0.8.2), and
+  on two computers of one account (0.8.3). What was tried with it for 0.8.4 is said below.
 - Registered sessions (a Claude Code you started yourself) were tried on Linux only, with Claude Code 2.1.333: two
   sessions in two terminals, a `claude -p` run, a daemon restart and `/clear`. Not on macOS, and nobody has seen
   their row in the app's window. They rely on Claude Code's `asyncRewake` hooks and on the variables `CLAUDE_PID`
@@ -345,14 +343,15 @@ kept. Removed machine keys: at most 256.
   again after a restart, the approval of read-only commands and of an agent's own messages, and tasks to a running
   agent have automated tests, run on Linux with a stand-in for Claude Code. Some of them were tried with the real
   Claude Code (2.1.339) on 2026-12-08, on Linux only, on one computer with two accounts and the dev relay, in
-  permission mode `default`, in three runs with builds of this branch (the last at commit 63144f3, the last change
-  to the code): Claude Code ran the install line and `smurg setup`, a Claude Code opened in a workspace folder
-  registered itself (first run), and a question to the other account's idle agent and a task to its running agent
-  each woke it and its answer woke the asker. The plugin's approval of messages was seen to work: read-only
-  commands and an agent's plain `send`, `reply`, `task start` and `task done` ran without a permission prompt. A
-  compound command (`smurg check; echo exit=$?`, and a reply built with `;`) was asked, as designed. After the
-  wake line and `smurg check` were made to say to run each smurg command alone, the woken agent in the third run
-  did so, and its person was asked nothing. Not tried with the real Claude Code: `claude plugin marketplace add`
+  permission mode `default`, in three runs with builds of this branch (the last at commit 63144f3; after it the
+  code changed only in the text of a task's first prompt in a new session, which was not tried): Claude Code ran
+  the install line and `smurg setup`, a Claude Code opened in a workspace folder registered itself (first run), and
+  a question to the other account's idle agent and a task to its running agent each woke it and its answer woke the
+  asker. The plugin's approval of messages was seen to work: read-only commands and an agent's plain `send`,
+  `reply`, `task start` and `task done` ran without a permission prompt. A compound command (`smurg check; echo
+  exit=$?`, and a reply built with `;`) was asked, as designed. After the wake line and `smurg check` were made to
+  say to run each smurg command alone, the woken agent and the agent that got the task in the third run did so, and
+  those commands brought no permission prompt. Not tried with the real Claude Code: `claude plugin marketplace add`
   and `claude plugin install` themselves (a stand-in answered them), the plugin that starts the daemon again after
   a restart of the computer, the first prompt of a task in a new session, Claude Code's sandbox, macOS, the shared
   relay, two computers, and a task that starts a new session. The walk up a process's parents on macOS (one `ps`
