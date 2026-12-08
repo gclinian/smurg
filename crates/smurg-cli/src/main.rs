@@ -32,7 +32,7 @@ use smurg_proto::types::{
     Address, InboxAnswer, MailKind, MailPolicy, Role, SessionKind, TaskOutcome, WorktreeSpec,
 };
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The stub of `skills/smurg/SKILL.md`, written into the plugin directory by the daemon.
 pub const SKILL_STUB: &str = include_str!("../skill/SKILL.md");
@@ -932,7 +932,10 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 None => say!("account: not logged in (local account)"),
             }
             render::status_lines(&r);
-            render::workspaces(&r.workspaces);
+            // While a join waits, the hint to create a workspace is not the next step.
+            if !(r.workspaces.is_empty() && r.joins.iter().any(|j| j.waiting)) {
+                render::workspaces(&r.workspaces);
+            }
             Ok(())
         }
         Cmd::Stop => {
@@ -1645,7 +1648,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            render::task_started(&r.task, to_agent);
+            render::task_started(&r.task, to_agent, r.cannot_wake);
             Ok(())
         }
         Cmd::Task(TaskCmd::List) => {
@@ -1818,12 +1821,21 @@ fn daemon_background(ui_bridge: Option<u16>, json: bool) -> Result<(), CliError>
         return Ok(());
     }
     let mut c = Client::connect()?;
+    // A daemon that took the connection and hangs is said as `smurg setup` says it, after as long.
+    c.limit_calls(Instant::now() + setup::CALL_LIMIT, setup::CALL_LIMIT);
+    let no_answer = |e: CliError| {
+        if e.code == ErrorCode::Timeout {
+            CliError::new(ErrorCode::Unavailable, setup::no_answer_detail().1)
+        } else {
+            e
+        }
+    };
     let (version, pid) = match c.call(StatusParams {}) {
         Ok(st) => (Some(st.version), Some(st.pid)),
         // Only a daemon of an older smurg (its `session.me` has no standing) is reported as one;
         // any other refusal stands.
-        Err(e) if c.refused_by_older(&e)? => (None, None),
-        Err(e) => return Err(e),
+        Err(e) if c.refused_by_older(&e).map_err(no_answer)? => (None, None),
+        Err(e) => return Err(no_answer(e)),
     };
     if json {
         return print_json(&serde_json::json!({

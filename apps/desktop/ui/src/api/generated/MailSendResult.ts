@@ -12,4 +12,9 @@ mail: Mail,
 /**
  * True when the recipient's machine is not reachable now; it is resent when it is.
  */
-queued: boolean, };
+queued: boolean, 
+/**
+ * True when the recipient is an agent of this machine that smurg cannot wake (a registered
+ * Claude Code that has not loaded the plugin); it sees the mail when its user next writes to it.
+ */
+cannot_wake?: boolean, };

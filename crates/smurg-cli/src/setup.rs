@@ -1,7 +1,8 @@
 //! `smurg setup` (section 2.1): Claude Code sets smurg up for its person. It starts the daemon in the
 //! background, installs the plugin, starts the login, registers the Claude Code that runs it, and says
 //! the state and the one next step each time it runs. Also the background start of the daemon
-//! ([`start_background`], used by `smurg daemon --background` and the plugin's `hook wait`) and the
+//! ([`start_background`], used by `smurg daemon --background`, which the plugin's `hook wait` runs
+//! through [`start_detached`]) and the
 //! plugin's install for a person's own Claude Code ([`install_plugin`]).
 
 use crate::client::{self, CliError, Client};
@@ -27,7 +28,9 @@ const SETUP_BUDGET: u64 = 110;
 const WAIT_DEFAULT: u64 = 90;
 /// The longest time setup waits for one answer of the daemon (a daemon that took the connection and
 /// then hangs is reported as one that did not answer).
-const CALL_LIMIT: Duration = Duration::from_secs(20);
+pub const CALL_LIMIT: Duration = Duration::from_secs(20);
+/// How long a start that missed its time waits for its child to end after `SIGTERM`, before `SIGKILL`.
+const END_GRACE: Duration = Duration::from_secs(2);
 /// smurg's own relay.
 const SMURG_RELAY: &str = "https://relay.smurg.ai";
 /// The words of the daemon's lock refusal: another daemon holds the state folder.
@@ -160,13 +163,6 @@ pub fn start_background() -> Result<Started, CliError> {
         .spawn()
         .map_err(|e| CliError::new(ErrorCode::Internal, format!("cannot start the daemon: {e}")))?;
     let child_pid = child.id();
-    // A caller that runs on (the plugin's `hook wait`) stays the daemon's parent: a thread waits for
-    // the child, so a daemon that ends later is not left a zombie that still holds its pid.
-    let reap = |mut child: std::process::Child| {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-    };
     let deadline = Instant::now() + START_WAIT;
     let running = |log: PathBuf| Started {
         started: false,
@@ -187,7 +183,6 @@ pub fn start_background() -> Result<Started, CliError> {
                 .map(|st| st.pid);
             match pid {
                 Ok(p) if p == child_pid => {
-                    reap(child);
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs())
@@ -202,10 +197,7 @@ pub fn start_background() -> Result<Started, CliError> {
                         log,
                     });
                 }
-                Ok(_) => {
-                    reap(child);
-                    return Ok(running(log));
-                }
+                Ok(_) => return Ok(running(log)),
                 Err(_) => {}
             }
         }
@@ -220,7 +212,8 @@ pub fn start_background() -> Result<Started, CliError> {
             ));
         }
         if Instant::now() >= deadline {
-            reap(child);
+            // A failed start leaves nothing behind: its own child is ended.
+            end_child(&mut child, END_GRACE);
             return Err(CliError::new(
                 ErrorCode::Unavailable,
                 format!("{NO_ANSWER}: {} (log: {})", log_tail(&log, 3), log.display()),
@@ -228,6 +221,90 @@ pub fn start_background() -> Result<Started, CliError> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Ends a child this process started: `SIGTERM`, then `SIGKILL` when it has not ended after `grace`;
+/// it is waited for either way.
+fn end_child(child: &mut std::process::Child, grace: Duration) {
+    if let Some(pid) = i32::try_from(child.id())
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+    }
+    let until = Instant::now() + grace;
+    while Instant::now() < until {
+        if let Ok(Some(_)) = child.try_wait() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Starts the daemon in the background through a short-lived process (`<this exe> daemon
+/// --background`, its output discarded, waited for at most [`CALL_LIMIT`]): the daemon is then
+/// nobody's child in the caller's process tree. For the plugin's `hook wait`, which runs on inside
+/// Claude Code.
+pub fn start_detached() -> Result<(), CliError> {
+    let mut child = Command::new(std::env::current_exe()?)
+        .args(["daemon", "--background"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| CliError::new(ErrorCode::Internal, format!("cannot start the daemon: {e}")))?;
+    let until = Instant::now() + CALL_LIMIT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) if st.success() => return Ok(()),
+            Ok(Some(_)) => {
+                return Err(CliError::new(
+                    ErrorCode::Unavailable,
+                    "smurg daemon --background failed",
+                ));
+            }
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                end_child(&mut child, END_GRACE);
+                return Err(CliError::new(
+                    ErrorCode::Unavailable,
+                    "smurg daemon --background did not end in time",
+                ));
+            }
+        }
+    }
+}
+
+/// The pid of the daemon `run/daemon.started` names, when that process still runs.
+fn started_pid(paths: &smurg_daemon::StatePaths) -> Option<u32> {
+    read_started(&paths.daemon_started())
+        .map(|(pid, _)| pid)
+        .filter(|p| pid_alive(*p))
+}
+
+/// The detail of a daemon that took the connection and did not answer: `a smurg daemon runs (pid
+/// <n>) but did not answer in 20 s; the last log lines: <tail>` (the pid when `run/daemon.started`
+/// names a process that runs).
+pub fn no_answer_detail() -> (Option<u32>, String) {
+    let paths = daemon_paths().ok();
+    let pid = paths.as_ref().and_then(started_pid);
+    let tail = paths
+        .as_ref()
+        .map(|p| log_tail(&p.daemon_log(), 3))
+        .unwrap_or_default();
+    let who = match pid {
+        Some(p) => format!("a smurg daemon runs (pid {p})"),
+        None => "a smurg daemon runs".to_string(),
+    };
+    (
+        pid,
+        format!(
+            "{who} but did not answer in {} s; the last log lines: {tail}",
+            CALL_LIMIT.as_secs()
+        ),
+    )
 }
 
 /// The text of an open log from byte `from` on (at most 64 KiB of it).
@@ -540,8 +617,10 @@ pub struct Next {
     pub ask_user: Option<String>,
     /// The command to run then.
     pub run: Option<String>,
-    /// The whole `Next:` line.
+    /// The whole `Next:` line, as it speaks to an agent.
     pub text: String,
+    /// The same row as it speaks to a person in their own terminal (no "tell your user").
+    pub person: String,
 }
 
 /// `smurg setup --json`.
@@ -583,6 +662,8 @@ struct Later {
     /// The agent step failed.
     agent_fail: bool,
     join_wait: Option<(String, Option<String>)>,
+    /// The last try of the waiting join found no machine of the workspace's owner online.
+    no_owner_online: bool,
     join_fail: bool,
     workspace_todo: bool,
     agent_several: bool,
@@ -630,12 +711,6 @@ fn wait_key(st: &StatusResult) -> (bool, Option<String>, Vec<String>, usize) {
     )
 }
 
-/// `hh:mm` (UTC) of a time in ms since the epoch.
-fn hh_mm(ms: u64) -> String {
-    let s = ms / 1000 % 86_400;
-    format!("{:02}:{:02} UTC", s / 3600, s / 60 % 60)
-}
-
 /// The relay note of a login line.
 fn relay_note(relay: &str) -> String {
     if relay.trim_end_matches('/') == SMURG_RELAY {
@@ -648,6 +723,8 @@ fn relay_note(relay: &str) -> String {
 /// `smurg setup`.
 pub fn run(args: SetupArgs) -> Result<(), CliError> {
     let began = Instant::now();
+    // A person in their own terminal: no Claude Code and no session runs this command.
+    let person = !crate::inside::in_session();
     let budget_end = began + Duration::from_secs(SETUP_BUDGET);
     let mut steps: Vec<Step> = Vec::new();
 
@@ -753,6 +830,8 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
     }
     let mut older = false;
     let mut status: Option<StatusResult> = None;
+    // A daemon that took the connection and gave no answer: the pid of it, when known.
+    let mut no_answer: Option<Option<u32>> = None;
     if let Some(cl) = c.as_mut() {
         match probe(cl)? {
             Ok((st, o)) => {
@@ -762,7 +841,14 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
             Err(e) => {
                 // A daemon that took the connection and then did not answer is a failed step too.
                 daemon_fail = true;
-                let mut st = step("daemon", "fail", render::l(&e.message));
+                let detail = if e.code == ErrorCode::Timeout {
+                    let (pid, detail) = no_answer_detail();
+                    no_answer = Some(pid);
+                    detail
+                } else {
+                    render::l(&e.message)
+                };
+                let mut st = step("daemon", "fail", detail);
                 st.log = Some(log.to_string_lossy().into_owned());
                 steps.push(st);
             }
@@ -816,13 +902,17 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
 
     // 4. plugin
     let mut plugin_fail = false;
+    let mut plugin_done = false;
     if claude_fail {
         steps.push(step("plugin", "skip", "without the command `claude`"));
     } else if plugin_marked() {
         steps.push(step("plugin", "ok", "installed"));
     } else {
         match install_plugin(&claude) {
-            Ok(_) => steps.push(step("plugin", "done", "installed for Claude Code (user scope)")),
+            Ok(_) => {
+                plugin_done = true;
+                steps.push(step("plugin", "done", "installed for Claude Code (user scope)"));
+            }
             Err(e) => {
                 plugin_fail = true;
                 steps.push(step(
@@ -845,7 +935,7 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
     let mut later = match (skip_why, c.as_mut(), status.clone()) {
         (None, Some(c), Some(st)) => {
             let mut l = Later::default();
-            if let Err(e) = later_steps(c, st, &args, &cmd, false, true, &mut l) {
+            if let Err(e) = later_steps(c, st, &args, &cmd, false, true, person, &mut l) {
                 l.failed(&e);
             }
             l
@@ -890,7 +980,7 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
                 // `smurg setup` starts one.
                 let may_login = second_round_may_login(began.elapsed());
                 let mut l = Later::default();
-                if later_steps(c, st, &args, &cmd, registered, may_login, &mut l).is_ok() {
+                if later_steps(c, st, &args, &cmd, registered, may_login, person, &mut l).is_ok() {
                     later = l;
                 }
             }
@@ -929,9 +1019,11 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
     let next = next_step(&NextIn {
         cmd: &cmd,
         daemon_fail,
+        no_answer,
         older,
         claude_fail,
         plugin_fail,
+        plugin_done,
         later: &later,
         ready,
     });
@@ -955,7 +1047,12 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
         say!("{} {}: {}", s.state, s.step, s.detail);
     }
     say!("ready: {}", if report.ready { "yes" } else { "no" });
-    say!("Next: {}", report.next.text);
+    // The last line speaks to whoever runs the command: an agent, or a person in their terminal.
+    if person {
+        say!("Next: {}", report.next.person);
+    } else {
+        say!("Next: {}", report.next.text);
+    }
     Ok(())
 }
 
@@ -1019,9 +1116,11 @@ fn second_round_may_login(spent: Duration) -> bool {
 
 /// Steps 5 to 8 (login, workspace, agent, wake), into `l`. `cmd` is how later lines name smurg.
 /// `registered` is true when an earlier round of this run registered this Claude Code; `may_login`
-/// is false when no new login may be started (the line then says the login as it is). Every call to
+/// is false when no new login may be started (the line then says the login as it is). `person` is
+/// true when a person runs it in their own terminal (no Claude Code to register). Every call to
 /// the daemon keeps the limit of `c` ([`Client::limit_calls`]). On an error `l` holds the steps before
 /// it, and `l.at` names the step that failed.
+#[allow(clippy::too_many_arguments)]
 fn later_steps(
     c: &mut Client,
     mut st: StatusResult,
@@ -1029,6 +1128,7 @@ fn later_steps(
     cmd: &str,
     registered: bool,
     may_login: bool,
+    person: bool,
     l: &mut Later,
 ) -> Result<(), CliError> {
     // 5. login
@@ -1124,15 +1224,21 @@ fn later_steps(
     {
         any = true;
         let mut s = if j.waiting {
-            l.join_wait
-                .get_or_insert_with(|| (render::l(&j.name), j.machine.as_deref().map(render::l)));
+            if l.join_wait.is_none() {
+                l.join_wait = Some((render::l(&j.name), j.machine.as_deref().map(render::l)));
+                l.no_owner_online = j
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|e| e.starts_with(NO_OWNER_ONLINE));
+            }
             step(
                 "workspace",
                 "wait",
                 format!(
-                    "joining {}: waiting for the owner's machine to allow this one (since {})",
+                    "joining {}: waiting for the owner's machine to allow this one ({}){}",
                     render::l(&j.name),
-                    hh_mm(j.since)
+                    render::waited(j.since),
+                    render::last_try(j)
                 ),
             )
         } else {
@@ -1192,7 +1298,9 @@ fn later_steps(
     let started = client::started_session().is_some();
     let mut registered_now = registered;
     let mut is_agent = false;
-    if client::claude_pid().is_none() && !started {
+    if person {
+        l.steps.push(step("agent", "skip", "not inside Claude Code"));
+    } else if client::claude_pid().is_none() && !started {
         l.steps.push(step("agent", "skip", "not run by a Claude Code"));
     } else if let Some(me) = c.session_me()? {
         is_agent = true;
@@ -1257,6 +1365,8 @@ fn later_steps(
             "skip",
             "smurg started this Claude Code: smurg wakes it by itself",
         ));
+    } else if person {
+        l.steps.push(step("wake", "skip", "not inside Claude Code"));
     } else if !is_agent {
         l.steps.push(step("wake", "skip", "not an agent"));
     } else if std::env::var("CLAUDE_CODE_SESSION_ATTENDED").as_deref() == Ok("0") {
@@ -1304,36 +1414,107 @@ enum Older {
 struct NextIn<'a> {
     cmd: &'a str,
     daemon_fail: bool,
+    /// The daemon took the connection and did not answer (its pid, when known).
+    no_answer: Option<Option<u32>>,
     older: Older,
     claude_fail: bool,
     plugin_fail: bool,
+    /// This run installed the plugin.
+    plugin_done: bool,
     later: &'a Later,
     ready: bool,
 }
 
-/// The one `Next:` line: the first row of the table of section 2.1 that applies.
+/// One row of the `Next:` table: its text for an agent (`text`, with what it tells or asks its user
+/// and the command it runs) and its text for a person in their own terminal (`person`).
+fn row(
+    text: String,
+    person: String,
+    tell_user: Option<String>,
+    ask_user: Option<String>,
+    run: Option<String>,
+) -> Next {
+    Next {
+        tell_user,
+        ask_user,
+        run,
+        text,
+        person,
+    }
+}
+
+/// A row that tells the user `t`, then runs `run`: the person's text is `t` itself.
+fn tell_row(t: String, run: Option<String>) -> Next {
+    let (text, person) = match &run {
+        Some(r) => (
+            format!("tell your user: {t}. Then run: {r}"),
+            format!("{t}. Then run: {r}"),
+        ),
+        None => (format!("tell your user: {t}"), t.clone()),
+    };
+    row(text, person, Some(t), None, run)
+}
+
+/// A row that only runs `run`.
+fn run_row(run: String) -> Next {
+    row(
+        format!("run: {run}"),
+        format!("run: {run}"),
+        None,
+        None,
+        Some(run),
+    )
+}
+
+/// The sentence a person reads after the plugin was installed or is not loaded: what to do in each
+/// Claude Code that is open.
+const RELOAD_FOR_PERSON: &str = "in each Claude Code that is open, type /reload-plugins (or start a new one); a Claude Code opened in a workspace folder becomes an agent by itself";
+
+/// The one `Next:` line: the first row of the table of section 2.1 that applies, with its text for an
+/// agent and its text for a person.
 fn next_step(n: &NextIn<'_>) -> Next {
     let cmd = n.cmd;
     let l = n.later;
-    let tell = |t: String, run: Option<String>| Next {
-        text: match &run {
-            Some(r) => format!("tell your user: {t}. Then run: {r}"),
-            None => format!("tell your user: {t}"),
-        },
-        tell_user: Some(t),
-        ask_user: None,
-        run,
-    };
+    if let Some(pid) = n.no_answer {
+        // A daemon that runs and does not answer: `smurg daemon` would fail (another daemon runs);
+        // stopping it ends its sessions, so the user decides.
+        let a = "whether to stop that daemon (its sessions end)".to_string();
+        let run = format!("{cmd} setup");
+        let (how, person) = match pid {
+            Some(p) => (
+                format!("kill {p}"),
+                format!(
+                    "a smurg daemon runs but does not answer. To stop it (its sessions end): kill {p}, then run: {run}"
+                ),
+            ),
+            None => (
+                "they stop it in a terminal of their own".to_string(),
+                format!(
+                    "a smurg daemon runs but does not answer. To stop it (its sessions end), stop it where it runs, then run: {run}"
+                ),
+            ),
+        };
+        return row(
+            format!("ask your user {a}. Only if they say yes: {how}, then run: {run}"),
+            person,
+            None,
+            Some(a),
+            Some(run),
+        );
+    }
     if n.daemon_fail {
         let t = format!(
             "smurg could not start its daemon (see the log above). They can run \"{cmd} daemon\" in a terminal of their own"
         );
-        return Next {
-            text: format!("tell your user: {t}; then run: {cmd} setup"),
-            tell_user: Some(t),
-            ask_user: None,
-            run: Some(format!("{cmd} setup")),
-        };
+        return row(
+            format!("tell your user: {t}; then run: {cmd} setup"),
+            format!(
+                "smurg could not start its daemon (see the log above). Run \"{cmd} daemon\" in a terminal of its own; then run: {cmd} setup"
+            ),
+            Some(t),
+            None,
+            Some(format!("{cmd} setup")),
+        );
     }
     let a = "whether to restart smurg's daemon (the sessions smurg started end)".to_string();
     let run = match n.older {
@@ -1344,62 +1525,85 @@ fn next_step(n: &NextIn<'_>) -> Next {
             let t = format!(
                 "smurg's daemon runs an older smurg, which refuses {cmd} stop in this session. If they want it restarted (the sessions smurg started end, this one too), they run \"{cmd} stop\" in a terminal of their own, then \"{cmd} setup\""
             );
-            return Next {
-                text: format!("tell your user: {t}"),
-                tell_user: Some(t),
-                ask_user: None,
-                run: None,
-            };
+            return row(
+                format!("tell your user: {t}"),
+                format!(
+                    "smurg's daemon runs an older smurg, which refuses {cmd} stop in this session. To restart it (the sessions smurg started end, this one too), run \"{cmd} stop\" in a terminal of your own, then \"{cmd} setup\""
+                ),
+                Some(t),
+                None,
+                None,
+            );
         }
     };
     if let Some(run) = run {
-        return Next {
-            text: format!("ask your user {a}. Only if they say yes, run: {run}"),
-            tell_user: None,
-            ask_user: Some(a),
-            run: Some(run),
-        };
+        return row(
+            format!("ask your user {a}. Only if they say yes, run: {run}"),
+            format!(
+                "smurg's daemon runs an older smurg. To restart it (the sessions smurg started end), run: {run}"
+            ),
+            None,
+            Some(a),
+            Some(run),
+        );
     }
     if let Some((uri, code)) = &l.login_wait {
-        return tell(
-            format!("open {} and confirm the code {}", render::l(uri), render::l(code)),
-            Some(format!("{cmd} setup --wait")),
+        let t = format!("open {} and confirm the code {}", render::l(uri), render::l(code));
+        let run = format!("{cmd} setup --wait");
+        return row(
+            format!("tell your user: {t}. Then run: {run}"),
+            format!("{t}, then run: {run}"),
+            Some(t),
+            None,
+            Some(run),
         );
     }
     if l.login_fail {
-        return tell(
+        return tell_row(
             "smurg could not start the login (the line above)".to_string(),
             Some(format!("{cmd} setup")),
         );
     }
     if l.login_later {
-        return Next {
-            text: format!("run: {cmd} setup"),
-            tell_user: None,
-            ask_user: None,
-            run: Some(format!("{cmd} setup")),
-        };
+        return run_row(format!("{cmd} setup"));
     }
     if let Some((name, machine)) = &l.join_wait {
+        let run = format!("{cmd} setup --wait");
+        if l.no_owner_online {
+            return tell_row(
+                "no computer of the workspace's owner is online now; smurg keeps trying".to_string(),
+                Some(run),
+            );
+        }
         // The owner's machine that answered names itself in the roster it offered; before its first
         // answer only the workspace is known.
-        let who = match machine {
-            Some(m) => format!("their computer {m}"),
-            None => format!("their computer that is in the workspace {name}"),
+        let (who, yours) = match machine {
+            Some(m) => (format!("their computer {m}"), format!("your computer {m}")),
+            None => (
+                format!("their computer that is in the workspace {name}"),
+                format!("your computer that is in the workspace {name}"),
+            ),
         };
-        return tell(
-            format!("{who} must allow this one (there: smurg inbox, or ask the Claude Code there)"),
-            Some(format!("{cmd} setup --wait")),
+        let rest = "must allow this one (there: smurg inbox, or ask the Claude Code there)";
+        let t = format!("{who} {rest}");
+        return row(
+            format!("tell your user: {t}. Then run: {run}"),
+            format!("{yours} {rest}. Then run: {run}"),
+            Some(t),
+            None,
+            Some(run),
         );
     }
     if l.join_fail {
         let a = "for a new invite link".to_string();
-        return Next {
-            text: format!("ask your user {a}, then run: {cmd} join <link> <folder>"),
-            tell_user: None,
-            ask_user: Some(a),
-            run: Some(format!("{cmd} join <link> <folder>")),
-        };
+        let run = format!("{cmd} join <link> <folder>");
+        return row(
+            format!("ask your user {a}, then run: {run}"),
+            format!("get a new invite link, then run: {run}"),
+            None,
+            Some(a),
+            Some(run),
+        );
     }
     if l.workspace_todo {
         let cwd = std::env::current_dir().unwrap_or_default();
@@ -1413,72 +1617,86 @@ fn next_step(n: &NextIn<'_>) -> Next {
             )
         };
         let run = format!("{cmd} join <link> <folder>   or: {cmd} workspace create <folder>");
-        return Next {
-            text: format!("ask your user: {q} Then run: {run}"),
-            tell_user: None,
-            ask_user: Some(q),
-            run: Some(run),
-        };
+        return row(
+            format!("ask your user: {q} Then run: {run}"),
+            format!(
+                "choose a workspace: {cmd} join <link> <folder>, or {cmd} workspace create <folder>; then run: {cmd} setup"
+            ),
+            None,
+            Some(q),
+            Some(run),
+        );
     }
     if l.agent_several {
         let a = "which workspace this Claude Code is for".to_string();
-        return Next {
-            text: format!("ask your user {a}, then run: {cmd} setup --workspace <id>"),
-            tell_user: None,
-            ask_user: Some(a),
-            run: Some(format!("{cmd} setup --workspace <id>")),
-        };
+        let run = format!("{cmd} setup --workspace <id>");
+        return row(
+            format!("ask your user {a}, then run: {run}"),
+            format!("choose the workspace of this Claude Code, then run: {run}"),
+            None,
+            Some(a),
+            Some(run),
+        );
     }
     if n.claude_fail {
         let t = "install Claude Code's claude command or put it on PATH".to_string();
-        return Next {
-            text: format!("tell your user: {t}; then run: {cmd} setup"),
-            tell_user: Some(t),
-            ask_user: None,
-            run: Some(format!("{cmd} setup")),
-        };
+        return row(
+            format!("tell your user: {t}; then run: {cmd} setup"),
+            format!("{t}; then run: {cmd} setup"),
+            Some(t),
+            None,
+            Some(format!("{cmd} setup")),
+        );
     }
     if n.plugin_fail {
-        return tell(
+        return tell_row(
             "installing smurg's plugin for Claude Code failed (the line above)".to_string(),
             Some(format!("{cmd} setup")),
         );
     }
     if l.wake_wait {
-        return tell(
+        // The plugin is marked installed but Claude Code does not load it (it was removed there):
+        // installing it again brings it back.
+        let again = format!(
+            "If /reload-plugins was already done and this line stays, run: {cmd} plugin install, then /reload-plugins again."
+        );
+        let t =
             "type /reload-plugins here once (or start a new Claude Code), so that smurg can wake this one"
-                .to_string(),
-            Some(format!("{cmd} setup")),
+                .to_string();
+        let run = format!("{cmd} setup");
+        return row(
+            format!("tell your user: {t}. Then run: {run}. {again}"),
+            format!("{RELOAD_FOR_PERSON}. {again}"),
+            Some(t),
+            None,
+            Some(run),
         );
     }
     if l.wake_note {
-        return Next {
-            text: format!("run: {cmd} setup"),
-            tell_user: None,
-            ask_user: None,
-            run: Some(format!("{cmd} setup")),
-        };
+        return run_row(format!("{cmd} setup"));
     }
     if let Some((machine, member, item)) = &l.machine_join {
         let a = format!("whether to let {machine} ({member}) in");
         let run = format!("{cmd} inbox answer {item} allow");
-        return Next {
-            text: format!("ask your user {a}; only if they say yes, run: {run}"),
-            tell_user: None,
-            ask_user: Some(a),
-            run: Some(run),
-        };
+        return row(
+            format!("ask your user {a}; only if they say yes, run: {run}"),
+            format!("{machine} ({member}) asks to be let in; only if you want that, run: {run}"),
+            None,
+            Some(a),
+            Some(run),
+        );
     }
     // The generic row is for an agent step that failed (and, so that `ready` is never claimed
     // wrongly, for a state no row above names).
     if l.agent_fail || !n.ready {
         let t = "what the lines above say".to_string();
-        return Next {
-            text: format!("tell your user {t}; then run: {cmd} setup"),
-            tell_user: Some(t),
-            ask_user: None,
-            run: Some(format!("{cmd} setup")),
-        };
+        return row(
+            format!("tell your user {t}; then run: {cmd} setup"),
+            format!("see the lines above; then run: {cmd} setup"),
+            Some(t),
+            None,
+            Some(format!("{cmd} setup")),
+        );
     }
     let t = match &l.address {
         Some(a) => format!(
@@ -1487,12 +1705,13 @@ fn next_step(n: &NextIn<'_>) -> Next {
         ),
         None => "that smurg is set up".to_string(),
     };
-    Next {
-        text: format!("ready: tell your user {t}."),
-        tell_user: Some(t),
-        ask_user: None,
-        run: None,
-    }
+    // A person who just installed the plugin is told what to do in the Claude Codes that are open.
+    let person = if n.plugin_done {
+        format!("smurg is set up; {RELOAD_FOR_PERSON}.")
+    } else {
+        "smurg is set up.".to_string()
+    };
+    row(format!("ready: tell your user {t}."), person, Some(t), None, None)
 }
 
 /// True when the `smurg` found on `PATH` runs this smurg: it is this executable, or the plugin's
@@ -1536,6 +1755,185 @@ mod tests {
         std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p.to_string_lossy().into_owned()
+    }
+
+    /// A start that missed its time ends its own child: with `SIGTERM`, and with `SIGKILL` when the
+    /// child ignores that; either way it is gone and waited for.
+    #[test]
+    fn a_start_that_missed_its_time_ends_its_child() {
+        for (script, grace) in [
+            ("exec sleep 30", Duration::from_secs(5)),
+            ("trap '' TERM; exec sleep 30", Duration::from_millis(300)),
+        ] {
+            let mut child = Command::new("sh").args(["-c", script]).spawn().unwrap();
+            let pid = child.id();
+            std::thread::sleep(Duration::from_millis(200));
+            let t0 = Instant::now();
+            end_child(&mut child, grace);
+            assert!(
+                t0.elapsed() < Duration::from_secs(4),
+                "{script}: {:?}",
+                t0.elapsed()
+            );
+            assert!(!pid_alive(pid), "{script}");
+        }
+    }
+
+    /// Every row of the `Next:` table has a text for a person in their own terminal: the same facts
+    /// and commands, never "tell your user" or "ask your user".
+    #[test]
+    fn every_next_row_speaks_to_a_person_too() {
+        let base = NextIn {
+            cmd: "smurg",
+            daemon_fail: false,
+            no_answer: None,
+            older: Older::No,
+            claude_fail: false,
+            plugin_fail: false,
+            plugin_done: false,
+            later: &Later::default(),
+            ready: true,
+        };
+        let with = |later: Later| -> (String, String) {
+            let n = next_step(&NextIn {
+                later: &later,
+                ready: false,
+                ..base
+            });
+            (n.text, n.person)
+        };
+        let mut rows: Vec<(String, String)> = Vec::new();
+        for (no_answer, daemon_fail, older) in [
+            (Some(Some(42)), true, Older::No),
+            (Some(None), true, Older::No),
+            (None, true, Older::No),
+            (None, false, Older::Api),
+            (None, false, Older::RefusedRegistered),
+            (None, false, Older::RefusedInSession),
+        ] {
+            let n = next_step(&NextIn {
+                no_answer,
+                daemon_fail,
+                older,
+                ..base
+            });
+            rows.push((n.text, n.person));
+        }
+        let n = next_step(&NextIn {
+            claude_fail: true,
+            ready: false,
+            ..base
+        });
+        rows.push((n.text, n.person));
+        let n = next_step(&NextIn {
+            plugin_fail: true,
+            ready: false,
+            ..base
+        });
+        rows.push((n.text, n.person));
+        let login = with(Later {
+            login_wait: Some(("https://r/device".into(), "ABCD-1234".into())),
+            ..Later::default()
+        });
+        assert_eq!(
+            login.1,
+            "open https://r/device and confirm the code ABCD-1234, then run: smurg setup --wait"
+        );
+        rows.push(login);
+        rows.push(with(Later {
+            login_fail: true,
+            ..Later::default()
+        }));
+        rows.push(with(Later {
+            login_later: true,
+            ..Later::default()
+        }));
+        rows.push(with(Later {
+            join_wait: Some(("proj".into(), Some("a-box".into()))),
+            ..Later::default()
+        }));
+        let nobody = with(Later {
+            join_wait: Some(("proj".into(), None)),
+            no_owner_online: true,
+            ..Later::default()
+        });
+        assert_eq!(
+            nobody.0,
+            "tell your user: no computer of the workspace's owner is online now; smurg keeps trying. Then run: smurg setup --wait"
+        );
+        rows.push(nobody);
+        rows.push(with(Later {
+            join_fail: true,
+            ..Later::default()
+        }));
+        let ws = with(Later {
+            workspace_todo: true,
+            ..Later::default()
+        });
+        assert_eq!(
+            ws.1,
+            "choose a workspace: smurg join <link> <folder>, or smurg workspace create <folder>; then run: smurg setup"
+        );
+        rows.push(ws);
+        rows.push(with(Later {
+            agent_several: true,
+            ..Later::default()
+        }));
+        let reload = with(Later {
+            wake_wait: true,
+            ..Later::default()
+        });
+        assert_eq!(
+            reload.0,
+            "tell your user: type /reload-plugins here once (or start a new Claude Code), so that smurg can wake this one. Then run: smurg setup. If /reload-plugins was already done and this line stays, run: smurg plugin install, then /reload-plugins again."
+        );
+        assert_eq!(
+            reload.1,
+            "in each Claude Code that is open, type /reload-plugins (or start a new one); a Claude Code opened in a workspace folder becomes an agent by itself. If /reload-plugins was already done and this line stays, run: smurg plugin install, then /reload-plugins again."
+        );
+        rows.push(reload);
+        rows.push(with(Later {
+            wake_note: true,
+            ..Later::default()
+        }));
+        rows.push(with(Later {
+            machine_join: Some(("b-box".into(), "Bo".into(), "i_0123456789abcdef".into())),
+            ..Later::default()
+        }));
+        rows.push(with(Later {
+            agent_fail: true,
+            ..Later::default()
+        }));
+        let ready = next_step(&base);
+        assert_eq!(ready.person, "smurg is set up.");
+        rows.push((ready.text, ready.person));
+        let ready = next_step(&NextIn {
+            plugin_done: true,
+            ..base
+        });
+        assert!(
+            ready
+                .person
+                .starts_with("smurg is set up; in each Claude Code that is open")
+        );
+        rows.push((ready.text, ready.person));
+        assert_eq!(rows.len(), 22);
+        for (agent, person) in &rows {
+            assert!(!person.is_empty(), "{agent}");
+            for w in ["tell your user", "ask your user", "your user"] {
+                assert!(!person.contains(w), "{person}");
+            }
+            // The commands the agent's text runs are in the person's text too (a person has no
+            // Claude Code of this run to check again after /reload-plugins).
+            let runs = match agent.split_once("run: ") {
+                Some((_, r)) if !person.starts_with("in each Claude Code") => r,
+                _ => "",
+            };
+            for cmd in runs.split("smurg ").skip(1) {
+                let word = cmd.split([' ', ',', '.', ';', '"']).next().unwrap();
+                assert!(person.contains(&format!("smurg {word}")), "{agent} / {person}");
+            }
+        }
     }
 
     /// A start reads its child's lines through its own open log, also after another start moved the
@@ -1584,9 +1982,11 @@ mod tests {
         let n = next_step(&NextIn {
             cmd: "smurg",
             daemon_fail: false,
+            no_answer: None,
             older: Older::No,
             claude_fail: false,
             plugin_fail: false,
+            plugin_done: false,
             later: &later,
             ready: false,
         });
@@ -1601,9 +2001,11 @@ mod tests {
         let n = next_step(&NextIn {
             cmd: "/x/smurg",
             daemon_fail: false,
+            no_answer: None,
             older: Older::No,
             claude_fail: false,
             plugin_fail: false,
+            plugin_done: false,
             later: &later,
             ready: false,
         });
@@ -1642,9 +2044,11 @@ mod tests {
             next_step(&NextIn {
                 cmd: "smurg",
                 daemon_fail: false,
+                no_answer: None,
                 older: Older::No,
                 claude_fail: false,
                 plugin_fail: false,
+                plugin_done: false,
                 later: l,
                 ready: false,
             })
@@ -1711,9 +2115,11 @@ mod tests {
         let n = next_step(&NextIn {
             cmd: "smurg",
             daemon_fail: false,
+            no_answer: None,
             older: Older::No,
             claude_fail: false,
             plugin_fail: false,
+            plugin_done: false,
             later: &later,
             ready: false,
         });
@@ -1729,9 +2135,11 @@ mod tests {
             next_step(&NextIn {
                 cmd: "smurg",
                 daemon_fail: false,
+                no_answer: None,
                 older,
                 claude_fail: false,
                 plugin_fail: false,
+                plugin_done: false,
                 later: &later,
                 ready: false,
             })

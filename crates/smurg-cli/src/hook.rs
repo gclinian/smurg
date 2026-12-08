@@ -260,7 +260,9 @@ fn register(
     };
     match attempt() {
         Err(e) if may_start && e.code == ErrorCode::DaemonNotRunning && start_again_wanted() => {
-            crate::setup::start_background()?;
+            // Through a short-lived `smurg daemon --background`: the daemon is then no child of
+            // this hook, which runs on inside Claude Code's process tree.
+            crate::setup::start_detached()?;
             attempt()
         }
         r => r,
@@ -394,9 +396,7 @@ fn notice(v: &serde_json::Value, start: Instant, cap: Duration) -> Option<String
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok())?;
     let left = cap.checked_sub(start.elapsed())?;
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from);
+    let home = smurg_daemon::util::home_dir();
     let status = client::owner_auth().and_then(|auth| {
         call(
             &client::socket_path()?,
@@ -471,7 +471,7 @@ fn workspace_of(cwd: &Path, workspaces: &[(String, PathBuf)], home: Option<&Path
         }
     }
     let (_, name, folder) = best?;
-    if home.map(canon).is_some_and(|h| h.starts_with(&folder)) {
+    if home.is_some_and(|h| smurg_daemon::util::holds_home(&folder, h)) {
         return None;
     }
     Some(name.to_string())

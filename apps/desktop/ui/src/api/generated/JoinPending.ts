@@ -34,4 +34,9 @@ waiting: boolean,
 /**
  * Why the join gave up.
  */
-error?: string | null, };
+error?: string | null, 
+/**
+ * While it waits: the error of the last attempt in the background, when that attempt did not
+ * reach the owner's machine (cleared by one that does).
+ */
+last_error?: string | null, };

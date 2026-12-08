@@ -518,7 +518,10 @@ async fn create_invite_join_and_rosters() {
     bad.secret[0] ^= 1;
     let e = b.join(&bad.to_link()).await.unwrap_err();
     assert_eq!(e.code, smurg_proto::ErrorCode::InvalidInvite, "{e:?}");
-    assert!(e.message.starts_with("the invite was refused"), "{}", e.message);
+    assert_eq!(
+        e.message,
+        "the invite was refused: the link may be wrong, expired or used up, or the computer that made it is not running smurg now"
+    );
     // a link whose key fingerprint is not the workspace key's: the joiner declines the owner's offer
     // before anything is committed, so the owner's machine is exactly as it was
     let inv_w = a.invite(1).await;
@@ -1800,6 +1803,7 @@ async fn hostile_peer_is_refused_and_others_are_unaffected() {
         result: None,
         updated_at: 1,
         for_member: None,
+        cannot_wake: false,
     };
     let res = ask(&mut e, &mut ch, PeerReq::TaskUpdate(up)).await;
     assert_eq!(res.unwrap_err().code, smurg_proto::ErrorCode::Forbidden);
@@ -3077,6 +3081,7 @@ async fn f3_task_id_opens_mail_only_from_worker_to_requester() {
                 result: None,
                 updated_at: 1,
                 for_member: None,
+                cannot_wake: false,
             };
             e.send_msg(
                 &mut ch,
@@ -3171,6 +3176,7 @@ async fn f3_task_id_opens_mail_only_from_worker_to_requester() {
         }),
         updated_at: 2,
         for_member: None,
+        cannot_wake: false,
     };
     e.ask(&mut ch, am, 130, PeerReq::TaskUpdate(done)).await.unwrap();
     let m4 = with_task(eve_mail(ws, &eve, "4", "eve-box/w", &requester, MailKind::Status));
@@ -3806,6 +3812,35 @@ async fn task_to_a_remote_running_agent() {
     b.wait_output(&b1.id, "remote-fine").await;
     task_in(&b, "remote-one", TaskState::Done).await;
 
+    // A registered Claude Code on Alice's machine that has not loaded the plugin (no hook came from
+    // it): the task is given, and Bob's agent is told that smurg cannot wake it.
+    let unhooked = KillOnDrop(std::process::Command::new("sleep").arg("600").spawn().unwrap());
+    a.api(SessionRegisterParams {
+        workspace: None,
+        cwd: a.proj.to_string_lossy().into_owned(),
+        name: Some("quiet".into()),
+        title: None,
+        claude_pid: unhooked.0.id(),
+        auto: false,
+    })
+    .await
+    .unwrap();
+    wait_for("Bob's machine knows quiet", 30, || knows_agent(&b, "a-box/quiet")).await;
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
+    b.input(
+        &b1.id,
+        "run: smurg task start --to a-box/quiet --title remote-quiet --spec 'when you can'\r",
+    )
+    .await;
+    b.wait_output(
+        &b1.id,
+        "was given to a-box/quiet. smurg cannot wake it (its Claude Code has not loaded the plugin): it sees the task when its user next writes to it.",
+    )
+    .await;
+    task_in(&b, "remote-quiet", TaskState::Running).await;
+    drop(unhooked);
+    b.wait_output(&b1.id, "Task lost: remote-quiet").await;
+
     // Lost when the agent ends.
     b.wait_status(&b1.id, SessionStatus::Idle).await;
     b.input(
@@ -3929,6 +3964,7 @@ async fn task_to_agent_refused_towards_an_old_peer() {
                 result: None,
                 updated_at: 1,
                 for_member: None,
+                cannot_wake: false,
             };
             e.send_msg(
                 &mut ch,
@@ -4031,6 +4067,7 @@ async fn task_offers_for_an_agent_are_checked_both_ways() {
                 result: None,
                 updated_at: 1,
                 for_member: None,
+                cannot_wake: false,
             };
             e.send_msg(
                 &mut ch,
@@ -4629,7 +4666,8 @@ async fn setup_from_nothing() {
         .unwrap()
         .to_string();
     line(&said, "todo workspace: none on this computer");
-    line(&said, "skip agent: not run by a Claude Code");
+    line(&said, "skip agent: not inside Claude Code");
+    line(&said, "skip wake: not inside Claude Code");
     line(
         &said,
         "ok default: members without a grant of their own: viewer, mail allow",
@@ -4719,6 +4757,24 @@ async fn setup_from_nothing() {
             .any(|s| s["step"] == "agent" && s["state"] == "ok" && s["address"] == "s-box/sam"),
         "{v}"
     );
+
+    // The daemon is killed (a crash: its link files stay, the next daemon empties them) and setup
+    // starts it again: this Claude Code is registered again under the name it had, unasked.
+    let pid = st().await.pid;
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while std::os::unix::net::UnixStream::connect(home.join("run/daemon.sock")).is_ok() {
+        assert!(Instant::now() < deadline, "the daemon did not end");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let o = setup(vec!["setup"], as_claude.clone()).await;
+    let said = text(&o);
+    line(&said, "done daemon: started in the background");
+    line(&said, "done agent: s-box/sam");
 
     // A run nobody attends: the wake step names the command as step 1 says to run it (smurg is not
     // on PATH here, so by its full path).
@@ -4922,12 +4978,35 @@ async fn join_keeps_trying_in_the_background() {
         .unwrap_err();
     assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
     assert!(err.message.contains("reserved for joining"), "{err:?}");
+    // A second join of the workspace into another folder is refused: the first keeps its folder.
+    let other = a2.home.parent().unwrap().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let err = a2
+        .api(JoinStartParams {
+            link: inv.link.clone(),
+            folder: other.to_string_lossy().into_owned(),
+            machine_name: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+    assert_eq!(
+        err.message,
+        format!(
+            "a join of this workspace already waits, into {}: wait for it, or stop it with smurg stop and start again",
+            std::fs::canonicalize(&a2.proj).unwrap().display()
+        )
+    );
     let o = smurg_at(&a2.home, &fake_home, &["status"], &[]).await;
     assert!(
-        text(&o).contains(&format!("joining {ws_name}: waiting for the owner's machine")),
+        text(&o).contains(&format!(
+            "joining {ws_name}: waiting for the owner's machine to allow this one (for "
+        )),
         "{}",
         text(&o)
     );
+    // While a join waits, creating a workspace is not the hint.
+    assert!(!text(&o).contains("no workspaces yet"), "{}", text(&o));
     // `smurg setup` (no `claude`, so nothing is installed) names the workspace and the owner's
     // machine.
     let o = smurg_at(
@@ -4943,15 +5022,44 @@ async fn join_keeps_trying_in_the_background() {
     let said = text(&o);
     assert!(
         said.contains(&format!(
-            "wait workspace: joining {ws_name}: waiting for the owner's machine"
+            "wait workspace: joining {ws_name}: waiting for the owner's machine to allow this one (for "
         )),
         "{said}"
     );
+    assert!(!said.contains(" UTC)"), "{said}");
+    // A person in a terminal of their own is spoken to; an agent is told what to tell its user.
     assert!(
         said.contains(
-            "Next: tell your user: their computer a-box must allow this one (there: smurg inbox, or ask the Claude Code there)"
+            "Next: your computer a-box must allow this one (there: smurg inbox, or ask the Claude Code there). Then run: "
         ),
         "{said}"
+    );
+    let o = smurg_at(
+        &a2.home,
+        &fake_home,
+        &["--json", "setup"],
+        &[
+            (
+                "SMURG_CLAUDE_BIN",
+                fake_home.join("no-claude").to_string_lossy().into_owned(),
+            ),
+            ("CLAUDECODE", "1".into()),
+        ],
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(
+        v["next"]["text"].as_str().unwrap().starts_with(
+            "tell your user: their computer a-box must allow this one (there: smurg inbox, or ask the Claude Code there)"
+        ),
+        "{v}"
+    );
+    assert!(
+        v["next"]["person"]
+            .as_str()
+            .unwrap()
+            .starts_with("your computer a-box must allow this one"),
+        "{v}"
     );
 
     // The owner allows it: the workspace appears and the join is gone.
@@ -4983,6 +5091,73 @@ async fn join_keeps_trying_in_the_background() {
     .await;
     connected(&a, &a2).await;
     drop((a, a2));
+    r.shutdown().await;
+}
+
+/// A join that waits while no machine of the workspace's owner is online says so: `smurg status` and
+/// `smurg setup` show the last try's error, and setup's `Next:` line says that nobody can allow it now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_join_says_why_it_still_waits() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    a.login(&r, "Alice").await;
+    a.create().await;
+    a.wait_online().await;
+    let a2 = node_with("a2-box", |c| c.timings.join_retry = Duration::from_millis(500)).await;
+    a2.login(&r, "Alice").await;
+    let inv = a.invite(1).await;
+    let j = a2
+        .api(JoinStartParams {
+            link: inv.link.clone(),
+            folder: a2.proj.to_string_lossy().into_owned(),
+            machine_name: None,
+        })
+        .await
+        .unwrap();
+    assert!(!j.joined, "{j:?}");
+    assert_eq!(a2.api(StatusParams {}).await.unwrap().joins[0].last_error, None);
+    // The owner's only machine goes off.
+    drop(a);
+    wait_for("the last try finds no owner online", 40, || {
+        futures_block(a2.api(StatusParams {})).unwrap().joins[0]
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.starts_with(smurg_proto::local::NO_OWNER_ONLINE))
+    })
+    .await;
+    let fake_home = a2.home.parent().unwrap().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let o = smurg_at(&a2.home, &fake_home, &["status"], &[]).await;
+    assert!(
+        text(&o).contains("(last try: no machine of the workspace's owner is online"),
+        "{}",
+        text(&o)
+    );
+    let o = smurg_at(
+        &a2.home,
+        &fake_home,
+        &["setup"],
+        &[
+            (
+                "SMURG_CLAUDE_BIN",
+                fake_home.join("no-claude").to_string_lossy().into_owned(),
+            ),
+            ("CLAUDECODE", "1".into()),
+        ],
+    )
+    .await;
+    let said = text(&o);
+    assert!(
+        said.contains("(last try: no machine of the workspace's owner is online"),
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "Next: tell your user: no computer of the workspace's owner is online now; smurg keeps trying. Then run: "
+        ),
+        "{said}"
+    );
+    drop(a2);
     r.shutdown().await;
 }
 

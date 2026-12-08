@@ -662,6 +662,11 @@ pub struct TaskUpdate {
     /// running agent: a worker's standing then follows the chain (`TaskSpec.owner_chain`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_member: Option<bool>,
+    /// True when the running agent the task was given to cannot be woken by smurg: a registered
+    /// Claude Code that has not loaded the plugin (no hook of it ever reached the daemon). Absent (as
+    /// from smurg 0.8.3) reads as one that can be woken.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cannot_wake: bool,
 }
 
 /// What a machine's owner lets another member do on that machine (section 3 rule 2). Ordered:

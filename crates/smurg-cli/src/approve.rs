@@ -7,8 +7,8 @@
 //!   `status`, `version`, and the help forms (`smurg help …`, `smurg … --help`).
 //! - **Messages**, unless the person turned it off (`smurg settings --approve-messages off`, read from
 //!   `config.json`): `send`, `reply`, `task start` and `task done`, with only their own options, and a
-//!   `--body-file` or `--spec-file` only from the working folder or a temporary folder and never a
-//!   secret file.
+//!   `--body-file` or `--spec-file` only from the working folder (when it is not the home folder or
+//!   above it) or a temporary folder and never a secret file.
 //!
 //! Every other call gets no decision, so Claude Code's own rules and prompt apply: `setup`, and every
 //! command that changes who is trusted or what runs. The hook never answers `deny` or `ask`.
@@ -44,6 +44,9 @@ pub struct Ctx {
     pub temp_dirs: Vec<PathBuf>,
     /// smurg's state folder: no file in it is approved.
     pub state: Option<PathBuf>,
+    /// The home folder: a working folder that is the home folder or holds it approves no file (smurg's
+    /// list of secret files is made for project folders, not for a home folder).
+    pub home: Option<PathBuf>,
     /// The messages tier is on (`approve_messages` in `config.json`).
     pub approve_messages: bool,
 }
@@ -62,6 +65,7 @@ impl Ctx {
             temp_dirs: temp_dirs(std::env::var_os("CLAUDE_CODE_TMPDIR")),
             approve_messages: state.as_deref().is_some_and(approve_messages),
             state: state.map(|s| std::fs::canonicalize(&s).unwrap_or(s)),
+            home: smurg_daemon::util::home_dir(),
         })
     }
 
@@ -179,7 +183,8 @@ fn temp_dirs(claude_code_tmpdir: Option<std::ffi::OsString>) -> Vec<PathBuf> {
 }
 
 /// The setting `approve_messages` of `<state>/config.json`: on when the file is missing or does not
-/// name it; off when the file cannot be read or parsed, or the value is not a boolean (fail closed).
+/// name it, or names it `null` (as the daemon reads it); off when the file cannot be read or parsed,
+/// or the value is another non-boolean (fail closed).
 pub fn approve_messages(state: &Path) -> bool {
     let path = smurg_daemon::StatePaths::new(state.to_path_buf()).config();
     let bytes = match std::fs::read(&path) {
@@ -189,7 +194,7 @@ pub fn approve_messages(state: &Path) -> bool {
     };
     match serde_json::from_slice::<serde_json::Value>(&bytes) {
         Ok(serde_json::Value::Object(m)) => match m.get("approve_messages") {
-            None => true,
+            None | Some(serde_json::Value::Null) => true,
             Some(serde_json::Value::Bool(on)) => *on,
             Some(_) => false,
         },
@@ -242,6 +247,8 @@ struct Word {
     text: String,
     /// True when the text is a plain word ([`plain_word`]), also when it was written in quotes.
     plain: bool,
+    /// True when the word was written in quotes.
+    quoted: bool,
 }
 
 impl Word {
@@ -267,7 +274,8 @@ fn split_words(command: &str) -> Option<Vec<Word>> {
             return Some(words);
         };
         let mut text = String::new();
-        if c == '\'' || c == '"' {
+        let quoted = c == '\'' || c == '"';
+        if quoted {
             chars.next();
             loop {
                 match chars.next()? {
@@ -293,7 +301,7 @@ fn split_words(command: &str) -> Option<Vec<Word>> {
             }
         }
         let plain = plain_word(&text);
-        words.push(Word { text, plain });
+        words.push(Word { text, plain, quoted });
     }
 }
 
@@ -388,6 +396,9 @@ enum Value {
     None,
     /// An address, an id, a kind, an outcome, a workspace or a worktree choice: a plain word.
     Plain,
+    /// The address of `--to`: a plain word, or a quoted word that starts with `@` (a person's address
+    /// may hold a space: `"@Ann Lee"`). An agent's address is a plain word.
+    To,
     /// Free text (a subject, a body, a title, a spec): any word.
     Text,
     /// A file smurg reads and sends ([`Files::ok`]).
@@ -399,7 +410,7 @@ const GLOBAL: [(&str, Value); 2] = [("--json", Value::None), ("--workspace", Val
 
 /// The options of `smurg send` (`SendArgs`).
 const SEND: [(&str, Value); 7] = [
-    ("--to", Value::Plain),
+    ("--to", Value::To),
     ("--kind", Value::Plain),
     ("--subject", Value::Text),
     ("--body", Value::Text),
@@ -418,7 +429,7 @@ const REPLY: [(&str, Value); 4] = [
 
 /// The options of `smurg task start` (`TaskCmd::Start`).
 const TASK_START: [(&str, Value); 6] = [
-    ("--to", Value::Plain),
+    ("--to", Value::To),
     ("--spec", Value::Text),
     ("--spec-file", Value::File),
     ("--title", Value::Text),
@@ -470,6 +481,7 @@ fn message(words: &[Word], files: &Files) -> bool {
         let ok = match kind {
             Value::None | Value::Text => true,
             Value::Plain => v.plain,
+            Value::To => v.plain || (v.quoted && v.text.starts_with('@')),
             Value::File => files.ok(&v.text),
         };
         if !ok {
@@ -489,7 +501,8 @@ struct Files<'a> {
 
 impl Files<'_> {
     /// True when `named` (absolute, or relative to the working folder) is a regular file whose real
-    /// path (links resolved) lies in the working folder or a temporary folder, not in smurg's state
+    /// path (links resolved) lies in the working folder (when that is not the home folder or above
+    /// it) or a temporary folder, not in smurg's state
     /// folder, and that `files read` would serve to other machines: not a secret file by smurg's own
     /// rule and not in a `.git` folder (named or real).
     fn ok(&self, named: &str) -> bool {
@@ -507,7 +520,15 @@ impl Files<'_> {
         let Some(real_s) = real.to_str() else {
             return false;
         };
+        // The working folder counts only when it is not the home folder and does not hold it: the
+        // secret list knows project folders, not every tool's credential file in a home folder.
+        let cwd_ok = !self
+            .ctx
+            .home
+            .as_deref()
+            .is_some_and(|h| smurg_daemon::util::holds_home(cwd, h));
         let Some(rel) = std::iter::once(cwd)
+            .filter(|_| cwd_ok)
             .chain(self.ctx.temp_dirs.iter())
             .find_map(|root| real.strip_prefix(root).ok())
         else {
@@ -547,6 +568,7 @@ mod tests {
             path: String::new(),
             temp_dirs: Vec::new(),
             state: None,
+            home: None,
             approve_messages: false,
         }
     }
@@ -1050,6 +1072,81 @@ mod tests {
         }
     }
 
+    /// A working folder that is the home folder, or holds it, approves no file: smurg's secret list is
+    /// made for project folders and does not know every tool's credential file there. A project folder
+    /// in the home folder and the temporary folders still do.
+    #[test]
+    fn the_home_folder_is_not_a_working_folder_for_files() {
+        let mut m = Msg::new();
+        let home = m.outside.join("home");
+        let project = home.join("project");
+        m.ctx.home = Some(home.clone());
+        let creds = file(&home.join(".config/gcloud/application_default_credentials.json"));
+        file(&home.join(".cargo/credentials.toml"));
+        file(&home.join(".bash_history"));
+        file(&home.join("notes.txt"));
+        let in_project = file(&project.join("notes.txt"));
+        let in_temp = file(&m.temp.join("reply.txt"));
+        let at_with = |ctx: &Ctx, cwd: &Path, f: &str| {
+            let mut v = bash(&format!("smurg reply --id m_1 --body-file {f}"));
+            v["cwd"] = cwd.display().to_string().into();
+            decide(&v, ctx)
+        };
+        let at = |cwd: &Path, f: &str| at_with(&m.ctx, cwd, f);
+        for f in [
+            ".config/gcloud/application_default_credentials.json",
+            ".cargo/credentials.toml",
+            ".bash_history",
+            "notes.txt",
+            creds.as_str(),
+            in_project.as_str(),
+            "project/notes.txt",
+        ] {
+            assert!(!at(&home, f), "{f}");
+            // A folder above the home folder: the same.
+            assert!(!at(&m.outside, &format!("home/{f}")), "{f}");
+        }
+        assert!(at(&project, "notes.txt"));
+        assert!(at(&project, &in_project));
+        assert!(at(&home, &in_temp));
+        // Text is still approved in the home folder.
+        let mut v = bash("smurg send --to a/b --body hi");
+        v["cwd"] = home.display().to_string().into();
+        assert!(decide(&v, &m.ctx));
+        // Through a link to the home folder: the same rule.
+        let link = m.temp.join("home-link");
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        assert!(!at(&link, "notes.txt"));
+        m.ctx.home = None;
+        assert!(at_with(&m.ctx, &home, "notes.txt"));
+    }
+
+    /// A person's address may hold a space and is written in quotes; an agent's address is a plain
+    /// word.
+    #[test]
+    fn a_persons_address_may_be_quoted() {
+        let m = Msg::new();
+        for ok in [
+            "smurg send --to \"@Ann Lee\" --body hi",
+            "smurg send --to '@Ann Lee' --body hi",
+            "smurg send --to @ann --body hi",
+            "smurg send --to '@ann' --body hi",
+        ] {
+            assert!(m.ok(ok), "{ok}");
+        }
+        for no in [
+            "smurg send --to \"bo-box/claude 1\" --body hi",
+            "smurg send --to 'bo-box/claude 1' --body hi",
+            "smurg send --to \"@Ann $HOME\" --body hi",
+            "smurg send --to \"@Ann\tLee\" --body hi",
+            "smurg send --to \" @Ann\" --body hi",
+            "smurg send --to \"@Ann\"Lee --body hi",
+            "smurg send --to @Ann Lee --body hi",
+        ] {
+            assert!(!m.ok(no), "{no:?}");
+        }
+    }
+
     #[test]
     fn claude_codes_temporary_folder_is_a_temporary_folder() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1091,7 +1188,7 @@ mod tests {
             (r#"{"approve_messages":true}"#, true),
             (r#"{"approve_messages":false}"#, false),
             (r#"{"approve_messages":"yes"}"#, false),
-            (r#"{"approve_messages":null}"#, false),
+            (r#"{"approve_messages":null}"#, true),
             (r#"{"approve_messages":1}"#, false),
             ("not json", false),
             ("[]", false),

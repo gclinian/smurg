@@ -198,6 +198,22 @@ fn reserved_in(
     Ok(())
 }
 
+/// The refusal of a second join of a workspace into another folder than the join that waits.
+fn already_waits(folder: &str) -> ApiError {
+    ApiError::conflict(format!(
+        "a join of this workspace already waits, into {folder}: wait for it, or stop it with smurg stop and start again"
+    ))
+}
+
+/// Refuses a second join of a workspace whose join waits into `waiting`, when `asked` is another
+/// folder (an `asked` that does not exist is another folder too).
+async fn same_folder(asked: &str, waiting: &str) -> ApiResult<()> {
+    match check_folder(asked).await {
+        Ok(f) if f.to_string_lossy() == waiting => Ok(()),
+        _ => Err(already_waits(waiting)),
+    }
+}
+
 /// What a second `join.start` answers while a join waits: the outcome of the first one's attempt
 /// when it is still running (waited for at most [`JOIN_ATTEMPT`]), else that the join waits.
 async fn second_start(first: Option<FirstAttempt>) -> ApiResult<JoinStartResult> {
@@ -742,9 +758,13 @@ impl Daemon {
         // is known), and starts no second loop.
         let first = {
             let joins = crate::lock(&self.net.joins);
-            joins.get(&ws).filter(|j| j.view.waiting).map(|j| j.first.clone())
+            joins
+                .get(&ws)
+                .filter(|j| j.view.waiting)
+                .map(|j| (j.first.clone(), j.view.folder.clone()))
         };
-        if let Some(first) = first {
+        if let Some((first, folder)) = first {
+            same_folder(&p.folder, &folder).await?;
             return second_start(first).await;
         }
         // A start of the same join that came first reserved the folder: that is checked below.
@@ -757,6 +777,7 @@ impl Daemon {
             since: util::now_ms(),
             waiting: true,
             error: None,
+            last_error: None,
         };
         // Reserved from here on: a second start waits for this attempt's outcome, other joins and
         // creates keep off the folder. The reservation is checked again in the same section that
@@ -765,7 +786,12 @@ impl Daemon {
         let came_first = {
             let mut joins = crate::lock(&self.net.joins);
             match joins.get(&ws).filter(|j| j.view.waiting) {
-                Some(j) => Some(j.first.clone()),
+                Some(j) => {
+                    if prep.folder.to_string_lossy() != j.view.folder {
+                        return Err(already_waits(&j.view.folder));
+                    }
+                    Some(j.first.clone())
+                }
                 None => {
                     reserved_in(&joins, &prep.folder, Some(&ws))?;
                     joins.insert(
@@ -906,6 +932,10 @@ impl Daemon {
                 // The owner's machine may close a quick retry with the generic refusal: only a few
                 // in a row mean that the link no longer works (or the owner denied this machine).
                 Err(e) if e.code == ErrorCode::InvalidInvite => {
+                    // An owner's machine answered: no error of an earlier try to show.
+                    if let Some(j) = crate::lock(&self.net.joins).get_mut(&ws) {
+                        j.view.last_error = None;
+                    }
                     refusals += 1;
                     if refusals >= 3 {
                         give_up(&self, e.message);
@@ -921,16 +951,23 @@ impl Daemon {
                     give_up(&self, e.message);
                     return;
                 }
-                Err(e) => eprintln!("smurg daemon: a join attempt failed while waiting for approval: {e}"),
+                Err(e) => {
+                    eprintln!("smurg daemon: a join attempt failed while waiting for approval: {e}");
+                    if let Some(j) = crate::lock(&self.net.joins).get_mut(&ws) {
+                        j.view.last_error = Some(crate::peers::clip(&e.message));
+                    }
+                }
             }
         }
     }
 
-    /// Shows the workspace's name and the owner's machine that answered in the waiting join.
+    /// Shows the workspace's name and the owner's machine that answered in the waiting join, and
+    /// clears the error of an earlier attempt (this one reached the owner's machine).
     fn join_names(&self, ws: &WorkspaceId, w: &Waiting) {
         if let Some(j) = crate::lock(&self.net.joins).get_mut(ws) {
             j.view.name = w.workspace.clone();
             j.view.machine = Some(w.machine.clone());
+            j.view.last_error = None;
         }
     }
 
@@ -1011,9 +1048,10 @@ impl Daemon {
             }
         };
         if owners.is_empty() {
-            return Err(ApiError::unavailable(
-                "no machine of the workspace's owner is online: try again when the owner's machine runs smurg",
-            ));
+            return Err(ApiError::unavailable(format!(
+                "{}: try again when the owner's machine runs smurg",
+                smurg_proto::local::NO_OWNER_ONLINE
+            )));
         }
         let mut last = ApiError::new(ErrorCode::InvalidInvite, REFUSED);
         for owner in owners {
@@ -1037,7 +1075,9 @@ impl Daemon {
         let refused = || {
             ApiError::new(
                 ErrorCode::InvalidInvite,
-                format!("{REFUSED}: the link may be wrong, expired or used up"),
+                format!(
+                    "{REFUSED}: the link may be wrong, expired or used up, or the computer that made it is not running smurg now"
+                ),
             )
         };
         let send = |w: Wire<'_>| -> ApiResult<Message> {

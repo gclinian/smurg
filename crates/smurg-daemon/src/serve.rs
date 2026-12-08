@@ -724,6 +724,8 @@ impl Daemon {
                         result: t.task.result.clone(),
                         updated_at: t.task.updated_at,
                         for_member: t.worker_is_member(w, &self.machine_id),
+                        // Told in the answer to the offer; a later update changes nothing there.
+                        cannot_wake: false,
                     },
                 )
             })

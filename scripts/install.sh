@@ -189,8 +189,14 @@ main() {
   # `smurg status` answers 0 only when a daemon runs (3 when none does).
   if [ "$had" = yes ] && "$dir/smurg" status >/dev/null 2>&1; then
     say ''
-    say 'A smurg daemon is running. It stays the version it was started as. To use this one, stop it'
-    say "(smurg stop: its sessions end) and start it again."
+    if [ -n "${CLAUDECODE:-}" ]; then
+      # Stopping the daemon ends sessions; a Claude Code leaves that to its user.
+      say 'A smurg daemon is running. It stays the version it was started as. Ask your user before'
+      say 'restarting it: smurg setup says how.'
+    else
+      say 'A smurg daemon is running. It stays the version it was started as. To use this one, stop it'
+      say "(smurg stop: its sessions end) and start it again."
+    fi
   fi
 
   first="$(command -v smurg 2>/dev/null || true)"
@@ -203,19 +209,25 @@ main() {
       ;;
     *)
       say ''
-      # The file a new terminal of this person's shell reads; other shells have other files and other words.
-      shell="${SHELL:-}"
-      case "${shell##*/}" in
-        zsh) profile="$HOME/.zshrc" ;;
-        bash) if [ "$os" = darwin ]; then profile="$HOME/.bash_profile"; else profile="$HOME/.bashrc"; fi ;;
-        *) profile='' ;;
-      esac
-      if [ -n "$profile" ]; then
-        say "$dir is not on your PATH. To add it, run this and open a new terminal:"
-        say "  echo 'export PATH=\"$dir:\$PATH\"' >> $profile"
+      if [ -n "${CLAUDECODE:-}" ]; then
+        # A Claude Code does not change its user's shell profile; it uses the full path.
+        say "$dir is not on PATH here: use the full path $dir/smurg. Your user can add it to PATH in"
+        say "their shell's profile."
       else
-        say "$dir is not on your PATH. Add it in your shell's profile (for sh: export PATH=\"$dir:\$PATH\"),"
-        say 'then open a new terminal.'
+        # The file a new terminal of this person's shell reads; other shells have other files and other words.
+        shell="${SHELL:-}"
+        case "${shell##*/}" in
+          zsh) profile="$HOME/.zshrc" ;;
+          bash) if [ "$os" = darwin ]; then profile="$HOME/.bash_profile"; else profile="$HOME/.bashrc"; fi ;;
+          *) profile='' ;;
+        esac
+        if [ -n "$profile" ]; then
+          say "$dir is not on your PATH. To add it, run this and open a new terminal:"
+          say "  echo 'export PATH=\"$dir:\$PATH\"' >> $profile"
+        else
+          say "$dir is not on your PATH. Add it in your shell's profile (for sh: export PATH=\"$dir:\$PATH\"),"
+          say 'then open a new terminal.'
+        fi
       fi
       ;;
   esac

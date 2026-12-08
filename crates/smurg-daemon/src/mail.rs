@@ -457,7 +457,7 @@ impl Daemon {
         sender: Option<SessionId>,
     ) -> ApiResult<MailSendResult> {
         mail.check_limits()?;
-        let notify = {
+        let (notify, to) = {
             let mut st = self.state();
             let w = st
                 .workspaces
@@ -470,6 +470,7 @@ impl Daemon {
                 return Ok(MailSendResult {
                     mail: r.mail.clone(),
                     queued: r.outbox.as_ref().is_some_and(|o| o.acked.is_empty()),
+                    cannot_wake: false,
                 });
             }
             let dest = self.route(w, &mail.to)?;
@@ -515,15 +516,27 @@ impl Daemon {
                 drop(st);
                 let queued = !machines.iter().any(|m| self.peer_handle(ws, m).is_some());
                 self.poke_outbox(ws);
-                return Ok(MailSendResult { mail, queued });
+                return Ok(MailSendResult {
+                    mail,
+                    queued,
+                    cannot_wake: false,
+                });
             }
             let (_, notify) = self.accept(w, mail.clone(), &dest, sender, false, None)?;
-            notify
+            let to = match dest {
+                Dest::Session(t) => Some(t),
+                _ => None,
+            };
+            (notify, to)
         };
         if let Some(sid) = notify {
             self.mail_arrived(&sid);
         }
-        Ok(MailSendResult { mail, queued: false })
+        Ok(MailSendResult {
+            mail,
+            queued: false,
+            cannot_wake: to.is_some_and(|t| self.cannot_wake(&t)),
+        })
     }
 
     /// Delivers a note smurg writes for a task's requester on this machine (a result or an escalation,
@@ -590,7 +603,7 @@ impl Daemon {
                     .task_get(task)
                     .ok_or_else(|| ApiError::not_found(format!("no task {task}")))?;
                 if let Some(s) = caller.session()
-                    && t.requester != Some(s.id)
+                    && !self.gave_task(w, t, s)
                     && t.worker != Some(s.id)
                 {
                     return Err(ApiError::forbidden(format!(

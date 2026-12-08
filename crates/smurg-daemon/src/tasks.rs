@@ -259,7 +259,10 @@ impl Daemon {
         }
         let id = TaskId::derive(&self.caller_scope(caller), &rid.to_string());
         if let Some(t) = self.find_task(&ws, &id) {
-            return Ok(TaskOneResult { task: t.task });
+            return Ok(TaskOneResult {
+                task: t.task,
+                cannot_wake: false,
+            });
         }
         let target = self.task_machine(&ws, &p.to)?;
         let to_agent = match &target {
@@ -345,27 +348,30 @@ impl Daemon {
             to_agent,
         };
         if target != self.machine_id {
-            let task = self
+            let (task, cannot_wake) = self
                 .offer_remote(ws, spec, target, caller.session().map(|s| s.id))
                 .await?;
-            return Ok(TaskOneResult { task });
+            return Ok(TaskOneResult { task, cannot_wake });
         }
+        let agent = spec.to_agent.as_ref().map(|a| a.session);
         let task = self
             .offer_task(ws, spec, caller.session().map(|s| s.id), None)
             .await?;
-        Ok(TaskOneResult { task })
+        let cannot_wake = task.state == TaskState::Running && agent.is_some_and(|a| self.cannot_wake(&a));
+        Ok(TaskOneResult { task, cannot_wake })
     }
 
     /// Offers a task to another machine: the record is kept first (state `offered`, so an update that
     /// races the answer finds it), then the answer (`running`, `held` or `refused`) is applied. When the
-    /// machine is not reachable the record is dropped and the caller gets `unavailable`.
+    /// machine is not reachable the record is dropped and the caller gets `unavailable`. With the task,
+    /// whether the running agent it was given to cannot be woken (the answer says so).
     async fn offer_remote(
         &self,
         ws: WorkspaceId,
         spec: TaskSpec,
         target: MachineId,
         requester: Option<SessionId>,
-    ) -> ApiResult<Task> {
+    ) -> ApiResult<(Task, bool)> {
         let id = spec.id;
         let agent = spec.to_agent.as_ref().map(|a| a.name.clone());
         if self.peer_handle(&ws, &target).is_none() {
@@ -457,7 +463,8 @@ impl Daemon {
         if refused {
             self.task_final_note(ws, &task);
         }
-        Ok(task)
+        let cannot_wake = up.cannot_wake && agent.is_some() && task.state == TaskState::Running;
+        Ok((task, cannot_wake))
     }
 
     fn drop_offer(&self, ws: &WorkspaceId, id: &TaskId) {
@@ -501,10 +508,20 @@ impl Daemon {
     /// worker's address, its result, and (for a requester of this machine's own account only) whether
     /// its worker works for another member.
     pub(crate) fn task_update(&self, ws: &WorkspaceId, t: &Task) -> TaskUpdate {
-        let for_member = self.state().workspaces.get(ws).and_then(|w| {
-            w.task_get(&t.id)
-                .and_then(|r| r.worker_is_member(w, &self.machine_id))
-        });
+        let (for_member, given_to) = self
+            .state()
+            .workspaces
+            .get(ws)
+            .and_then(|w| {
+                let r = w.task_get(&t.id)?;
+                Some((
+                    r.worker_is_member(w, &self.machine_id),
+                    r.to_agent.as_ref().and(r.worker),
+                ))
+            })
+            .unwrap_or((None, None));
+        // A running agent the task was given to that smurg cannot wake: the requester is told.
+        let cannot_wake = t.state == TaskState::Running && given_to.is_some_and(|s| self.cannot_wake(&s));
         TaskUpdate {
             id: t.id,
             state: t.state,
@@ -512,6 +529,7 @@ impl Daemon {
             result: t.result.clone(),
             updated_at: t.updated_at,
             for_member,
+            cannot_wake,
         }
     }
 
@@ -1059,7 +1077,10 @@ impl Daemon {
                 sender: Some(worker),
             },
         );
-        Ok(TaskOneResult { task })
+        Ok(TaskOneResult {
+            task,
+            cannot_wake: false,
+        })
     }
 
     /// A worker session exited: a running task becomes `lost` and the requester gets an escalation.
@@ -1140,6 +1161,30 @@ impl Daemon {
         );
     }
 
+    /// True when the session `s` gave the task `t`: it is the task's requester, or the requester's
+    /// session has ended (a daemon restart gives a registered Claude Code a new session) and `s` has
+    /// the requester's address, standing and account.
+    pub(crate) fn gave_task(&self, w: &crate::state::Ws, t: &TaskRec, s: &crate::sessions::Session) -> bool {
+        let Some(req) = t.requester else {
+            return false;
+        };
+        if req == s.id {
+            return true;
+        }
+        if self.session(&req).is_some_and(|r| !r.pty.has_exited()) {
+            return false;
+        }
+        let standing = w
+            .sessions
+            .iter()
+            .find(|r| r.info.id == req)
+            .and_then(|r| r.standing);
+        t.requester_machine.is_none()
+            && standing == Some(s.standing())
+            && t.task.from == self.agent_address(w, &s.name())
+            && t.task.from_user == w.my_user(&self.machine_id).unwrap_or_else(crate::local_user)
+    }
+
     /// `task.list`: an agent sees the tasks it gave or works on; the owner sees all.
     pub(crate) fn task_list(&self, caller: &Caller, p: TaskListParams) -> ApiResult<TaskListResult> {
         let ws = self.resolve_ws(caller, p.workspace)?;
@@ -1152,7 +1197,7 @@ impl Daemon {
             .tasks
             .iter()
             .filter(|t| match caller.session() {
-                Some(s) => t.requester == Some(s.id) || t.worker == Some(s.id),
+                Some(s) => self.gave_task(w, t, s) || t.worker == Some(s.id),
                 None => true,
             })
             .map(|t| t.task.clone())
@@ -1172,12 +1217,15 @@ impl Daemon {
             }
             if let Some(t) = w.tasks.iter().find(|t| t.task.id == p.id) {
                 if let Some(s) = caller.session()
-                    && t.requester != Some(s.id)
+                    && !self.gave_task(w, t, s)
                     && t.worker != Some(s.id)
                 {
                     break;
                 }
-                return Ok(TaskOneResult { task: t.task.clone() });
+                return Ok(TaskOneResult {
+                    task: t.task.clone(),
+                    cannot_wake: false,
+                });
             }
         }
         Err(ApiError::not_found(format!("no task {}", p.id)))

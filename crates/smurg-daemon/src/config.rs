@@ -37,6 +37,11 @@ pub struct Timings {
     /// A pause after a `TaskUpdate` made a task final and before this machine writes its requester
     /// the note (0; tests let the worker's account leave in that time).
     pub final_note_delay: Duration,
+    /// How long a second register of one Claude Code waits for the first one to be done (5 s).
+    pub register_wait: Duration,
+    /// A pause inside a register of a Claude Code, while it holds that Claude Code (0; tests make a
+    /// second register run out of time).
+    pub register_hold: Duration,
 }
 
 impl Default for Timings {
@@ -55,6 +60,8 @@ impl Default for Timings {
             login_finish_delay: Duration::ZERO,
             give_task_delay: Duration::ZERO,
             final_note_delay: Duration::ZERO,
+            register_wait: Duration::from_secs(5),
+            register_hold: Duration::ZERO,
         }
     }
 }

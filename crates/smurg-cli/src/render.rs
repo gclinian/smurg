@@ -7,8 +7,8 @@
 
 use crate::sanitize::{prefixed_body, show_line};
 use smurg_proto::local::{
-    JoinStartResult, LOCAL_API, MailCheckResult, MailSendResult, MembersResult, SettingsResult, StatusResult,
-    WorkspaceInfo,
+    JoinPending, JoinStartResult, LOCAL_API, MailCheckResult, MailSendResult, MembersResult, SettingsResult,
+    StatusResult, WorkspaceInfo,
 };
 use smurg_proto::types::{
     Address, AgentInfo, Grant, InboxItem, InboxItemKind, MailKind, MailPolicy, MailView, Role, SessionInfo,
@@ -86,9 +86,10 @@ pub fn status_lines(r: &StatusResult) {
     for j in &r.joins {
         if j.waiting {
             say!(
-                "joining {}: waiting for the owner's machine to allow this one ({})",
+                "joining {}: waiting for the owner's machine to allow this one ({}){}",
                 l(&j.name),
-                ago(j.since)
+                waited(j.since),
+                last_try(j)
             );
         } else {
             say!(
@@ -380,6 +381,34 @@ pub fn agents(list: &[AgentInfo]) {
     );
 }
 
+/// How long since a time (ms since the epoch), roughly: `for 40 s`, `for 3 min`, `for 2 h`,
+/// `for 1 d`.
+pub fn waited(ms: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    waited_secs(now.saturating_sub(ms) / 1000)
+}
+
+/// [`waited`] of a number of seconds.
+fn waited_secs(s: u64) -> String {
+    match s {
+        0..60 => format!("for {s} s"),
+        60..3600 => format!("for {} min", s / 60),
+        3600..86_400 => format!("for {} h", s / 3600),
+        _ => format!("for {} d", s / 86_400),
+    }
+}
+
+/// The error of a waiting join's last try in the background, as ` (last try: <error>)`, or nothing.
+pub fn last_try(j: &JoinPending) -> String {
+    match &j.last_error {
+        Some(e) if j.waiting => format!(" (last try: {})", l(e)),
+        _ => String::new(),
+    }
+}
+
 /// How long ago a time (ms since the epoch) was, roughly.
 fn ago(ms: u64) -> String {
     let now = std::time::SystemTime::now()
@@ -551,7 +580,15 @@ fn subject_or_kind(subject: &str, k: MailKind) -> String {
 }
 
 pub fn sent(r: &MailSendResult, question: bool) {
-    say!("sent {} to {}", r.mail.id, d(&r.mail.to));
+    if r.cannot_wake {
+        say!(
+            "sent {} to {}. smurg cannot wake it (its Claude Code has not loaded the plugin): it sees the mail when its user next writes to it.",
+            r.mail.id,
+            d(&r.mail.to)
+        );
+    } else {
+        say!("sent {} to {}", r.mail.id, d(&r.mail.to));
+    }
     if r.queued {
         say!("The recipient's machine is not reachable now; smurg delivers the mail when it is.");
     }
@@ -773,8 +810,18 @@ pub fn check(r: &MailCheckResult, waited: Option<u64>, peek: bool, token: &str) 
     o
 }
 
-pub fn task_started(t: &Task, to_agent: bool) {
+/// The answer of `smurg task start`. `cannot_wake`: the running agent it was given to has not loaded
+/// the plugin, so smurg cannot wake it.
+pub fn task_started(t: &Task, to_agent: bool, cannot_wake: bool) {
     match t.state {
+        TaskState::Running if to_agent && cannot_wake => {
+            say!(
+                "task {} was given to {}. smurg cannot wake it (its Claude Code has not loaded the plugin): it sees the task when its user next writes to it.",
+                t.id,
+                t.session.as_ref().map(d).unwrap_or_default(),
+            );
+            say!("End your turn now; smurg wakes you with the result. Do not poll.");
+        }
         TaskState::Running if to_agent => {
             say!(
                 "task {} was given to {}, which works on it now",
@@ -797,7 +844,7 @@ pub fn task_started(t: &Task, to_agent: bool) {
                 "task {} is held: the owner of that machine must allow it first.",
                 t.id
             );
-            say!("End your turn now; smurg wakes you when it runs or is refused. Do not poll.");
+            say!("End your turn now; smurg wakes you with the result, or when it is refused. Do not poll.");
         }
         other => {
             say!("task {} is {}", t.id, state(other));
@@ -884,6 +931,34 @@ pub fn login_wait_ended(st: &StatusResult, why: &str) -> Result<String, String> 
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// How long a join waits reads as a duration, not as a clock time in UTC; the last try's error
+    /// follows while it waits.
+    #[test]
+    fn a_waiting_join_says_how_long_and_why() {
+        assert_eq!(waited_secs(40), "for 40 s");
+        assert_eq!(waited_secs(180), "for 3 min");
+        assert_eq!(waited_secs(7300), "for 2 h");
+        assert_eq!(waited_secs(90_000), "for 1 d");
+        let mut j = JoinPending {
+            workspace: smurg_proto::ids::WorkspaceId::from_random_bytes([1; 16]),
+            name: "proj".into(),
+            machine: None,
+            folder: "/p".into(),
+            since: 0,
+            waiting: true,
+            error: None,
+            last_error: None,
+        };
+        assert_eq!(last_try(&j), "");
+        j.last_error = Some("no machine of the workspace's owner is online".into());
+        assert_eq!(
+            last_try(&j),
+            " (last try: no machine of the workspace's owner is online)"
+        );
+        j.waiting = false;
+        assert_eq!(last_try(&j), "");
+    }
 
     fn status() -> StatusResult {
         StatusResult {

@@ -1080,13 +1080,19 @@ mod tests {
             result: None,
             updated_at: 1,
             for_member: Some(true),
+            cannot_wake: true,
         };
         let b = rmp_serde::to_vec_named(&up).unwrap();
         let mut v: serde_json::Value = rmp_serde::from_slice(&b).unwrap();
         assert_eq!(v["for_member"], true);
+        assert_eq!(v["cannot_wake"], true);
         v.as_object_mut().unwrap().remove("for_member").unwrap();
+        // An answer without `cannot_wake` (smurg 0.8.3, or an agent that can be woken) reads as one
+        // that can be woken.
+        v.as_object_mut().unwrap().remove("cannot_wake").unwrap();
         let old: TaskUpdate = rmp_serde::from_slice(&rmp_serde::to_vec_named(&v).unwrap()).unwrap();
         assert_eq!(old.for_member, None);
+        assert!(!old.cannot_wake);
     }
 
     /// `Hello` as smurg 0.8.3 had it.

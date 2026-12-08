@@ -833,7 +833,14 @@ pub struct JoinPending {
     /// Why the join gave up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// While it waits: the error of the last attempt in the background, when that attempt did not
+    /// reach the owner's machine (cleared by one that does).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
+
+/// The start of a join attempt's error when no machine of the workspace's owner is online.
+pub const NO_OWNER_ONLINE: &str = "no machine of the workspace's owner is online";
 
 /// `join.start` result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1593,6 +1600,10 @@ pub struct MailSendResult {
     pub mail: crate::types::Mail,
     /// True when the recipient's machine is not reachable now; it is resent when it is.
     pub queued: bool,
+    /// True when the recipient is an agent of this machine that smurg cannot wake (a registered
+    /// Claude Code that has not loaded the plugin); it sees the mail when its user next writes to it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cannot_wake: bool,
 }
 
 /// `mail.check`.
@@ -1717,6 +1728,10 @@ pub struct TaskStartParams {
 pub struct TaskOneResult {
     /// The task.
     pub task: Task,
+    /// `task.start` of a task given to a running agent: smurg cannot wake that agent (a registered
+    /// Claude Code that has not loaded the plugin); it sees the task when its user next writes to it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cannot_wake: bool,
 }
 
 /// `task.list`.

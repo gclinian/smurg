@@ -563,7 +563,12 @@ impl Daemon {
 
         // Two registers of one Claude Code at the same time (the plugin and `smurg setup`) give one
         // session: the second waits until the first is done, then finds its session below.
-        let _guard = self.registering_guard(p.claude_pid).await;
+        let _guard = self.registering_guard(p.claude_pid).await.ok_or_else(|| {
+            ApiError::unavailable("this Claude Code is being registered right now: try again")
+        })?;
+        if !self.cfg.timings.register_hold.is_zero() {
+            tokio::time::sleep(self.cfg.timings.register_hold).await;
+        }
         // This Claude Code is registered already: the same session again.
         let same = self
             .all_sessions()
@@ -594,10 +599,22 @@ impl Daemon {
                 p.claude_pid
             )));
         }
-        let (ws_id, display) = self.place_of(p.workspace, &cwd, !p.auto)?;
+        // Registered before by this Claude Code (the daemon restarted since, which emptied the link
+        // files): its earlier name, and for a register by hand its earlier workspace, unless given.
+        let earlier = if p.name.is_none() {
+            self.earlier_registration(p.claude_pid)
+        } else {
+            None
+        };
+        let wanted = match (&earlier, p.workspace) {
+            (Some((_, w)), None) if !p.auto => Some(*w),
+            _ => p.workspace,
+        };
+        let (ws_id, display) = self.place_of(wanted, &cwd, !p.auto)?;
         if p.auto {
             self.may_register_by_itself(&p, ws_id)?;
         }
+        let again = earlier.filter(|(_, w)| *w == ws_id).map(|(n, _)| n);
         {
             let live = self
                 .all_sessions()
@@ -613,7 +630,7 @@ impl Daemon {
         let branch = worktree::current_branch(&cwd).await;
         let id = SessionId::from_random_bytes(util::random8()?);
         let token = util::random_hex(32)?;
-        let name = self.pick_name(SessionKind::Claude, p.name.as_deref())?;
+        let name = self.pick_name(SessionKind::Claude, p.name.as_deref().or(again.as_deref()))?;
         let info = SessionInfo {
             id,
             name: name.clone(),
@@ -713,6 +730,25 @@ impl Daemon {
         })
     }
 
+    /// The name and workspace of the newest record of a Claude Code process that registered before and
+    /// whose session has ended (a daemon restart ends every registered session), when that name is
+    /// not taken by a live session now.
+    fn earlier_registration(&self, claude_pid: u32) -> Option<(String, WorkspaceId)> {
+        let st = self.state();
+        let (ws, rec) = st
+            .workspaces
+            .iter()
+            .flat_map(|(id, w)| w.sessions.iter().map(move |r| (*id, r)))
+            .filter(|(_, r)| r.claude_pid == Some(claude_pid) && r.info.status == SessionStatus::Exited)
+            .max_by_key(|(_, r)| r.info.created_at)?;
+        let taken = st
+            .workspaces
+            .values()
+            .flat_map(|w| w.sessions.iter())
+            .any(|r| r.info.name == rec.info.name && r.info.status != SessionStatus::Exited);
+        (!taken).then(|| (rec.info.name.clone(), ws))
+    }
+
     /// The guards of a Claude Code that the plugin registers by itself (section 7a): the machine's
     /// `auto_register` is on, this Claude Code did not leave (its newest record, or the mark in
     /// `run/left/`), and (unless the workspace was named, as
@@ -743,26 +779,21 @@ impl Daemon {
             ));
         }
         if p.workspace.is_none() {
-            let home = self.cfg.home_dir.clone().or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|h| !h.is_empty())
-                    .map(std::path::PathBuf::from)
-            });
-            if let (Some(home), Some(folder)) = (home, folder) {
-                let home = std::fs::canonicalize(&home).unwrap_or(home);
-                let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
-                if home.starts_with(&folder) {
-                    return Err(ApiError::not_found(NO_WORKSPACE_HERE));
-                }
+            let home = self.cfg.home_dir.clone().or_else(crate::util::home_dir);
+            if let (Some(home), Some(folder)) = (home, folder)
+                && crate::util::holds_home(&folder, &home)
+            {
+                return Err(ApiError::not_found(NO_WORKSPACE_HERE));
             }
         }
         Ok(())
     }
 
     /// Marks a Claude Code process id as being registered. When another register of it runs, waits
-    /// (every 50 ms, at most 5 s) until that one is done; `None` when it still runs after that.
+    /// (every 50 ms, at most `register_wait`, 5 s) until that one is done; `None` when it still runs
+    /// after that.
     async fn registering_guard(&self, pid: u32) -> Option<Registering<'_>> {
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = Instant::now() + self.cfg.timings.register_wait;
         loop {
             if lock(&self.registering).insert(pid) {
                 return Some(Registering { daemon: self, pid });
@@ -772,6 +803,13 @@ impl Daemon {
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+    }
+
+    /// True when smurg cannot wake this live session: a registered Claude Code (no terminal to type
+    /// the note into) from which no hook ever came (it has not loaded the plugin).
+    pub(crate) fn cannot_wake(&self, sid: &SessionId) -> bool {
+        self.session(sid)
+            .is_some_and(|s| s.pty.is_detached() && !s.pty.has_exited() && lock(&s.meta).last_hook.is_none())
     }
 
     /// `<machine>/<session>` of a local session, as text.
