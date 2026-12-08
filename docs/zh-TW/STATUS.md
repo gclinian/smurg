@@ -16,7 +16,22 @@
   登入、會一直重試的加入）、給人用的指令在你自己的 Claude Code 裡可以用，以及在替別的成員做事的 session 裡被拒絕、這台機器的
   預設授權和同時管任務的 mail 設定、交給正在跑的 agent 的任務（單機和跨機器，以及對沒有這項功能的對端會被拒絕）、自己註冊的
   Claude Code、由 plugin 再啟動 daemon，以及唯讀指令和 agent 自己訊息的核准。每一項在 Rust workspace 裡都有自動測試，在 Linux 上以 Claude Code
-  的替身和開發用 relay 跑過：2026-12-08 在那個分支上跑一次 `cargo test --workspace`，372 個測試通過、0 個失敗、1 個略過（其中包括 `setup_from_nothing`、`setup_against_an_older_daemon`、`background_daemon_detaches_with_a_clean_environment`、`the_plugin_starts_the_daemon_again`、`a_claude_code_registers_by_itself`、`task_to_a_running_agent`、`task_to_a_remote_running_agent`、`owner_chain_across_own_machines`、`default_grant`、`approves_only_read_only_smurg`、`approves_an_agents_own_messages` 和 `the_plugin_approves_an_agents_own_messages`）；介面的單元測試（207 個）和 13 個端對端情境也都通過。 這些都沒有用真的 Claude Code 試過，沒有在 Mac 上，也沒有在兩台電腦之間試過。
+  的替身和開發用 relay 跑過：2026-12-08 在那個分支上跑一次 `cargo test --workspace`，372 個測試通過、0 個失敗、1 個略過（其中包括 `setup_from_nothing`、`setup_against_an_older_daemon`、`background_daemon_detaches_with_a_clean_environment`、`the_plugin_starts_the_daemon_again`、`a_claude_code_registers_by_itself`、`task_to_a_running_agent`、`task_to_a_remote_running_agent`、`owner_chain_across_own_machines`、`default_grant`、`approves_only_read_only_smurg`、`approves_an_agents_own_messages` 和 `the_plugin_approves_an_agents_own_messages`）；介面的單元測試（207 個）和 13 個端對端情境也都通過。
+  2026-12-08 也在 Linux（這台開發用的電腦）上用真的 Claude Code 2.1.339 試過，在那個分支的 4622c96 和 613f111 兩個 commit
+  各跑一次（都在最後幾個修正之前）：同一台電腦上兩個帳號，各有自己的狀態資料夾（`SMURG_HOME`），加上本機的開發用 relay 和它的
+  dev login，以及一個提供 `install.sh` 和這個分支建置版本的本機檔案伺服器。每一步都透過 Claude Code 自己的終端機介面操作，
+  權限模式是 `default`。把安裝的那一行貼進 Claude Code，它執行之後接著跑 `smurg setup`，直到 `ready: yes`；使用者核准了
+  Claude Code 的權限詢問、說了資料夾的名字、打了一次 `/reload-plugins`，登入的確認則由一個腳本代替瀏覽器對開發用 relay 完成。
+  一個 agent 產生邀請，另一個用連結加入。問另一位成員閒置的 agent 一個問題：smurg 叫醒它，它回答，回答又叫醒了發問的一方。
+  把任務交給另一位成員正在跑的 agent（`smurg task start --to <machine>/<session>`）：smurg 叫醒它，它做完任務，結果叫醒了
+  派任務的一方。在工作區資料夾裡打開的 Claude Code 自己變成 agent、被告知這件事，並被 mail 叫醒。plugin 核准了唯讀指令，以及
+  （第二次）agent 自己的 `send`，都沒有跳出權限詢問。第二次執行時，一個被叫醒的 agent 在 `smurg check` 後面加了
+  `; echo exit=$?`，又用複合指令組出回覆：這兩次都被詢問了，這是複合指令照設計該有的結果。之後喚醒的那一行、`smurg check` 和
+  任務的第一個提示都改成要求每個 smurg 指令單獨執行；這項修正還沒有用真的 Claude Code 跑過。沒有試過的：`claude plugin
+  marketplace add` 和 `claude plugin install` 本身（由替身回答，讓開發者自己的 Claude Code 設定保持原樣，plugin 用
+  `--plugin-dir` 載入）；macOS（這次變更中只在 Mac 上跑的程式，只由 CI 的 macOS 工作編譯和測試）；共用的 relay
+  （relay.smurg.ai）和兩台真的電腦；會開一個新的、真的 Claude Code session 的任務；以及桌面 app 的新部分在螢幕上對著真的
+  daemon 執行。
 - 一行指令安裝（`scripts/install.sh`，0.8.3 新增）：對著已發佈的 0.8.3，在乾淨的 Ubuntu 20.04、Ubuntu 22.04、
   Debian 12、Rocky Linux 9 和 Alpine 容器（x86-64）裡裝好指令，daemon 接著能啟動和停止；Apple silicon 的
   macOS 27.2 上也裝好了。網站部署之後，網站上寫的那一行（`curl -fsSL https://smurg.ai/install.sh | sh`）在
@@ -90,9 +105,11 @@
   重新連上。這次測試發現 agent 會把自己使用者的另一台電腦當成別的成員，把答案扣住（0.8.3 之後已修正；之後用修正版和
   全新的 agent 重問同樣兩個問題，沒有人介入就得到回答）。兩個人各一個帳號、各一台電腦的情況，以及睡眠、換網路，都沒試過。
 - Intel 的 macOS 和 arm64 的 Linux 都沒有跑過：它們的發行版是在 GitHub 的 runner 上建置的。
-- 0.8.4 的部分：由真的 Claude Code 執行 `smurg setup`（Linux 和 Mac 上都沒有）；從 Claude Code 的工具呼叫在背景啟動的 daemon
-  （它能不能比那個 Claude Code session 活得久，以及 Claude Code 的沙箱）；跨兩台電腦叫醒 agent；用真的 Claude Code 把任務交給
-  正在跑的 agent；以及在 Mac 上用真的 Claude Code 確認：為別的成員的任務啟動的 session，把 session 變數拿掉之後
+- 0.8.4 的部分：在 Mac 上由真的 Claude Code 執行 `smurg setup`；`claude plugin marketplace add` 和 `claude plugin install`
+  本身；從 Claude Code 的工具呼叫在背景啟動的 daemon 能不能比那個 Claude Code session 活得久，以及 Claude Code 的沙箱；共用的
+  relay，以及跨兩台電腦叫醒 agent 和把任務交給正在跑的 agent；會開一個新的、真的 Claude Code session 的任務；桌面 app 的新部分
+  在螢幕上對著真的 daemon 執行；用真的 Claude Code 跑要求每個 smurg 指令單獨執行的喚醒那一行、`smurg check` 和任務的第一個提示；
+  以及在 Mac 上用真的 Claude Code 確認：為別的成員的任務啟動的 session，把 session 變數拿掉之後
   （`env -u SMURG_SESSION -u SMURG_SESSION_TOKEN smurg grant …`）執行 `smurg grant` 會拿到 `owner_only`，這能證明 macOS 上沿著
   父行程往上找是有效的。
 

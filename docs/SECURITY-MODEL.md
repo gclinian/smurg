@@ -334,16 +334,23 @@ kept. Removed machine keys: at most 256.
   login).
 - TLS to a real relay was not exercised (every test runs over loopback HTTP).
 - The real Claude Code was used from the command line only (two daemons on one Mac, mail between two agents),
-  never through the desktop window; no task, worktree or shared file was tried with it.
+  never through the desktop window; no task, worktree or shared file was tried with it then. What was tried with
+  it for 0.8.4 is said below.
 - Registered sessions (a Claude Code you started yourself) were tried on Linux only, with Claude Code 2.1.333: two
   sessions in two terminals, a `claude -p` run, a daemon restart and `/clear`. Not on macOS, and nobody has seen
   their row in the app's window. They rely on Claude Code's `asyncRewake` hooks and on the variables `CLAUDE_PID`
   and `CLAUDE_CODE_SESSION_ATTENDED` (the second is not in Claude Code's documentation).
 - macOS on Intel and Linux on arm64 were never run.
 - `smurg setup`, the background daemon, a Claude Code that registers itself, the plugin that starts the daemon
-  again after a restart, the approval of read-only commands and of an agent's own messages, and tasks to a running agent were tested with the
-  automated tests only, on Linux, with a stand-in for Claude Code: not with the real Claude Code, and not on
-  macOS. The walk up a process's parents on macOS (one `ps` snapshot) has a unit test, but it was not run on a Mac
+  again after a restart, the approval of read-only commands and of an agent's own messages, and tasks to a running
+  agent have automated tests, run on Linux with a stand-in for Claude Code. With the real Claude Code (2.1.339)
+  they were tried on Linux only, on one computer with two accounts and the dev relay, in permission mode
+  `default`: Claude Code ran the install line and `smurg setup`, a Claude Code opened in a workspace folder
+  registered itself, and a question and a task to the other account's running agent each woke it and its answer
+  woke the asker. The plugin's approval of messages was seen to work: read-only commands and an agent's plain
+  `send` ran without a permission prompt. A compound command (`smurg check; echo exit=$?`, and a reply built with
+  `;`) was asked, as designed. Not tried with the real Claude Code: `claude plugin install` itself (a stand-in
+  answered it), macOS, the shared relay, two computers, and a task that starts a new session. The walk up a process's parents on macOS (one `ps` snapshot) has a unit test, but it was not run on a Mac
   for this change, and not tried there with the real Claude Code.
 - The approval of smurg's commands checks the hook's own `PATH`, not the exact `PATH` of Claude Code's Bash
   tool, which the hook cannot see: a `smurg` that comes first only in the Bash tool's `PATH` is not noticed. In

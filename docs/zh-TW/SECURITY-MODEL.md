@@ -257,13 +257,18 @@ smurg 會自己刪除的東西（啟動時和每小時一次）：超過 30 天�
 - Cloudflare Durable Object 的休眠和 Google 登入都沒有實際跑過（只用了 wrangler 的本機執行環境和 dev login）。
 - 連到真正 relay 的 TLS 沒有實際跑過（所有測試都走 loopback 的 HTTP）。
 - 真的 Claude Code 只從命令列用過（同一台 Mac 上兩個 daemon，兩個 agent 之間的信件），沒有透過桌面視窗用過；
-  沒有用它試過任務、worktree 或共用檔案。
+  那時沒有用它試過任務、worktree 或共用檔案。0.8.4 用它試過什麼，寫在下面。
 - 註冊的 session（你自己啟動的 Claude Code）只在 Linux 上用 Claude Code 2.1.333 試過：兩個終端機裡的兩個 session、
   一次 `claude -p`、daemon 重新啟動和 `/clear`。macOS 上沒有試過，app 裡它的那一列也沒有人在視窗裡看過。它靠 Claude Code 的
   `asyncRewake` hook 以及 `CLAUDE_PID`、`CLAUDE_CODE_SESSION_ATTENDED` 兩個變數（後者沒有列在 Claude Code 的文件裡）。
 - Intel 的 macOS 和 arm64 的 Linux 都沒有跑過。
 - `smurg setup`、背景 daemon、自己註冊的 Claude Code、重新開機後由 plugin 再啟動 daemon、唯讀指令和 agent 自己訊息的核准，以及交給正在跑的
-  agent 的任務，都只用自動測試在 Linux 上、以 Claude Code 的替身測過：沒有用真的 Claude Code，也沒有在 macOS 上。macOS 上沿著
+  agent 的任務，都有自動測試，在 Linux 上以 Claude Code 的替身跑過。用真的 Claude Code（2.1.339）只在 Linux 上試過：同一台電腦
+  上兩個帳號，加上開發用 relay，權限模式是 `default`。Claude Code 執行了安裝的那一行和 `smurg setup`；在工作區資料夾裡打開的
+  Claude Code 自己註冊；給另一個帳號正在跑的 agent 的問題和任務都叫醒了它，它的回答也叫醒了發問的一方。plugin 對訊息的核准有實際
+  看到生效：唯讀指令和 agent 單純的 `send` 都沒有跳出權限詢問就執行了。複合指令（`smurg check; echo exit=$?`，以及用 `;` 組出的
+  回覆）則被詢問，這是照設計該有的結果。沒有用真的 Claude Code 試過的：`claude plugin install` 本身（由替身回答）、macOS、共用的
+  relay、兩台電腦，以及會開新 session 的任務。macOS 上沿著
   父行程往上找（讀一次 `ps` 快照）有單元測試，但這次的變更沒有在 Mac 上跑過，也沒有在那裡用真的 Claude Code 試過。
 - smurg 指令的核准檢查的是 hook 自己的 `PATH`，不是 Claude Code 的 Bash 工具確切的 `PATH`（hook 看不到）：只在 Bash 工具的
   `PATH` 裡排在前面的 `smurg`，它不會發現。同樣地，相對路徑的 `--body-file` 是以 Claude Code 告訴 hook 的工作資料夾為準，而且
