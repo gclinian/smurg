@@ -709,7 +709,7 @@ fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> std::io::Re
 
 /// True when the `grants.json` of a workspace directory exists and cannot be read (its load sets it
 /// aside and closes the machine's default grant).
-pub fn grants_file_damaged(dir: &Path) -> bool {
+fn grants_file_damaged(dir: &Path) -> bool {
     read_json::<BTreeMap<UserId, Grant>>(&dir.join("grants.json")).is_err()
 }
 
@@ -835,7 +835,14 @@ pub enum LoadedWs {
 /// Loads one workspace directory (blocking). Sessions that were not `exited` are marked `exited`
 /// (sessions do not survive a daemon restart, section 7) and returned, so the daemon handles their exit
 /// (their tasks become `lost`, their unread mail goes to the inbox).
-pub fn load_workspace(dir: &Path) -> std::io::Result<LoadedWs> {
+///
+/// `close_default` runs when the essential files loaded and `grants.json` is damaged, just before that
+/// file is set aside: the daemon closes the machine's default grant there, so a daemon that dies in
+/// between has closed it already. When it fails, nothing is set aside and its error is returned.
+pub fn load_workspace(
+    dir: &Path,
+    close_default: &mut dyn FnMut() -> std::io::Result<()>,
+) -> std::io::Result<LoadedWs> {
     remove_temp_files(dir);
     let dir_id: Option<WorkspaceId> = dir
         .file_name()
@@ -902,6 +909,9 @@ pub fn load_workspace(dir: &Path) -> std::io::Result<LoadedWs> {
         Ok(r) => r,
         Err(e) => return essential("roster.bin", e.to_string(), folder),
     };
+    if grants_file_damaged(dir) {
+        close_default()?;
+    }
     let mut problems = Vec::new();
     let grants: BTreeMap<UserId, Grant> = read_or_set_aside(
         &dir.join("grants.json"),
@@ -1004,13 +1014,14 @@ pub fn load_credentials(path: &Path) -> std::io::Result<Option<Credentials>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
     use smurg_proto::roster::{Machine, Member, MemberRole};
     use smurg_proto::types::SessionKind;
 
-    fn fixture(d: &Path) -> (WorkspaceId, SignedRoster) {
+    /// Writes a loadable workspace (`workspace.json`, `roster.bin`) with the id `[1; 16]` into `d`.
+    pub(crate) fn fixture(d: &Path) -> (WorkspaceId, SignedRoster) {
         let key = SigningKey::from_bytes(&[4; 32]);
         let id = WorkspaceId::from_random_bytes([1; 16]);
         let user = UserId::new("local").unwrap();
@@ -1078,7 +1089,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let (_, signed) = fixture(&d);
         std::fs::write(d.join("sessions.json"), json_bytes(&vec![rec(&d)])).unwrap();
-        let LoadedWs::Ok(ws, live) = load_workspace(&d).unwrap() else {
+        let LoadedWs::Ok(ws, live) = load_workspace(&d, &mut || Ok(())).unwrap() else {
             panic!("damaged")
         };
         assert_eq!(live.len(), 1);
@@ -1089,7 +1100,7 @@ mod tests {
         let mut bad = signed.clone();
         bad.signature[0] ^= 1;
         std::fs::write(d.join("roster.bin"), bad.to_bytes().unwrap()).unwrap();
-        match load_workspace(&d).unwrap() {
+        match load_workspace(&d, &mut || Ok(())).unwrap() {
             LoadedWs::Damaged(x) => assert!(x.message.starts_with("roster.bin"), "{}", x.message),
             LoadedWs::Ok(..) => panic!("a bad roster loaded"),
         }
@@ -1105,9 +1116,19 @@ mod tests {
         std::fs::write(d.join("grants.json"), b"{nope").unwrap();
         std::fs::write(d.join("mail/x.json"), b"{").unwrap();
         std::fs::write(d.join(".inbox.json.abc123.tmp"), b"half").unwrap();
-        let LoadedWs::Ok(ws, _) = load_workspace(&d).unwrap() else {
+        // A failing close sets nothing aside.
+        assert!(load_workspace(&d, &mut || Err(std::io::Error::other("no"))).is_err());
+        assert!(d.join("grants.json").exists());
+        let mut closed = 0;
+        let LoadedWs::Ok(ws, _) = load_workspace(&d, &mut || {
+            assert!(d.join("grants.json").exists(), "closed before it is set aside");
+            closed += 1;
+            Ok(())
+        })
+        .unwrap() else {
             panic!("damaged")
         };
+        assert_eq!(closed, 1);
         assert!(ws.grants.is_empty(), "default grants");
         assert!(ws.grants_damaged, "the load reports the machine default closed");
         assert_eq!(ws.problems.len(), 3, "{:?}", ws.problems);
@@ -1135,7 +1156,7 @@ mod tests {
         let d = t.path().join(WorkspaceId::from_random_bytes([1; 16]).to_string());
         std::fs::create_dir_all(&d).unwrap();
         let (id, _) = fixture(&d);
-        let LoadedWs::Ok(mut ws, _) = load_workspace(&d).unwrap() else {
+        let LoadedWs::Ok(mut ws, _) = load_workspace(&d, &mut || Ok(())).unwrap() else {
             panic!("damaged")
         };
         let sid = SessionId::from_random_bytes([1; 8]);

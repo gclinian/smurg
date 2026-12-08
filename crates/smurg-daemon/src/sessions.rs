@@ -694,6 +694,8 @@ impl Daemon {
             let _ = std::fs::remove_file(self.paths.external_link(p.claude_pid));
             return Err(ApiError::not_found("no such workspace"));
         }
+        // It joined again (only an explicit register gets here after a leave).
+        let _ = std::fs::remove_file(self.paths.left_marker(p.claude_pid));
         let me = self.clone();
         let s = session.clone();
         tokio::spawn(async move {
@@ -712,21 +714,30 @@ impl Daemon {
     }
 
     /// The guards of a Claude Code that the plugin registers by itself (section 7a): the machine's
-    /// `auto_register` is on, this Claude Code did not leave, and (unless the workspace was named, as
+    /// `auto_register` is on, this Claude Code did not leave (its newest record, or the mark in
+    /// `run/left/`), and (unless the workspace was named, as
     /// in a register again after a restart) the workspace's folder is not the home folder and does
     /// not hold it.
     fn may_register_by_itself(&self, p: &SessionRegisterParams, ws: WorkspaceId) -> ApiResult<()> {
         if !self.settings().auto_register {
             return Err(ApiError::conflict("auto-register is off on this machine"));
         }
-        let st = self.state();
-        let newest = st
-            .workspaces
-            .values()
-            .flat_map(|w| w.sessions.iter())
-            .filter(|r| r.claude_pid == Some(p.claude_pid))
-            .max_by_key(|r| r.info.created_at);
-        if newest.is_some_and(|r| r.left) {
+        let (left, folder) = {
+            let st = self.state();
+            let newest = st
+                .workspaces
+                .values()
+                .flat_map(|w| w.sessions.iter())
+                .filter(|r| r.claude_pid == Some(p.claude_pid))
+                .max_by_key(|r| r.info.created_at);
+            (
+                newest.is_some_and(|r| r.left),
+                st.workspaces.get(&ws).map(|w| w.meta.folder.clone()),
+            )
+        };
+        // The file system is read without the state lock. The mark of `run/left/` stays while that
+        // Claude Code runs, also when its record was trimmed away or the daemon restarted.
+        if left || self.paths.left_marker(p.claude_pid).exists() {
             return Err(ApiError::conflict(
                 "this Claude Code left the workspace: smurg session register joins it again",
             ));
@@ -737,9 +748,9 @@ impl Daemon {
                     .filter(|h| !h.is_empty())
                     .map(std::path::PathBuf::from)
             });
-            if let (Some(home), Some(w)) = (home, st.workspaces.get(&ws)) {
+            if let (Some(home), Some(folder)) = (home, folder) {
                 let home = std::fs::canonicalize(&home).unwrap_or(home);
-                let folder = std::fs::canonicalize(&w.meta.folder).unwrap_or_else(|_| w.meta.folder.clone());
+                let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
                 if home.starts_with(&folder) {
                     return Err(ApiError::not_found(NO_WORKSPACE_HERE));
                 }

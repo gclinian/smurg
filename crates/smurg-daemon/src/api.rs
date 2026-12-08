@@ -818,14 +818,23 @@ impl Daemon {
                         "smurg started this session: it ends when its program exits; only a Claude Code that registered itself leaves",
                     ));
                 }
-                // The plugin does not register this Claude Code again by itself.
+                // The plugin does not register this Claude Code again by itself, and its notice does
+                // not say it will (`run/left/<pid>`, also after a restart of the daemon).
                 {
                     let mut st = self.state();
                     if let Some(ws) = st.workspaces.get_mut(&s.workspace)
                         && let Some(r) = ws.sessions.iter_mut().find(|r| r.info.id == s.id)
                     {
                         r.left = true;
+                        let claude_pid = r.claude_pid;
                         self.save(ws, Save::Sessions);
+                        if let Some(pid) = claude_pid {
+                            let marked = crate::util::private_dir(&self.paths.left())
+                                .and_then(|()| crate::util::write_atomic(&self.paths.left_marker(pid), b""));
+                            if let Err(e) = marked {
+                                eprintln!("smurg daemon: cannot mark that {pid} left: {e}");
+                            }
+                        }
                     }
                 }
                 s.pty.end_detached();

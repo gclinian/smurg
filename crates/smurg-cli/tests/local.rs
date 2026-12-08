@@ -3892,7 +3892,8 @@ fn session_start(dir: &Path) -> serde_json::Value {
 
 /// A Claude Code opened in a workspace folder becomes an agent by itself through the plugin's `hook
 /// wait` (idle, with a notice at `SessionStart`), not outside a workspace folder, not in a workspace
-/// whose folder is the home folder, not while auto-register is off, and not again after it left. After
+/// whose folder is the home folder, not while auto-register is off, and not again after it left (no
+/// notice then either, also after a daemon restart). After
 /// a clean stop and a new daemon, the waiting hook registers it again under the same name, also one
 /// that was registered by hand from a folder outside the workspace. The plugin's `PreToolUse` hook
 /// approves read-only smurg commands, also for a Claude Code that is not an agent. The same after a
@@ -3979,6 +3980,16 @@ async fn a_claude_code_registers_by_itself() {
     assert_eq!((code, said.as_str()), (Some(0), ""));
     assert!(!link(&c2).exists());
 
+    // Registered by hand from a folder outside the workspace while there is only one workspace: the
+    // only-workspace fallback (the waiting hook registers it again after a restart, below).
+    let c4 = OwnClaude::start();
+    let o = c4
+        .command_in(&e, &outside, &["session", "register", "--name", "by-hand"])
+        .output()
+        .await
+        .unwrap();
+    assert!(o.status.success(), "{}", err_of(&o));
+
     // A workspace whose folder is the home folder: no notice, no register.
     let o = e.cli(&["workspace", "create", hm.to_str().unwrap()]).await;
     assert!(o.status.success(), "{}", err_of(&o));
@@ -4022,6 +4033,13 @@ async fn a_claude_code_registers_by_itself() {
     let (code, _) = waiter_ends(c.waiter(&e), 5).await;
     assert_eq!(code, Some(0));
     assert!(!link(&c).exists());
+    // Its next `SessionStart` (`/clear`, a resume) says nothing about becoming an agent.
+    let mut clear = session_start(&e.proj);
+    clear["source"] = "clear".into();
+    assert_eq!(
+        c.hook(&e, "SessionStart", clear.clone()).await,
+        serde_json::json!({})
+    );
     let o = c.cli(&e, &["session", "register"]).await;
     assert!(o.status.success(), "{}", err_of(&o));
     let o = c.cli(&e, &["session", "leave"]).await;
@@ -4035,27 +4053,9 @@ async fn a_claude_code_registers_by_itself() {
     let name3 =
         e.d.local_sessions(&e.ws)
             .into_iter()
-            .find(|s| s.status != SessionStatus::Exited && s.external)
+            .find(|s| s.status != SessionStatus::Exited && s.external && s.name != "by-hand")
             .unwrap()
             .name;
-    let c4 = OwnClaude::start();
-    let o = c4
-        .command_in(
-            &e,
-            &outside,
-            &[
-                "session",
-                "register",
-                "--name",
-                "by-hand",
-                "--workspace",
-                &e.ws.to_string(),
-            ],
-        )
-        .output()
-        .await
-        .unwrap();
-    assert!(o.status.success(), "{}", err_of(&o));
     let w4 = c4.waiter_in(&e, &outside);
     tokio::time::sleep(Duration::from_millis(500)).await;
     e.stop_and_start().await;
@@ -4076,6 +4076,11 @@ async fn a_claude_code_registers_by_itself() {
     assert!(e.live("by-hand").unwrap().external);
     drop((w3, w4));
     assert!(link(&c3).exists() && link(&c4).exists());
+    // The Claude Code that left still gets no notice and is not registered by itself.
+    assert_eq!(c.hook(&e, "SessionStart", clear).await, serde_json::json!({}));
+    let (code, _) = waiter_ends(c.waiter(&e), 5).await;
+    assert_eq!(code, Some(0));
+    assert!(!link(&c).exists());
 }
 
 /// Mail an agent of this account writes while it works for another member is marked as that member's
@@ -4203,7 +4208,8 @@ fn task_id_of(o: &Output) -> String {
 
 /// A task that was never held, for a running agent that exits after the checks of the offer and
 /// before the task is given: the caller gets `conflict` "has exited" (what the checks answer) and no
-/// record of it is left (it is no failed task that someone must be told about).
+/// record of it is left (it is no failed task that someone must be told about), and the app was
+/// never shown it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_task_for_an_agent_that_exits_before_it_is_given() {
     let timings = Timings {
@@ -4213,6 +4219,17 @@ async fn a_task_for_an_agent_that_exits_before_it_is_given() {
     let e = env_with(false, timings, None).await;
     let (a1, _) = start_with_token(&e, "a1").await;
     e.wait_status(&a1.id, SessionStatus::Idle).await;
+    let mut events = e.conn().await;
+    let sub = events
+        .send(
+            SubscribeParams {
+                workspace: None,
+                topics: vec![Topic::Tasks],
+            },
+            e.owner(),
+        )
+        .await;
+    assert!(events.response(&sub).await.ok);
     let to_a1 = Env::addr("a1");
     let give = e.api(TaskStartParams {
         workspace: None,
@@ -4231,6 +4248,13 @@ async fn a_task_for_an_agent_that_exits_before_it_is_given() {
     assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
     assert_eq!(err.message, format!("the agent {to_a1} has exited"));
     assert!(e.tasks().await.is_empty(), "{:?}", e.tasks().await);
+    let mut shown = Vec::new();
+    while let Some(m) = events.try_next_msg(1).await {
+        if let ServerMessage::Event(Event::Tasks(t)) = m {
+            shown.push(t.task);
+        }
+    }
+    assert!(shown.is_empty(), "{shown:?}");
 }
 
 /// Section 8: `smurg task start --to <machine>/<session>` gives the task to that running agent as mail
@@ -5272,7 +5296,7 @@ impl Drop for Killed {
 /// the computer), then registers its Claude Code; not without the marker (`smurg stop` removes it),
 /// not while auto-register is off, not in a run nobody attends and not in a session smurg started. A
 /// waiting hook registers its Claude Code again under the same name after a `kill -9` of the daemon
-/// and a new start.
+/// and a new start. A daemon started in a terminal removes the marker, so its Ctrl-C keeps it stopped.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_plugin_starts_the_daemon_again() {
@@ -5440,6 +5464,28 @@ fn the_plugin_starts_the_daemon_again() {
     let c3 = claude();
     ends_with_0(hook_wait(&c3, &[]));
     assert!(!running());
+
+    // A daemon started in a terminal removes a marker an earlier background start left (a restart of
+    // the computer, then `smurg daemon` by hand); after its Ctrl-C the plugin starts nothing.
+    std::fs::write(
+        home.join("run/daemon.started"),
+        format!("{pid}\n{}\n", now_secs()),
+    )
+    .unwrap();
+    let fg = Killed(
+        base(&["daemon"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_until("the daemon in the terminal", 15, &|| running());
+    wait_until("the marker to go", 5, &|| read_marker(&home).is_none());
+    stop_by(fg.0.id(), "-INT");
+    drop(fg);
+    ends_with_0(hook_wait(&c3, &[]));
+    assert!(!running());
+    assert!(read_marker(&home).is_none());
 }
 
 /// How the stand-in of [`old_daemon`] answers `status` and `session.me`.
@@ -5453,6 +5499,8 @@ enum OldDaemon {
     /// `status` answers `owner_only` and `session.me` `unauthorized`: what any daemon answers for a
     /// stale or stolen link from a process it refuses the owner token. No sign of an older smurg.
     LinkRefused,
+    /// Takes the connection and never answers (a daemon that hangs).
+    Silent,
 }
 
 /// A stand-in for a daemon of smurg 0.8.3 on a socket (see [`OldDaemon`]); every other op is
@@ -5475,6 +5523,9 @@ fn old_daemon(run: &Path, mode: OldDaemon) -> Arc<std::sync::Mutex<Vec<String>>>
                     let req: serde_json::Value = serde_json::from_str(&line).unwrap();
                     let op = req["op"].as_str().unwrap_or_default().to_string();
                     seen.lock().unwrap().push(op.clone());
+                    if mode == OldDaemon::Silent {
+                        continue;
+                    }
                     let id = req["id"].clone();
                     let answer = match op.as_str() {
                         "status" if mode != OldDaemon::Status => serde_json::json!({"id": id, "ok": false,
@@ -5553,6 +5604,45 @@ fn the_plugin_registers_nothing_with_an_older_daemon() {
     let asked = asked.lock().unwrap().clone();
     assert!(asked.contains(&"status".to_string()), "{asked:?}");
     assert!(!asked.contains(&"session.register".to_string()), "{asked:?}");
+}
+
+/// A daemon that takes the connection and then does not answer is reported as one that did not
+/// answer, in time: `smurg setup` prints its report well within Claude Code's two-minute tool timeout.
+#[test]
+fn setup_reports_a_daemon_that_does_not_answer() {
+    let tmp = tempfile::Builder::new().prefix("sh").tempdir_in("/tmp").unwrap();
+    let home = tmp.path().join("h");
+    let fake_home = tmp.path().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let asked = old_daemon(&home.join("run"), OldDaemon::Silent);
+    let mut c = std::process::Command::new(SMURG);
+    without_session_env(&mut c);
+    c.args(["setup"])
+        .env("SMURG_HOME", &home)
+        .env("SMURG_CLAUDE_BIN", tmp.path().join("no-claude"))
+        .env("HOME", &fake_home);
+    let t0 = Instant::now();
+    let o = c.output().unwrap();
+    let took = t0.elapsed();
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let text = out_of(&o);
+    assert!(
+        text.contains("fail daemon: the daemon did not answer in time"),
+        "{text}"
+    );
+    for s in ["login", "workspace", "agent", "wake"] {
+        assert!(
+            text.contains(&format!("skip {s}: not checked (no daemon)")),
+            "{text}"
+        );
+    }
+    assert!(text.contains("ready: no"), "{text}");
+    assert!(
+        text.contains("Next: tell your user: smurg could not start its daemon"),
+        "{text}"
+    );
+    assert!(took < Duration::from_secs(40), "{took:?}");
+    assert_eq!(*asked.lock().unwrap(), vec!["status".to_string()]);
 }
 
 /// `smurg setup` against a daemon of an older smurg (`status` without `api`): it says so right after

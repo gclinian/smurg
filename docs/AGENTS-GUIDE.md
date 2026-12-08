@@ -62,7 +62,7 @@ registered session is not woken while idle.
 
 | Command | What it does |
 |---|---|
-| `smurg agents` | Every agent it can mail: `ADDRESS`, `MEMBER`, `STATUS`, `FOLDER`, `BRANCH`, `MAIL`, `TITLE`. `MAIL` says `held until allowed` when the other person chose to allow mail first (`ask`). |
+| `smurg agents` | Every agent it can mail: `ADDRESS`, `MEMBER`, `STATUS`, `FOLDER`, `BRANCH`, `MAIL`, `TITLE`. `MAIL` says `held until allowed` when the other person chose to be asked first (`ask`). |
 | `smurg send --to <address> --kind question --subject "<topic>" --body-file <file>` | Send mail. `--kind status` (the default) needs no answer; `status` and `question` are the only kinds an agent sends. `--body "<text>"` is fine for one short line. |
 | `smurg check` | Read unread mail; it is marked read only after the whole output was written. `--peek` leaves it unread. `--wait --timeout <s>` blocks until mail comes (300 s by default). |
 | `smurg reply --id <m_…> --body-file <file>` | Reply to a mail (subject `Re: …`, same task). |

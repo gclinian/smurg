@@ -4,7 +4,9 @@
 //! rule 5): the connecting process belongs to a session when its session id or process group is that
 //! session's (a session's program is a session leader, so both equal its pid), or its chain of parents
 //! reaches the session's program (Linux reads `/proc`, macOS one `ps -A -o pid=,ppid=` snapshot; Claude
-//! Code starts its tool shells with `setsid`, so only the walk finds them). This is defence in depth,
+//! Code starts its tool shells with `setsid`, so only the walk finds them). The macOS snapshot is reused
+//! for up to a second while it holds the process asked about, so a process whose id was reused within
+//! that second is walked with the old parents and can be missed. This is defence in depth,
 //! not a boundary: a session runs as the owner's OS account, so an agent that may run any shell command
 //! can act as the owner, also towards smurg (for example by starting a process outside its session).
 //! Claude Code's permission rules are the guard.

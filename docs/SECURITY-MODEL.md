@@ -222,7 +222,8 @@ Said plainly:
   that works for another member smurg adds a speed bump: the daemon refuses the owner token on its socket from a
   process of such a `member` session, and refuses a session token used from a process of a `member` session other
   than that session itself (it checks the caller with `SO_PEERCRED`: its session id or process group, or its chain
-  of parents, on Linux through `/proc`, on macOS through one `ps` snapshot). The CLI refuses a people command when
+  of parents, on Linux through `/proc`, on macOS through one `ps` snapshot, which is reused for up to a second, so
+  a process whose id was reused within that second can be missed). The CLI refuses a people command when
   the daemon says that its session is `member`. Nothing is restricted for your own sessions. It does not stop a
   process started outside the session (`setsid -f`, `nohup`), or an agent that stops the daemon and starts a new
   one. The real guard is Claude Code's own permission rules: do not let an agent run arbitrary commands if you
@@ -242,9 +243,11 @@ Said plainly:
   state directory), so every process of your account can act as it, as it can for a session smurg started, and
   can gain your standing that way; the process check above makes that harder only. smurg has no terminal of a
   registered session: nobody watches or types into it through smurg, whatever their grant. The installed plugin's
-  hooks run in every Claude Code of your user; for one that is not an agent they contact nothing and answer at
-  once, apart from reading the input of `PreToolUse` (for the approval of read-only smurg commands) and of
-  `SessionStart` (for the one-line notice).
+  hooks run in every Claude Code of your user. For one that is not an agent they contact nothing outside this
+  computer: `PreToolUse` reads its input (for the approval of read-only smurg commands), `SessionStart` asks the
+  local daemon for its status (for the one-line notice), and `hook wait` registers it when it runs in a workspace
+  folder (after a restart of the computer it may first start a daemon that was started in the background); the
+  other hooks answer at once.
 - **`viewer` reads your terminals and files.** A viewer watches everything your terminals print, including any
   secret that appears there, and reads every file in the workspace folder and its worktrees except the secret names
   listed above. The list is fixed: a secret under another name (`credentials.json`, `secrets.yaml`, a token in a

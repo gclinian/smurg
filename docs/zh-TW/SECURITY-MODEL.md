@@ -176,9 +176,9 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   `run/owner.token`），做 app 能做的所有事：改授權、回覆你的收件匣、邀請和移除人。你自己的 agent 本來就可以這樣做（給人用的指令對它們有效）。
   對替別的成員做事的 session，smurg 加了一道減速丘：daemon 會拒絕來自這種 `member` session 的程序、送到它 socket 的擁有者
   token，也會拒絕從另一個 `member` session 的程序拿來用的 session token（它用 `SO_PEERCRED` 檢查呼叫者：session id 或程序群組，
-  或上層程序鏈；在 Linux 上讀 `/proc`，在 macOS 上讀一次 `ps` 的快照）。daemon 說這個 session 是 `member` 時，CLI 也會拒絕給人用的
-  指令。對你自己的 session 什麼都不限制。它擋不住在 session 之外啟動的程序（`setsid -f`、`nohup`），也擋不住停掉 daemon 再啟動
-  一個新的 agent。真正把關的是 Claude Code 自己的權限規則：如果你不願意讓 agent 改你的 smurg 設定，就不要讓它執行任意指令。
+  或上層程序鏈；在 Linux 上讀 `/proc`，在 macOS 上讀一次 `ps` 的快照，這份快照最多沿用一秒，所以一秒內被重複使用的程序 id 可能會漏掉）。daemon 說這個 session 是 `member` 時，CLI 也會拒絕給人用的
+  指令。對你自己的 session 什麼都不限制。它擋不住在 session 之外啟動的程序（`setsid -f`、`nohup`），也擋不住停掉 daemon、再啟動
+  一個新 daemon 的 agent。真正把關的是 Claude Code 自己的權限規則：如果你不願意讓 agent 改你的 smurg 設定，就不要讓它執行任意指令。
 - **你自己開的 Claude Code 可以讓自己變成 agent，smurg 也可以讓它變成 agent。** 在不是 smurg 啟動的 Claude Code 裡執行
   `smurg setup` 或 `smurg session register`，會以你的身分把它註冊成這台機器上某個工作區的 agent：它保有給人用的指令。能不能執行，
   由那個 Claude Code 的權限規則決定（它問你時由你決定），不是由 smurg 決定。plugin 裝好之後，你在工作區資料夾（或它的 worktree）
@@ -189,8 +189,10 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   啟動 session。別的成員寄給它的 mail 和任務，依照跟你其他 agent 相同的規則送達，並且會叫醒它。它的 session token 放在只有
   你的帳號能讀的檔案裡（smurg 狀態目錄的 `run/external/<pid>.json`），所以你帳號的任何程序都能以它的身分行事，這點跟 smurg 啟動的
   session 一樣，也能藉此取得你的身分；上面的程序檢查只是讓這件事變難一點。smurg 沒有註冊 session 的終端機：不管授權是什麼，
-  沒有人能透過 smurg 看它或對它打字。安裝的 plugin 的 hook 會在你這個使用者的每個 Claude Code 裡執行；對不是 agent 的
-  Claude Code，它不連線、立刻回答，只會讀 `PreToolUse` 的輸入（為了核准唯讀的 smurg 指令）和 `SessionStart` 的輸入（為了那一行說明）。
+  沒有人能透過 smurg 看它或對它打字。安裝的 plugin 的 hook 會在你這個使用者的每個 Claude Code 裡執行。對不是 agent 的
+  Claude Code，它們不會連到這台電腦以外的地方：`PreToolUse` 會讀輸入（為了核准唯讀的 smurg 指令），`SessionStart` 會向本機的
+  daemon 查詢狀態（為了那一行說明），`hook wait` 在它跑在工作區資料夾裡時會幫它註冊（電腦重新開機後，可能會先把原本在背景啟動的
+  daemon 再啟動）；其他 hook 立刻回答。
 - **`viewer` 讀得到你的終端機和檔案。** viewer 看得到你終端機印出的一切，包括出現在畫面上的任何秘密，也讀得到工作區資料夾和
   worktree 裡的每個檔案，只有上面列出的秘密名稱除外。這份清單是固定的：用別的名字存的秘密（`credentials.json`、`secrets.yaml`、
   寫在原始碼裡的 token），每位成員都讀得到。

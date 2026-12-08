@@ -10,7 +10,7 @@ use smurg_proto::local::{
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// An error the CLI prints as `error: <code>: <message>` and exits with.
 #[derive(Debug)]
@@ -196,6 +196,8 @@ pub struct Client {
     me: Option<Option<SessionMeResult>>,
     /// The daemon's `status`, asked once by [`Client::require_api`].
     status: Option<StatusResult>,
+    /// Set by [`Client::limit_calls`]: no call waits past this, and none longer than the duration.
+    limit: Option<(Instant, Duration)>,
     next: u64,
 }
 
@@ -227,6 +229,7 @@ impl Client {
             fixed: None,
             me: None,
             status: None,
+            limit: None,
             next: 1,
         })
     }
@@ -342,6 +345,32 @@ impl Client {
         Ok(())
     }
 
+    /// Bounds every later call of this client: none waits longer than `each`, and none past `until`
+    /// (a call made at `until` or later fails at once). A daemon that takes the connection and then
+    /// does not answer gives the error `timeout` in time.
+    pub fn limit_calls(&mut self, until: Instant, each: Duration) {
+        self.limit = Some((until, each));
+    }
+
+    /// The limit set by [`Client::limit_calls`].
+    pub fn call_limit(&self) -> Option<(Instant, Duration)> {
+        self.limit
+    }
+
+    /// The read timeout of a call that asked for `asked`, within the limit of [`Client::limit_calls`].
+    fn bounded(&self, asked: Duration) -> Result<Duration, CliError> {
+        let Some((until, each)) = self.limit else {
+            return Ok(asked);
+        };
+        match until.checked_duration_since(Instant::now()) {
+            Some(left) if !left.is_zero() => Ok(asked.min(each).min(left)),
+            _ => Err(CliError::new(
+                ErrorCode::Timeout,
+                "the daemon did not answer in time",
+            )),
+        }
+    }
+
     /// Sends a request with a fresh numeric id and waits for its response (events are skipped).
     pub fn call<P: LocalOp>(&mut self, params: P) -> Result<P::Result, CliError> {
         let id = RequestId::Num(self.next);
@@ -373,6 +402,7 @@ impl Client {
         auth: Auth,
         timeout: Duration,
     ) -> Result<P::Result, CliError> {
+        let timeout = self.bounded(timeout)?;
         self.write(Request::new(id.clone(), params, auth))?;
         self.stream.set_read_timeout(Some(timeout))?;
         loop {

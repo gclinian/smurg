@@ -259,6 +259,7 @@ impl Daemon {
         plugin::write_plugin(&daemon).await?;
         // No registered session outlives its daemon: the link files of an earlier one name nothing.
         clear_external(&paths)?;
+        prune_left(&paths);
         daemon.after_load(was_live).await;
 
         let mut tasks = Vec::new();
@@ -638,6 +639,28 @@ fn clear_external(paths: &StatePaths) -> std::io::Result<()> {
     util::private_dir(&dir)
 }
 
+/// Removes the marks of Claude Code processes that left and have ended since (`run/left/<pid>`). A
+/// mark outlives a daemon restart and the trimming of old session records; it goes with its process.
+fn prune_left(paths: &StatePaths) {
+    let Ok(rd) = std::fs::read_dir(paths.left()) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let alive = e
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<i32>().ok())
+            .and_then(rustix::process::Pid::from_raw)
+            .is_some_and(|p| match rustix::process::test_kill_process(p) {
+                Ok(()) => true,
+                Err(err) => err == rustix::io::Errno::PERM,
+            });
+        if !alive {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Which file of a workspace to write.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Save {
@@ -696,18 +719,11 @@ fn settings_of(cfg: &NodeConfig) -> Settings {
 }
 
 /// A damaged `grants.json` fails closed for good: the set-aside file reads as missing after a
-/// restart, so the closed default is written to `config.json` until the owner opens it again. This
-/// runs before any workspace is loaded (the load sets the damaged file aside), so a daemon that dies
-/// in between has closed the default already.
-fn close_default_for_damaged_grants(paths: &StatePaths, cfg: &mut NodeConfig) -> std::io::Result<()> {
-    let Ok(rd) = std::fs::read_dir(paths.workspaces()) else {
-        return Ok(());
-    };
-    let damaged = rd
-        .flatten()
-        .map(|e| e.path())
-        .any(|dir| dir.is_dir() && state::grants_file_damaged(&dir));
-    if damaged && cfg.grant_default != Some(smurg_proto::types::Grant::CLOSED) {
+/// restart, so the closed default is written to `config.json` until the owner opens it again. The
+/// workspace load calls this just before it sets a damaged `grants.json` aside (only for a workspace
+/// whose essential files loaded), so a daemon that dies in between has closed the default already.
+fn close_default(paths: &StatePaths, cfg: &mut NodeConfig) -> std::io::Result<()> {
+    if cfg.grant_default != Some(smurg_proto::types::Grant::CLOSED) {
         cfg.grant_default = Some(smurg_proto::types::Grant::CLOSED);
         util::write_atomic(&paths.config(), &json_bytes(cfg))?;
         eprintln!(
@@ -766,7 +782,6 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
         util::write_atomic(&paths.config(), &json_bytes(&cfg))?;
     }
     let credentials = state::load_credentials(&paths.credentials())?;
-    close_default_for_damaged_grants(paths, &mut cfg)?;
     let mut workspaces = BTreeMap::new();
     let mut damaged = BTreeMap::new();
     let mut rewrites = Vec::new();
@@ -777,7 +792,16 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
             if !dir.is_dir() {
                 continue;
             }
-            match state::load_workspace(&dir) {
+            let mut close_failed = None;
+            let loaded = state::load_workspace(&dir, &mut || {
+                close_default(paths, &mut cfg).inspect_err(|e| {
+                    close_failed = Some(std::io::Error::new(e.kind(), e.to_string()));
+                })
+            });
+            if let Some(e) = close_failed {
+                return Err(e);
+            }
+            match loaded {
                 Ok(LoadedWs::Ok(ws, live)) => {
                     if !live.is_empty() {
                         rewrites.push((dir.join("sessions.json"), json_bytes(&ws.sessions)));
@@ -811,38 +835,56 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    /// A damaged `grants.json` closes the machine's default in `config.json` before the load sets the
-    /// file aside: a daemon that dies in between has closed it already, and the next load still sees
-    /// the damaged file.
+    /// A damaged `grants.json` closes the machine's default in `config.json` before the load sets
+    /// the file aside, and only when the workspace's essential files loaded: a workspace that is damaged
+    /// anyway keeps its `grants.json`, which must not close the default again at every start.
     #[test]
-    fn damaged_grants_close_the_default_before_they_are_set_aside() {
+    fn damaged_grants_close_the_default_only_when_set_aside() {
+        let closed = Some(smurg_proto::types::Grant::CLOSED);
         let t = tempfile::tempdir().unwrap();
         let paths = StatePaths::new(t.path());
         let dir = paths
             .workspaces()
-            .join(WorkspaceId::from_random_bytes([3; 16]).to_string());
+            .join(WorkspaceId::from_random_bytes([1; 16]).to_string());
         std::fs::create_dir_all(&dir).unwrap();
+        state::tests::fixture(&dir);
         std::fs::write(dir.join("grants.json"), b"{nope").unwrap();
-        let mut cfg = NodeConfig::default();
-        close_default_for_damaged_grants(&paths, &mut cfg).unwrap();
-        assert_eq!(cfg.grant_default, Some(smurg_proto::types::Grant::CLOSED));
+        let l = load_node(&paths, None).unwrap();
+        assert_eq!(l.workspaces.len(), 1);
+        assert!(l.workspaces.values().all(|w| w.grants_damaged));
+        assert_eq!(l.settings.grant_default, smurg_proto::types::Grant::CLOSED);
         let stored = state::load_node_config(&paths.config()).unwrap();
-        assert_eq!(stored.grant_default, Some(smurg_proto::types::Grant::CLOSED));
-        // Nothing was set aside yet.
-        assert!(dir.join("grants.json").exists());
+        assert_eq!(stored.grant_default, closed);
+        assert!(!dir.join("grants.json").exists(), "set aside");
 
-        // A readable or missing grants.json leaves the default as it is.
-        let t2 = tempfile::tempdir().unwrap();
-        let paths2 = StatePaths::new(t2.path());
-        let dir2 = paths2
-            .workspaces()
-            .join(WorkspaceId::from_random_bytes([4; 16]).to_string());
-        std::fs::create_dir_all(&dir2).unwrap();
-        let mut cfg2 = NodeConfig::default();
-        close_default_for_damaged_grants(&paths2, &mut cfg2).unwrap();
-        std::fs::write(dir2.join("grants.json"), b"{}").unwrap();
-        close_default_for_damaged_grants(&paths2, &mut cfg2).unwrap();
-        assert_eq!(cfg2.grant_default, None);
-        assert!(!paths2.config().exists());
+        // The owner opens it again; the next start leaves it open.
+        let mut cfg = state::load_node_config(&paths.config()).unwrap();
+        cfg.grant_default = Some(smurg_proto::types::Grant::MEMBER_DEFAULT);
+        util::write_atomic(&paths.config(), &json_bytes(&cfg)).unwrap();
+        load_node(&paths, None).unwrap();
+        let stored = state::load_node_config(&paths.config()).unwrap();
+        assert_eq!(
+            stored.grant_default,
+            Some(smurg_proto::types::Grant::MEMBER_DEFAULT)
+        );
+
+        // A workspace whose roster is damaged keeps its damaged grants.json; that closes nothing, at
+        // the first start and at every later one.
+        std::fs::write(dir.join("roster.bin"), b"junk").unwrap();
+        std::fs::write(dir.join("grants.json"), b"{nope").unwrap();
+        for _ in 0..2 {
+            let l = load_node(&paths, None).unwrap();
+            assert_eq!(l.damaged.len(), 1);
+            assert_eq!(
+                l.settings.grant_default,
+                smurg_proto::types::Grant::MEMBER_DEFAULT
+            );
+            let stored = state::load_node_config(&paths.config()).unwrap();
+            assert_eq!(
+                stored.grant_default,
+                Some(smurg_proto::types::Grant::MEMBER_DEFAULT)
+            );
+            assert!(dir.join("grants.json").exists());
+        }
     }
 }

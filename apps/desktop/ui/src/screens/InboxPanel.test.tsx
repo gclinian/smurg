@@ -74,12 +74,20 @@ describe('the inbox', () => {
 
   it('a held task for a running agent names that agent', async () => {
     const mock = new MockTransport();
-    for (const item of mock.inbox) if (item.item.kind === 'held_task') item.item.task.to_agent = { name: 'api', session: 's_1a00000000000001' };
+    // A task for a running agent always runs where that agent is (`current`).
+    for (const item of mock.inbox) {
+      if (item.item.kind === 'held_task') {
+        item.item.task.to_agent = { name: 'api', session: 's_1a00000000000001' };
+        item.item.task.worktree = 'current';
+      }
+    }
     const { renderApp } = await withApp(mock);
     renderApp(<InboxPanel />);
     const task = screen.getByRole('article', { name: 'Task from Ravi waiting for your allow' });
     expect(task.textContent).toContain('Ravi asks your agent api to do a task. Allowing it gives the task to that agent.');
     expect(task.textContent).not.toContain('starts a new Claude Code session');
+    // The agent works where it is: no folder is named.
+    expect(task.textContent).not.toContain('Runs in');
   });
 
   it('answers mail addressed to this person; the reply clears the item without a dismiss', async () => {

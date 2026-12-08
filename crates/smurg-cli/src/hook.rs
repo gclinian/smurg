@@ -340,11 +340,19 @@ fn answer(event_arg: Option<&str>) -> Option<String> {
 }
 
 /// The `SessionStart` notice of a Claude Code that is not an agent yet: when `hook wait` will register
-/// it by itself (its folder is in a workspace folder that is not the home folder, and auto-register is
-/// on), one line for the person.
+/// it by itself (its folder is in a workspace folder that is not the home folder, auto-register is on,
+/// and it did not leave), one line for the person.
 fn notice(v: &serde_json::Value, start: Instant, cap: Duration) -> Option<String> {
-    client::claude_pid()?;
+    let claude_pid = client::claude_pid()?;
     if unattended() {
+        return None;
+    }
+    // This Claude Code ran `smurg session leave`: `hook wait` does not register it again.
+    let left = client::run_dir()
+        .ok()?
+        .join(smurg_proto::local::LEFT_DIR_NAME)
+        .join(claude_pid.to_string());
+    if left.exists() {
         return None;
     }
     let source = v.get("source")?.as_str()?;

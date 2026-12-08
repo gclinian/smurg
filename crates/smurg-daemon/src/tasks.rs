@@ -553,7 +553,11 @@ impl Daemon {
                 self.save(w, Save::Inbox);
                 self.publish_inbox(w);
             }
-            self.publish_task(ws, &task);
+            // A task given to a running agent right away is published by `give_task`, which may
+            // still remove it (the agent exited): the app never sees an offer that then vanishes.
+            if hold || given.is_none() {
+                self.publish_task(ws, &task);
+            }
             if hold {
                 return Ok(task);
             }

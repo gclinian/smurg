@@ -127,7 +127,10 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
           <h3 className="card-title">{k.task.title}</h3>
           <pre className="card-text">{k.task.spec}</pre>
           {more}
-          <p className="card-meta">{k.task.worktree === 'current' ? t('inbox.taskWhereCurrent') : t('inbox.taskWhereNew', { name: k.task.worktree.replace(/^new:/, '') })}</p>
+          {/* A running agent works where it is: the lead names it, and no folder is said. */}
+          {!k.task.to_agent && (
+            <p className="card-meta">{k.task.worktree === 'current' ? t('inbox.taskWhereCurrent') : t('inbox.taskWhereNew', { name: k.task.worktree.replace(/^new:/, '') })}</p>
+          )}
           <div className="card-actions">
             <Button variant="primary" size="sm" disabled={busy} onClick={() => void answer('allow')}>
               {t('inbox.runTask')}

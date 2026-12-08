@@ -654,7 +654,10 @@ The skill
   sessions.json, mail/<mail id>[.<sender machine>].json, tasks/<task id>.json}`, `run/`, `plugin/`. `run/daemon.log`
   and `run/daemon.started` belong to a daemon started in the background: its log, and two lines, the pid the
   background start saw and the start time in unix seconds; the daemon removes `daemon.started` in the `stop` op
-  (`smurg stop` or the app's stop), not on a SIGTERM or a crash. `config.json` also holds the machine's
+  (`smurg stop` or the app's stop), not on a SIGTERM or a crash; a daemon started in the foreground (a
+  terminal, the app) removes it once it runs, so its Ctrl-C keeps smurg stopped. `run/left/<pid>` (empty) marks a Claude Code
+  that ran `session leave`: the plugin neither registers it by itself nor shows the notice; an explicit register
+  removes it, and so does a daemon start once that process has ended. `config.json` also holds the machine's
   `grant_default` and `auto_register`. Files are
   written atomically (temporary file, fsync, rename), mode 0600, by one writer task off the state lock. One
   change writes one small file (one mail, one task, the inbox's references), never a workspace's whole

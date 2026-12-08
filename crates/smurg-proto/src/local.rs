@@ -1530,6 +1530,10 @@ impl fmt::Debug for ExternalLink {
 /// The directory of [`ExternalLink`] files under `run/`.
 pub const EXTERNAL_DIR_NAME: &str = "external";
 
+/// The directory under `run/` that holds one empty file per Claude Code process id that ran
+/// `smurg session leave`: the plugin does not make it an agent by itself again (nor says it will).
+pub const LEFT_DIR_NAME: &str = "left";
+
 /// `agents`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

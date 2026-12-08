@@ -247,6 +247,14 @@ impl StatePaths {
     pub fn external_link(&self, claude_pid: u32) -> PathBuf {
         self.external().join(format!("{claude_pid}.json"))
     }
+    /// `run/left/`: a file per Claude Code process id that left (`session.leave`).
+    pub fn left(&self) -> PathBuf {
+        self.run().join(smurg_proto::local::LEFT_DIR_NAME)
+    }
+    /// `run/left/<pid>`: the Claude Code with this process id left its workspace.
+    pub fn left_marker(&self, claude_pid: u32) -> PathBuf {
+        self.left().join(claude_pid.to_string())
+    }
     /// `workspaces/`.
     pub fn workspaces(&self) -> PathBuf {
         self.root.join("workspaces")

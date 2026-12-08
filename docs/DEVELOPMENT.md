@@ -146,7 +146,7 @@ checks on what the pages show; they wait for visible conditions with timeouts, n
 2. a Claude session started from the dialog; a prompt typed into its terminal runs a turn (working, then idle); the
    teammate watches it read-only at the owner's terminal size, then types into it after the owner gives the agent
    role in Settings;
-3. mail from B's agent to A's agent held in A's inbox (A first sets Bo to `ask`: by default it would be delivered),
+3. mail from B's agent to A's agent held in A's inbox (A first sets Bo back to viewer with `ask`: by default it would be delivered),
    allowed once; A's agent is woken and replies; the thread in
    both mail panels;
 4. a task from B's agent held in A's inbox (Bo still has `ask`; "Always allow" is offered), run once in a new

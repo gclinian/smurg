@@ -1848,6 +1848,15 @@ fn run_daemon(ui_bridge: Option<u16>, detached_child: bool) -> Result<(), CliErr
             }
         })?;
         let d = handle.daemon().clone();
+        // A daemon started in a terminal or by the app is no background start: the plugin must not
+        // start one again after it ends (a Ctrl-C is no `smurg stop`).
+        if !detached_child {
+            match std::fs::remove_file(d.paths().daemon_started()) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => esay!("smurg daemon: cannot remove run/daemon.started: {e}"),
+            }
+        }
         esay!(
             "smurg daemon {} on {} ({}), socket {}",
             env!("CARGO_PKG_VERSION"),

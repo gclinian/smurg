@@ -25,6 +25,9 @@ const LOG_ROTATE: u64 = 4 * 1024 * 1024;
 const SETUP_BUDGET: u64 = 110;
 /// `--wait` without a value.
 const WAIT_DEFAULT: u64 = 90;
+/// The longest time setup waits for one answer of the daemon (a daemon that took the connection and
+/// then hangs is reported as one that did not answer).
+const CALL_LIMIT: Duration = Duration::from_secs(20);
 /// smurg's own relay.
 const SMURG_RELAY: &str = "https://relay.smurg.ai";
 /// The words of the daemon's lock refusal: another daemon holds the state folder.
@@ -119,6 +122,7 @@ pub fn start_background() -> Result<Started, CliError> {
     let out = {
         use std::os::unix::fs::OpenOptionsExt;
         std::fs::OpenOptions::new()
+            .read(true)
             .append(true)
             .create(true)
             .mode(0o600)
@@ -131,7 +135,9 @@ pub fn start_background() -> Result<Started, CliError> {
             })?
     };
     let err = out.try_clone()?;
-    // Only what this start's child writes may say that another daemon holds the state folder.
+    // Only what this start's child writes may say that another daemon holds the state folder. It is
+    // read through this start's own open file: another start may move the log aside meanwhile.
+    let mine = out.try_clone()?;
     let log_from = out.metadata().map(|m| m.len()).unwrap_or(0);
     let mut env = daemon_env();
     // The child runs in the home folder: a relative `SMURG_HOME` must stay this one.
@@ -174,7 +180,10 @@ pub fn start_background() -> Result<Started, CliError> {
             // answer to `status` the polling goes on.
             let pid = client::owner_auth()
                 .and_then(Client::connect_with)
-                .and_then(|mut c| c.call(StatusParams {}))
+                .and_then(|mut c| {
+                    c.limit_calls(deadline, Duration::from_secs(5));
+                    c.call(StatusParams {})
+                })
                 .map(|st| st.pid);
             match pid {
                 Ok(p) if p == child_pid => {
@@ -201,7 +210,7 @@ pub fn start_background() -> Result<Started, CliError> {
             }
         }
         if let Ok(Some(_)) = child.try_wait() {
-            if log_since(&log, log_from).contains(ANOTHER_DAEMON) {
+            if log_since(&mine, log_from).contains(ANOTHER_DAEMON) {
                 return Ok(running(log));
             }
             let tail = log_tail(&log, 3);
@@ -221,14 +230,18 @@ pub fn start_background() -> Result<Started, CliError> {
     }
 }
 
-/// The text of a log from byte `from` on (at most 64 KiB of it).
-fn log_since(path: &Path, from: u64) -> String {
-    let mut buf = Vec::new();
-    if let Ok(mut f) = std::fs::File::open(path)
-        && f.seek(SeekFrom::Start(from)).is_ok()
-    {
-        let _ = f.take(64 * 1024).read_to_end(&mut buf);
+/// The text of an open log from byte `from` on (at most 64 KiB of it).
+fn log_since(f: &std::fs::File, from: u64) -> String {
+    use std::os::unix::fs::FileExt;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read_at(&mut buf[n..], from + n as u64) {
+            Ok(0) | Err(_) => break,
+            Ok(k) => n += k,
+        }
     }
+    buf.truncate(n);
     String::from_utf8_lossy(&buf).into_owned()
 }
 
@@ -588,10 +601,10 @@ impl Later {
     fn failed(&mut self, e: &CliError) {
         let at = if self.at.is_empty() { "login" } else { self.at };
         self.steps.push(step(at, "fail", render::l(&e.message)));
-        match at {
-            "login" => self.login_fail = true,
-            "agent" => self.agent_fail = true,
-            _ => {}
+        // At the login only the `status` after a `login.start` that worked can fail this way: the
+        // login did start, so the login's own row (it could not be started) does not apply.
+        if at == "agent" {
+            self.agent_fail = true;
         }
         let order = ["login", "workspace", "agent", "wake"];
         let after = order.iter().position(|s| *s == at).map_or(0, |i| i + 1);
@@ -635,6 +648,7 @@ fn relay_note(relay: &str) -> String {
 /// `smurg setup`.
 pub fn run(args: SetupArgs) -> Result<(), CliError> {
     let began = Instant::now();
+    let budget_end = began + Duration::from_secs(SETUP_BUDGET);
     let mut steps: Vec<Step> = Vec::new();
 
     // 1. command
@@ -726,7 +740,10 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
     let mut c = None;
     if !daemon_fail {
         match Client::connect() {
-            Ok(cl) => c = Some(cl),
+            Ok(mut cl) => {
+                cl.limit_calls(budget_end, CALL_LIMIT);
+                c = Some(cl);
+            }
             Err(e) => {
                 daemon_fail = true;
                 let mut st = step("daemon", "fail", e.message);
@@ -852,8 +869,9 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
             let until = Instant::now() + Duration::from_secs(budget);
             let before = later.status.as_ref().map(wait_key);
             let mut now_st = None;
-            // The loop never passes its deadline; an error ends the waiting, and the report is
-            // the one of the last status.
+            // The loop never passes its deadline, its calls included; an error ends the waiting,
+            // and the report is the one of the last status.
+            c.limit_calls(until, CALL_LIMIT);
             while let Some(left) = until.checked_duration_since(Instant::now()) {
                 std::thread::sleep(left.min(Duration::from_secs(2)));
                 let Ok(st) = c.call(StatusParams {}) else {
@@ -865,6 +883,7 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
                     break;
                 }
             }
+            c.limit_calls(budget_end, CALL_LIMIT);
             // A second round that fails keeps the report of the first.
             if let Some(st) = now_st {
                 let registered = later.wake_note;
@@ -983,8 +1002,9 @@ fn second_round_may_login(spent: Duration) -> bool {
 
 /// Steps 5 to 8 (login, workspace, agent, wake), into `l`. `cmd` is how later lines name smurg.
 /// `registered` is true when an earlier round of this run registered this Claude Code; `may_login`
-/// is false when no new login may be started (the line then says the login as it is). On an error
-/// `l` holds the steps before it, and `l.at` names the step that failed.
+/// is false when no new login may be started (the line then says the login as it is). Every call to
+/// the daemon keeps the limit of `c` ([`Client::limit_calls`]). On an error `l` holds the steps before
+/// it, and `l.at` names the step that failed.
 fn later_steps(
     c: &mut Client,
     mut st: StatusResult,
@@ -1169,7 +1189,11 @@ fn later_steps(
             .push(step("agent", "todo", "not an agent yet (no workspace)"));
     } else if let Some(claude_pid) = client::claude_pid() {
         let cwd = std::env::current_dir()?;
-        let r = Client::connect_with(client::owner_auth()?)?.call(SessionRegisterParams {
+        let mut reg = Client::connect_with(client::owner_auth()?)?;
+        if let Some((until, each)) = c.call_limit() {
+            reg.limit_calls(until, each);
+        }
+        let r = reg.call(SessionRegisterParams {
             workspace: args.workspace,
             cwd: cwd.to_string_lossy().into_owned(),
             name: args.name.clone(),
@@ -1445,6 +1469,27 @@ mod tests {
         p.to_string_lossy().into_owned()
     }
 
+    /// A start reads its child's lines through its own open log, also after another start moved the
+    /// log aside and a new, shorter one took its place.
+    #[test]
+    fn the_childs_lines_are_read_from_the_open_log() {
+        use std::io::Write;
+        let t = tempfile::tempdir().unwrap();
+        let log = t.path().join("daemon.log");
+        std::fs::write(&log, "an old line that is long enough\n").unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(&log)
+            .unwrap();
+        let from = f.metadata().unwrap().len();
+        std::fs::rename(&log, t.path().join("daemon.log.1")).unwrap();
+        std::fs::write(&log, "new\n").unwrap();
+        writeln!(f, "error: {ANOTHER_DAEMON}").unwrap();
+        let text = log_since(&f, from);
+        assert_eq!(text, format!("error: {ANOTHER_DAEMON}\n"));
+    }
+
     /// `--wait` keeps the whole run under the budget, and its second round starts no login when less
     /// than 30 s are left.
     #[test]
@@ -1541,7 +1586,8 @@ mod tests {
             "tell your user what the lines above say; then run: smurg setup"
         );
 
-        // At the login (the status after login.start): the login's own row.
+        // At the login (the `status` after a `login.start` that worked): the login started, so not
+        // the row of a login that could not start.
         let mut l = Later {
             at: "login",
             ..Later::default()
@@ -1550,10 +1596,24 @@ mod tests {
         assert_eq!(l.steps.len(), 4);
         assert_eq!(l.steps[0].state, "fail");
         assert!(l.steps[1..].iter().all(|s| s.state == "skip"));
+        assert!(!l.login_fail);
         assert_eq!(
             next(&l),
-            "tell your user: smurg could not start the login (the line above). Then run: smurg setup"
+            "tell your user what the lines above say; then run: smurg setup"
         );
+
+        // A second round that may not start a login: run setup again.
+        let l = Later {
+            login_later: true,
+            workspace_todo: true,
+            steps: vec![step(
+                "login",
+                "todo",
+                "not logged in (the next smurg setup starts a login)",
+            )],
+            ..Later::default()
+        };
+        assert_eq!(next(&l), "run: smurg setup");
     }
 
     /// A process the command leaves behind with its stdout and stderr does not hold the call up:
