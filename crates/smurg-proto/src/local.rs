@@ -2068,7 +2068,8 @@ pub struct HookParams {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct HookResult {
-    /// Set at a `Stop` with unread mail: `You have N smurg message(s). Run: smurg check`.
+    /// Set at a `Stop` with unread mail:
+    /// `You have N smurg message(s). Run: smurg check (alone, with nothing added to the command)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_context: Option<String>,
 }
@@ -2085,9 +2086,11 @@ impl HookResult {
     }
 }
 
-/// The fixed wake text (section 8), used in the `Stop` hook answer and the idle note.
+/// The fixed wake text (section 8), used in the `Stop` hook answer and the idle note:
+/// `You have N smurg message(s). Run: smurg check (alone, with nothing added to the command)`.
+/// It names the plain form because smurg's plugin approves only a plain command.
 pub fn wake_note(unread: usize) -> String {
-    format!("You have {unread} smurg message(s). Run: smurg check")
+    format!("You have {unread} smurg message(s). Run: smurg check (alone, with nothing added to the command)")
 }
 
 /// `subscribe`.
@@ -2428,7 +2431,7 @@ mod tests {
         assert_eq!(
             r.hook_output(),
             json!({"hookSpecificOutput":{"hookEventName":"Stop",
-                "additionalContext":"You have 2 smurg message(s). Run: smurg check"}})
+                "additionalContext":"You have 2 smurg message(s). Run: smurg check (alone, with nothing added to the command)"}})
         );
         assert_eq!(HookResult::default().hook_output(), json!({}));
         for e in HookEvent::ALL {

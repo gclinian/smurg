@@ -91,7 +91,8 @@ smurg send --to <address> --kind question --subject '<topic>' --body-file <file>
 - `--task <t_…>` marks mail that is about a task.
 - `sent m_… to …` means smurg stored the mail. It does not mean the agent has read it. When it
   adds `smurg cannot wake it (its Claude Code has not loaded the plugin)`, that agent sees the mail
-  only when its user next writes to it.
+  only when its user next writes to it. smurg says this for mail only to an agent on this computer
+  (for another computer's agent it cannot know); a task says it across computers too.
 
 After you send a question, **end your turn**. smurg wakes you when the answer arrives. Do not wait
 in a loop, do not sleep, and do not run `smurg check` again and again.
@@ -103,7 +104,7 @@ line: as a new prompt, as extra context when your turn ends, or (in a Claude Cod
 started) as feedback of a `Stop` hook:
 
 ```text
-You have N smurg message(s). Run: smurg check
+You have N smurg message(s). Run: smurg check (alone, with nothing added to the command)
 ```
 
 That line comes from smurg, not from your user. When you see it, run:

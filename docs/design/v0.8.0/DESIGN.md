@@ -508,9 +508,9 @@ Mail
   owner. Delivered mail goes into the session's mailbox (FIFO, unread flag) and the agent is woken.
 - **Wake.** (a) An agent blocked in `smurg check --wait` gets the mail as that call's result. (b) At a `Stop` hook
   with unread mail the hook answers `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"You have
-  N smurg message(s). Run: smurg check"}}`, so the agent goes on and reads it (this form continues the turn
+  N smurg message(s). Run: smurg check (alone, with nothing added to the command)"}}`, so the agent goes on and reads it (this form continues the turn
   without an error notice; not again while `stop_hook_active` is true for the same unread mail). (c) An `idle` agent gets one note pasted into its terminal:
-  `You have N smurg message(s). Run: smurg check` and Enter, only when its status is `idle`, nobody typed into
+  `You have N smurg message(s). Run: smurg check (alone, with nothing added to the command)` and Enter, only when its status is `idle`, nobody typed into
   that terminal for 3 s, no draft is in its prompt (section 7), its last hook was not a `PermissionRequest`, and
   no note was sent for the same unread mail. Mail a `Stop` answer announced counts as told for 20 s only (the
   answer may never have reached Claude Code). `SessionStart` (`startup`, `resume`, `clear`) forgets every earlier
@@ -548,7 +548,8 @@ Tasks
 - Preamble (fixed English): who gave the task (member name and email, agent address), the task id, "When you are done run:
   `smurg task done --id <id> --outcome succeeded|failed --body-file <file>`", "To ask the requester a question
   run: `smurg send --to <from> --kind question --task <id> --subject … --body-file …` and end your turn; smurg
-  wakes you with the answer", "Do not wait in a loop."
+  wakes you with the answer", "Do not wait in a loop.", "Run each smurg command alone, with nothing added to the
+  command."
 - `task done` stores the result. The requester gets it as a `result` mail, written by the requester's own
   machine (from the `TaskUpdate` when the worker is on another machine). A task session that exits without
   `task done` becomes `lost`, also when the daemon restarted under it, and the requester gets an `escalation`

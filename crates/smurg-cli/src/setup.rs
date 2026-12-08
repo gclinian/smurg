@@ -911,7 +911,17 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
         match install_plugin(&claude) {
             Ok(_) => {
                 plugin_done = true;
-                steps.push(step("plugin", "done", "installed for Claude Code (user scope)"));
+                // A person's run has no wake step and no `Next:` row that says it: this line does.
+                let reload = if person {
+                    " (in each Claude Code that is open, type /reload-plugins, or start a new one)"
+                } else {
+                    ""
+                };
+                steps.push(step(
+                    "plugin",
+                    "done",
+                    format!("installed for Claude Code (user scope){reload}"),
+                ));
             }
             Err(e) => {
                 plugin_fail = true;
@@ -925,7 +935,10 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
     }
 
     // 5 to 8
-    let skip_why = if daemon_fail {
+    let skip_why = if no_answer.is_some() {
+        // The fail line above says a daemon runs: the reason is that it did not answer.
+        Some("(the daemon did not answer)")
+    } else if daemon_fail {
         Some("(no daemon)")
     } else if older {
         Some("(the daemon runs an older smurg)")

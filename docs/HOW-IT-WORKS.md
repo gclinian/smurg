@@ -118,8 +118,9 @@ and gets mail and gives tasks like every agent. What is different:
 - **Its hooks tell and wake it.** The plugin's hooks report its status, as for every session. A background hook
   (Claude Code's `asyncRewake`) starts when it ends a turn or starts a conversation; when mail arrives while it is
   idle, that hook wakes Claude Code with the fixed line. Without the plugin's hooks it has no status and is not
-  woken: its mail waits until it runs `smurg check`. Who sends it mail or gives it a task is told so (`smurg
-  cannot wake it`) while it has sent no hook.
+  woken: its mail waits until it runs `smurg check`. While it has sent no hook, who gives it a task is told
+  so (`smurg cannot wake it`), and so is who sends it mail from the same computer (the mail between computers
+  carries no such answer).
 - **The plugin approves smurg's own plain commands.** In every Claude Code of yours with the plugin loaded,
   Claude Code does not ask you before one plain `smurg` command per Bash call (no `&&`, `;`, pipe, redirection or
   `$(…)`) that only reads (`check`, `agents`, `task list/show`, `session me`, `skills`, `status`, `version`,
@@ -172,7 +173,7 @@ What happens to mail that cannot be read:
   refused for good (for a mail, the sender's agent gets `Not delivered: <subject>`).
 
 smurg never types a message into a terminal. It only tells the agent that mail waits, with a fixed line
-(`You have N smurg message(s). Run: smurg check`). There are three ways an agent is woken (a registered session
+(`You have N smurg message(s). Run: smurg check (alone, with nothing added to the command)`). There are three ways an agent is woken (a registered session
 has no terminal, so the third is a hook for it, see above):
 
 1. An agent that runs `smurg check --wait` gets the mail as the result of that command.

@@ -116,6 +116,7 @@ pub fn preamble(task: &Task, from_member: &str, from_email: &str, giver: Giver) 
          Write the result to that file first: what you did, what you found, what is left. `--outcome failed` means only that you could not do the task.\n\
          To ask the requester a question run: `smurg send --to {from} --kind question --task {id} --subject … --body-file …` and end your turn; smurg wakes you with the answer.\n\
          Do not wait in a loop.\n\
+         Run each smurg command alone, with nothing added to the command.\n\
          \n\
          === TASK ===\n\
          {spec}\n",
@@ -1446,5 +1447,17 @@ mod tests {
             "{p}"
         );
         assert!(!p.contains("works for another member"), "{p}");
+    }
+
+    /// The preamble tells a woken worker to run each smurg command alone, right after the loop rule.
+    #[test]
+    fn the_preamble_says_to_run_each_command_alone() {
+        let p = preamble(&task("a-box/claude-1"), "Bob", "", Giver::Other);
+        assert!(
+            p.contains(
+                "Do not wait in a loop.\nRun each smurg command alone, with nothing added to the command.\n\n=== TASK ==="
+            ),
+            "{p}"
+        );
     }
 }

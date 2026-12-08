@@ -4647,7 +4647,12 @@ async fn setup_from_nothing() {
         .parse()
         .unwrap();
     assert!(Path::new(&format!("/proc/{pid}")).exists() || cfg!(not(target_os = "linux")));
-    line(&said, "done plugin: installed for Claude Code (user scope)");
+    // A person in their own terminal is told about /reload-plugins on the plugin's line itself.
+    assert_eq!(
+        line(&said, "done plugin: "),
+        "done plugin: installed for Claude Code (user scope) (in each Claude Code that is open, type \
+         /reload-plugins, or start a new one)"
+    );
     let marker = std::fs::read_to_string(home.join("plugin.installed")).unwrap();
     assert!(
         marker.starts_with(&format!("{}\n", env!("CARGO_PKG_VERSION"))),
@@ -5005,7 +5010,7 @@ async fn join_keeps_trying_in_the_background() {
     assert_eq!(
         err.message,
         format!(
-            "a join of this workspace already waits, into {}: wait for it, or (only if your user agrees: every session smurg started ends) smurg stop and join again",
+            "a join of this workspace already waits, into {}: wait for it. To start over, run smurg stop first (it ends every session smurg started), then join again",
             std::fs::canonicalize(&a2.proj).unwrap().display()
         )
     );

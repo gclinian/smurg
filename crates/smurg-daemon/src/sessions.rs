@@ -411,6 +411,7 @@ impl Daemon {
                     standing: Some(req.standing),
                     claude_pid: None,
                     left: false,
+                    ended_by_restart: false,
                 });
                 ws.trim_sessions();
                 self.save(ws, Save::Sessions);
@@ -704,6 +705,7 @@ impl Daemon {
                         standing: Some(Standing::Owner),
                         claude_pid: Some(p.claude_pid),
                         left: false,
+                        ended_by_restart: false,
                     });
                     ws.trim_sessions();
                     self.save(ws, Save::Sessions);
@@ -736,23 +738,17 @@ impl Daemon {
         })
     }
 
-    /// The name and workspace of the newest record of a Claude Code process that registered before and
-    /// whose session has ended (a daemon restart ends every registered session), when that name is
-    /// not taken by a live session now.
+    /// The name and workspace of the newest record of a Claude Code process that registered before,
+    /// when that record ended because the daemon started again and that name is not taken by a live
+    /// session now (see [`earlier_in`]).
     fn earlier_registration(&self, claude_pid: u32) -> Option<(String, WorkspaceId)> {
         let st = self.state();
-        let (ws, rec) = st
+        let recs: Vec<(WorkspaceId, &SessionRec)> = st
             .workspaces
             .iter()
             .flat_map(|(id, w)| w.sessions.iter().map(move |r| (*id, r)))
-            .filter(|(_, r)| r.claude_pid == Some(claude_pid) && r.info.status == SessionStatus::Exited)
-            .max_by_key(|(_, r)| r.info.created_at)?;
-        let taken = st
-            .workspaces
-            .values()
-            .flat_map(|w| w.sessions.iter())
-            .any(|r| r.info.name == rec.info.name && r.info.status != SessionStatus::Exited);
-        (!taken).then(|| (rec.info.name.clone(), ws))
+            .collect();
+        earlier_in(&recs, claude_pid)
     }
 
     /// The guards of a Claude Code that the plugin registers by itself (section 7a): the machine's
@@ -891,11 +887,16 @@ impl Daemon {
             // A `session.wait` of it ends with 0.
             lock(&s.meta).waker.take();
         }
+        // A registered session that ends because the daemon stops ended by the restart (A9).
+        let by_restart = s.pty.is_detached() && self.closing.load(std::sync::atomic::Ordering::SeqCst);
         {
             let mut st = self.state();
             lock(&s.meta).info.status = SessionStatus::Exited;
             if let Some(ws) = st.workspaces.get_mut(&s.workspace) {
                 update_record(ws, s);
+                if by_restart && let Some(r) = ws.sessions.iter_mut().find(|r| r.info.id == s.id) {
+                    r.ended_by_restart = true;
+                }
                 take_status_item(ws, s);
                 self.save(ws, Save::Sessions);
                 self.save(ws, Save::Inbox);
@@ -1142,6 +1143,24 @@ fn no_terminal() -> ApiError {
     )
 }
 
+/// The earlier name and workspace of the Claude Code `claude_pid` among `recs`: its newest exited
+/// record counts only when that session ended because the daemon started again (the restart is the
+/// reason to give the name back) and it did not leave. When the daemon saw that Claude Code end, a
+/// new Claude Code that reuses its pid gets a new name. `None` too when a live session holds the name.
+fn earlier_in(recs: &[(WorkspaceId, &SessionRec)], claude_pid: u32) -> Option<(String, WorkspaceId)> {
+    let (ws, rec) = recs
+        .iter()
+        .filter(|(_, r)| r.claude_pid == Some(claude_pid) && r.info.status == SessionStatus::Exited)
+        .max_by_key(|(_, r)| r.info.created_at)?;
+    if !rec.ended_by_restart || rec.left {
+        return None;
+    }
+    let taken = recs
+        .iter()
+        .any(|(_, r)| r.info.name == rec.info.name && r.info.status != SessionStatus::Exited);
+    (!taken).then(|| (rec.info.name.clone(), *ws))
+}
+
 fn update_record(ws: &mut Ws, s: &Session) {
     let info = lock(&s.meta).info.clone();
     if let Some(r) = ws.sessions.iter_mut().find(|r| r.info.id == s.id) {
@@ -1198,6 +1217,55 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn registered(name: &str, created_at: u64, status: SessionStatus, by_restart: bool) -> SessionRec {
+        SessionRec {
+            info: SessionInfo {
+                id: SessionId::from_random_bytes([created_at as u8; 8]),
+                name: name.into(),
+                machine: smurg_proto::ids::MachineId::from_noise_key(&[7; 32]),
+                kind: SessionKind::Claude,
+                status,
+                title: None,
+                folder: "w".into(),
+                branch: None,
+                created_at,
+                cols: 80,
+                rows: 24,
+                external: true,
+            },
+            cwd: "/tmp".into(),
+            task: None,
+            standing: Some(Standing::Owner),
+            claude_pid: Some(42),
+            left: false,
+            ended_by_restart: by_restart,
+        }
+    }
+
+    /// A9 and D6: a Claude Code gets its earlier name back only when its record ended because the
+    /// daemon started again; a new Claude Code that reuses the pid of one the daemon saw end, or of
+    /// one that left, gets a new name.
+    #[test]
+    fn a_name_is_given_again_only_after_a_restart() {
+        let ws = WorkspaceId::from_random_bytes([1; 16]);
+        let restarted = registered("asker", 1, SessionStatus::Exited, true);
+        assert_eq!(earlier_in(&[(ws, &restarted)], 42), Some(("asker".into(), ws)));
+        assert_eq!(earlier_in(&[(ws, &restarted)], 43), None);
+        // The daemon saw it end: a new Claude Code with the same pid is someone else.
+        let ended = registered("asker", 1, SessionStatus::Exited, false);
+        assert_eq!(earlier_in(&[(ws, &ended)], 42), None);
+        // Registered again after a restart, then ended while the daemon ran: the newest record counts.
+        let again = registered("asker", 2, SessionStatus::Exited, false);
+        assert_eq!(earlier_in(&[(ws, &restarted), (ws, &again)], 42), None);
+        let mut left = registered("asker", 1, SessionStatus::Exited, true);
+        left.left = true;
+        assert_eq!(earlier_in(&[(ws, &left)], 42), None);
+        // A live session holds the name.
+        let mut live = registered("asker", 3, SessionStatus::Idle, false);
+        live.claude_pid = Some(7);
+        assert_eq!(earlier_in(&[(ws, &restarted), (ws, &live)], 42), None);
+    }
 
     #[test]
     fn session_env_is_the_same_for_every_standing() {

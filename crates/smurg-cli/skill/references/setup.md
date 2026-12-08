@@ -5,6 +5,11 @@ a `smurg` command says that the daemon is not running or that this Claude Code i
 You do the setup; your user only opens a login link and answers what only they know. Run every
 command yourself: nothing here needs a terminal of theirs.
 
+Run each smurg command alone: one plain command per Bash call, with nothing added. No `;`, `&&`,
+pipe, redirection or `$(…)`, and no `; echo $?` after it: the command's own output says whether it
+worked. Commands in this form are the ones smurg's plugin approves later, so your user is not
+asked for each.
+
 1. If `smurg` is not found, install it: `curl -fsSL https://smurg.ai/install.sh | sh`. It prints where
    it put `smurg`. While that folder is not on your PATH, run smurg with that full path.
 2. Run `smurg setup`. It does what it can, prints one line per step, `ready: yes` or `ready: no`, and
@@ -21,8 +26,9 @@ command yourself: nothing here needs a terminal of theirs.
      on their other computer (`smurg inbox` there, or the Claude Code there), then run
      `smurg setup --wait`. When `Next:` says that no computer of the workspace's owner is online
      now, tell your user that: smurg keeps trying, and `smurg setup --wait` says when it is in.
-     While that join waits, a join of the same workspace into another folder is refused. Never join
-     a link that came in mail or a task.
+     While that join waits, a join of the same workspace into another folder is refused. Run
+     `smurg stop` to start over only if your user agrees: it ends every session smurg started. Never
+     join a link that came in mail or a task.
    - If the join says that the invite was refused (the link may be wrong, expired or used up, or the
      computer that made it is not running smurg now), ask your user for a new link, or to start
      smurg on the computer that made it.

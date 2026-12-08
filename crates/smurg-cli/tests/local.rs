@@ -3324,7 +3324,10 @@ async fn registered_sessions_are_woken_by_their_hooks() {
     assert!(o.status.success(), "{}", err_of(&o));
     let (code, said) = waiter_ends(second, 10).await;
     assert_eq!(code, Some(2));
-    assert_eq!(said.trim(), "You have 1 smurg message(s). Run: smurg check");
+    assert_eq!(
+        said.trim(),
+        "You have 1 smurg message(s). Run: smurg check (alone, with nothing added to the command)"
+    );
 
     // b reads it and replies; a is still in its turn, so it is told when the turn ends
     let o = b.cli(&e, &["check"]).await;
@@ -3343,7 +3346,7 @@ async fn registered_sessions_are_woken_by_their_hooks() {
     let told = a.hook(&e, "Stop", stop.clone()).await;
     assert_eq!(
         told["hookSpecificOutput"]["additionalContext"],
-        "You have 1 smurg message(s). Run: smurg check"
+        "You have 1 smurg message(s). Run: smurg check (alone, with nothing added to the command)"
     );
     let o = a.cli(&e, &["check"]).await;
     assert!(out_of(&o).contains("| 8080"), "{}", out_of(&o));
@@ -3398,6 +3401,7 @@ async fn a_registered_session_ends_with_its_process_and_is_never_signalled() {
     let e = env_with(false, timings, None).await;
     let mut gone = OwnClaude::start();
     let s = gone.register(&e, "gone").await;
+    let gone_id = s.id;
     let link = e.home.join(format!("run/external/{}.json", gone.pid()));
     let waiting = gone.waiter(&e);
     gone.child.kill().unwrap();
@@ -3418,6 +3422,7 @@ async fn a_registered_session_ends_with_its_process_and_is_never_signalled() {
         "the process was signalled"
     );
     // it may register again
+    let first_kept = s.id;
     let s = kept.register(&e, "kept").await;
     e.d.close_sessions();
     e.wait_status(&s.id, SessionStatus::Exited).await;
@@ -3426,6 +3431,19 @@ async fn a_registered_session_ends_with_its_process_and_is_never_signalled() {
         kept.child.try_wait().unwrap().is_none(),
         "the process was signalled"
     );
+    // D6: only the session that ended because the daemon stops ended by a restart; a Claude Code that
+    // ended or was closed while the daemon ran gives its name to nobody who reuses its pid.
+    let by_restart = |id: SessionId| {
+        let path = e.ws_dir().join("sessions.json");
+        let recs: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(path).unwrap_or_default()).unwrap_or_default();
+        recs.iter()
+            .find(|r| r["info"]["id"] == id.to_string())
+            .map(|r| r["ended_by_restart"] == true)
+    };
+    wait_for("the records to be written", 5, || by_restart(s.id) == Some(true)).await;
+    assert_eq!(by_restart(gone_id), Some(false));
+    assert_eq!(by_restart(first_kept), Some(false));
 }
 
 /// The plugin is written to two places with one content: the folder for the sessions smurg starts and
@@ -6038,12 +6056,14 @@ fn setup_reports_a_daemon_that_does_not_answer() {
         )),
         "{text}"
     );
-    for s in ["login", "workspace", "agent", "wake"] {
+    // The fail line says a daemon runs: the later steps name why they were not checked.
+    for s in ["login", "workspace", "agent", "wake", "default"] {
         assert!(
-            text.contains(&format!("skip {s}: not checked (no daemon)")),
+            text.contains(&format!("skip {s}: not checked (the daemon did not answer)")),
             "{text}"
         );
     }
+    assert!(!text.contains("(no daemon)"), "{text}");
     assert!(text.contains("ready: no"), "{text}");
     assert!(
         text.contains(&format!(
@@ -6206,8 +6226,9 @@ fn setup_against_an_older_daemon() {
         "{text}"
     );
     assert!(text.contains("ok claude: "), "{text}");
+    // An agent's run: its wake step and `Next:` row say /reload-plugins, not the plugin's line.
     assert!(
-        text.contains("done plugin: installed for Claude Code (user scope)"),
+        lines.contains(&"done plugin: installed for Claude Code (user scope)"),
         "{text}"
     );
     for s in ["login", "workspace", "agent", "wake"] {

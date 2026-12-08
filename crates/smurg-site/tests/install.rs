@@ -286,7 +286,14 @@ fn the_newest_release_is_installed_and_then_replaced() {
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
     assert_eq!(std::fs::read_to_string(&installed).unwrap(), fake_smurg("9.9.8"));
     let said = out(&o);
-    assert!(said.contains("A smurg daemon is running"), "{said}");
+    // Outside Claude Code the person is told how to restart the daemon, word for word.
+    assert!(
+        said.contains(
+            "A smurg daemon is running. It stays the version it was started as. To use this one, stop it\n\
+             (smurg stop: its sessions end) and start it again.\n"
+        ),
+        "{said}"
+    );
     assert!(!said.contains("is not on your PATH"), "{said}");
     assert!(
         releases.asked()[before..]

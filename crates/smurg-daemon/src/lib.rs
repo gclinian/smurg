@@ -81,6 +81,9 @@ pub struct Daemon {
     events: broadcast::Sender<Event>,
     persist: persist::Persister,
     shutdown: watch::Sender<bool>,
+    /// Set once every session is closed because the daemon stops: a registered session that ends
+    /// then ended by the restart, and its Claude Code gets its name back when it registers again.
+    closing: std::sync::atomic::AtomicBool,
     wake: Notify,
     net: room::Net,
     files: files::Files,
@@ -251,6 +254,7 @@ impl Daemon {
             events,
             persist,
             shutdown,
+            closing: std::sync::atomic::AtomicBool::new(false),
             wake: Notify::new(),
             net: room::Net::default(),
             files: files::Files::default(),
@@ -618,12 +622,14 @@ impl Daemon {
         Ok(())
     }
 
-    /// Ends every session of this daemon (signals only the process groups it spawned).
+    /// Ends every session of this daemon (signals only the process groups it spawned), as the daemon
+    /// does when it stops.
     pub fn close_sessions(&self) {
         self.close_all_sessions();
     }
 
     fn close_all_sessions(&self) {
+        self.closing.store(true, std::sync::atomic::Ordering::SeqCst);
         for s in self.all_sessions() {
             s.pty.close();
         }

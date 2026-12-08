@@ -768,6 +768,10 @@ pub fn check(r: &MailCheckResult, waited: Option<u64>, peek: bool, token: &str) 
                 );
                 let _ = writeln!(
                     o,
+                    "Run each smurg command alone, with nothing added to the command."
+                );
+                let _ = writeln!(
+                    o,
                     "If this session ends before smurg task done, the task is lost and the requester is told."
                 );
             }
@@ -807,8 +811,15 @@ pub fn check(r: &MailCheckResult, waited: Option<u64>, peek: bool, token: &str) 
             if own < n { "But a" } else { "A" }
         );
     }
+    // smurg's plugin approves only a plain command: a woken agent may not have read the guide.
+    let _ = writeln!(o, "{CHECK_PLAIN_COMMANDS}");
     o
 }
+
+/// The last line of `smurg check` when mail is shown: how to run smurg commands so the plugin approves them.
+const CHECK_PLAIN_COMMANDS: &str = "Run each smurg command alone, with nothing added (no ; && | > or $(…), no \
+     `; echo $?`): smurg's plugin then approves it and your user is not asked. Write a text to a file with your \
+     file tool first, then pass --body-file.";
 
 /// The answer of `smurg task start`. `cannot_wake`: the running agent it was given to has not loaded
 /// the plugin, so smurg cannot wake it.
@@ -1087,6 +1098,20 @@ mod tests {
         assert_eq!(kinds, [&"Kind: question"]);
     }
 
+    /// The plain-command line closes `smurg check` when mail is shown, and only then.
+    #[test]
+    fn check_says_to_run_each_command_alone() {
+        let line = "Run each smurg command alone, with nothing added (no ; && | > or $(…), no `; echo $?`): \
+                    smurg's plugin then approves it and your user is not asked. Write a text to a file with \
+                    your file tool first, then pass --body-file.";
+        let out = check(&result("s", "b", "question", false), None, false, "t");
+        assert_eq!(out.lines().last(), Some(line), "{out}");
+        let mut none = result("s", "b", "question", false);
+        none.messages.clear();
+        let out = check(&none, None, false, "t");
+        assert_eq!(out, "No unread smurg mail.\n");
+    }
+
     /// V4: smurg's own sentence about a task result is printed only for mail bound to a task.
     #[test]
     fn result_sentence_only_with_a_task() {
@@ -1129,6 +1154,13 @@ mod tests {
         assert!(
             out.contains(
                 "To ask the requester: smurg send --to ann-pc/claude-1 --kind question --task t_0123456789abcdef"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "--body-file … and end your turn; smurg wakes you with the answer. Do not wait in a loop.\n\
+                 Run each smurg command alone, with nothing added to the command.\n"
             ),
             "{out}"
         );

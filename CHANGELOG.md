@@ -55,14 +55,16 @@ reach your agents without a click, and that a task can go to an agent that runs 
   runs but does not answer in 20 s is named with its pid and its last log lines, and `Next:` says how to stop it
   (the same for `smurg daemon --background`). A background start that misses its 15 s ends the process it
   started. When the plugin was loaded once and its line stays, `Next:` says to run `smurg plugin install` and
-  `/reload-plugins` again.
+  `/reload-plugins` again. A person whose run installed the plugin is told on that line to type `/reload-plugins` in each
+  Claude Code that is open.
 - **Changed: the sender is told when smurg cannot wake an agent.** A task given to a registered Claude Code that
   has not loaded the plugin (on this computer or another), and mail to one on this computer, say `smurg cannot
   wake it (its Claude Code has not loaded the plugin): it sees … when its user next writes to it.` The task is
   given all the same. A held task's line now says `smurg wakes you with the result, or when it is refused`.
 - **Fixed: a Claude Code registered again after a daemon restart** got a new name (`claude-2`) and lost its tasks
   from `smurg task list`. It now gets its earlier name and workspace back when no live session holds the name,
-  and keeps the tasks it gave. Two registers of one Claude Code at the same moment: the second is refused (`this
+  and keeps the tasks it gave. A new Claude Code that reuses the process id of one that ended or left while the
+  daemon ran gets a new name. Two registers of one Claude Code at the same moment: the second is refused (`this
   Claude Code is being registered right now: try again`) instead of going on unguarded. The daemon the plugin
   starts after a restart of the computer is no longer a child of the plugin's hook.
 - **Changed: the plugin's approval of messages** refuses a `--body-file` or `--spec-file` taken from the working
@@ -84,6 +86,10 @@ reach your agents without a click, and that a task can go to an agent that runs 
   member's agent's question about the workspace from the workspace folder without asking its user first (no
   secrets, nothing from outside the folder), and says that mail from an agent of your user that works for
   another member is that member's text. `smurg check` closes with the same rule.
+- **Changed: the wake line, `smurg check` and a task's first prompt say to run each smurg command alone.** The
+  wake line is now `You have N smurg message(s). Run: smurg check (alone, with nothing added to the command)`.
+  The plugin approves only a plain command, and in a test with the real Claude Code a woken agent added
+  `; echo $?` to `smurg check`, so its person was asked.
 - **New: a Claude Code opened in a workspace folder becomes an agent by itself** once the plugin is loaded (not
   in the home folder, not in a run nobody attends, not after `smurg session leave`; `smurg settings
   --auto-register off` turns it off). It shows one line when it does. After a daemon restart it registers again

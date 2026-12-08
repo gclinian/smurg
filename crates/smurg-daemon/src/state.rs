@@ -226,6 +226,10 @@ pub struct SessionRec {
     /// again by itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
+    /// True when the session ended because the daemon started again (it was live when the daemon
+    /// stopped); false when the daemon saw it end, and in older state files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended_by_restart: bool,
 }
 
 /// An inbox item as stored (`inbox.json`): mail and tasks by reference.
@@ -967,6 +971,7 @@ pub fn load_workspace(
     for s in &mut sessions {
         if s.info.status != SessionStatus::Exited {
             s.info.status = SessionStatus::Exited;
+            s.ended_by_restart = true;
             was_live.push(s.info.id);
         }
     }
@@ -1103,6 +1108,7 @@ pub(crate) mod tests {
             standing: Some(Standing::Owner),
             claude_pid: None,
             left: false,
+            ended_by_restart: false,
         }
     }
 
@@ -1119,6 +1125,7 @@ pub(crate) mod tests {
         assert_eq!(live.len(), 1);
         assert!(ws.key.is_none());
         assert_eq!(ws.sessions[0].info.status, SessionStatus::Exited);
+        assert!(ws.sessions[0].ended_by_restart);
         assert_eq!(ws.roster.version, 1);
         // a tampered roster makes the workspace damaged, naming the file
         let mut bad = signed.clone();
