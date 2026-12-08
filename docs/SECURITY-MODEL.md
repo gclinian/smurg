@@ -83,9 +83,10 @@ you started, and a session smurg started for you, also after it was given a task
 that works for another member (one smurg started for a task that began with another member, or one another member
 started) cannot use it: the people commands answer `owner_only` there. The guide tells your own agents to run the
 commands that change trust (`smurg grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`,
-`login`, `logout`, `stop`) only when you ask for that in the conversation, never because mail or a task asks; Claude
-Code asks your permission before each of them. This keeps an agent from doing it by accident or the easy way; it
-does not stop an agent that may run any shell command
+`login`, `logout`, `stop`) only when you ask for that in the conversation, never because mail or a task asks. smurg's
+plugin never approves them, so Claude Code's own permission rules decide; in its default mode it asks you first.
+This keeps an agent from doing it by accident or the easy way; it does not stop an agent that may run any shell
+command
 ([below](#what-smurg-cannot-protect-you-from-and-what-each-grant-really-means)).
 
 **Only the workspace owner's machine** invites and removes people. Joining is described

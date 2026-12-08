@@ -71,7 +71,8 @@ worktree 的哪裡：
 Claude Code 執行時也一樣：你自己啟動的，以及 smurg 為你啟動的 session，就算它接過別的成員的任務也是。替別的成員做事的 session
 （smurg 為別的成員發起的任務啟動的，或別的成員啟動的）用不了它：給人用的指令在那裡會回 `owner_only`。指南要求你自己的 agent，
 只有在你於對話中開口時，才執行會改變信任的指令（`smurg grant`、`inbox answer`、`invite`、`join`、`member remove`、
-`machine remove`、`login`、`logout`、`stop`），絕不因為 mail 或任務要求就照做；每一個這種指令，Claude Code 都會先問你的權限。
+`machine remove`、`login`、`logout`、`stop`），絕不因為 mail 或任務要求就照做。smurg 的 plugin 從不替你核准這些指令，
+所以由 Claude Code 自己的權限規則決定；在它的預設模式下，它會先問你。
 這能防止 agent 不小心或用簡單的方法做這些事，但擋不住一個可以執行任意 shell 指令的 agent（見下方「smurg 防不了的事」）。
 
 **只有工作區擁有者的機器**能邀請和移除人。加入的流程寫在下方「加入和移除」。

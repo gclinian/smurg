@@ -40,8 +40,8 @@ fail() {
 
 [ "$(uname -s)" = "$os" ] || fail "target $target is built on $os, this is $(uname -s)"
 
-# The version line of a smurg executable ("smurg X.Y.Z (protocol N)"). CLAUDECODE marks an agent's session, in which
-# smurg refuses people's commands; a release is never built inside one, but a local try may be.
+# The version line of a smurg executable ("smurg X.Y.Z (protocol N)"). A local try may run inside a Claude Code;
+# `version` needs no daemon, and CLAUDECODE is dropped so nothing there takes it for an agent's session.
 says_version() { # path, what
   local line
   line="$(env -u CLAUDECODE "$1" version </dev/null 2>&1 | head -n 1)" || fail "$2 does not run: $line"
