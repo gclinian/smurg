@@ -196,7 +196,7 @@ would need the relay to know the members' accounts, which 0.8.0 does not do.
   text to members and agents of your workspaces, and a `--body-file` or `--spec-file` only from the working folder
   or a temporary folder (`$TMPDIR`, `/tmp`, `$CLAUDE_CODE_TMPDIR`), never from smurg's state folder and never a
   secret file by the rule `files read` uses towards other machines (`.env` files, keys, `.ssh`, `.aws`, token and
-  credential files). The file rule is there because Claude Code reads files in the
+  credential files), and never a file in a `.git` folder, which `files read` never serves either. The file rule is there because Claude Code reads files in the
   working folder without asking and an agent's scratch files are in a temporary folder; any other file would
   otherwise leave your computer without the question Claude Code asks before it reads it. The plugin never
   approves `smurg setup` or a command that changes who is trusted or what runs (`grant`, `inbox answer`,

@@ -344,7 +344,7 @@ Room socket
     `--body-file` or `--spec-file` is approved only when it is a regular file whose real path (links resolved,
     a relative path taken against the hook input's `cwd`) lies in that `cwd` or in a temporary folder
     (`$TMPDIR`, `/tmp`, `$CLAUDE_CODE_TMPDIR`), not in smurg's state folder, and is not a secret file by the
-    rule `files read` uses towards other machines; without a `cwd` in the input no file is approved. Claude Code reads the working
+    rule `files read` uses towards other machines nor in a `.git` folder (which `files read` never serves); without a `cwd` in the input no file is approved. Claude Code reads the working
     folder without asking and an agent's scratch files are in a temporary folder; any other file would leave
     the machine without the question Claude Code asks before it reads it. `smurg settings
     --approve-messages off` turns this tier off.

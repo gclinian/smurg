@@ -103,7 +103,7 @@ session 不一定要由 smurg 啟動。你在自己的終端機裡啟動的 Clau
 - **plugin 會核准 smurg 自己的單純指令。** 在你每個載入了 plugin 的 Claude Code 裡，每次 Bash 呼叫只有一個單純的 `smurg`
   指令時（沒有 `&&`、`;`、管線、重新導向或 `$(…)`），只讀的指令（`check`、`agents`、`task list/show`、`session me`、`skills`、
   `status`、`version`、`--help`）Claude Code 不會先問你；agent 自己的 `send`、`reply`、`task start`、`task done`，檔案來自工作
-  資料夾或暫存資料夾（絕不是秘密檔案）時，也不會先問。`smurg settings --approve-messages off` 讓這四個指令恢復先問。
+  資料夾或暫存資料夾（絕不是秘密檔案或 `.git` 資料夾裡的檔案）時，也不會先問。`smurg settings --approve-messages off` 讓這四個指令恢復先問。
   `smurg setup` 和會改變信任對象的指令一律會問。
 - **狀態的退回時間從它最後一個 hook 或 `smurg` 指令算起**，因為沒有終端機可以判斷安靜多久。
 - **它的程序結束時它就結束**（daemon 每 2 秒看一次），或是執行 `smurg session leave`、`smurg session close`，或 daemon 停止時。

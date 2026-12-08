@@ -121,7 +121,7 @@ and gets mail and gives tasks like every agent. What is different:
   Claude Code does not ask you before one plain `smurg` command per Bash call (no `&&`, `;`, pipe, redirection or
   `$(…)`) that only reads (`check`, `agents`, `task list/show`, `session me`, `skills`, `status`, `version`,
   `--help`), nor before an agent's own `send`, `reply`, `task start` and `task done` with a file from the working
-  folder or a temporary folder (never a secret file). `smurg settings --approve-messages off` makes it ask before
+  folder or a temporary folder (never a secret file or one in a `.git` folder). `smurg settings --approve-messages off` makes it ask before
   those four again. `smurg setup` and the commands that change who is trusted always ask.
 - **Its status fallbacks count from its last hook or `smurg` command**, since there is no terminal to be silent.
 - **It ends when its process does** (the daemon looks every 2 s), with `smurg session leave`, with `smurg session

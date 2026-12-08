@@ -440,13 +440,13 @@ struct Files<'a> {
 impl Files<'_> {
     /// True when `named` (absolute, or relative to the working folder) is a regular file whose real
     /// path (links resolved) lies in the working folder or a temporary folder, not in smurg's state
-    /// folder, and that is not a secret file by smurg's own rule (the one `files read` uses towards
-    /// other machines).
+    /// folder, and that `files read` would serve to other machines: not a secret file by smurg's own
+    /// rule and not in a `.git` folder (named or real).
     fn ok(&self, named: &str) -> bool {
         let Some(cwd) = &self.cwd else {
             return false;
         };
-        if named.is_empty() || smurg_files::is_secret_path(named) {
+        if named.is_empty() || smurg_files::is_secret_path(named) || in_git(Path::new(named)) {
             return false;
         }
         let Ok(real) = std::fs::canonicalize(cwd.join(named)) else {
@@ -455,12 +455,23 @@ impl Files<'_> {
         let Some(real_s) = real.to_str() else {
             return false;
         };
-        let inside = real.starts_with(cwd) || self.ctx.temp_dirs.iter().any(|t| real.starts_with(t));
-        inside
-            && !self.ctx.state.as_ref().is_some_and(|s| real.starts_with(s))
+        let Some(rel) = std::iter::once(cwd)
+            .chain(self.ctx.temp_dirs.iter())
+            .find_map(|root| real.strip_prefix(root).ok())
+        else {
+            return false;
+        };
+        !self.ctx.state.as_ref().is_some_and(|s| real.starts_with(s))
             && !smurg_files::is_secret_path(real_s)
+            && !in_git(rel)
             && std::fs::metadata(&real).is_ok_and(|m| m.is_file())
     }
+}
+
+/// True when a component of `path` is `.git` or a name a file system may take for it (the folder
+/// `files read` never serves to anyone).
+fn in_git(path: &Path) -> bool {
+    path.components().any(|c| smurg_files::is_git_name(c.as_os_str()))
 }
 
 #[cfg(test)]
@@ -790,6 +801,9 @@ mod tests {
         file(&m.cwd.join(".env"));
         file(&m.cwd.join("deploy.pem"));
         file(&m.cwd.join(".ssh/config"));
+        file(&m.cwd.join(".git/config"));
+        std::os::unix::fs::symlink(m.cwd.join(".git/config"), m.cwd.join("git-config.txt")).unwrap();
+        file(&m.temp.join("repo/.GIT/HEAD"));
         let state_file = file(&m.ctx.state.clone().unwrap().join("config.json"));
         for f in [
             outside.as_str(),
@@ -798,6 +812,11 @@ mod tests {
             &format!("{}/.env", m.cwd.display()),
             "deploy.pem",
             ".ssh/config",
+            ".git/config",
+            "./.git/config",
+            &format!("{}/.git/config", m.cwd.display()),
+            "git-config.txt",
+            &format!("{}/repo/.GIT/HEAD", m.temp.display()),
             "-",
             "missing.txt",
             ".",

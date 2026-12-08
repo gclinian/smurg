@@ -42,7 +42,7 @@ reach your agents without a click, and that a task can go to an agent that runs 
   `smurg … --help`) no longer need a click in Claude Code, and neither do an agent's own `send`, `reply`,
   `task start` and `task done`, when the command is one plain `smurg` command (no `&&`, `;`, pipe, redirection,
   `$(…)` or `$`), `smurg` there is smurg itself, the options are the command's own, and a `--body-file` or
-  `--spec-file` is a regular file in the working folder or a temporary folder that is not a secret file.
+  `--spec-file` is a regular file in the working folder or a temporary folder that is not a secret file and not in a `.git` folder.
   `smurg settings --approve-messages off` (or the switch in the app) makes Claude Code ask before those four
   again; the hook reads it from `config.json`, and a file it cannot read counts as off. `smurg setup` and the
   commands that change who is trusted or what runs keep Claude Code's own prompt. An agent that was told
