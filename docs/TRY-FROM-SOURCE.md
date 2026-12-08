@@ -56,14 +56,15 @@ Unix socket path is limited to about 100 bytes.
    `--machine-name`.
 
    Bo is a new member here, so the invite admits him at once. A second computer of an account that is already a
-   member (Ann's own, or another one of Bo's) is not added by the invite alone: its `smurg join` waits (it asks
-   again every 10 s, for at most 100 s), and on the owner's machine `smurg inbox` shows who asks, the computer's
+   member (Ann's own, or another one of Bo's) is not added by the invite alone: its `smurg join` returns at once
+   and its daemon keeps asking in the background (`smurg status` shows it), and on the owner's machine `smurg inbox` shows who asks, the computer's
    name and its key fingerprint (the first 16 hex characters of its machine id, which `smurg status` prints on
    that computer). `smurg inbox answer i_… allow` adds it, without taking a use of the invite; `deny` refuses it
    and remembers its key as removed (`smurg machine forgive` forgets it again).
 
-   Run these people commands in an ordinary terminal. Inside a Claude Code session (or a session smurg started)
-   they are refused with the error code `owner_only` ("this command is for the person, not for an agent").
+   These people commands also work inside your own Claude Code (one you started, or a session smurg started for
+   you). Only a session that works for another member (one smurg started for a task that began with another
+   member, or one another member started) gets the error code `owner_only`.
 
 6. Start sessions and watch one:
 
@@ -86,24 +87,29 @@ Unix socket path is limited to about 100 bytes.
    smurg task done --id t_… --outcome succeeded --body-file result.md
    ```
 
-   Your own Claude Code, in your own terminal, can be an agent too, with no app and no window of smurg. Install
-   the plugin once per computer, start Claude Code as always in the workspace folder and ask it to join:
+   Your own Claude Code, in your own terminal, can be an agent too, with no app and no window of smurg.
+   `smurg setup` installs the plugin once per computer (with the dev relay, log in first as above: `smurg setup`
+   then finds the account and starts no login). A Claude Code you then start in the workspace folder becomes an
+   agent by itself once the plugin is loaded; elsewhere, ask it to join:
 
    ```sh
-   smurg plugin install                     # once: the skill and hooks, for your user's Claude Code
-   claude                                   # then say: join the smurg workspace as api
+   smurg setup                              # once: the skill and hooks, for your user's Claude Code
+   claude                                   # in the workspace folder; elsewhere say: join the smurg workspace as api
    ```
 
-   It runs `smurg session register --name api` and is `<machine>/api` until you close it. smurg cannot show its
+   It is `<machine>/<name>` until you close it. smurg cannot show its
    terminal; mail wakes it through the plugin's hooks. See
    [docs/AGENTS-GUIDE.md](AGENTS-GUIDE.md#your-own-claude-code-as-an-agent-without-the-app).
 
-8. Mail from a member without a grant waits in the receiving owner's inbox. On that machine:
+8. Mail and tasks from other members are delivered by default. To try the inbox, make them wait on the
+   receiving machine first, then send again:
 
    ```sh
+   smurg grant --default --mail ask         # members without a grant of their own: ask first
    smurg inbox
    smurg inbox answer i_… allow             # or always, deny, dismiss
-   smurg grant Bo --role agent              # let Bo type, start sessions and give tasks here
+   smurg grant --default --mail allow       # back to the default
+   smurg grant Bo --role agent              # let Bo also type into terminals and start sessions here
    ```
 
 9. Stop a daemon with `smurg stop` (its sessions end) and the relay with Ctrl-C.

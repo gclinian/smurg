@@ -105,7 +105,7 @@ the still picture `terminals*.webp`), and so do the READMEs. They were made on 2
 1. `STAGE_DIR=<an empty private folder> VW=1280 VH=740 node apps/site/scripts/demo-stage.mjs` (its header says
    what it needs) and, through its socket: Ann creates the workspace `storefront` from her project folder, Bo
    joins with `--machine-name bo-desktop`, each gives the other `smurg grant <name> --role agent --mail allow`
-   (so that no question waits in an inbox), and each starts one session (`checkout`, `api`).
+   (`--mail allow` is now the default; `agent` is for typing), and each starts one session (`checkout`, `api`).
 2. Open the page again when the workspace did not exist at its first load (`openPage('ann', 'zh-TW')` for the
    Chinese interface). In Ann's page click her session, then Shift+click Bo's; do the same in Bo's page with his
    own first, so that his terminal has the size of the pane Ann watches it in ("99%" in its header, not "63%").

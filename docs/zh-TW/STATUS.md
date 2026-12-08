@@ -12,6 +12,11 @@
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
+- 0.8.4 新增的部分（還沒發行；在做它的分支上）：Claude Code 幫你設定 smurg（`smurg setup`、在背景跑的 daemon、分兩步的
+  登入、會一直重試的加入）、給人用的指令在你自己的 Claude Code 裡可以用，以及在替別的成員做事的 session 裡被拒絕、這台機器的
+  預設授權和同時管任務的 mail 設定、交給正在跑的 agent 的任務（單機和跨機器，以及對沒有這項功能的對端會被拒絕）、自己註冊的
+  Claude Code、由 plugin 再啟動 daemon，以及唯讀指令的核准。每一項在 Rust workspace 裡都有自動測試，在 Linux 上以 Claude Code
+  的替身和開發用 relay 跑過：2026-12-08 在那個分支上跑一次 `cargo test --workspace`，340 個測試通過、0 個失敗、1 個略過（其中包括 `setup_from_nothing`、`setup_against_an_older_daemon`、`background_daemon_detaches_with_a_clean_environment`、`the_plugin_starts_the_daemon_again`、`a_claude_code_registers_by_itself`、`task_to_a_running_agent`、`task_to_a_remote_running_agent`、`owner_chain_across_own_machines`、`default_grant` 和 `approves_only_read_only_smurg`）；介面的單元測試（192 個）也都通過。 這些都沒有用真的 Claude Code 試過，沒有在 Mac 上，也沒有在兩台電腦之間試過。
 - 一行指令安裝（`scripts/install.sh`，0.8.3 新增）：對著已發佈的 0.8.3，在乾淨的 Ubuntu 20.04、Ubuntu 22.04、
   Debian 12、Rocky Linux 9 和 Alpine 容器（x86-64）裡裝好指令，daemon 接著能啟動和停止；Apple silicon 的
   macOS 27.2 上也裝好了。網站部署之後，網站上寫的那一行（`curl -fsSL https://smurg.ai/install.sh | sh`）在
@@ -85,5 +90,10 @@
   重新連上。這次測試發現 agent 會把自己使用者的另一台電腦當成別的成員，把答案扣住（0.8.3 之後已修正；之後用修正版和
   全新的 agent 重問同樣兩個問題，沒有人介入就得到回答）。兩個人各一個帳號、各一台電腦的情況，以及睡眠、換網路，都沒試過。
 - Intel 的 macOS 和 arm64 的 Linux 都沒有跑過：它們的發行版是在 GitHub 的 runner 上建置的。
+- 0.8.4 的部分：由真的 Claude Code 執行 `smurg setup`（Linux 和 Mac 上都沒有）；從 Claude Code 的工具呼叫在背景啟動的 daemon
+  （它能不能比那個 Claude Code session 活得久，以及 Claude Code 的沙箱）；跨兩台電腦叫醒 agent；用真的 Claude Code 把任務交給
+  正在跑的 agent；以及在 Mac 上用真的 Claude Code 確認：為別的成員的任務啟動的 session，把 session 變數拿掉之後
+  （`env -u SMURG_SESSION -u SMURG_SESSION_TOKEN smurg grant …`）執行 `smurg grant` 會拿到 `owner_only`，這能證明 macOS 上沿著
+  父行程往上找是有效的。
 
 另外：smurg 只能在 Unix（Linux 和 macOS）上跑，不支援 Windows。

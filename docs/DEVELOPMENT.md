@@ -129,8 +129,9 @@ smurg-cli -p smurg-relay-dev`: `smurg`, `smurg-test-claude`, `smurg-relay-dev`) 
 - starts a third daemon C on demand (`startThird`): Bo's second computer, with its own state directory, UI bridge
   and page, logged in as Bo;
 - gives every process it starts (the relay, the daemons, the CLI) the test's environment without `SMURG_*`,
-  `CLAUDECODE` and `CLAUDE_CODE_*` (the people commands refuse to run inside a Claude Code session, so a run
-  started from a Claude Code terminal must not pass them on), with `target/debug` first on `PATH`;
+  `CLAUDECODE` and `CLAUDE_CODE_*` (inside a smurg session the commands act as that session, and inside a session
+  that works for another member the people commands answer `owner_only`, so a run started from a Claude Code
+  terminal must not pass them on), with `target/debug` first on `PATH`;
 - serves `apps/desktop/ui/dist` on 127.0.0.1 and opens it in headless system Chrome (playwright-core, which
   downloads no browser; `SMURG_TEST_CHROME=<absolute path>` names another Chrome), one browser context per daemon,
   at `?bridge=<port>&token=<owner token>`. Chrome resolves no name but the loopback ones;
@@ -145,9 +146,11 @@ checks on what the pages show; they wait for visible conditions with timeouts, n
 2. a Claude session started from the dialog; a prompt typed into its terminal runs a turn (working, then idle); the
    teammate watches it read-only at the owner's terminal size, then types into it after the owner gives the agent
    role in Settings;
-3. mail from B's agent to A's agent held in A's inbox, allowed once; A's agent is woken and replies; the thread in
+3. mail from B's agent to A's agent held in A's inbox (A first sets Bo to `ask`: by default it would be delivered),
+   allowed once; A's agent is woken and replies; the thread in
    both mail panels;
-4. a task from B's agent held in A's inbox (no "Always allow"), run in a new worktree; the worker in both trees;
+4. a task from B's agent held in A's inbox (Bo still has `ask`; "Always allow" is offered), run once in a new
+   worktree; the worker in both trees;
    the result in B's tasks panel;
 5. code mode: B reads A's file as a viewer (no `.env` in the tree), then edits it together with A after the editor
    role (both texts, both cursor names, the merged file on disk, a change on disk reaching both editors);

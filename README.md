@@ -38,7 +38,7 @@ passes encrypted bytes between the computers and never sees their content.
 curl -fsSL https://smurg.ai/install.sh | sh
 ```
 
-You also need [Claude Code](https://claude.com/product/claude-code) and git. There is no Windows version.
+Or paste that line into Claude Code: it sets smurg up for you. You also need [Claude Code](https://claude.com/product/claude-code) and git. There is no Windows version.
 
 <details>
 <summary>The first start on macOS, what the one line does, and other ways to get smurg</summary>
@@ -96,17 +96,18 @@ it. Then ask an agent in plain words:
 **With only the command**, on a server for example:
 
 ```sh
-smurg daemon                        # keep it running, in tmux for example
-smurg login                         # prints an address and a code: confirm them in a browser on any device
+smurg setup                         # starts smurg in the background and prints a login address and a code:
+                                    # confirm them in a browser on any device, then run smurg setup again
 smurg join '<invite link>' ~/code/project --machine-name build-box
 smurg session start --name api      # a Claude Code that smurg starts; watch it with: smurg attach api
 ```
 
-**Your own Claude Code as an agent**, in a terminal of your own, with no window of smurg:
+**Your own Claude Code as an agent**, in a terminal of your own, with no window of smurg: `smurg setup` (or the
+Claude Code you pasted the install line into) installs the smurg plugin for Claude Code. A Claude Code you open in
+a workspace folder then joins by itself; elsewhere, say "join the smurg workspace as api".
 
 ```sh
-smurg plugin install                # once per computer
-claude                              # as always, then say: join the smurg workspace as api
+cd ~/code/project && claude         # as always; after the first setup type /reload-plugins once
 ```
 
 Every command: [docs/COMMANDS.md](docs/COMMANDS.md). What agents can do, with examples:
@@ -127,17 +128,20 @@ the shared relay beyond logins.
 - **Each computer decides for itself.** Its daemon checks every request from another machine against the grant
   its owner gave that member. No workspace role lets one member act on another member's computer.
 - **Grants** are per machine and per member: `viewer` (the default: list sessions, watch terminals, read files),
-  `editor` (also edit files), `agent` (also type into terminals, start sessions and tasks). Mail is `ask` (the
-  default: it waits in the owner's inbox) or `allow`. A task from a member without `agent` always asks.
+  `editor` (also edit files), `agent` (also type into terminals and start sessions). Mail is `allow` (the
+  default) or `ask`; it governs tasks too. `smurg grant --default --mail ask` makes everything wait for you.
 - **The workspace owner's key** decides who is a member and which machines are theirs (the signed roster). It
   does not decide what happens on anyone's computer.
 - **The relay** sees workspace ids, machine ids, accounts, sizes and timing, never content.
 - **Mail is never typed into a terminal.** smurg only tells an agent that mail waits; the agent reads it with
   `smurg check`, framed with who sent it.
+- **Trust changes only on your word.** Your own agents may run the people commands, but the guide tells them to
+  change grants, answer the inbox, invite or join only when you ask in the conversation, never because mail or a
+  task asks; Claude Code's permission prompt is your click.
 
 Known limits: a session runs as the computer owner's OS account, with their Claude Code and Claude account; a
-member with `agent` is trusted like the owner on that computer; mail from another agent is text a model reads, and
-Claude Code's own permission mode is the guard against what it asks for; the workspace owner's computer must be
+member with `agent` is trusted like the owner on that computer; mail and tasks from other members are text a model
+reads, and the guide's rule and Claude Code's own permission mode are the guard against what they ask for; the workspace owner's computer must be
 online to invite or remove people, and to allow a member's new computer; a removed member is refused by each
 machine once that machine has seen the new roster. Details: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 
@@ -160,7 +164,7 @@ apps/
 
 The daemon starts each session in a pseudo-terminal and gives it a plugin directory with the smurg skill and
 Claude Code hooks. The hooks tell the daemon the session's status. A Claude Code you started yourself joins with
-`smurg session register`; the daemon has no terminal of it, and the same plugin's hooks tell its status and wake
+`smurg setup` or by itself in a workspace folder; the daemon has no terminal of it, and the same plugin's hooks tell its status and wake
 it for mail. Machines talk to each other over Noise channels carried by the relay. The app and the `smurg`
 command talk to the daemon over a Unix socket. The design is in
 [docs/design/v0.8.0/DESIGN.md](docs/design/v0.8.0/DESIGN.md).

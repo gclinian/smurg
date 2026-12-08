@@ -12,7 +12,7 @@ git repository。
 
 **成員**（member）是工作區裡的一個人，以他的 relay 帳號來識別。
 
-**機器**（machine）是成員的一台電腦，上面跑著 smurg daemon（`smurg daemon`）。每個 daemon 第一次啟動時會產生自己的金鑰，
+**機器**（machine）是成員的一台電腦，上面跑著 smurg daemon（`smurg setup` 會在背景啟動它，或在專用的終端機裡執行 `smurg daemon`）。每個 daemon 第一次啟動時會產生自己的金鑰，
 這把金鑰就是這台機器的身分。一位成員可以有好幾台機器。
 
 **擁有者**（owner）是建立工作區（`smurg workspace create`）的那台機器的成員。那台機器保管工作區金鑰，只有它能邀請人
@@ -32,7 +32,9 @@ git repository。
 **已經是成員的人要加入第二台機器**（擁有者自己的也一樣）時，流程相同，也需要一個還能用的邀請，但光靠邀請不會把機器加進來，
 也不會用掉邀請的次數。擁有者的機器會在擁有者的收件匣放一個 `machine_join` 項目：誰在要求（名稱和 email）、哪台機器（名稱和 id），
 以及它的金鑰指紋（機器 id 的前 16 個字元）。擁有者先跟那台電腦上 `smurg status` 印出來的內容比對指紋，再回覆 `allow` 或 `deny`。
-這段期間 `smurg join` 會等待，每 10 秒再問一次，最多 100 秒；app 的加入表單會顯示「正在等主人允許…」並計算秒數。`allow` 之後，
+這段期間 `smurg join` 會立刻回來，daemon 在背景繼續問（前 10 分鐘每 10 秒一次，之後每分鐘一次，最多一天）；`smurg status`
+和 `smurg setup` 會顯示這件事，daemon 重新啟動就會忘掉（再執行一次同樣的 `smurg join`）。app 的加入表單則是每 10 秒再問一次、
+最多 100 秒，會顯示「正在等主人允許…」並計算秒數。`allow` 之後，
 下一次嘗試就會拿到名冊；`deny` 之後，這把金鑰會被記為已移除。
 
 移除成員（`smurg member remove`）會移除他和他所有的機器，並撤銷所有還開著的邀請；`smurg machine remove` 只移除一台機器。被移除的
@@ -42,17 +44,21 @@ git repository。
 
 ## 授權
 
-每台機器自己決定其他成員能在上面做什麼。電腦主人用 `smurg grant` 或在 app 裡，為每位成員設定一個**授權**（grant）：
+每台機器自己決定其他成員能在上面做什麼。電腦主人用 `smurg grant`、在 app 裡，或請自己的 Claude Code 代勞，為每位成員設定一個
+**授權**（grant）：
 
 | 角色 | 這位成員在這台機器上能做的事 |
 |---|---|
 | `viewer`（預設） | 列出 session、看終端機、讀檔案 |
 | `editor` | 另外還能在共用編輯器裡改檔案，但工具設定除外（`.claude/`、`CLAUDE.md`、`.vscode/`、`.github/`、git 和 shell 的設定等等，完整清單見[安全模型](SECURITY-MODEL.md)） |
-| `agent` | 另外還能改工具設定、在終端機打字、開 session、派任務；他寄來的 mail 不必經過詢問就會送達 |
+| `agent` | 另外還能改工具設定、在終端機打字、直接要求開 session 和 worktree；他寄來的 mail 和任務不必經過詢問就會送達。在你的終端機打字，就等於在那裡以你的身分做事 |
 
-mail 的設定是 `ask`（預設）或 `allow`。設成 `ask` 時，沒有 `agent` 角色的成員寄來的 mail 會先放在主人的收件匣裡；設成
-`allow` 時，一般的 mail 就直接放行。沒有 `agent` 角色的成員派來的任務，一律要等主人同意。成員自己的其他機器，一律視為
-`agent` 加上 `allow`。
+mail 的設定是 `allow` 或 `ask`，同時管 mail 和任務。設成 `allow` 時，mail 會送達並叫醒 agent，任務會執行；設成 `ask` 時，
+沒有 `agent` 角色的成員寄來的 mail 和任務會先放在主人的收件匣裡。成員自己的其他機器，一律視為 `agent` 加上 `allow`。
+
+沒有自己授權的成員，會套用**這台機器的預設授權**，這台機器上的每個工作區都一樣：`viewer` 加 mail `allow`，所以別的成員的
+mail 和任務不必你點一下就會到你的 agent。`smurg grant --default --mail ask` 會讓它們改成先在你的收件匣等著；
+`smurg grant <成員> --reset` 會讓有自己授權的成員重新照預設。預設授權不會是 `agent`。
 
 ## Session 和它的狀態
 
@@ -78,11 +84,13 @@ session 的**狀態**有這幾種：
 
 ### 你自己啟動的 Claude Code
 
-session 不一定要由 smurg 啟動。你在自己的終端機裡啟動的 Claude Code（或 `claude -p`），只要執行
-`smurg session register [--name <名稱>]` 就會成為 agent：這叫**註冊**。你只要用白話請它做（「用 api 這個名字加入 smurg 工作區」）；
-它需要 smurg 的 skill，skill 隨 plugin 提供（每台電腦執行一次 `smurg plugin install`，或只給單一 session 用：
-`claude --plugin-dir "$(smurg plugin path)"`）。不需要 app，也不需要 smurg 的任何視窗：有 daemon（`smurg daemon`）和 `smurg`
-指令就夠了。
+session 不一定要由 smurg 啟動。你在自己的終端機裡啟動的 Claude Code（或 `claude -p`），註冊之後就會成為 agent：這叫**註冊**。
+把安裝指令貼給它，或請它幫你設定 smurg：它會執行 `smurg setup`，在背景啟動 daemon、幫 Claude Code 裝好 smurg 的 plugin
+（每台電腦一次）、開始登入，並註冊自己。之後，在工作區資料夾（或它的 worktree）裡打開的 Claude Code，只要 plugin 已經載入，
+就會自己註冊，並顯示一行說明；在你的家目錄裡不會、沒有人看著的執行不會、執行過 `smurg session leave` 之後不會、
+`smurg settings --auto-register off` 時也不會。在別的地方，用白話請它做（「用 api 這個名字加入 smurg 工作區」），它就會執行
+`smurg session register [--name <名稱>]`。只給單一 session 用：`claude --plugin-dir "$(smurg plugin path)"`。不需要 app，
+也不需要 smurg 的任何視窗：有 daemon 和 `smurg` 指令就夠了。
 
 註冊的 session 屬於它所在資料夾（或 worktree 資料夾）的那個工作區；不在任何工作區資料夾裡時，屬於這台機器唯一的工作區，
 或用 `--workspace` 指定的那個。它有地址，跟其他 agent 一樣收發 mail、派任務。不同的地方：
@@ -94,7 +102,9 @@ session 不一定要由 smurg 啟動。你在自己的終端機裡啟動的 Clau
   hook 時，它沒有狀態，也不會被叫醒：mail 會等到它執行 `smurg check`。
 - **狀態的退回時間從它最後一個 hook 或 `smurg` 指令算起**，因為沒有終端機可以判斷安靜多久。
 - **它的程序結束時它就結束**（daemon 每 2 秒看一次），或是執行 `smurg session leave`、`smurg session close`，或 daemon 停止時。
-  關閉它只是把它從清單拿掉；smurg 絕不會對不是自己啟動的程序送信號。daemon 重新啟動後要再註冊一次。
+  關閉它只是把它從清單拿掉；smurg 絕不會對不是自己啟動的程序送信號。daemon 重新啟動後，plugin 會用同一個名字自動幫它再註冊
+  （它沒讀的 mail 已經進收件匣，它的任務已經 lost）。電腦重新開機後，只要 daemon 原本是在背景啟動、沒有用 `smurg stop` 停掉，
+  你打開 Claude Code 時 smurg 就會再啟動。
 - **沒有人看著的執行（`claude -p`）只在執行期間是 agent。** 沒有東西會叫醒它：需要答案時用 `smurg check --wait` 等。
 
 **agent** 指的是被當成「可以收信的對象」的 `claude` session。它的地址是 `<機器名稱>/<session 名稱>`，例如
@@ -106,11 +116,11 @@ session 不一定要由 smurg 啟動。你在自己的終端機裡啟動的 Clau
 `@<成員名稱>`，這種 mail 會放進那個人的收件匣。
 
 寄件端的機器有一個寄件匣，會一直重送，直到收件端的機器確認收到。relay 不儲存任何東西，所以兩台機器總得在某個時間點同時在線。
-收件端的機器會套用自己的授權：被擋下的 mail 進主人的收件匣，送達的 mail 進 agent 的信箱。如果是回覆這台機器寄出去的 mail，
+收件端的機器會套用自己的授權（預設是放行）：被擋下的 mail 進主人的收件匣，送達的 mail 進 agent 的信箱。如果是回覆這台機器寄出去的 mail，
 或是任務的執行者寄給派出這個任務的 agent 的 mail，則不必經過詢問就會送達。
 
-agent 寄的 mail 類型是 `status`（預設）或 `question`，`smurg reply` 寄的是 `reply`。`result`（任務的結果）和 `escalation`（需要
-做決定的通知）這兩種由 smurg 自己寫。別台機器只能寄 `status`、`question` 和 `reply`，而且 `reply` 必須是回覆收件端機器寄到那裡的
+agent 寄的 mail 類型是 `status`（預設）或 `question`，`smurg reply` 寄的是 `reply`。`task`（交給正在跑的 agent 的任務）、`result`（任務的結果）和
+`escalation`（需要做決定的通知）這三種由 smurg 自己寫。別台機器只能寄 `status`、`question` 和 `reply`，而且 `reply` 必須是回覆收件端機器寄到那裡的
 mail；別台機器寄來的 `result`、`escalation` 或 `task` 一律拒絕，因為任務的結果和 escalation 由派任務那一方自己的機器來寫。
 
 沒辦法被讀的 mail 會怎麼樣：
@@ -156,12 +166,18 @@ Reply with: smurg reply --id m_0123456789abcdef --body-file <file>
 
 ## 任務
 
-**任務**（task）是一個 agent 交給一台機器的工作：`smurg task start --to <機器> --spec-file <檔案>`。收件端的機器同意的話，smurg
-會在那裡開一個新的 `claude` session，第一個提示詞是一段固定的前言加上任務說明。加上 `--worktree new:<name>` 時，任務會有自己的
-git worktree，在新分支 `smurg/<name>` 上。
+**任務**（task）是一個 agent 交給一台機器或一個正在跑的 agent 的工作：
+
+- `smurg task start --to <機器> --spec-file <檔案>`：收件端的機器同意的話，smurg 會在那裡開一個新的 `claude` session，第一個
+  提示詞是一段固定的前言加上任務說明。加上 `--worktree new:<name>` 時，任務會有自己的 git worktree，在新分支 `smurg/<name>` 上。
+- `smurg task start --to <機器>/<session> --spec-file <檔案>`：收件端的機器同意的話，smurg 會把任務以 `task` 類型的 mail 交給
+  那個正在跑的 agent，並叫醒它。這個 agent 在原地工作（沒有 worktree）。一個 agent 最多同時有 8 個等待中或進行中的任務。
+  跑 smurg 0.8.3 的機器收不了這種任務，派任務的那一方會這樣說。
+
+收件端的機器放行任務的方式跟 mail 一樣：預設會放行；設成 `ask` 時，任務會先在主人的收件匣等著。
 
 做任務的 agent 用 `smurg task done --id <t_…> --outcome succeeded|failed --body-file <檔案>` 收尾，結果會以 `result` 類型的 mail
-回到派任務的人。如果做任務的 session 沒有執行 `task done` 就結束了，任務會變成 `lost`，派任務的人會收到 `escalation` 類型的 mail。
+回到派任務的人。如果做任務的 session（新開的 session，或接下任務的那個正在跑的 agent）沒有執行 `task done` 就結束了，任務會變成 `lost`，派任務的人會收到 `escalation` 類型的 mail。
 任務的狀態有 `offered`、`held`、`refused`、`running`、`done`、`failed`、`lost`。
 
 daemon 重新啟動後，原本在那裡 `running` 的任務會變成 `lost`（它的 session 跟著 daemon 一起結束了），派任務的人會收到 escalation；
@@ -173,15 +189,15 @@ daemon 重新啟動後，原本在那裡 `running` 的任務會變成 `lost`（�
 
 每個人在自己的每台機器上都有一個**收件匣**（inbox，用 `smurg inbox` 或在 app 裡看）。裡面會有：
 
-- 因為寄件人沒有授權而被擋下的 mail 和任務（回覆 `allow`、`always` 或 `deny`；`always` 會把那位成員設成 `mail: allow`，
-  但被擋下的任務只會放行這一次）；
+- 因為主人選了先問過再放行而被擋下的 mail 和任務（回覆 `allow`、`always` 或 `deny`；`always` 會把那位成員設成
+  `mail: allow`，mail 和任務都適用）；
 - 寄給這個人（`@名稱`）的 mail；
 - 在等這個人處理的 session（`waiting`，或卡在 `starting`）；
 - 寄給已經結束的 session 的 mail（`orphan_result`）：它結束後才到的任務結果或 escalation，或是 agent 結束前一直沒讀的 mail；
 - 在擁有者的機器上，已經是成員的人要加入的機器（`machine_join`，見上方）；
 - smurg 自己解決不了的問題（`problem`，例如 relay 拒絕登記這個工作區）。
 
-用 `smurg inbox answer <i_…> allow|always|deny|dismiss` 回覆：被擋下的 mail 用 `allow`、`always` 或 `deny`，被擋下的任務和機器
+用 `smurg inbox answer <i_…> allow|always|deny|dismiss` 回覆：被擋下的 mail 和任務用 `allow`、`always` 或 `deny`，機器
 加入用 `allow` 或 `deny`，其他的用 `dismiss`。在清單裡（`smurg inbox` 和 app），超過 2 KiB 的內文和任務說明會被截短並加上標記；
 `smurg inbox show <i_…>`（在 app 裡是「顯示全部」）會顯示完整的項目。
 

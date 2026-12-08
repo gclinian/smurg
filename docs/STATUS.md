@@ -14,6 +14,18 @@ Verified
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
+- What 0.8.4 adds (not released yet; on the branch that makes it): Claude Code sets smurg up (`smurg setup`, the
+  daemon in the background, the two-step login, the join that keeps trying), the people commands in your own Claude
+  Code and their refusal in a session that works for another member, the machine's default grant and the mail setting
+  that governs tasks, tasks to a running agent (on one machine and across machines, and refused towards a peer
+  without the feature), a Claude Code that registers by itself, the plugin that starts the daemon again, and the
+  approval of read-only commands. Each has automated tests in the Rust workspace, run on Linux with the stand-in for
+  Claude Code and the dev relay: in one run of `cargo test --workspace` on that branch on 2026-12-08, 340 tests pass,
+  none fail and one is ignored (among them `setup_from_nothing`, `setup_against_an_older_daemon`,
+  `background_daemon_detaches_with_a_clean_environment`, `the_plugin_starts_the_daemon_again`,
+  `a_claude_code_registers_by_itself`, `task_to_a_running_agent`, `task_to_a_remote_running_agent`,
+  `owner_chain_across_own_machines`, `default_grant` and `approves_only_read_only_smurg`); the interface's unit tests
+  (192) pass too. Nothing of it was tried with the real Claude Code, on a Mac, or between two computers.
 - A Claude Code that its person started, as an agent with no app and no window (new in 0.8.3): with the real
   Claude Code 2.1.333 on Linux, in two terminals (tmux), two sessions registered themselves from a plain request,
   one asked the other a question and each idle one was woken by the plugin's hook; also a daemon restart,
@@ -112,5 +124,11 @@ Not verified
   repeated with a build of the fix and new agents, and were answered with nobody stepping in). Two people with
   an account each on two computers, sleep and changing networks were not tried.
 - macOS on Intel was never run, and neither was Linux on arm64: their release builds come from GitHub's runners.
+- Of 0.8.4: `smurg setup` run by the real Claude Code, on Linux and on a Mac; a daemon started in the background
+  from a Claude Code tool call (whether it outlives the Claude Code session, and Claude Code's sandbox); waking an
+  agent across two computers; a task to a running agent with the real Claude Code; and, on a Mac with the real
+  Claude Code, that a session started for another member's task gets `owner_only` for `smurg grant` with its
+  session variables unset (`env -u SMURG_SESSION -u SMURG_SESSION_TOKEN smurg grant …`), which is what shows that
+  the walk up a process's parents works on macOS.
 
 Also: smurg runs only on Unix (Linux and macOS); there is no Windows support.

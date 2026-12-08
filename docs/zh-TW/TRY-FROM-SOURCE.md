@@ -52,13 +52,13 @@
    兩個 daemon 都會拿電腦的主機名稱當機器名稱，所以第二台要用 `--machine-name` 取另一個名字。
 
    Bo 在這裡是新成員，所以邀請會直接讓他加入。如果是已經是成員的帳號的另一台電腦（Ann 自己的，或 Bo 的另一台），
-   光有邀請不會把它加進來：它的 `smurg join` 會等待（每 10 秒再問一次，最多 100 秒），而在擁有者的機器上，
+   光有邀請不會把它加進來：它的 `smurg join` 會立刻回來，由它的 daemon 在背景繼續問（`smurg status` 看得到），而在擁有者的機器上，
    `smurg inbox` 會列出是誰在問、那台電腦的名稱和它的金鑰指紋（機器 id 的前 16 個十六進位字元，在那台電腦上用
    `smurg status` 可以看到）。`smurg inbox answer i_… allow` 會把它加進來，不會用掉邀請的次數；`deny` 則拒絕它，
    並把它的金鑰記為已移除（`smurg machine forgive` 可以再忘掉）。
 
-   這些給人用的指令請在一般的終端機裡執行。在 Claude Code session（或 smurg 啟動的 session）裡執行會被拒絕，錯誤代碼
-   是 `owner_only`（「this command is for the person, not for an agent」）。
+   這些給人用的指令在你自己的 Claude Code 裡也能用（你自己啟動的，或 smurg 為你啟動的 session）。只有替別的成員做事的
+   session（smurg 為別的成員發起的任務啟動的，或別的成員啟動的）會拿到錯誤代碼 `owner_only`。
 
 6. 開 session，並看其中一個：
 
@@ -81,24 +81,27 @@
    smurg task done --id t_… --outcome succeeded --body-file result.md
    ```
 
-   你自己在終端機裡開的 Claude Code 也可以當 agent，不需要 app，也不需要 smurg 的任何視窗。每台電腦裝一次 plugin，
-   照平常的方式在工作區資料夾裡啟動 Claude Code，然後請它加入：
+   你自己在終端機裡開的 Claude Code 也可以當 agent，不需要 app，也不需要 smurg 的任何視窗。`smurg setup` 會在每台
+   電腦裝一次 plugin（用開發用 relay 時，先像上面那樣登入：`smurg setup` 會找到帳號，不會再開始登入）。之後你在工作區
+   資料夾裡啟動的 Claude Code，只要 plugin 已經載入，就會自己成為 agent；在別的地方，就請它加入：
 
    ```sh
-   smurg plugin install                     # 一次就好：把 skill 和 hook 裝進你這個使用者的 Claude Code
-   claude                                   # 然後說：用 api 這個名字加入 smurg 工作區
+   smurg setup                              # 一次就好：把 skill 和 hook 裝進你這個使用者的 Claude Code
+   claude                                   # 在工作區資料夾裡；在別的地方就說：用 api 這個名字加入 smurg 工作區
    ```
 
-   它會執行 `smurg session register --name api`，在你關掉它之前都是 `<machine>/api`。smurg 沒辦法顯示它的終端機；
+   在你關掉它之前，它都是 `<machine>/<名稱>`。smurg 沒辦法顯示它的終端機；
    有 mail 時由 plugin 的 hook 叫醒它。見
    [docs/AGENTS-GUIDE.md](../AGENTS-GUIDE.md#your-own-claude-code-as-an-agent-without-the-app)（英文）。
 
-8. 沒有授權的成員寄來的 mail，會先放在收件那台電腦主人的收件匣裡。在那台機器上：
+8. 別的成員寄來的 mail 和任務，預設會直接送達。想試試收件匣，就先在收件的那台機器上讓它們等著，再寄一次：
 
    ```sh
+   smurg grant --default --mail ask         # 沒有自己授權的成員：先問過
    smurg inbox
    smurg inbox answer i_… allow             # 也可以是 always、deny、dismiss
-   smurg grant Bo --role agent              # 讓 Bo 在這台機器上打字、開 session、派任務
+   smurg grant --default --mail allow       # 改回預設
+   smurg grant Bo --role agent              # 讓 Bo 在這台機器上還能打字、開 session
    ```
 
 9. 用 `smurg stop` 停掉 daemon（它的 session 會跟著結束），relay 則按 Ctrl-C 停止。
