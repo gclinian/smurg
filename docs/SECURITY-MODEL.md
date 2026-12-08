@@ -189,13 +189,14 @@ would need the relay to know the members' accounts, which 0.8.0 does not do.
 - **Hooks fail open.** A hook that cannot reach the daemon answers nothing and exits; it never blocks your own
   Claude Code.
 - **What smurg's plugin approves.** Only one plain `smurg` command per Bash call (no `&&`, `;`, pipe,
-  redirection, `$(…)`, backtick or `$` outside single quotes), and only when `smurg` is smurg itself. Its
-  read-only commands (`check`, `agents`, `task list/show`, `session me`, `skills`, `status`, `version`, and
-  `--help`) are always approved. An agent's own messages (`send`, `reply`, `task start`, `task done`) are approved
-  too, unless you turned that off: text to members and agents of your workspaces, and a `--body-file` or
-  `--spec-file` only from the working folder or a temporary folder (`$TMPDIR`, `/tmp`), never from smurg's state
-  folder and never a secret file by the rule `files read` uses towards other machines (`.env` files, keys,
-  `.ssh`, `.aws`, token and credential files). The file rule is there because Claude Code reads files in the
+  redirection, `$(…)`, backtick or `$` outside single quotes, and no unquoted word that starts with `=`, which zsh
+  replaces with a command's path), and only when `smurg` is smurg itself. Its read-only commands (`check`,
+  `agents`, `task list/show`, `session me`, `skills`, `status`, `version`, and `--help`) are always approved. An
+  agent's own messages (`send`, `reply`, `task start`, `task done`) are approved too, unless you turned that off:
+  text to members and agents of your workspaces, and a `--body-file` or `--spec-file` only from the working folder
+  or a temporary folder (`$TMPDIR`, `/tmp`, `$CLAUDE_CODE_TMPDIR`), never from smurg's state folder and never a
+  secret file by the rule `files read` uses towards other machines (`.env` files, keys, `.ssh`, `.aws`, token and
+  credential files). The file rule is there because Claude Code reads files in the
   working folder without asking and an agent's scratch files are in a temporary folder; any other file would
   otherwise leave your computer without the question Claude Code asks before it reads it. The plugin never
   approves `smurg setup` or a command that changes who is trusted or what runs (`grant`, `inbox answer`,

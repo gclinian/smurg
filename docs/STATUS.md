@@ -20,7 +20,7 @@ Verified
   that governs tasks, tasks to a running agent (on one machine and across machines, and refused towards a peer
   without the feature), a Claude Code that registers by itself, the plugin that starts the daemon again, and the
   approval of read-only commands and of an agent's own messages. Each has automated tests in the Rust workspace, run on Linux with the stand-in for
-  Claude Code and the dev relay: in one run of `cargo test --workspace` on that branch on 2026-12-08, 348 tests pass,
+  Claude Code and the dev relay: in one run of `cargo test --workspace` on that branch on 2026-12-08, 349 tests pass,
   none fail and one is ignored (among them `setup_from_nothing`, `setup_against_an_older_daemon`,
   `background_daemon_detaches_with_a_clean_environment`, `the_plugin_starts_the_daemon_again`,
   `a_claude_code_registers_by_itself`, `task_to_a_running_agent`, `task_to_a_remote_running_agent`,

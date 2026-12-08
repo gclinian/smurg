@@ -330,8 +330,9 @@ Room socket
   command answers `permissionDecision: allow` in two tiers, decided by `smurg hook` itself from the command text
   and the hook input (no daemon call), and only when `smurg` there is this smurg (the executable itself or the
   plugin's `bin/smurg`). A plain command is one command of at most 4096 bytes without control characters, split
-  into words: an unquoted word only of `[A-Za-z0-9._/:@=,+-]`, a single-quoted word without `'`, a double-quoted
-  word without `"`, `$`, `` ` ``, `\` or `!`; nothing before the program.
+  into words: an unquoted word only of `[A-Za-z0-9._/:@=,+-]` and not starting with `=` (zsh replaces `=name`
+  with the path of the command `name`), a single-quoted word without `'`, a double-quoted word without `"`, `$`,
+  `` ` ``, `\` or `!`; nothing before the program.
   - **Read-only**, always: `check`, `agents`, `task list`, `task show`, `session me`, `skills`, `status`,
     `version` with their own flags, and the help forms (`smurg help [words]`, `smurg [words] --help|-h`, up to
     three words of `[a-z-]+`, the help flag last and alone; not `hook`).
@@ -342,8 +343,8 @@ Room socket
     any word; an address, an id, a kind, an outcome, a workspace or a worktree choice is a plain word. A
     `--body-file` or `--spec-file` is approved only when it is a regular file whose real path (links resolved,
     a relative path taken against the hook input's `cwd`) lies in that `cwd` or in a temporary folder
-    (`$TMPDIR`, `/tmp`), not in smurg's state folder, and is not a secret file by the rule `files read` uses
-    towards other machines; without a `cwd` in the input no file is approved. Claude Code reads the working
+    (`$TMPDIR`, `/tmp`, `$CLAUDE_CODE_TMPDIR`), not in smurg's state folder, and is not a secret file by the
+    rule `files read` uses towards other machines; without a `cwd` in the input no file is approved. Claude Code reads the working
     folder without asking and an agent's scratch files are in a temporary folder; any other file would leave
     the machine without the question Claude Code asks before it reads it. `smurg settings
     --approve-messages off` turns this tier off.

@@ -149,10 +149,10 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   mail 和任務，同時保有給人用的指令。
 - **hook 失敗時放行。** 連不到 daemon 的 hook 什麼都不回答就結束，絕不會擋住你自己的 Claude Code。
 - **smurg 的 plugin 核准什麼。** 每次 Bash 呼叫只核准一個單純的 `smurg` 指令（沒有 `&&`、`;`、管線、重新導向、`$(…)`、反引號，
-  單引號以外也沒有 `$`），而且只在 `smurg` 確實是 smurg 本身時。它唯讀的指令（`check`、`agents`、`task list/show`、`session me`、
-  `skills`、`status`、`version`，以及 `--help`）一律核准。agent 自己的訊息（`send`、`reply`、`task start`、`task done`）也會核准，
-  除非你把它關掉：傳給你工作區成員和 agent 的文字，以及只來自工作資料夾或暫存資料夾（`$TMPDIR`、`/tmp`）的 `--body-file` 或
-  `--spec-file`，絕不來自 smurg 的狀態資料夾，也絕不是秘密檔案（依照 `files read` 對其他機器用的同一套規則：`.env` 檔、金鑰、
+  單引號以外也沒有 `$`，也沒有以 `=` 開頭、沒加引號的字，因為 zsh 會把它換成某個指令的路徑），而且只在 `smurg` 確實是 smurg 本身
+  時。它唯讀的指令（`check`、`agents`、`task list/show`、`session me`、`skills`、`status`、`version`，以及 `--help`）一律核准。
+  agent 自己的訊息（`send`、`reply`、`task start`、`task done`）也會核准，除非你把它關掉：傳給你工作區成員和 agent 的文字，以及
+  只來自工作資料夾或暫存資料夾（`$TMPDIR`、`/tmp`、`$CLAUDE_CODE_TMPDIR`）的 `--body-file` 或 `--spec-file`，絕不來自 smurg 的狀態資料夾，也絕不是秘密檔案（依照 `files read` 對其他機器用的同一套規則：`.env` 檔、金鑰、
   `.ssh`、`.aws`、token 和憑證檔）。有這條檔案規則，是因為 Claude Code 讀工作資料夾裡的檔案不會先問，agent 的暫存檔又放在暫存
   資料夾；少了這條規則，其他檔案就可能跳過 Claude Code 讀檔前會問你的那一步，直接離開你的電腦。plugin 從不核准 `smurg setup`，也從不
   核准會改變信任對象或執行內容的指令（`grant`、`inbox answer`、`invite`、`join`、`member remove`、`machine remove`、`login`、

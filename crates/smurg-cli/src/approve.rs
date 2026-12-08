@@ -18,9 +18,16 @@ use std::path::{Path, PathBuf};
 /// The longest command that is approved, in bytes.
 const MAX_COMMAND: usize = 4096;
 
-/// The characters of an unquoted word: nothing the shell treats as syntax.
+/// The characters of an unquoted word: nothing the shell treats as syntax. An unquoted word does
+/// not start with `=` either: zsh (the default shell on macOS) replaces `=name` with the full path of
+/// the command `name`.
 fn plain_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || "._/:@=,+-".contains(c)
+}
+
+/// True when `text` is a plain word: not empty, only [`plain_char`] characters, not starting with `=`.
+fn plain_word(text: &str) -> bool {
+    !text.is_empty() && !text.starts_with('=') && text.chars().all(plain_char)
 }
 
 /// What the decision needs to know about where the hook runs.
@@ -32,7 +39,8 @@ pub struct Ctx {
     /// The hook's `PATH`.
     pub path: String,
     /// The temporary folders a `--body-file` or `--spec-file` may come from (besides the working
-    /// folder): `std::env::temp_dir()`, `/tmp` and what they resolve to. Canonical.
+    /// folder): `std::env::temp_dir()`, `/tmp`, `$CLAUDE_CODE_TMPDIR` and what they resolve to.
+    /// Canonical.
     pub temp_dirs: Vec<PathBuf>,
     /// smurg's state folder: no file in it is approved.
     pub state: Option<PathBuf>,
@@ -51,7 +59,7 @@ impl Ctx {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             path: std::env::var("PATH").unwrap_or_default(),
-            temp_dirs: temp_dirs(),
+            temp_dirs: temp_dirs(std::env::var_os("CLAUDE_CODE_TMPDIR")),
             approve_messages: state.as_deref().is_some_and(approve_messages),
             state: state.map(|s| std::fs::canonicalize(&s).unwrap_or(s)),
         })
@@ -99,14 +107,23 @@ impl Ctx {
     }
 }
 
-/// The canonical temporary folders: `std::env::temp_dir()` (`$TMPDIR`) and `/tmp` (on macOS both
-/// resolve to folders under `/private`).
-fn temp_dirs() -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = [std::env::temp_dir(), PathBuf::from("/tmp")]
+/// The canonical temporary folders: `std::env::temp_dir()` (`$TMPDIR`), `/tmp` (on macOS both
+/// resolve to folders under `/private`) and `claude_code_tmpdir` (`$CLAUDE_CODE_TMPDIR`) when it is
+/// set: the folders the CLI reads a `--body-file` from inside a session. The ones that do not exist
+/// are left out.
+fn temp_dirs(claude_code_tmpdir: Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    let named = claude_code_tmpdir.filter(|d| !d.is_empty()).map(PathBuf::from);
+    let mut v: Vec<PathBuf> = Vec::new();
+    for d in [std::env::temp_dir(), PathBuf::from("/tmp")]
         .into_iter()
-        .filter_map(|d| std::fs::canonicalize(d).ok())
-        .collect();
-    v.dedup();
+        .chain(named)
+    {
+        if let Ok(d) = std::fs::canonicalize(d)
+            && !v.contains(&d)
+        {
+            v.push(d);
+        }
+    }
     v
 }
 
@@ -173,8 +190,7 @@ pub fn decide(v: &serde_json::Value, ctx: &Ctx) -> bool {
 struct Word {
     /// The text the program gets.
     text: String,
-    /// True when the text is a plain word: not empty, only [`plain_char`] characters, also when it
-    /// was written in quotes.
+    /// True when the text is a plain word ([`plain_word`]), also when it was written in quotes.
     plain: bool,
 }
 
@@ -186,7 +202,7 @@ impl Word {
 }
 
 /// The words of a command, separated by spaces. A word is unquoted (only [`plain_char`]
-/// characters: no shell syntax), single-quoted (anything but `'`) or double-quoted (anything but
+/// characters and not starting with `=`: no shell syntax in bash or zsh), single-quoted (anything but `'`) or double-quoted (anything but
 /// `"`, `$`, `` ` ``, `\` and `!`: nothing the shell would expand); a quoted word ends at a space or
 /// the end of the command. `None` for anything else, an unclosed quote among it. Control characters
 /// are refused before.
@@ -219,14 +235,14 @@ fn split_words(command: &str) -> Option<Vec<Word>> {
                 if c == ' ' {
                     break;
                 }
-                if !plain_char(c) {
+                if !plain_char(c) || (text.is_empty() && c == '=') {
                     return None;
                 }
                 text.push(c);
                 chars.next();
             }
         }
-        let plain = !text.is_empty() && text.chars().all(plain_char);
+        let plain = plain_word(&text);
         words.push(Word { text, plain });
     }
 }
@@ -748,9 +764,24 @@ mod tests {
             "smurg send --to a/b --body \"tab\there\"".to_string(),
             "smurg send --to a/b --body ~".to_string(),
             "smurg send --to a/b --body *".to_string(),
+            // zsh replaces `=name` with the path of the command `name`.
+            "smurg send --to =smurg --body x".to_string(),
+            "smurg send --to a/b --body =x".to_string(),
+            "smurg send --to a/b --subject =python3 --body x".to_string(),
         ] {
             assert!(!m.ok(&no), "{no:?}");
         }
+
+        // A file named `=python3` in the working folder, unquoted: zsh would pass `/usr/bin/python3`.
+        // Quoted, or after `./`, the name is taken as written.
+        file(&m.cwd.join("=python3"));
+        assert!(!m.ok("smurg reply --id m_1 --body-file =python3"));
+        assert!(!m.ok("smurg task done --id t_a30d70a23a22617f --outcome succeeded --body-file =python3"));
+        assert!(m.ok("smurg reply --id m_1 --body-file '=python3'"));
+        assert!(m.ok("smurg reply --id m_1 --body-file ./=python3"));
+        // A quoted `=` word is text, but not a plain word.
+        assert!(m.ok("smurg send --to a/b --body '=x'"));
+        assert!(!m.ok("smurg send --to '=smurg' --body x"));
 
         // Files: outside the two places, through a link, a secret, standard input, missing, a folder,
         // smurg's state folder.
@@ -858,6 +889,35 @@ mod tests {
                 assert!(!m.ok(no), "{no:?} ({on})");
             }
         }
+    }
+
+    #[test]
+    fn claude_codes_temporary_folder_is_a_temporary_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctmp = tmp.path().join("ctmp");
+        std::fs::create_dir_all(&ctmp).unwrap();
+        let real = std::fs::canonicalize(&ctmp).unwrap();
+        let with = temp_dirs(Some(ctmp.clone().into_os_string()));
+        assert!(with.contains(&real), "{with:?}");
+        assert!(with.contains(&std::fs::canonicalize("/tmp").unwrap()));
+        let without = temp_dirs(None);
+        assert!(!without.contains(&real), "{without:?}");
+        assert_eq!(temp_dirs(Some("".into())), without);
+        // A folder that does not exist is left out.
+        assert_eq!(
+            temp_dirs(Some(tmp.path().join("missing").into_os_string())),
+            without
+        );
+        // `/tmp` named again: listed once.
+        assert_eq!(temp_dirs(Some("/tmp".into())), without);
+
+        // The guide's case: a reply written to `$CLAUDE_CODE_TMPDIR` is approved.
+        let mut m = Msg::new();
+        let reply = file(&real.join("reply.txt"));
+        let c = format!("smurg reply --id m_bf8abdbfbccc66af --body-file {reply}");
+        assert!(!m.ok(&c), "not a temporary folder yet");
+        m.ctx.temp_dirs = temp_dirs(Some(ctmp.into_os_string()));
+        assert!(m.ok(&c));
     }
 
     #[test]
