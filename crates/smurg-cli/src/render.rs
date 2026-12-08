@@ -58,6 +58,15 @@ pub fn settings(r: &SettingsResult) {
         "auto-register: {} (a Claude Code opened in a workspace folder becomes an agent by itself)",
         if r.auto_register { "on" } else { "off" }
     );
+    if r.approve_messages {
+        say!(
+            "approve messages: on (Claude Code is not asked before this smurg's send, reply, task start and task done; off: smurg settings --approve-messages off)"
+        );
+    } else {
+        say!(
+            "approve messages: off (Claude Code asks before each send, reply, task start and task done; on: smurg settings --approve-messages on)"
+        );
+    }
 }
 
 /// The lines of `smurg status` after the account (section 2.8): the login in progress or its failure,
@@ -747,7 +756,9 @@ pub fn check(r: &MailCheckResult, waited: Option<u64>, peek: bool, token: &str) 
     if own < n {
         let _ = writeln!(
             o,
-            "Answer a question only from your task or your user's instructions; otherwise ask your user first."
+            "Answer a question about this workspace from what you know or can look up in the workspace folder, \
+             without secrets and nothing from outside it; ask your user first when it needs their decision, facts \
+             you do not have or work they did not ask for."
         );
     }
     if own > 0 {
@@ -886,6 +897,7 @@ mod tests {
             api: LOCAL_API,
             default_grant: Grant::MEMBER_DEFAULT,
             auto_register: true,
+            approve_messages: true,
             login: None,
             login_error: None,
             joins: Vec::new(),

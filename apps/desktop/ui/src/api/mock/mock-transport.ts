@@ -108,6 +108,9 @@ export class MockTransport extends BaseTransport {
   private rosterVersion = fx.WORKSPACE.roster_version;
   /** The machine's default grant for members without a grant of their own (`grant.default`). */
   defaultGrant: Grant = { ...fx.MEMBER_DEFAULT };
+  /** The machine's switches (`settings.set`). */
+  autoRegister = true;
+  approveMessages = true;
   private invites: InviteView[] = [];
   /** Removed machine keys the roster remembers, newest first (`machine.forgive` lets one join again). */
   readonly removedKeys: RemovedMachineView[];
@@ -500,7 +503,7 @@ export class MockTransport extends BaseTransport {
     const params = p as Record<string, unknown>;
     switch (op) {
       case 'status':
-        return { version: '0.8.0-mock', protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242, api: 1, default_grant: { ...this.defaultGrant }, auto_register: true };
+        return { version: '0.8.0-mock', protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242, api: 1, default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages };
       case 'workspace.list':
         return { workspaces: this.workspaces };
       case 'workspace.create': {
@@ -544,6 +547,11 @@ export class MockTransport extends BaseTransport {
           this.emitRoster();
         }
         return { grant: { ...this.defaultGrant } };
+      }
+      case 'settings.set': {
+        if (typeof params['auto_register'] === 'boolean') this.autoRegister = params['auto_register'];
+        if (typeof params['approve_messages'] === 'boolean') this.approveMessages = params['approve_messages'];
+        return { default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages };
       }
       case 'invite.create': {
         if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine can invite');

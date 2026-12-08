@@ -1866,6 +1866,14 @@
   gap: 8px;
   justify-items: start;
 }
+.setting-switch label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.setting-switch .field-hint {
+  margin: 2px 0 0;
+}
 
 /* ---- 0.8.2: first test in a real window ------------------------------------------------------------------------ */
 .pane-actions {

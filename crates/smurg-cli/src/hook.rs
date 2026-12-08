@@ -1,9 +1,9 @@
 //! `smurg hook <event>`: the Claude Code hook entry (section 7). It is on the path of every tool call,
 //! so it is a fast path: no argument parser, one socket round trip capped at 1.5 s, and it fails open:
 //! on any failure it prints `{}` and exits 0. For a Claude Code that is not an agent it prints `{}` at
-//! once, except two answers it gives without a session: the `PreToolUse` approval of read-only smurg
-//! commands ([`crate::approve`]) and the `SessionStart` notice that this Claude Code becomes an agent
-//! by itself.
+//! once, except two answers it gives without a session: the `PreToolUse` approval of smurg's read-only
+//! commands and an agent's own messages ([`crate::approve`]; it reads `config.json` itself, never the
+//! daemon) and the `SessionStart` notice that this Claude Code becomes an agent by itself.
 //!
 //! The session is the one smurg started this Claude Code in (its variables), else the registered
 //! session of this Claude Code (its link file, found by `CLAUDE_PID`).

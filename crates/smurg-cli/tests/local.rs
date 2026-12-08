@@ -3890,6 +3890,57 @@ fn session_start(dir: &Path) -> serde_json::Value {
         "cwd": dir.to_string_lossy()})
 }
 
+/// The plugin's `PreToolUse` hook approves an agent's own plain `smurg reply` (its body file in the
+/// working folder), reading the setting from `config.json` itself, and gives no decision after `smurg
+/// settings --approve-messages off`; `smurg settings` says which.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_plugin_approves_an_agents_own_messages() {
+    let e = self_registering_env().await;
+    let c = OwnClaude::start();
+    let body = e.proj.join("reply.txt");
+    std::fs::write(&body, "the answer\n").unwrap();
+    let reply = serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+        "cwd": e.proj.to_string_lossy(),
+        "tool_input": {"command": format!(
+            "{SMURG} reply --id m_bf8abdbfbccc66af --body-file {}", body.display())}});
+    let allow = serde_json::json!({"hookSpecificOutput":
+        {"hookEventName": "PreToolUse", "permissionDecision": "allow"}});
+    assert_eq!(c.hook(&e, "PreToolUse", reply.clone()).await, allow);
+    let o = e.cli(&["settings"]).await;
+    assert!(
+        out_of(&o).contains("approve messages: on (Claude Code is not asked before this smurg's send, reply, task start and task done; off: smurg settings --approve-messages off)"),
+        "{}",
+        out_of(&o)
+    );
+
+    let o = e.cli(&["settings", "--approve-messages", "off"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    assert!(
+        out_of(&o).contains("approve messages: off (Claude Code asks before each send, reply, task start and task done; on: smurg settings --approve-messages on)"),
+        "{}",
+        out_of(&o)
+    );
+    assert_eq!(
+        c.hook(&e, "PreToolUse", reply.clone()).await,
+        serde_json::json!({})
+    );
+    // Read-only commands stay approved.
+    let check = serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
+        "tool_input": {"command": format!("{SMURG} check --peek")}});
+    assert_eq!(c.hook(&e, "PreToolUse", check).await, allow);
+    let o = e.cli(&["--json", "settings"]).await;
+    let r: SettingsResult = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(!r.approve_messages);
+    assert!(!e.api(StatusParams {}).await.unwrap().approve_messages);
+
+    // A damaged config.json is off too (the hook fails closed).
+    let o = e.cli(&["settings", "--approve-messages", "on"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    assert_eq!(c.hook(&e, "PreToolUse", reply.clone()).await, allow);
+    std::fs::write(e.home.join("config.json"), "{").unwrap();
+    assert_eq!(c.hook(&e, "PreToolUse", reply).await, serde_json::json!({}));
+}
+
 /// A Claude Code opened in a workspace folder becomes an agent by itself through the plugin's `hook
 /// wait` (idle, with a notice at `SessionStart`), not outside a workspace folder, not in a workspace
 /// whose folder is the home folder, not while auto-register is off, and not again after it left (no
@@ -3923,7 +3974,7 @@ async fn a_claude_code_registers_by_itself() {
     );
     for no in [
         format!("{SMURG} setup"),
-        format!("{SMURG} send --to {MACHINE}/x --subject s --body b"),
+        format!("{SMURG} grant x --mail allow"),
         format!("{SMURG} check; id"),
     ] {
         assert_eq!(

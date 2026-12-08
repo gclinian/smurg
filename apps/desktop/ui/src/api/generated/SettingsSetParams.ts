@@ -7,4 +7,9 @@ export type SettingsSetParams = {
 /**
  * A Claude Code opened in a workspace folder becomes an agent by itself.
  */
-auto_register?: boolean | null, };
+auto_register?: boolean | null, 
+/**
+ * The plugin approves an agent's own messages (`send`, `reply`, `task start`, `task done`)
+ * without Claude Code's question.
+ */
+approve_messages?: boolean | null, };

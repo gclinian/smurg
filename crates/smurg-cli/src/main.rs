@@ -158,11 +158,15 @@ enum Cmd {
         #[arg(long)]
         mail: Option<MailArg>,
     },
-    /// This machine's settings: the default grant and auto-register.
+    /// This machine's settings: the default grant, auto-register and the approval of agents' messages.
     Settings {
         /// A Claude Code opened in a workspace folder becomes an agent by itself.
         #[arg(long, value_name = "on|off")]
         auto_register: Option<OnOff>,
+        /// The plugin lets an agent's own send, reply, task start and task done run without Claude
+        /// Code's question.
+        #[arg(long, value_name = "on|off")]
+        approve_messages: Option<OnOff>,
     },
     /// The inbox: held mail and tasks, mail to you, sessions that need you.
     Inbox {
@@ -1262,11 +1266,15 @@ fn run(cli: Cli) -> Result<(), CliError> {
             }
             Ok(())
         }
-        Cmd::Settings { auto_register } => {
+        Cmd::Settings {
+            auto_register,
+            approve_messages,
+        } => {
             let mut c = Client::connect()?;
             c.require_api()?;
             let r = c.call(SettingsSetParams {
                 auto_register: auto_register.map(|o| matches!(o, OnOff::On)),
+                approve_messages: approve_messages.map(|o| matches!(o, OnOff::On)),
             })?;
             if json {
                 return print_json(&r);

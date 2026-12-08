@@ -136,6 +136,7 @@ function GrantsSection() {
           );
         })}
       </ul>
+      <AgentSwitches machineName={machineName} />
       <RemovedMachines isOwner={isOwner} />
       {isOwner && otherOwnMachines.length > 0 && me && (
         <div className="remove-box">
@@ -150,6 +151,46 @@ function GrantsSection() {
         </div>
       )}
     </section>
+  );
+}
+
+/** This machine's switches for its agents (`settings.set`): self-registration and the plugin's approval of messages. */
+function AgentSwitches({ machineName }: { machineName: string }) {
+  const { model } = useApp();
+  const t = useT();
+  const autoRegister = useStore(model.status, (s) => s?.auto_register ?? true);
+  const approveMessages = useStore(model.status, (s) => s?.approve_messages ?? true);
+  const [busy, setBusy] = useState(false);
+  const change = async (params: { auto_register?: boolean; approve_messages?: boolean }): Promise<void> => {
+    setBusy(true);
+    try {
+      await model.setSettings(params);
+    } catch (error) {
+      notify(t('settings.switchFailed', { message: explainError(error) }), 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="remove-box" aria-labelledby="agent-switches-title">
+      <h4 id="agent-switches-title" className="field-label">
+        {t('settings.agentsTitle', { machine: machineName })}
+      </h4>
+      <SettingSwitch label={t('settings.autoRegisterLabel')} help={t('settings.autoRegisterHelp')} on={autoRegister} disabled={busy} onChange={(on) => void change({ auto_register: on })} />
+      <SettingSwitch label={t('settings.approveMessagesLabel')} help={t('settings.approveMessagesHelp')} on={approveMessages} disabled={busy} onChange={(on) => void change({ approve_messages: on })} />
+    </section>
+  );
+}
+
+/** One on/off setting: a switch with its label and a line of help. */
+function SettingSwitch({ label, help, on, disabled, onChange }: { label: string; help: string; on: boolean; disabled: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <div className="setting-switch">
+      <label>
+        <input type="checkbox" role="switch" checked={on} disabled={disabled} onChange={(e) => onChange(e.target.checked)} /> {label}
+      </label>
+      <p className="field-hint">{help}</p>
+    </div>
   );
 }
 

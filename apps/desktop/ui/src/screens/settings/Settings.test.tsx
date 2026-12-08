@@ -153,6 +153,32 @@ describe('settings: the default grant', () => {
   });
 });
 
+describe('settings: the agents on this computer', () => {
+  it('turns self-registration and the approval of messages off and on', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp();
+    renderApp(<Settings />);
+    expect(screen.getByText('Agents on ian-laptop')).toBeTruthy();
+    const auto = screen.getByRole('switch', { name: 'A Claude Code opened in a workspace folder becomes an agent by itself' });
+    const approve = screen.getByRole('switch', { name: 'Let agents send their messages without asking' });
+    expect(screen.getByText(/Commands that change who is trusted always ask/)).toBeTruthy();
+    expect(auto).toHaveProperty('checked', true);
+    expect(approve).toHaveProperty('checked', true);
+    await user.click(approve);
+    await waitFor(() => expect(mock.log.find((l) => l.op === 'settings.set')?.params).toEqual({ approve_messages: false }));
+    await waitFor(() => expect(approve).toHaveProperty('checked', false));
+    expect(services.model.status.get()?.approve_messages).toBe(false);
+    expect(mock.approveMessages).toBe(false);
+    await user.click(auto);
+    await waitFor(() => expect(mock.log.filter((l) => l.op === 'settings.set').at(-1)?.params).toEqual({ auto_register: false }));
+    await waitFor(() => expect(auto).toHaveProperty('checked', false));
+    await user.click(approve);
+    await waitFor(() => expect(approve).toHaveProperty('checked', true));
+    expect(mock.approveMessages).toBe(true);
+    expect(mock.autoRegister).toBe(false);
+  });
+});
+
 describe('settings: what changed elsewhere, and a member’s only computer', () => {
   it('reads the invites again when the roster changes (someone joined with one)', async () => {
     const user = userEvent.setup();

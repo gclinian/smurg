@@ -327,11 +327,32 @@ Room socket
   daemon's socket with a 1.5 s cap. If the daemon does not answer it prints `{}` and exits 0. The reduced payload
   never includes prompt text, tool input or model output (only: event name, `source`, `notification_type`,
   `tool_name`, `stop_hook_active`, `reason`). `PermissionRequest` is only observed. `PreToolUse` for a `Bash` call whose whole command is one plain `smurg`
-  command that only reads (`check`, `agents`, `task list`, `task show`, `session me`, `skills`, `status`,
-  `version`) answers `permissionDecision: allow`, decided by `smurg hook` itself from the command text (no
-  daemon call), and only when `smurg` there is this smurg (the executable itself or the plugin's `bin/smurg`). Every other call, `smurg setup`
-  included (it starts the daemon, installs the plugin, starts a login and registers), gets no decision, so
-  Claude Code's own rules and prompt apply.
+  command answers `permissionDecision: allow` in two tiers, decided by `smurg hook` itself from the command text
+  and the hook input (no daemon call), and only when `smurg` there is this smurg (the executable itself or the
+  plugin's `bin/smurg`). A plain command is one command of at most 4096 bytes without control characters, split
+  into words: an unquoted word only of `[A-Za-z0-9._/:@=,+-]`, a single-quoted word without `'`, a double-quoted
+  word without `"`, `$`, `` ` ``, `\` or `!`; nothing before the program.
+  - **Read-only**, always: `check`, `agents`, `task list`, `task show`, `session me`, `skills`, `status`,
+    `version` with their own flags, and the help forms (`smurg help [words]`, `smurg [words] --help|-h`, up to
+    three words of `[a-z-]+`, the help flag last and alone; not `hook`).
+  - **Messages**, while the machine's `approve_messages` is on (`config.json`, absent = on; the hook reads the
+    file itself: a file that cannot be read or parsed, or a value that is not a boolean, is off):
+    `send`, `reply`, `task start` and `task done`, each with only its own options (and `--json`, `--workspace`),
+    each at most once, no value starting with `-`. Free text (`--subject`, `--body`, `--title`, `--spec`) may be
+    any word; an address, an id, a kind, an outcome, a workspace or a worktree choice is a plain word. A
+    `--body-file` or `--spec-file` is approved only when it is a regular file whose real path (links resolved,
+    a relative path taken against the hook input's `cwd`) lies in that `cwd` or in a temporary folder
+    (`$TMPDIR`, `/tmp`), not in smurg's state folder, and is not a secret file by the rule `files read` uses
+    towards other machines; without a `cwd` in the input no file is approved. Claude Code reads the working
+    folder without asking and an agent's scratch files are in a temporary folder; any other file would leave
+    the machine without the question Claude Code asks before it reads it. `smurg settings
+    --approve-messages off` turns this tier off.
+
+  Every other call gets no decision, so Claude Code's own rules and prompt apply: `smurg setup` (it starts the
+  daemon, installs the plugin, starts a login and registers), every command that changes who is trusted or what
+  runs (`grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`, `login`, `logout`, `stop`,
+  `settings`, `daemon`, `plugin`, `workspace …`, `session start|close|leave`, `task cancel`, `files …`) and
+  anything else. The hook never answers `deny` or `ask`.
 - **Status** of a `claude` session: `starting` (no hook yet: Claude Code holds every hook back until the owner
   accepts its folder trust dialog in the terminal), `idle` (after `SessionStart`, `Stop`, or a `Notification` of
   type `idle_prompt`), `working` (after `UserPromptSubmit`, `PreToolUse`, `PostToolUse`), `waiting` (after
@@ -538,7 +559,7 @@ For people
 - `smurg setup [--wait [secs]] [--workspace <id>] [--name <n>] [--json]` (starts the daemon in the
   background, installs the plugin, starts the login, registers this Claude Code, and says the state and the
   next step each time it runs), `smurg daemon [--background]`, `smurg status`, `smurg stop`,
-  `smurg settings [--auto-register on|off]`.
+  `smurg settings [--auto-register on|off] [--approve-messages on|off]`.
 - `smurg login [--relay <url>] [--no-wait | --wait <secs>]` (a dev relay: `--dev-name <n> --dev-email <e>`),
   `smurg logout`.
 - `smurg workspace create <folder> [--name <n>]`, `smurg workspace list`, `smurg invite [--uses n] [--days n]`,
@@ -658,7 +679,7 @@ The skill
   terminal, the app) removes it once it runs, so its Ctrl-C keeps smurg stopped. `run/left/<pid>` (empty) marks a Claude Code
   that ran `session leave`: the plugin neither registers it by itself nor shows the notice; an explicit register
   removes it, and so does a daemon start once that process has ended. `config.json` also holds the machine's
-  `grant_default` and `auto_register`. Files are
+  `grant_default`, `auto_register` and `approve_messages` (the plugin's hook reads the last one from the file itself). Files are
   written atomically (temporary file, fsync, rename), mode 0600, by one writer task off the state lock. One
   change writes one small file (one mail, one task, the inbox's references), never a workspace's whole
   history; a file asked to be written again before it was written is written once. Temporary files an

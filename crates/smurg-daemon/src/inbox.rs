@@ -324,13 +324,22 @@ impl Daemon {
 
     /// `settings.set`: changes the given settings (in `config.json`) and answers them all.
     pub(crate) fn settings_set(&self, p: SettingsSetParams) -> ApiResult<SettingsResult> {
-        let s = match p.auto_register {
-            Some(on) => self.write_config(|cfg| cfg.auto_register = Some(on))?,
-            None => self.settings(),
+        let s = if p.auto_register.is_some() || p.approve_messages.is_some() {
+            self.write_config(|cfg| {
+                if let Some(on) = p.auto_register {
+                    cfg.auto_register = Some(on);
+                }
+                if let Some(on) = p.approve_messages {
+                    cfg.approve_messages = Some(on);
+                }
+            })?
+        } else {
+            self.settings()
         };
         Ok(SettingsResult {
             default_grant: s.grant_default,
             auto_register: s.auto_register,
+            approve_messages: s.approve_messages,
         })
     }
 

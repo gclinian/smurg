@@ -775,6 +775,10 @@ pub struct StatusResult {
     /// A Claude Code opened in a workspace folder becomes an agent by itself.
     #[serde(default = "yes")]
     pub auto_register: bool,
+    /// The plugin approves an agent's own messages (`send`, `reply`, `task start`, `task done`)
+    /// without Claude Code's question. Absent, as from an older daemon, reads true.
+    #[serde(default = "yes")]
+    pub approve_messages: bool,
     /// The device-code login in progress, while its code can still be confirmed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<LoginPending>,
@@ -1203,6 +1207,10 @@ pub struct SettingsSetParams {
     /// A Claude Code opened in a workspace folder becomes an agent by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_register: Option<bool>,
+    /// The plugin approves an agent's own messages (`send`, `reply`, `task start`, `task done`)
+    /// without Claude Code's question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_messages: Option<bool>,
 }
 
 /// The machine's settings (`settings.set` result).
@@ -1213,6 +1221,10 @@ pub struct SettingsResult {
     pub default_grant: Grant,
     /// A Claude Code opened in a workspace folder becomes an agent by itself.
     pub auto_register: bool,
+    /// The plugin approves an agent's own messages (`send`, `reply`, `task start`, `task done`)
+    /// without Claude Code's question. Absent, as from an older daemon, reads true.
+    #[serde(default = "yes")]
+    pub approve_messages: bool,
 }
 
 /// `inbox.list`.

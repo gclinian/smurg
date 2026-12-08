@@ -99,6 +99,8 @@ pub(crate) struct Settings {
     pub grant_default: smurg_proto::types::Grant,
     /// A Claude Code opened in a workspace folder becomes an agent by itself.
     pub auto_register: bool,
+    /// The plugin approves an agent's own messages without Claude Code's question.
+    pub approve_messages: bool,
 }
 
 /// The daemon's in-memory state.
@@ -715,6 +717,7 @@ fn settings_of(cfg: &NodeConfig) -> Settings {
             .grant_default
             .unwrap_or(smurg_proto::types::Grant::MEMBER_DEFAULT),
         auto_register: cfg.auto_register.unwrap_or(true),
+        approve_messages: cfg.approve_messages.unwrap_or(true),
     }
 }
 

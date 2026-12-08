@@ -983,6 +983,7 @@ impl Daemon {
             api: LOCAL_API,
             default_grant: settings.grant_default,
             auto_register: settings.auto_register,
+            approve_messages: settings.approve_messages,
             login: self.login_pending(),
             login_error: self.login_error(),
             joins: self.joins_pending(),

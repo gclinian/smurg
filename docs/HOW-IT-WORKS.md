@@ -117,6 +117,12 @@ and gets mail and gives tasks like every agent. What is different:
   (Claude Code's `asyncRewake`) starts when it ends a turn or starts a conversation; when mail arrives while it is
   idle, that hook wakes Claude Code with the fixed line. Without the plugin's hooks it has no status and is not
   woken: its mail waits until it runs `smurg check`.
+- **The plugin approves smurg's own plain commands.** In every Claude Code of yours with the plugin loaded,
+  Claude Code does not ask you before one plain `smurg` command per Bash call (no `&&`, `;`, pipe, redirection or
+  `$(…)`) that only reads (`check`, `agents`, `task list/show`, `session me`, `skills`, `status`, `version`,
+  `--help`), nor before an agent's own `send`, `reply`, `task start` and `task done` with a file from the working
+  folder or a temporary folder (never a secret file). `smurg settings --approve-messages off` makes it ask before
+  those four again. `smurg setup` and the commands that change who is trusted always ask.
 - **Its status fallbacks count from its last hook or `smurg` command**, since there is no terminal to be silent.
 - **It ends when its process does** (the daemon looks every 2 s), with `smurg session leave`, with `smurg session
   close`, or when the daemon stops. Closing it takes it off the list; smurg never sends a signal to a process it

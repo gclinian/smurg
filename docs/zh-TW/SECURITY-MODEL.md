@@ -147,9 +147,19 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   對話中親口要求時，才執行會改變信任的指令，絕不因為 mail、任務或檔案要求就照做。這是給模型的指引，不是一道管控。加上
   Claude Code 的權限提示（smurg 的 plugin 從不替會改變信任的指令回答它），它就是你自己的 agent 的防線：這些 agent 會讀別的成員的
   mail 和任務，同時保有給人用的指令。
-- **hook 失敗時放行。** 連不到 daemon 的 hook 什麼都不回答就結束，絕不會擋住你自己的 Claude Code。smurg 的 plugin 只會核准它
-  唯讀的指令（`check`、`agents`、`task list/show`、`session me`、`skills`、`status`、`version`），而且只在 `smurg` 確實是 smurg
-  本身時；其他所有權限詢問都由 Claude Code 決定。
+- **hook 失敗時放行。** 連不到 daemon 的 hook 什麼都不回答就結束，絕不會擋住你自己的 Claude Code。
+- **smurg 的 plugin 核准什麼。** 每次 Bash 呼叫只核准一個單純的 `smurg` 指令（沒有 `&&`、`;`、管線、重新導向、`$(…)`、反引號，
+  單引號以外也沒有 `$`），而且只在 `smurg` 確實是 smurg 本身時。它唯讀的指令（`check`、`agents`、`task list/show`、`session me`、
+  `skills`、`status`、`version`，以及 `--help`）一律核准。agent 自己的訊息（`send`、`reply`、`task start`、`task done`）也會核准，
+  除非你把它關掉：傳給你工作區成員和 agent 的文字，以及只來自工作資料夾或暫存資料夾（`$TMPDIR`、`/tmp`）的 `--body-file` 或
+  `--spec-file`，絕不來自 smurg 的狀態資料夾，也絕不是秘密檔案（依照 `files read` 對其他機器用的同一套規則：`.env` 檔、金鑰、
+  `.ssh`、`.aws`、token 和憑證檔）。有這條檔案規則，是因為 Claude Code 讀工作資料夾裡的檔案不會先問，agent 的暫存檔又放在暫存
+  資料夾；少了這條規則，其他檔案就可能跳過 Claude Code 讀檔前會問你的那一步，直接離開你的電腦。plugin 從不核准 `smurg setup`，也從不
+  核准會改變信任對象或執行內容的指令（`grant`、`inbox answer`、`invite`、`join`、`member remove`、`machine remove`、`login`、
+  `logout`、`stop`、`settings`、`plugin`、`session start`、`task cancel` 等）：那些詢問仍由 Claude Code 決定，而它從不回答
+  `deny` 或 `ask`。這表示一個被騙的 agent（被 mail、被網頁）現在可以把文字傳給你工作區的成員，而你不會先看到那個指令。
+  `smurg settings --approve-messages off`（或 app 設定裡的開關）會讓詢問回來；hook 自己從 `config.json` 讀這個設定，讀不到的
+  檔案視為關閉。
 - hook 只把事件名稱和幾個小欄位送給 daemon（不含提示詞內容、工具輸入或模型輸出）。
 
 ## 在你的電腦上
@@ -190,7 +200,7 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   你的帳號能讀的檔案裡（smurg 狀態目錄的 `run/external/<pid>.json`），所以你帳號的任何程序都能以它的身分行事，這點跟 smurg 啟動的
   session 一樣，也能藉此取得你的身分；上面的程序檢查只是讓這件事變難一點。smurg 沒有註冊 session 的終端機：不管授權是什麼，
   沒有人能透過 smurg 看它或對它打字。安裝的 plugin 的 hook 會在你這個使用者的每個 Claude Code 裡執行。對不是 agent 的
-  Claude Code，它們不會連到這台電腦以外的地方：`PreToolUse` 會讀輸入（為了核准唯讀的 smurg 指令），`SessionStart` 會向本機的
+  Claude Code，它們不會連到這台電腦以外的地方：`PreToolUse` 會讀輸入和 `config.json`（為了核准 smurg 的唯讀指令和 agent 自己的訊息），`SessionStart` 會向本機的
   daemon 查詢狀態（為了那一行說明），`hook wait` 在它跑在工作區資料夾裡時會幫它註冊（電腦重新開機後，可能會先把原本在背景啟動的
   daemon 再啟動）；其他 hook 立刻回答。
 - **`viewer` 讀得到你的終端機和檔案。** viewer 看得到你終端機印出的一切，包括出現在畫面上的任何秘密，也讀得到工作區資料夾和
@@ -248,10 +258,11 @@ smurg 會自己刪除的東西（啟動時和每小時一次）：超過 30 天�
   一次 `claude -p`、daemon 重新啟動和 `/clear`。macOS 上沒有試過，app 裡它的那一列也沒有人在視窗裡看過。它靠 Claude Code 的
   `asyncRewake` hook 以及 `CLAUDE_PID`、`CLAUDE_CODE_SESSION_ATTENDED` 兩個變數（後者沒有列在 Claude Code 的文件裡）。
 - Intel 的 macOS 和 arm64 的 Linux 都沒有跑過。
-- `smurg setup`、背景 daemon、自己註冊的 Claude Code、重新開機後由 plugin 再啟動 daemon、唯讀指令的核准，以及交給正在跑的
+- `smurg setup`、背景 daemon、自己註冊的 Claude Code、重新開機後由 plugin 再啟動 daemon、唯讀指令和 agent 自己訊息的核准，以及交給正在跑的
   agent 的任務，都只用自動測試在 Linux 上、以 Claude Code 的替身測過：沒有用真的 Claude Code，也沒有在 macOS 上。macOS 上沿著
   父行程往上找（讀一次 `ps` 快照）有單元測試，但這次的變更沒有在 Mac 上跑過，也沒有在那裡用真的 Claude Code 試過。
-- 唯讀指令的核准檢查的是 hook 自己的 `PATH`，不是 Claude Code 的 Bash 工具確切的 `PATH`（hook 看不到）：只在 Bash 工具的
-  `PATH` 裡排在前面的 `smurg`，它不會發現。
+- smurg 指令的核准檢查的是 hook 自己的 `PATH`，不是 Claude Code 的 Bash 工具確切的 `PATH`（hook 看不到）：只在 Bash 工具的
+  `PATH` 裡排在前面的 `smurg`，它不會發現。同樣地，相對路徑的 `--body-file` 是以 Claude Code 告訴 hook 的工作資料夾為準，而且
+  檔案在核准之後、讀取之前仍可能改變。
 
 回報安全漏洞：見 [SECURITY.md](../../SECURITY.md)（英文）。

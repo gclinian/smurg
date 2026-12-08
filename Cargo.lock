@@ -1863,6 +1863,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smurg-daemon",
+ "smurg-files",
  "smurg-proto",
  "smurg-relay-dev",
  "tempfile",

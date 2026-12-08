@@ -31,15 +31,26 @@ reach your agents without a click, and that a task can go to an agent that runs 
   for every member without a grant of their own, in every workspace (never `agent`); `smurg grant <member>
   --reset` makes a member follow the default again; `smurg members` marks such members `(default)`. The app's
   Settings has a first row "Everyone else in the workspace".
-- **New: `smurg settings [--auto-register on|off]`.**
+- **New: `smurg settings [--auto-register on|off] [--approve-messages on|off]`.** The app's Settings has both
+  switches under "Agents on <machine>".
 - **New: a task can go to a running agent.** `smurg task start --to <machine>/<session>` gives the task to that
   agent, on this computer or another: smurg wakes it, `smurg check` shows the task (kind `task`), and the agent
   finishes it with `smurg task done`. When that session ends first, the task is `lost` and the requester is told.
   At most 8 tasks wait for or run on one agent. `smurg reply` on such mail says to use `smurg task done`.
-- **New: the plugin approves smurg's read-only commands.** `smurg check`, `agents`, `task list`, `task show`,
-  `session me`, `skills`, `status` and `version` no longer need a click in Claude Code, when `smurg` there is
-  smurg itself. Every other command, `smurg setup` and the trust-changing ones included, keeps Claude Code's own
-  prompt.
+- **New: the plugin approves smurg's read-only commands and an agent's own messages.** `smurg check`, `agents`,
+  `task list`, `task show`, `session me`, `skills`, `status`, `version` and the help forms (`smurg help …`,
+  `smurg … --help`) no longer need a click in Claude Code, and neither do an agent's own `send`, `reply`,
+  `task start` and `task done`, when the command is one plain `smurg` command (no `&&`, `;`, pipe, redirection,
+  `$(…)` or `$`), `smurg` there is smurg itself, the options are the command's own, and a `--body-file` or
+  `--spec-file` is a regular file in the working folder or a temporary folder that is not a secret file.
+  `smurg settings --approve-messages off` (or the switch in the app) makes Claude Code ask before those four
+  again; the hook reads it from `config.json`, and a file it cannot read counts as off. `smurg setup` and the
+  commands that change who is trusted or what runs keep Claude Code's own prompt. An agent that was told
+  something false can now send text to your workspaces' members without you seeing the command first.
+- **Changed: the guide** asks for one plain smurg command per Bash call, tells an agent to answer another
+  member's agent's question about the workspace from the workspace folder without asking its user first (no
+  secrets, nothing from outside the folder), and says that mail from an agent of your user that works for
+  another member is that member's text. `smurg check` closes with the same rule.
 - **New: a Claude Code opened in a workspace folder becomes an agent by itself** once the plugin is loaded (not
   in the home folder, not in a run nobody attends, not after `smurg session leave`; `smurg settings
   --auto-register off` turns it off). It shows one line when it does. After a daemon restart it registers again

@@ -72,6 +72,15 @@ describe('the mock daemon applies the rules the screens depend on', () => {
     await expect(mock.request('grant.set', { member: 'u_sofia', reset: true, mail: 'ask' })).rejects.toMatchObject({ code: 'bad_request' });
   });
 
+  it('keeps the machine switches: both on by default, each changed alone', async () => {
+    const mock = await connected();
+    const status = await mock.request('status', {});
+    expect([status.auto_register, status.approve_messages]).toEqual([true, true]);
+    expect(await mock.request('settings.set', { approve_messages: false })).toEqual({ default_grant: { role: 'viewer', mail: 'allow' }, auto_register: true, approve_messages: false });
+    expect(await mock.request('settings.set', {})).toMatchObject({ auto_register: true, approve_messages: false });
+    expect((await mock.request('status', {})).approve_messages).toBe(false);
+  });
+
   it('refuses unknown ops like the daemon would', async () => {
     const mock = await connected();
     await expect(mock.request('stop', {})).rejects.toMatchObject({ code: 'unknown_op' });

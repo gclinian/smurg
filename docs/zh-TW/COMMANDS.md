@@ -25,7 +25,7 @@
 | `smurg grant <MEMBER> [--role viewer\|editor\|agent] [--mail ask\|allow]` | 設定一位成員在這台機器上能做什麼（沒給的欄位保持目前的值）。mail 的設定同時管 mail 和任務 |
 | `smurg grant <MEMBER> --reset` | 拿掉這位成員自己的授權：他重新照這台機器的預設 |
 | `smurg grant --default [--role viewer\|editor] [--mail ask\|allow]` | 設定這台機器給沒有自己授權的成員的預設，所有工作區都適用（沒改過就是 `viewer` 加 mail `allow`；不能是 `agent`）。`smurg grant --default --mail ask` 會讓他們的 mail 和任務先在你的收件匣等著。沒給 `--role` 和 `--mail` 就印出目前的預設 |
-| `smurg settings [--auto-register on\|off]` | 這台機器的設定：預設授權，以及在工作區資料夾裡打開的 Claude Code 會不會自己成為 agent |
+| `smurg settings [--auto-register on\|off] [--approve-messages on\|off]` | 這台機器的設定：預設授權、在工作區資料夾裡打開的 Claude Code 會不會自己成為 agent，以及 plugin 會不會讓 agent 自己的 `send`、`reply`、`task start`、`task done` 不經 Claude Code 詢問就執行（預設開啟；`off` 讓詢問回來） |
 | `smurg inbox` | 收件匣：被擋下的 mail 和任務、寄給你的 mail、需要你處理的 session（太長的內文和任務說明會截短） |
 | `smurg inbox show <ITEM>` | 完整顯示一個項目 |
 | `smurg inbox answer <ITEM> allow\|always\|deny\|dismiss` | 回覆收件匣裡的一個項目：`allow`、`always`、`deny`（被擋下的 mail 和任務、機器加入）或 `dismiss` |

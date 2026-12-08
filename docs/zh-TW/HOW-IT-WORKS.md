@@ -100,6 +100,11 @@ session 不一定要由 smurg 啟動。你在自己的終端機裡啟動的 Clau
 - **靠 hook 回報狀態和叫醒。** plugin 的 hook 回報它的狀態，跟其他 session 一樣。它結束一輪或開始一段對話時，會啟動一個
   背景 hook（Claude Code 的 `asyncRewake`）；它閒置時有 mail 進來，這個 hook 就用那行固定文字叫醒 Claude Code。沒有 plugin 的
   hook 時，它沒有狀態，也不會被叫醒：mail 會等到它執行 `smurg check`。
+- **plugin 會核准 smurg 自己的單純指令。** 在你每個載入了 plugin 的 Claude Code 裡，每次 Bash 呼叫只有一個單純的 `smurg`
+  指令時（沒有 `&&`、`;`、管線、重新導向或 `$(…)`），只讀的指令（`check`、`agents`、`task list/show`、`session me`、`skills`、
+  `status`、`version`、`--help`）Claude Code 不會先問你；agent 自己的 `send`、`reply`、`task start`、`task done`，檔案來自工作
+  資料夾或暫存資料夾（絕不是秘密檔案）時，也不會先問。`smurg settings --approve-messages off` 讓這四個指令恢復先問。
+  `smurg setup` 和會改變信任對象的指令一律會問。
 - **狀態的退回時間從它最後一個 hook 或 `smurg` 指令算起**，因為沒有終端機可以判斷安靜多久。
 - **它的程序結束時它就結束**（daemon 每 2 秒看一次），或是執行 `smurg session leave`、`smurg session close`，或 daemon 停止時。
   關閉它只是把它從清單拿掉；smurg 絕不會對不是自己啟動的程序送信號。daemon 重新啟動後，plugin 會用同一個名字自動幫它再註冊

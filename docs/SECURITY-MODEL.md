@@ -187,9 +187,24 @@ would need the relay to know the members' accounts, which 0.8.0 does not do.
   trust-changing command) it is the guard for your own agents, which read other members' mail and tasks and keep
   the people commands.
 - **Hooks fail open.** A hook that cannot reach the daemon answers nothing and exits; it never blocks your own
-  Claude Code. smurg's plugin approves only its read-only commands (`check`, `agents`, `task list/show`, `session
-  me`, `skills`, `status`, `version`) when `smurg` is smurg itself; every other permission question is Claude
-  Code's.
+  Claude Code.
+- **What smurg's plugin approves.** Only one plain `smurg` command per Bash call (no `&&`, `;`, pipe,
+  redirection, `$(…)`, backtick or `$` outside single quotes), and only when `smurg` is smurg itself. Its
+  read-only commands (`check`, `agents`, `task list/show`, `session me`, `skills`, `status`, `version`, and
+  `--help`) are always approved. An agent's own messages (`send`, `reply`, `task start`, `task done`) are approved
+  too, unless you turned that off: text to members and agents of your workspaces, and a `--body-file` or
+  `--spec-file` only from the working folder or a temporary folder (`$TMPDIR`, `/tmp`), never from smurg's state
+  folder and never a secret file by the rule `files read` uses towards other machines (`.env` files, keys,
+  `.ssh`, `.aws`, token and credential files). The file rule is there because Claude Code reads files in the
+  working folder without asking and an agent's scratch files are in a temporary folder; any other file would
+  otherwise leave your computer without the question Claude Code asks before it reads it. The plugin never
+  approves `smurg setup` or a command that changes who is trusted or what runs (`grant`, `inbox answer`,
+  `invite`, `join`, `member remove`, `machine remove`, `login`, `logout`, `stop`, `settings`, `plugin`,
+  `session start`, `task cancel`, …): those questions stay Claude Code's, and it never answers `deny` or `ask`.
+  This means that an agent that was told something false (by mail, by a web page) can now send text to the
+  members of your workspaces without you seeing the command first. `smurg settings --approve-messages off` (or
+  the switch in the app's settings) brings the question back; the hook reads the setting from `config.json`
+  itself, and a file it cannot read counts as off.
 - Hooks send the daemon only the event name and a few small fields (no prompt text, tool input or model output).
 
 ## On your computer
@@ -244,7 +259,8 @@ Said plainly:
   can gain your standing that way; the process check above makes that harder only. smurg has no terminal of a
   registered session: nobody watches or types into it through smurg, whatever their grant. The installed plugin's
   hooks run in every Claude Code of your user. For one that is not an agent they contact nothing outside this
-  computer: `PreToolUse` reads its input (for the approval of read-only smurg commands), `SessionStart` asks the
+  computer: `PreToolUse` reads its input and `config.json` (for the approval of smurg's read-only commands and an
+  agent's own messages), `SessionStart` asks the
   local daemon for its status (for the one-line notice), and `hook wait` registers it when it runs in a workspace
   folder (after a restart of the computer it may first start a daemon that was started in the background); the
   other hooks answer at once.
@@ -318,11 +334,13 @@ kept. Removed machine keys: at most 256.
   and `CLAUDE_CODE_SESSION_ATTENDED` (the second is not in Claude Code's documentation).
 - macOS on Intel and Linux on arm64 were never run.
 - `smurg setup`, the background daemon, a Claude Code that registers itself, the plugin that starts the daemon
-  again after a restart, the approval of read-only commands and tasks to a running agent were tested with the
+  again after a restart, the approval of read-only commands and of an agent's own messages, and tasks to a running agent were tested with the
   automated tests only, on Linux, with a stand-in for Claude Code: not with the real Claude Code, and not on
   macOS. The walk up a process's parents on macOS (one `ps` snapshot) has a unit test, but it was not run on a Mac
   for this change, and not tried there with the real Claude Code.
-- The approval of read-only commands checks the hook's own `PATH`, not the exact `PATH` of Claude Code's Bash
-  tool, which the hook cannot see: a `smurg` that comes first only in the Bash tool's `PATH` is not noticed.
+- The approval of smurg's commands checks the hook's own `PATH`, not the exact `PATH` of Claude Code's Bash
+  tool, which the hook cannot see: a `smurg` that comes first only in the Bash tool's `PATH` is not noticed. In
+  the same way a relative `--body-file` is taken against the working folder Claude Code reports to the hook, and
+  a file can change between the approval and the read.
 
 Reporting a vulnerability: see [SECURITY.md](../SECURITY.md).

@@ -995,6 +995,10 @@ pub struct NodeConfig {
     /// A Claude Code opened in a workspace folder becomes an agent by itself; `None` is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_register: Option<bool>,
+    /// The plugin approves an agent's own messages (`send`, `reply`, `task start`, `task done`)
+    /// without Claude Code's question; `None` is on. The plugin's hook reads it from the file itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_messages: Option<bool>,
 }
 
 /// Reads `config.json` (blocking).

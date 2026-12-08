@@ -1,18 +1,27 @@
-//! The plugin's approval of read-only smurg commands (section 7, E1): the `PreToolUse` hook answers
-//! `permissionDecision: allow` for a `Bash` call whose whole command is one plain `smurg` command that
-//! only reads, and only when that `smurg` is this smurg. It is decided here from the command text, with
-//! no daemon call. Every other call gets no decision, so Claude Code's own rules and prompt apply:
-//! `setup`, and the commands that send text off the machine (`send`, `reply`, `task start`, `task
-//! done`), keep the person's click.
+//! The plugin's approval of smurg commands (section 7, E1, and the messages tier): the `PreToolUse`
+//! hook answers `permissionDecision: allow` for a `Bash` call whose whole command is one plain `smurg`
+//! command of one of two tiers, and only when that `smurg` is this smurg. It is decided here from the
+//! command text and the hook input, with no daemon call.
+//!
+//! - **Read-only**, always: `check`, `agents`, `task list`, `task show`, `session me`, `skills`,
+//!   `status`, `version`, and the help forms (`smurg help …`, `smurg … --help`).
+//! - **Messages**, unless the person turned it off (`smurg settings --approve-messages off`, read from
+//!   `config.json`): `send`, `reply`, `task start` and `task done`, with only their own options, and a
+//!   `--body-file` or `--spec-file` only from the working folder or a temporary folder and never a
+//!   secret file.
+//!
+//! Every other call gets no decision, so Claude Code's own rules and prompt apply: `setup`, and every
+//! command that changes who is trusted or what runs. The hook never answers `deny` or `ask`.
 
 use std::path::{Path, PathBuf};
 
 /// The longest command that is approved, in bytes.
-const MAX_COMMAND: usize = 512;
+const MAX_COMMAND: usize = 4096;
 
-/// Characters that never appear in an approved command: shell syntax that could run or redirect
-/// something else.
-const SHELL_CHARS: &str = ";&|<>()$`\\!{}*?[]~#\"";
+/// The characters of an unquoted word: nothing the shell treats as syntax.
+fn plain_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "._/:@=,+-".contains(c)
+}
 
 /// What the decision needs to know about where the hook runs.
 pub struct Ctx {
@@ -22,17 +31,29 @@ pub struct Ctx {
     pub plugin_root: Option<PathBuf>,
     /// The hook's `PATH`.
     pub path: String,
+    /// The temporary folders a `--body-file` or `--spec-file` may come from (besides the working
+    /// folder): `std::env::temp_dir()`, `/tmp` and what they resolve to. Canonical.
+    pub temp_dirs: Vec<PathBuf>,
+    /// smurg's state folder: no file in it is approved.
+    pub state: Option<PathBuf>,
+    /// The messages tier is on (`approve_messages` in `config.json`).
+    pub approve_messages: bool,
 }
 
 impl Ctx {
-    /// The context of this process: its executable, `CLAUDE_PLUGIN_ROOT` and `PATH`.
+    /// The context of this process: its executable, `CLAUDE_PLUGIN_ROOT`, `PATH`, the temporary
+    /// folders and the setting `approve_messages` of the state folder's `config.json`.
     pub fn from_env() -> Option<Ctx> {
+        let state = crate::client::daemon_state_dir().ok();
         Some(Ctx {
             exe: std::env::current_exe().ok()?,
             plugin_root: std::env::var_os("CLAUDE_PLUGIN_ROOT")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             path: std::env::var("PATH").unwrap_or_default(),
+            temp_dirs: temp_dirs(),
+            approve_messages: state.as_deref().is_some_and(approve_messages),
+            state: state.map(|s| std::fs::canonicalize(&s).unwrap_or(s)),
         })
     }
 
@@ -78,12 +99,43 @@ impl Ctx {
     }
 }
 
+/// The canonical temporary folders: `std::env::temp_dir()` (`$TMPDIR`) and `/tmp` (on macOS both
+/// resolve to folders under `/private`).
+fn temp_dirs() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = [std::env::temp_dir(), PathBuf::from("/tmp")]
+        .into_iter()
+        .filter_map(|d| std::fs::canonicalize(d).ok())
+        .collect();
+    v.dedup();
+    v
+}
+
+/// The setting `approve_messages` of `<state>/config.json`: on when the file is missing or does not
+/// name it; off when the file cannot be read or parsed, or the value is not a boolean (fail closed).
+pub fn approve_messages(state: &Path) -> bool {
+    let path = smurg_daemon::StatePaths::new(state.to_path_buf()).config();
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    };
+    match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(serde_json::Value::Object(m)) => match m.get("approve_messages") {
+            None => true,
+            Some(serde_json::Value::Bool(on)) => *on,
+            Some(_) => false,
+        },
+        _ => false,
+    }
+}
+
 fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// True when the hook input `v` is a `Bash` call of one read-only command of this smurg.
+/// True when the hook input `v` is a `Bash` call of one command of this smurg that one of the two
+/// tiers approves.
 pub fn decide(v: &serde_json::Value, ctx: &Ctx) -> bool {
     if v.get("tool_name").and_then(|t| t.as_str()) != Some("Bash") {
         return false;
@@ -95,7 +147,7 @@ pub fn decide(v: &serde_json::Value, ctx: &Ctx) -> bool {
     else {
         return false;
     };
-    if command.len() > MAX_COMMAND || command.chars().any(|c| c.is_control() || SHELL_CHARS.contains(c)) {
+    if command.len() > MAX_COMMAND || command.chars().any(char::is_control) {
         return false;
     }
     let Some(words) = split_words(command) else {
@@ -104,14 +156,41 @@ pub fn decide(v: &serde_json::Value, ctx: &Ctx) -> bool {
     let Some((program, rest)) = words.split_first() else {
         return false;
     };
-    let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
-    read_only(&rest) && ctx.is_ours(program)
+    let approved = read_only(rest)
+        || (ctx.approve_messages && {
+            let cwd = v
+                .get("cwd")
+                .and_then(|c| c.as_str())
+                .filter(|c| c.starts_with('/'))
+                .and_then(|c| std::fs::canonicalize(c).ok());
+            message(rest, &Files { ctx, cwd })
+        });
+    approved && ctx.is_ours(&program.text)
 }
 
-/// The words of a command: separated by spaces, each either `[A-Za-z0-9._/:@=,+-]+` or one
-/// single-quoted string without `'` inside (given without its quotes). `None` for anything else.
-fn split_words(command: &str) -> Option<Vec<String>> {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "._/:@=,+-".contains(c);
+/// One word of a command, with its quotes taken off.
+#[derive(Debug)]
+struct Word {
+    /// The text the program gets.
+    text: String,
+    /// True when the text is a plain word: not empty, only [`plain_char`] characters, also when it
+    /// was written in quotes.
+    plain: bool,
+}
+
+impl Word {
+    /// True when this word is `s` written plainly.
+    fn is(&self, s: &str) -> bool {
+        self.plain && self.text == s
+    }
+}
+
+/// The words of a command, separated by spaces. A word is unquoted (only [`plain_char`]
+/// characters: no shell syntax), single-quoted (anything but `'`) or double-quoted (anything but
+/// `"`, `$`, `` ` ``, `\` and `!`: nothing the shell would expand); a quoted word ends at a space or
+/// the end of the command. `None` for anything else, an unclosed quote among it. Control characters
+/// are refused before.
+fn split_words(command: &str) -> Option<Vec<Word>> {
     let mut words = Vec::new();
     let mut chars = command.chars().peekable();
     loop {
@@ -121,13 +200,14 @@ fn split_words(command: &str) -> Option<Vec<String>> {
         let Some(&c) = chars.peek() else {
             return Some(words);
         };
-        let mut word = String::new();
-        if c == '\'' {
+        let mut text = String::new();
+        if c == '\'' || c == '"' {
             chars.next();
             loop {
                 match chars.next()? {
-                    '\'' => break,
-                    c => word.push(c),
+                    q if q == c => break,
+                    '$' | '`' | '\\' | '!' if c == '"' => return None,
+                    x => text.push(x),
                 }
             }
             // A quoted string is a whole word.
@@ -139,24 +219,29 @@ fn split_words(command: &str) -> Option<Vec<String>> {
                 if c == ' ' {
                     break;
                 }
-                if !plain(c) {
+                if !plain_char(c) {
                     return None;
                 }
-                word.push(c);
+                text.push(c);
                 chars.next();
             }
         }
-        words.push(word);
+        let plain = !text.is_empty() && text.chars().all(plain_char);
+        words.push(Word { text, plain });
     }
 }
 
 /// True when the words after the program are one of the read-only commands: `check [--wait]
 /// [--timeout N] [--peek] [--json]`, `agents [--json]`, `task list [--json]`, `task show t_<16 hex>
 /// [--json]`, `session me [--json]`, `skills list`, `skills get smurg [--reference
-/// references/<[a-z-]+>.md]`, `status [--json]`, `version`. Flags come after the command words, in
-/// any order, each at most once.
-fn read_only(words: &[&str]) -> bool {
-    match words {
+/// references/<[a-z-]+>.md]`, `status [--json]`, `version`, or a help form ([`help`]). Flags come
+/// after the command words, in any order, each at most once. Every word must be plain.
+fn read_only(words: &[Word]) -> bool {
+    if !words.iter().all(|w| w.plain) {
+        return false;
+    }
+    let words: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+    match words.as_slice() {
         ["check", flags @ ..] => flags_ok(flags, &["--wait", "--peek", "--json"], &[("--timeout", digits)]),
         ["agents", flags @ ..]
         | ["task", "list", flags @ ..]
@@ -165,8 +250,23 @@ fn read_only(words: &[&str]) -> bool {
         ["task", "show", id, flags @ ..] => task_id(id) && flags_ok(flags, &["--json"], &[]),
         ["skills", "list"] | ["version"] => true,
         ["skills", "get", "smurg", flags @ ..] => flags_ok(flags, &[], &[("--reference", reference)]),
-        _ => false,
+        _ => help(&words),
     }
+}
+
+/// The help forms: `help`, `help <words>`, `--help`, `-h`, and `<words> --help` / `<words> -h`,
+/// where `<words>` is one to three words of `[a-z-]+` that do not start with `-` (the help flag is the
+/// last word and the only flag). Not `hook`: `smurg hook …` runs before the argument parser.
+fn help(words: &[&str]) -> bool {
+    let word = |w: &&str| {
+        !w.is_empty() && !w.starts_with('-') && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+    };
+    let names = match words {
+        ["help", names @ ..] => names,
+        [names @ .., "--help" | "-h"] => names,
+        _ => return false,
+    };
+    names.len() <= 3 && names.iter().all(word) && names.first() != Some(&"hook")
 }
 
 /// An option with a value, and the check of its value.
@@ -215,6 +315,138 @@ fn reference(v: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'))
 }
 
+/// What an option of a message command takes.
+#[derive(Clone, Copy)]
+enum Value {
+    /// A switch: no value.
+    None,
+    /// An address, an id, a kind, an outcome, a workspace or a worktree choice: a plain word.
+    Plain,
+    /// Free text (a subject, a body, a title, a spec): any word.
+    Text,
+    /// A file smurg reads and sends ([`Files::ok`]).
+    File,
+}
+
+/// The options every message command takes besides its own: `--json` and `--workspace <ID>`.
+const GLOBAL: [(&str, Value); 2] = [("--json", Value::None), ("--workspace", Value::Plain)];
+
+/// The options of `smurg send` (`SendArgs`).
+const SEND: [(&str, Value); 7] = [
+    ("--to", Value::Plain),
+    ("--kind", Value::Plain),
+    ("--subject", Value::Text),
+    ("--body", Value::Text),
+    ("--body-file", Value::File),
+    ("--task", Value::Plain),
+    ("--request-id", Value::Plain),
+];
+
+/// The options of `smurg reply` (`ReplyArgs`).
+const REPLY: [(&str, Value); 4] = [
+    ("--id", Value::Plain),
+    ("--body", Value::Text),
+    ("--body-file", Value::File),
+    ("--request-id", Value::Plain),
+];
+
+/// The options of `smurg task start` (`TaskCmd::Start`).
+const TASK_START: [(&str, Value); 6] = [
+    ("--to", Value::Plain),
+    ("--spec", Value::Text),
+    ("--spec-file", Value::File),
+    ("--title", Value::Text),
+    ("--worktree", Value::Plain),
+    ("--request-id", Value::Plain),
+];
+
+/// The options of `smurg task done` (`TaskCmd::Done`).
+const TASK_DONE: [(&str, Value); 4] = [
+    ("--id", Value::Plain),
+    ("--outcome", Value::Plain),
+    ("--body", Value::Text),
+    ("--body-file", Value::File),
+];
+
+/// True when the words after the program are one of the message commands (`send`, `reply`, `task
+/// start`, `task done`) with only its own options, each at most once, and values that pass their
+/// rule. No value starts with `-` (so `-` for standard input is refused, and no value can be taken
+/// for an option).
+fn message(words: &[Word], files: &Files) -> bool {
+    let (options, flags): (&[(&str, Value)], &[Word]) = match words {
+        [a, flags @ ..] if a.is("send") => (&SEND, flags),
+        [a, flags @ ..] if a.is("reply") => (&REPLY, flags),
+        [a, b, flags @ ..] if a.is("task") && b.is("start") => (&TASK_START, flags),
+        [a, b, flags @ ..] if a.is("task") && b.is("done") => (&TASK_DONE, flags),
+        _ => return false,
+    };
+    let mut seen: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < flags.len() {
+        let f = &flags[i];
+        let Some((name, kind)) = options.iter().chain(GLOBAL.iter()).find(|(name, _)| f.is(name)) else {
+            return false;
+        };
+        if seen.contains(name) {
+            return false;
+        }
+        seen.push(name);
+        if let Value::None = kind {
+            i += 1;
+            continue;
+        }
+        let Some(v) = flags.get(i + 1) else {
+            return false;
+        };
+        if v.text.starts_with('-') {
+            return false;
+        }
+        let ok = match kind {
+            Value::None | Value::Text => true,
+            Value::Plain => v.plain,
+            Value::File => files.ok(&v.text),
+        };
+        if !ok {
+            return false;
+        }
+        i += 2;
+    }
+    true
+}
+
+/// Where a file named in a message command may come from.
+struct Files<'a> {
+    ctx: &'a Ctx,
+    /// The canonical working folder of the hook input; `None`: no file is approved.
+    cwd: Option<PathBuf>,
+}
+
+impl Files<'_> {
+    /// True when `named` (absolute, or relative to the working folder) is a regular file whose real
+    /// path (links resolved) lies in the working folder or a temporary folder, not in smurg's state
+    /// folder, and that is not a secret file by smurg's own rule (the one `files read` uses towards
+    /// other machines).
+    fn ok(&self, named: &str) -> bool {
+        let Some(cwd) = &self.cwd else {
+            return false;
+        };
+        if named.is_empty() || smurg_files::is_secret_path(named) {
+            return false;
+        }
+        let Ok(real) = std::fs::canonicalize(cwd.join(named)) else {
+            return false;
+        };
+        let Some(real_s) = real.to_str() else {
+            return false;
+        };
+        let inside = real.starts_with(cwd) || self.ctx.temp_dirs.iter().any(|t| real.starts_with(t));
+        inside
+            && !self.ctx.state.as_ref().is_some_and(|s| real.starts_with(s))
+            && !smurg_files::is_secret_path(real_s)
+            && std::fs::metadata(&real).is_ok_and(|m| m.is_file())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -225,6 +457,19 @@ mod tests {
     fn bash(command: &str) -> serde_json::Value {
         serde_json::json!({"hook_event_name": "PreToolUse", "tool_name": "Bash",
             "tool_input": {"command": command}})
+    }
+
+    /// A context for `exe` with nothing else: no plugin, an empty `PATH`, no temporary folders and the
+    /// messages tier off.
+    fn bare(exe: &Path) -> Ctx {
+        Ctx {
+            exe: exe.to_path_buf(),
+            plugin_root: None,
+            path: String::new(),
+            temp_dirs: Vec::new(),
+            state: None,
+            approve_messages: false,
+        }
     }
 
     fn exe_at(dir: &Path) -> PathBuf {
@@ -241,9 +486,8 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let exe = exe_at(&bin);
         let ctx = Ctx {
-            exe: exe.clone(),
-            plugin_root: None,
             path: format!("/nonexistent:{}:/usr/bin", bin.display()),
+            ..bare(&exe)
         };
         let exe_s = exe.display().to_string();
         for ok in [
@@ -314,11 +558,7 @@ mod tests {
             format!("{}::/usr/bin", bin.display()),
             format!("{}:", bin.display()),
         ] {
-            let c = Ctx {
-                exe: exe.clone(),
-                plugin_root: None,
-                path,
-            };
+            let c = Ctx { path, ..bare(&exe) };
             assert!(!decide(&bash("smurg check"), &c), "{}", c.path);
             assert!(decide(&bash(&format!("{exe_s} check")), &c), "{}", c.path);
         }
@@ -327,9 +567,8 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         exe_at(&other);
         let c = Ctx {
-            exe: exe.clone(),
-            plugin_root: None,
             path: format!("{}:{}", other.display(), bin.display()),
+            ..bare(&exe)
         };
         assert!(!decide(&bash("smurg check"), &c));
         // No `smurg` on PATH: approved only when the plugin's `bin/smurg` exists, and its full path
@@ -337,9 +576,9 @@ mod tests {
         let plugin = tmp.path().join("plugin");
         std::fs::create_dir_all(plugin.join("bin")).unwrap();
         let mut c = Ctx {
-            exe: exe.clone(),
             plugin_root: Some(plugin.clone()),
             path: "/usr/bin:/bin".into(),
+            ..bare(&exe)
         };
         assert!(!decide(&bash("smurg check"), &c));
         exe_at(&plugin.join("bin"));
@@ -350,5 +589,301 @@ mod tests {
         ));
         c.plugin_root = None;
         assert!(!decide(&bash("smurg check"), &c));
+    }
+
+    #[test]
+    fn help_is_read_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = exe_at(tmp.path());
+        let c = Ctx {
+            path: tmp.path().display().to_string(),
+            ..bare(&exe)
+        };
+        for ok in [
+            "smurg invite --help",
+            "smurg task start -h",
+            "smurg help task",
+            "smurg help",
+            "smurg --help",
+            "smurg -h",
+            "smurg help task start",
+            "smurg member remove --help",
+        ] {
+            assert!(decide(&bash(ok), &c), "{ok}");
+        }
+        for no in [
+            "smurg invite --help --uses 1",
+            "smurg invite --uses 1 --help",
+            "smurg invite --uses --help",
+            "smurg --help; x",
+            "smurg a b c d --help",
+            "smurg help a b c d",
+            "smurg Invite --help",
+            "smurg hook wait --help",
+            "smurg hook --help",
+            "smurg --help --help",
+            "smurg 'invite --help'",
+        ] {
+            assert!(!decide(&bash(no), &c), "{no:?}");
+        }
+    }
+
+    /// A temporary layout for the messages tier: this smurg on `PATH`, a working folder, a temporary
+    /// folder passed as one, and a second folder that is neither.
+    struct Msg {
+        _tmp: tempfile::TempDir,
+        ctx: Ctx,
+        exe: String,
+        cwd: PathBuf,
+        temp: PathBuf,
+        outside: PathBuf,
+    }
+
+    impl Msg {
+        fn new() -> Msg {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(tmp.path()).unwrap();
+            let bin = root.join("bin");
+            let cwd = root.join("work");
+            let temp = root.join("temp");
+            let outside = root.join("outside");
+            for d in [&bin, &cwd, &temp, &outside] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            let exe = exe_at(&bin);
+            let ctx = Ctx {
+                path: format!("{}:/usr/bin", bin.display()),
+                temp_dirs: vec![temp.clone()],
+                state: Some(root.join("state")),
+                approve_messages: true,
+                ..bare(&exe)
+            };
+            Msg {
+                _tmp: tmp,
+                ctx,
+                exe: exe.display().to_string(),
+                cwd,
+                temp,
+                outside,
+            }
+        }
+
+        fn input(&self, command: &str) -> serde_json::Value {
+            let mut v = bash(command);
+            v["cwd"] = self.cwd.display().to_string().into();
+            v
+        }
+
+        fn ok(&self, command: &str) -> bool {
+            decide(&self.input(command), &self.ctx)
+        }
+    }
+
+    fn file(at: &Path) -> String {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, "text\n").unwrap();
+        at.display().to_string()
+    }
+
+    #[test]
+    fn approves_an_agents_own_messages() {
+        let mut m = Msg::new();
+        let exe = m.exe.clone();
+        let reply_file = file(&m.temp.join("s/168715722052/scratchpad/reply.txt"));
+        let spec = file(&m.cwd.join("task-hello.md"));
+        let result = file(&m.temp.join("task-result.txt"));
+        let send = format!(
+            "{exe} send --to bo-box/claude-1 --kind question --subject \"notes.txt 的內容\" --body \"請問你那邊資料夾裡的 notes.txt 寫了什麼？麻煩把內容回覆給我，謝謝。\""
+        );
+        let reply = format!("smurg reply --id m_bf8abdbfbccc66af --body-file {reply_file}");
+        let start = format!(
+            "{exe} task start --to bo-box/claude-1 --spec-file {spec} --title \"Create hello.txt with 'hi from Ann'\""
+        );
+        let done =
+            format!("smurg task done --id t_a30d70a23a22617f --outcome succeeded --body-file {result}");
+        let real = [send.clone(), reply.clone(), start.clone(), done.clone()];
+        for ok in real.iter().cloned().chain([
+            "smurg send --to @bo --subject 'a $HOME `x` \"q\"' --body 'b; c && d | e > f'".to_string(),
+            "smurg send --to bo-box/claude-1 --body hi --task t_a30d70a23a22617f --request-id cli-1 --json"
+                .to_string(),
+            "smurg reply --id m_bf8abdbfbccc66af --body-file task-hello.md".to_string(),
+            "smurg reply --id m_bf8abdbfbccc66af --body-file ./task-hello.md --workspace w_1".to_string(),
+            "smurg task start --to bo-box --spec 'do it' --worktree new:x --title t".to_string(),
+            "smurg task done --id t_a30d70a23a22617f --outcome failed --body \"could not\"".to_string(),
+            format!("smurg reply --id m_1 --body-file '{reply_file}'"),
+        ]) {
+            assert!(m.ok(&ok), "{ok}");
+        }
+
+        // The setting off: none of them.
+        m.ctx.approve_messages = false;
+        for c in &real {
+            assert!(!m.ok(c), "{c}");
+        }
+        m.ctx.approve_messages = true;
+
+        // No working folder in the input: no file is approved (text still is).
+        assert!(!decide(&bash(&reply), &m.ctx));
+        assert!(decide(&bash(&send), &m.ctx));
+
+        // Shell syntax, outside or inside double quotes.
+        for no in [
+            format!("{reply} && id"),
+            format!("{reply}; id"),
+            format!("{reply} | cat"),
+            format!("{reply} > out"),
+            "smurg send --to a/b --body $(id)".to_string(),
+            "smurg send --to a/b --body \"$(id)\"".to_string(),
+            "smurg send --to a/b --body `id`".to_string(),
+            "smurg send --to a/b --body \"`id`\"".to_string(),
+            "smurg send --to a/b --body $HOME".to_string(),
+            "smurg send --to a/b --body \"$HOME\"".to_string(),
+            "smurg send --to a/b --body \"a\\\"b\"".to_string(),
+            "smurg send --to a/b --body \"hi!\"".to_string(),
+            "smurg send --to a/b --body \"unclosed".to_string(),
+            "smurg send --to a/b --body 'unclosed".to_string(),
+            "smurg send --to a/b --body \"a\"b".to_string(),
+            "smurg send --to a/b --body 'a'\"b\"".to_string(),
+            "smurg send --to a/b --body \"line\nnext\"".to_string(),
+            "smurg send --to a/b --body \"tab\there\"".to_string(),
+            "smurg send --to a/b --body ~".to_string(),
+            "smurg send --to a/b --body *".to_string(),
+        ] {
+            assert!(!m.ok(&no), "{no:?}");
+        }
+
+        // Files: outside the two places, through a link, a secret, standard input, missing, a folder,
+        // smurg's state folder.
+        let outside = file(&m.outside.join("notes.txt"));
+        std::os::unix::fs::symlink(&outside, m.cwd.join("link.txt")).unwrap();
+        file(&m.cwd.join(".env"));
+        file(&m.cwd.join("deploy.pem"));
+        file(&m.cwd.join(".ssh/config"));
+        let state_file = file(&m.ctx.state.clone().unwrap().join("config.json"));
+        for f in [
+            outside.as_str(),
+            "link.txt",
+            ".env",
+            &format!("{}/.env", m.cwd.display()),
+            "deploy.pem",
+            ".ssh/config",
+            "-",
+            "missing.txt",
+            ".",
+            &m.temp.display().to_string(),
+            "../outside/notes.txt",
+            &state_file,
+            "''",
+        ] {
+            for c in [
+                format!("smurg reply --id m_1 --body-file {f}"),
+                format!("smurg send --to a/b --body-file {f}"),
+                format!("smurg task start --to box --spec-file {f}"),
+                format!("smurg task done --id t_a30d70a23a22617f --outcome succeeded --body-file {f}"),
+            ] {
+                assert!(!m.ok(&c), "{c:?}");
+            }
+        }
+
+        // Options: unknown, twice, the `=` form, a plain value that is not plain, a value that looks
+        // like an option, a missing value, a word that is not an option.
+        for no in [
+            "smurg send --to a/b --body x --cc c/d",
+            "smurg send --to a/b --to c/d --body x",
+            "smurg send --to a/b --body x --body y",
+            "smurg send --to=a/b --body x",
+            "smurg send --to 'a b' --body x",
+            "smurg send --to \"a;b\" --body x",
+            "smurg send --to a/b --kind 'question now' --body x",
+            "smurg send --to a/b --body --json",
+            "smurg send --to a/b --subject -x --body y",
+            "smurg send --to a/b --body",
+            "smurg send --to a/b --body x extra",
+            "smurg send --to a/b --spec-file task-hello.md",
+            "smurg reply --id m_1 --title t --body x",
+            "smurg reply --id m_1 --body x --json --json",
+            "smurg task start --to box --spec x --outcome succeeded",
+            "smurg task done --id t_1 --outcome 'succeeded now' --body x",
+            "smurg task done --id t_1 --outcome succeeded --body x --to a/b",
+            "smurg --json send --to a/b --body x",
+            "smurg Send --to a/b --body x",
+            "smurg 'send ' --to a/b --body x",
+            "FOO=1 smurg send --to a/b --body x",
+        ] {
+            assert!(!m.ok(no), "{no:?}");
+        }
+
+        // Another program called smurg.
+        let other = m.outside.join("bin");
+        std::fs::create_dir_all(&other).unwrap();
+        exe_at(&other);
+        let c = Ctx {
+            path: format!("{}:{}", other.display(), m.ctx.path),
+            temp_dirs: m.ctx.temp_dirs.clone(),
+            approve_messages: true,
+            ..bare(&m.ctx.exe)
+        };
+        assert!(!decide(&m.input("smurg send --to a/b --body x"), &c));
+        assert!(!decide(
+            &m.input(&format!("{}/smurg send --to a/b --body x", other.display())),
+            &c
+        ));
+
+        // The commands that are never approved, with the setting on and off.
+        for on in [true, false] {
+            m.ctx.approve_messages = on;
+            for no in [
+                "smurg grant ann --mail allow",
+                "smurg grant --default --mail allow",
+                "smurg inbox answer i_0123456789abcdef allow",
+                "smurg invite",
+                "smurg invite --uses 1",
+                "smurg join smurg://x /w",
+                "smurg setup",
+                "smurg setup --wait 90",
+                "smurg settings --approve-messages on",
+                "smurg settings",
+                "smurg stop",
+                "smurg login",
+                "smurg logout",
+                "smurg session leave",
+                "smurg session start",
+                "smurg task cancel --id t_a30d70a23a22617f",
+                "smurg member remove ann",
+                "smurg plugin install",
+                "smurg files read x",
+                "smurg workspace create /w",
+                "smurg daemon",
+            ] {
+                assert!(!m.ok(no), "{no:?} ({on})");
+            }
+        }
+    }
+
+    #[test]
+    fn the_setting_is_read_from_config_and_fails_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path();
+        let config = smurg_daemon::StatePaths::new(state.to_path_buf()).config();
+        assert!(approve_messages(state), "missing file");
+        for (text, on) in [
+            ("{}", true),
+            (r#"{"machine_name":"box"}"#, true),
+            (r#"{"approve_messages":true}"#, true),
+            (r#"{"approve_messages":false}"#, false),
+            (r#"{"approve_messages":"yes"}"#, false),
+            (r#"{"approve_messages":null}"#, false),
+            (r#"{"approve_messages":1}"#, false),
+            ("not json", false),
+            ("[]", false),
+            ("", false),
+        ] {
+            std::fs::write(&config, text).unwrap();
+            assert_eq!(approve_messages(state), on, "{text:?}");
+        }
+        // A file that cannot be read.
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        assert!(!approve_messages(state));
     }
 }

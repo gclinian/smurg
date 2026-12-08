@@ -52,6 +52,11 @@ default_grant: Grant,
  */
 auto_register: boolean, 
 /**
+ * The plugin approves an agent's own messages (`send`, `reply`, `task start`, `task done`)
+ * without Claude Code's question. Absent, as from an older daemon, reads true.
+ */
+approve_messages: boolean, 
+/**
  * The device-code login in progress, while its code can still be confirmed.
  */
 login?: LoginPending | null, 

@@ -12,4 +12,9 @@ default_grant: Grant,
 /**
  * A Claude Code opened in a workspace folder becomes an agent by itself.
  */
-auto_register: boolean, };
+auto_register: boolean, 
+/**
+ * The plugin approves an agent's own messages (`send`, `reply`, `task start`, `task done`)
+ * without Claude Code's question. Absent, as from an older daemon, reads true.
+ */
+approve_messages: boolean, };

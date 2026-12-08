@@ -19,13 +19,13 @@ Verified
   Code and their refusal in a session that works for another member, the machine's default grant and the mail setting
   that governs tasks, tasks to a running agent (on one machine and across machines, and refused towards a peer
   without the feature), a Claude Code that registers by itself, the plugin that starts the daemon again, and the
-  approval of read-only commands. Each has automated tests in the Rust workspace, run on Linux with the stand-in for
-  Claude Code and the dev relay: in one run of `cargo test --workspace` on that branch on 2026-12-08, 340 tests pass,
+  approval of read-only commands and of an agent's own messages. Each has automated tests in the Rust workspace, run on Linux with the stand-in for
+  Claude Code and the dev relay: in one run of `cargo test --workspace` on that branch on 2026-12-08, 348 tests pass,
   none fail and one is ignored (among them `setup_from_nothing`, `setup_against_an_older_daemon`,
   `background_daemon_detaches_with_a_clean_environment`, `the_plugin_starts_the_daemon_again`,
   `a_claude_code_registers_by_itself`, `task_to_a_running_agent`, `task_to_a_remote_running_agent`,
-  `owner_chain_across_own_machines`, `default_grant` and `approves_only_read_only_smurg`); the interface's unit tests
-  (192) pass too. Nothing of it was tried with the real Claude Code, on a Mac, or between two computers.
+  `owner_chain_across_own_machines`, `default_grant`, `approves_only_read_only_smurg`, `approves_an_agents_own_messages` and
+  `the_plugin_approves_an_agents_own_messages`); the interface's unit tests (194) pass too. Nothing of it was tried with the real Claude Code, on a Mac, or between two computers.
 - A Claude Code that its person started, as an agent with no app and no window (new in 0.8.3): with the real
   Claude Code 2.1.333 on Linux, in two terminals (tmux), two sessions registered themselves from a plain request,
   one asked the other a question and each idle one was woken by the plugin's hook; also a daemon restart,

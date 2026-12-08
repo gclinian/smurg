@@ -267,6 +267,12 @@ export const zhTW: Record<Key, string> = {
   'settings.grantsNobody': '這個工作區還沒有其他人，先邀請隊友吧。',
   'settings.defaultGrantTitle': '工作區裡的其他人',
   'settings.defaultGrantLead': '你沒有個別設定權限的成員，在 {machine} 上都套用這個預設，每個工作區都一樣。預設不會是 agent 權限：那要一位一位成員給。',
+  'settings.agentsTitle': '{machine} 上的 agent',
+  'settings.autoRegisterLabel': '在工作區資料夾裡開啟的 Claude Code 自動成為 agent',
+  'settings.autoRegisterHelp': '之後其他成員的訊息和任務可以喚醒它。在那個 Claude Code 裡執行 smurg session leave 就不再是 agent。',
+  'settings.approveMessagesLabel': '讓 agent 不必先問就能傳訊息',
+  'settings.approveMessagesHelp': 'agent 執行 smurg 的 send、reply、task start、task done 時，Claude Code 不會先問你。會改變信任對象的指令一律會問。',
+  'settings.switchFailed': '無法變更設定：{message}',
 
   'grant.formLabel': '{member}在 {machine} 上的權限',
   'grant.roleLegend': '{member}在這裡可以做什麼',

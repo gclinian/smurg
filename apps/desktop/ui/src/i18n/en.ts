@@ -266,6 +266,12 @@ export const en = {
   'settings.grantsNobody': 'Nobody else is in this workspace yet. Invite someone first.',
   'settings.defaultGrantTitle': 'Everyone else in the workspace',
   'settings.defaultGrantLead': 'Members you did not set a grant for get this on {machine}, in every workspace. It is never the agent role: give that to one member at a time.',
+  'settings.agentsTitle': 'Agents on {machine}',
+  'settings.autoRegisterLabel': 'A Claude Code opened in a workspace folder becomes an agent by itself',
+  'settings.autoRegisterHelp': "Other members' mail and tasks can then wake it. smurg session leave stops it for one Claude Code.",
+  'settings.approveMessagesLabel': 'Let agents send their messages without asking',
+  'settings.approveMessagesHelp': "Claude Code is not asked before an agent's smurg send, reply, task start and task done. Commands that change who is trusted always ask.",
+  'settings.switchFailed': 'Could not change the setting: {message}',
 
   'grant.formLabel': 'Grant of {member} on {machine}',
   'grant.roleLegend': 'What {member} may do here',
