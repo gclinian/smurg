@@ -344,14 +344,17 @@ kept. Removed machine keys: at most 256.
 - `smurg setup`, the background daemon, a Claude Code that registers itself, the plugin that starts the daemon
   again after a restart, the approval of read-only commands and of an agent's own messages, and tasks to a running
   agent have automated tests, run on Linux with a stand-in for Claude Code. Some of them were tried with the real
-  Claude Code (2.1.339), on Linux only, on one computer with two accounts and the dev relay, in permission mode
-  `default`: Claude Code ran the install line and `smurg setup`, a Claude Code opened in a workspace folder
-  registered itself, and a question and a task to the other account's running agent each woke it and its answer
-  woke the asker. The plugin's approval of messages was seen to work: read-only commands and an agent's plain
-  `send` ran without a permission prompt. A compound command (`smurg check; echo exit=$?`, and a reply built with
-  `;`) was asked, as designed. Not tried with the real Claude Code: `claude plugin marketplace add` and `claude
-  plugin install` themselves (a stand-in answered them), the plugin that starts the daemon again after a restart of
-  the computer, the wake line and `smurg check` that now say to run each smurg command alone, macOS, the shared
+  Claude Code (2.1.339) on 2026-12-08, on Linux only, on one computer with two accounts and the dev relay, in
+  permission mode `default`, in three runs with builds of this branch (the last at commit 63144f3, the last change
+  to the code): Claude Code ran the install line and `smurg setup`, a Claude Code opened in a workspace folder
+  registered itself (first run), and a question to the other account's idle agent and a task to its running agent
+  each woke it and its answer woke the asker. The plugin's approval of messages was seen to work: read-only
+  commands and an agent's plain `send`, `reply`, `task start` and `task done` ran without a permission prompt. A
+  compound command (`smurg check; echo exit=$?`, and a reply built with `;`) was asked, as designed. After the
+  wake line and `smurg check` were made to say to run each smurg command alone, the woken agent in the third run
+  did so, and its person was asked nothing. Not tried with the real Claude Code: `claude plugin marketplace add`
+  and `claude plugin install` themselves (a stand-in answered them), the plugin that starts the daemon again after
+  a restart of the computer, the first prompt of a task in a new session, Claude Code's sandbox, macOS, the shared
   relay, two computers, and a task that starts a new session. The walk up a process's parents on macOS (one `ps`
   snapshot) has a unit test, but it was not run on a Mac for this change, and not tried there with the real Claude
   Code.

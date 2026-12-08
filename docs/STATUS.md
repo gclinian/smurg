@@ -27,26 +27,31 @@ Verified
   `owner_chain_across_own_machines`, `default_grant`, `approves_only_read_only_smurg`, `approves_an_agents_own_messages` and
   `the_plugin_approves_an_agents_own_messages`); the interface's unit tests (207) and the 13 end-to-end scenarios pass too.
   On 2026-12-08 parts of it were also tried with the real Claude Code 2.1.339 on Linux (this development computer),
-  as follows, in two runs at commits 4622c96 and 613f111 of that branch (before its last fixes): two accounts on one computer, each
-  with its own state folder (`SMURG_HOME`), the local dev relay with its dev login, and a local file server that
-  served `install.sh` and a build of the branch. Each step was driven through Claude Code's own terminal interface
-  in permission mode `default`. The install line was pasted into Claude Code, which ran it and then `smurg setup`
-  until `ready: yes`; the person approved Claude Code's permission prompts, named the folder and typed
-  `/reload-plugins` once, and a script confirmed the login against the dev relay in the browser's place. One agent
-  made an invite and the other joined with the link. A question to the other member's idle agent: smurg woke it, it
-  answered, and the answer woke the asker. A task given to the other member's running agent (`smurg task start --to
-  <machine>/<session>`): smurg woke it, it did the task, and the result woke the requester. A Claude Code opened in a
-  workspace folder became an agent by itself, was told so, and was woken by mail. The plugin approved read-only
-  commands and (in the second run) an agent's own `send` without a permission prompt. In the second run a woken
-  agent added `; echo exit=$?` to `smurg check` and built a reply with a compound command: those two were asked, as
-  designed for a compound command. Since then the wake line, `smurg check` and a task's first prompt say to run each
-  smurg command alone; that was not yet run with the real Claude Code. Not tried: `claude plugin marketplace add`
-  and `claude plugin install` themselves (a stand-in answered them, so that the developer's own Claude Code
-  settings stayed untouched, and the plugin was loaded with `--plugin-dir`); the plugin that starts the daemon again
-  after a restart of the computer; macOS (the Mac-only code paths of this
-  change are compiled and tested by CI's macOS job only); the shared relay (relay.smurg.ai) and two real computers;
-  a task that starts a new real Claude Code session; and the desktop app's new parts against a real daemon on a
-  screen.
+  as follows, in three runs at commits 4622c96, 613f111 and 63144f3 of that branch (63144f3 is the last change to
+  the code): two accounts on one computer, each with its own state folder (`SMURG_HOME`), the local dev relay with
+  its dev login, and a local file server that served `install.sh` and a build of the branch. Each step was driven
+  through Claude Code's own terminal interface in permission mode `default`. The install line was pasted into
+  Claude Code, which ran it and then `smurg setup` until `ready: yes`; the person approved Claude Code's permission
+  prompts, named the folder and typed `/reload-plugins` once, and a script confirmed the login against the dev
+  relay in the browser's place. One agent made an invite and the other joined with the link. A question to the
+  other member's idle agent: smurg woke it, it answered, and the answer woke the asker. A task given to the other
+  member's running agent (`smurg task start --to <machine>/<session>`): smurg woke it, it did the task, and the
+  result woke the requester. In the first run a Claude Code opened in a workspace folder became an agent by itself,
+  was told so, and was woken by mail. The plugin approved read-only commands and (from the second run on) an
+  agent's own messages without a permission prompt. In the second run a woken agent added `; echo exit=$?` to
+  `smurg check` and built a reply with a compound command: those two were asked, as designed for a compound
+  command. After that the wake line, `smurg check` and a task's first prompt were made to say to run each smurg
+  command alone. In the third run the woken agent ran `smurg check` alone, answered with `smurg reply --id …
+  --body '…'`, and finished the task with a result written by its file tool and `smurg task done … --body-file …`:
+  its person was asked nothing for the question or for the task. In that run one daemon was also stopped and
+  started again (`smurg stop`, `smurg setup`): the Claude Code kept its name and was woken by a question
+  afterwards. Both daemons still ran after the Claude Code sessions that had started them ended. Not tried:
+  `claude plugin marketplace add` and `claude plugin install` themselves (a stand-in answered them, so that the
+  developer's own Claude Code settings stayed untouched, and the plugin was loaded with `--plugin-dir`); the plugin
+  that starts the daemon again after a restart of the computer; the first prompt of a task in a new session;
+  Claude Code's sandbox; macOS (the Mac-only code paths of this change are compiled and tested by CI's macOS job
+  only); the shared relay (relay.smurg.ai) and two real computers; a task that starts a new real Claude Code
+  session; and the desktop app's new parts against a real daemon on a screen.
 - A Claude Code that its person started, as an agent with no app and no window (new in 0.8.3): with the real
   Claude Code 2.1.333 on Linux, in two terminals (tmux), two sessions registered themselves from a plain request,
   one asked the other a question and each idle one was woken by the plugin's hook; also a daemon restart,
@@ -146,11 +151,9 @@ Not verified
   an account each on two computers, sleep and changing networks were not tried.
 - macOS on Intel was never run, and neither was Linux on arm64: their release builds come from GitHub's runners.
 - Of 0.8.4: `smurg setup` run by the real Claude Code on a Mac; `claude plugin marketplace add` and `claude plugin
-  install` themselves; the plugin that starts the daemon again after a restart of the computer; whether a daemon started in the background from a Claude Code tool call outlives the Claude
-  Code session, and Claude Code's sandbox; the shared relay, and waking an agent and a task to a running agent
+  install` themselves; the plugin that starts the daemon again after a restart of the computer; a daemon started from a Claude Code tool call inside Claude Code's sandbox; the shared relay, and waking an agent and a task to a running agent
   across two computers; a task that starts a new real Claude Code session; the desktop app's new parts against a
-  real daemon on a screen; the wake line, `smurg check` and a task's first prompt that say to run each smurg command
-  alone, with the real Claude Code; and, on a Mac with the real
+  real daemon on a screen; the first prompt of a task in a new session, with the real Claude Code; and, on a Mac with the real
   Claude Code, that a session started for another member's task gets `owner_only` for `smurg grant` with its
   session variables unset (`env -u SMURG_SESSION -u SMURG_SESSION_TOKEN smurg grant …`), which is what shows that
   the walk up a process's parents works on macOS.
