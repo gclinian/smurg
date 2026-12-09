@@ -3734,11 +3734,12 @@ async fn plugin_commands_inside_a_session_use_the_daemons_state() {
         "plugin",
         &format!(
             "run: env {vars} smurg plugin install; echo one-done\n\
-             run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN {vars} smurg plugin uninstall; echo two-done\n\
+             run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN {vars} smurg plugin uninstall; printf 'two-%s\\n' done\n\
              hold: 30"
         ),
     )
     .await;
+    // The command line is shown before it runs; `two-done` is only in what the last one prints.
     e.wait_output(&a.id, "two-done").await;
     let out = e.output(&a.id);
     assert!(
