@@ -1646,17 +1646,18 @@ async fn waiting_is_an_inbox_item_and_silence_falls_back_to_idle() {
     e.wait_status(&b.id, SessionStatus::Waiting).await;
     e.wait_status(&b.id, SessionStatus::Idle).await;
     // working with a silent terminal (an interrupt gives no Stop) falls back to idle; a tool start
-    // does not
-    let c = e.start("c", Some("hook: UserPromptSubmit\nhold: 4")).await;
+    // does not. The turns are held long: a runner that stalls for some seconds must not end them
+    // before the status is read.
+    let c = e.start("c", Some("hook: UserPromptSubmit\nhold: 10")).await;
     e.wait_status(&c.id, SessionStatus::Working).await;
     e.wait_status(&c.id, SessionStatus::Idle).await;
     assert!(
         !e.output(&c.id).contains("[idle]"),
         "it fell back before the turn ended"
     );
-    let d = e.start("d", Some("hook: PreToolUse\nhold: 4")).await;
+    let d = e.start("d", Some("hook: PreToolUse\nhold: 12")).await;
     e.wait_status(&d.id, SessionStatus::Working).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(e.info(&d.id).status, SessionStatus::Working);
 }
 
