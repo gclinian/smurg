@@ -1,6 +1,6 @@
 # Status: what was and was not verified
 
-For version 0.8.3 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
+For version 0.8.4 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
 whose desktop window somebody used. That test found 18 problems; 0.8.2 fixes 15 of them, and what two more rounds
 in the window found ([CHANGELOG.md](../CHANGELOG.md)). If you have 0.8.0 or 0.8.1, replace it: in 0.8.1 the app's
 buttons that ask for a confirmation do nothing (ending a session, revoking an invite, removing someone).
@@ -67,14 +67,17 @@ Verified
   then started and stopped, and on macOS 27.2 with Apple silicon; the line as the site gives it
   (`curl -fsSL https://smurg.ai/install.sh | sh`) was run in a Debian 12 container and on that Mac after the
   site's deploy. Four tests run it against a local stand-in for the releases (a wrong checksum, another version,
-  a copy cut short, and so on). Not tried on an Intel Mac or on 64-bit ARM Linux.
+  a copy cut short, and so on). Not tried on an Intel Mac or on 64-bit ARM Linux. With the published 0.8.4, the
+  site's line was run once on 2026-12-09, after the site's deploy, on Linux (x86-64) into an empty home folder: it
+  installed the command, which said `smurg 0.8.4`, and printed the `smurg setup` line. `smurg setup` was not run
+  from there.
 - The static Linux command of the `.tar.gz` (new in 0.8.3): a build made in a container passes the Rust tests of
   the command, the daemon and the protocol; the one a dry run of the release workflow built for x86-64 starts its
   daemon in clean Ubuntu 20.04, Rocky Linux 9 and Alpine containers, and `smurg login` reached the shared relay
   from Alpine. The 64-bit ARM one was built and checked by the workflow only (it is static and says its version).
 - The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), one run of the 247 tests of 0.8.2, of which 245 pass
   (the two Linux-only tests are not built there; the site's tests came later), and on GitHub's `macos-15` runner in CI for each release.
-- CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1, 0.8.2, 0.8.3).
+- CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1, 0.8.2, 0.8.3, 0.8.4).
 - The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 182 pass, in 27
   files.
 - The Tauri shell (`cargo test` in `apps/desktop/src-tauri`): 29 tests pass, and clippy is clean. No window was

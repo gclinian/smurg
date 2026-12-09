@@ -3,6 +3,8 @@
 #   scripts/release-check.sh X.Y.Z [--undated-ok]
 # - the Cargo workspace (Cargo.toml, [workspace.package]) and the Tauri shell (apps/desktop/src-tauri/Cargo.toml);
 # - package.json at the root, in apps/desktop/ui and in apps/desktop/e2e, and apps/desktop/src-tauri/tauri.conf.json;
+# - the documents that say which version they are about: the Status line of README.md and README.zh-TW.md, and the
+#   first line of docs/STATUS.md and docs/zh-TW/STATUS.md (not for a version with a pre-release part);
 # - CHANGELOG.md has the section `## [X.Y.Z] - YYYY-MM-DD` (a version's section is its release notes).
 #   With --undated-ok (a dry run before the release day) a section `## [X.Y.Z] (unreleased)` only warns.
 # Prints every problem it finds and exits 1 when there is one. Needs bash, grep, sed and node. It changes nothing.
@@ -36,6 +38,17 @@ expect "apps/desktop/src-tauri/Cargo.toml [package] version" "$(toml_version app
 for file in package.json apps/desktop/ui/package.json apps/desktop/e2e/package.json apps/desktop/src-tauri/tauri.conf.json; do
   expect "$file version" "$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version ?? ""' "$file")"
 done
+
+# The documents name the released version in one fixed sentence each. A pre-release leaves them as they are.
+names() { # file, the sentence with the version in it
+  grep -Fq -- "$2" "$1" || problem "$1 does not say \"$2\""
+}
+if [[ "$version" != *-* ]]; then
+  names README.md "**Version $version.**"
+  names README.zh-TW.md "**$version 版。**"
+  names docs/STATUS.md "For version $version and the code on \`main\`."
+  names docs/zh-TW/STATUS.md "這裡說的是 $version 版和 \`main\` 上的程式。"
+fi
 
 escaped="${version//./\\.}"
 if grep -Eq "^## \[$escaped\] - [0-9]{4}-[0-9]{2}-[0-9]{2}\$" CHANGELOG.md; then
