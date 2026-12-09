@@ -12,7 +12,7 @@
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
-- 0.8.4 新增的部分（還沒發行；在做它的分支上）：Claude Code 幫你設定 smurg（`smurg setup`、在背景跑的 daemon、分兩步的
+- 0.8.4 新增的部分（在 pull request #27 的分支上做的）：Claude Code 幫你設定 smurg（`smurg setup`、在背景跑的 daemon、分兩步的
   登入、會一直重試的加入）、給人用的指令在你自己的 Claude Code 裡可以用，以及在替別的成員做事的 session 裡被拒絕、這台
   機器的預設授權和同時管任務的 mail 設定、交給正在跑的 agent 的任務（單機和跨機器，以及對沒有這項功能的對端會被拒絕）、
   自己註冊的 Claude Code、由 plugin 再啟動 daemon，以及唯讀指令和 agent 自己訊息的核准。每一項在 Rust workspace 裡都有

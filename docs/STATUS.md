@@ -14,7 +14,7 @@ Verified
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
-- What 0.8.4 adds (not released yet; on the branch that makes it): Claude Code sets smurg up (`smurg setup`, the
+- What 0.8.4 adds (made on the branch of pull request #27): Claude Code sets smurg up (`smurg setup`, the
   daemon in the background, the two-step login, the join that keeps trying), the people commands in your own Claude
   Code and their refusal in a session that works for another member, the machine's default grant and the mail setting
   that governs tasks, tasks to a running agent (on one machine and across machines, and refused towards a peer without

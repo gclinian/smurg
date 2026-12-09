@@ -6,7 +6,7 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
-## [0.8.4] (unreleased)
+## [0.8.4] - 2026-12-09
 
 The owner asked (2026-12-07) that Claude Code sets smurg up for its person, that other members' mail and tasks
 reach your agents without a click, and that a task can go to an agent that runs already.
