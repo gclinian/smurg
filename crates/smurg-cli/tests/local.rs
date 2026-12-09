@@ -3298,7 +3298,7 @@ async fn registered_sessions_are_woken_by_their_hooks() {
     let (code, said) = waiter_ends(unattended, 5).await;
     assert_eq!((code, said.as_str()), (Some(0), ""));
     let first = b.waiter(&e);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    e.hook_waits(&sb.id).await;
     // a newer hook of the same session takes over: the older one ends and says nothing
     let second = b.waiter(&e);
     let (code, said) = waiter_ends(first, 5).await;
@@ -3935,6 +3935,13 @@ impl Env {
         self.handle = Some(h);
     }
 
+    /// Waits until the plugin's hook of a registered session waits at the daemon (its `session.wait`
+    /// is pending): only from then on does a stop of the daemon reach that hook.
+    async fn hook_waits(&self, id: &SessionId) {
+        let d = self.d.clone();
+        wait_for("its hook to wait", 10, || d.session_waits(id) == Some(true)).await;
+    }
+
     /// The live session of that name, when there is one.
     fn live(&self, name: &str) -> Option<SessionInfo> {
         self.d
@@ -4192,7 +4199,8 @@ async fn a_claude_code_registers_by_itself() {
             .unwrap()
             .name;
     let w4 = c4.waiter_in(&e, &outside);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    e.hook_waits(&e.live(&name3).unwrap().id).await;
+    e.hook_waits(&e.live("by-hand").unwrap().id).await;
     e.stop_and_start().await;
     let t0 = Instant::now();
     let d = e.d.clone();
@@ -4442,8 +4450,11 @@ async fn a_claude_code_the_plugin_registered_can_be_woken() {
     assert_eq!(code, Some(2), "{said}");
     assert!(said.contains("smurg message"), "{said}");
 
-    // Its hook waits again; a task for it says nothing about waking either.
+    // Its hook waits again; a task for it says nothing about waking either, and wakes it. (A hook
+    // that did not wait yet would leave the task's note to the next one.)
+    let id = e.live(&name).unwrap().id;
     let w = c.waiter(&e);
+    e.hook_waits(&id).await;
     let o = e
         .cli_as(
             &a2,
@@ -4456,11 +4467,12 @@ async fn a_claude_code_the_plugin_registered_can_be_woken() {
     assert!(o.status.success(), "{}", err_of(&o));
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert!(v.get("cannot_wake").is_none(), "{v}");
-    drop(w);
+    let (code, said) = waiter_ends(w, 20).await;
+    assert_eq!(code, Some(2), "{said}");
 
     // Registered again by its waiting hook after a restart: still nothing about waking.
     let w = c.waiter(&e);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    e.hook_waits(&id).await;
     e.stop_and_start().await;
     let d = e.d.clone();
     let ws = e.ws;
@@ -5650,7 +5662,8 @@ impl Drop for Killed {
 /// the computer), then registers its Claude Code; not without the marker (`smurg stop` removes it),
 /// not while auto-register is off, not in a run nobody attends and not in a session smurg started. A
 /// waiting hook registers its Claude Code again under the same name after a `kill -9` of the daemon
-/// and a new start. A daemon started in a terminal removes the marker, so its Ctrl-C keeps it stopped.
+/// and a new start, and a hook that starts while the killed daemon still ends starts it again too. A
+/// daemon started in a terminal removes the marker, so its Ctrl-C keeps it stopped.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_plugin_starts_the_daemon_again() {
@@ -5842,6 +5855,37 @@ fn the_plugin_starts_the_daemon_again() {
     let _w1b = hook_wait(&c1, &[]);
     wait_until("the daemon and the register after a crash", 30, &|| {
         running() && me(&c1).is_some_and(|s| s.id != again.id)
+    });
+
+    // A daemon that is ending after a `kill -9` still takes connections until its last thread has
+    // ended, and closes them without an answer. A `hook wait` that starts at that moment waits until
+    // nothing listens any more, then starts the daemon again and registers its Claude Code. A socket
+    // that takes connections and closes them stands for the ending daemon here, until that hook has
+    // asked it.
+    let third = me(&c1).unwrap();
+    let (pid, _) = read_marker(&home).unwrap();
+    stop_by(pid, "-KILL");
+    wait_until("its socket to close", 15, &|| !running());
+    std::fs::remove_file(&sock).unwrap();
+    let ending = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let asked = std::thread::spawn(move || {
+        use std::io::BufRead;
+        // The earlier hooks of this Claude Code ask `status` every 2 s (they register it again); the
+        // new one asks `session.me` with its stale link first.
+        loop {
+            let (conn, _) = ending.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(conn).read_line(&mut line);
+            if line.contains("\"session.me\"") {
+                return;
+            }
+        }
+    });
+    let _w1c = hook_wait(&c1, &[]);
+    asked.join().unwrap();
+    wait_until("the daemon and the register after an ending daemon", 30, &|| {
+        running() && me(&c1).is_some_and(|s| s.id != third.id)
     });
 
     // A SIGTERM leaves the marker, and a new `hook wait` starts the daemon again.
