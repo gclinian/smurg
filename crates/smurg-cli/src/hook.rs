@@ -42,6 +42,10 @@ const ALLOW: &str = r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","perm
 const REREGISTER_FOR: Duration = Duration::from_secs(600);
 /// How often it tries.
 const REREGISTER_EVERY: Duration = Duration::from_secs(2);
+/// What [`call`] says when the daemon took the connection and closed it without an answer.
+const CLOSED: &str = "the daemon closed the connection";
+/// How long [`no_daemon`] waits for the socket of a daemon that is ending to close.
+const ENDING_FOR: Duration = Duration::from_secs(5);
 
 /// Runs the hook named by the arguments after `hook` and returns the process exit code: 0, or 2 from
 /// `wait` when its session has mail.
@@ -98,7 +102,7 @@ fn call<P: LocalOp>(
     params: P,
     timeout: Option<Duration>,
 ) -> Result<P::Result, CliError> {
-    let gone = || CliError::new(ErrorCode::Unavailable, "the daemon closed the connection");
+    let gone = || CliError::new(ErrorCode::Unavailable, CLOSED);
     let line = Request::new(RequestId::Num(1), params, auth)
         .to_line()
         .map_err(|e| CliError::new(ErrorCode::Encode, e.to_string()))?;
@@ -119,6 +123,29 @@ fn call<P: LocalOp>(
             }
             ServerMessage::Event(_) => {}
         }
+    }
+}
+
+/// True when a call failed because no daemon runs. A daemon that is ending without a clean stop (a
+/// crash, a `kill -9`) still takes connections until its last thread has ended, and closes them
+/// without an answer: after such a call this waits, for at most 5 s, until nothing listens on the
+/// socket any more.
+fn no_daemon(e: &CliError, socket: &Path) -> bool {
+    match e.code {
+        ErrorCode::DaemonNotRunning => true,
+        ErrorCode::Unavailable if e.message == CLOSED => {
+            let until = Instant::now() + ENDING_FOR;
+            loop {
+                if UnixStream::connect(socket).is_err() {
+                    return true;
+                }
+                if Instant::now() >= until {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        _ => false,
     }
 }
 
@@ -186,10 +213,10 @@ fn wait() -> i32 {
                 return 2;
             }
             // A link file whose daemon is gone without a clean stop (a crash or a `kill -9` leaves
-            // the links): start that daemon again when it was started in the background (E2b, the
-            // same rule as for a Claude Code with no link), and register this Claude Code again in
-            // the link's workspace.
-            Err(e) if e.code == ErrorCode::DaemonNotRunning && remembered.is_none() => {
+            // the links), or is ending that way right now: start that daemon again when it was
+            // started in the background (E2b, the same rule as for a Claude Code with no link), and
+            // register this Claude Code again in the link's workspace.
+            Err(e) if remembered.is_none() && link_ws.is_some() && no_daemon(&e, Path::new(&socket)) => {
                 let (Some(pid), Some(cwd), Some(ws)) = (pid, cwd.as_deref(), link_ws) else {
                     return 0;
                 };
@@ -259,7 +286,11 @@ fn register(
         .map(|_| ())
     };
     match attempt() {
-        Err(e) if may_start && e.code == ErrorCode::DaemonNotRunning && start_again_wanted() => {
+        Err(e)
+            if may_start
+                && client::socket_path().is_ok_and(|s| no_daemon(&e, &s))
+                && start_again_wanted() =>
+        {
             // Through a short-lived `smurg daemon --background`: the daemon is then no child of
             // this hook, which runs on inside Claude Code's process tree.
             crate::setup::start_detached()?;

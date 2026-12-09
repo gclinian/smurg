@@ -100,7 +100,8 @@ reach your agents without a click, and that a task can go to an agent that runs 
   under the same name.
 - **New: smurg starts again when you open Claude Code after a restart of the computer**, when its daemon was
   started in the background (`smurg setup`, `smurg daemon --background`) and not stopped with `smurg stop`, and
-  auto-register is on. `smurg stop` keeps it stopped.
+  auto-register is on. `smurg stop` keeps it stopped. The same after a crash of the daemon, also when the
+  plugin's hook runs at the moment the daemon ends.
 - **New: the plugin holds `bin/smurg`**, so `smurg` is on the Bash `PATH` of a Claude Code that loaded it, also
   when `~/.local/bin` is not.
 - **Changed: people commands work in your own Claude Code**: one you started (registered or not), and a session

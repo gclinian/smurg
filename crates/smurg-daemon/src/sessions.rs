@@ -1124,6 +1124,13 @@ impl Daemon {
         self.session(id).map(|s| lock(&s.meta).draft.is_set())
     }
 
+    /// True while a `session.wait` of a registered session is pending: its plugin's hook waits for
+    /// mail (tests and diagnostics).
+    pub fn session_waits(&self, id: &SessionId) -> Option<bool> {
+        self.session(id)
+            .map(|s| lock(&s.meta).waker.as_ref().is_some_and(|w| !w.is_closed()))
+    }
+
     /// Looks a session up in the records of a workspace (live or exited) by name.
     pub(crate) fn find_by_name(ws: &Ws, name: &str) -> Option<SessionId> {
         let live = ws
