@@ -51,7 +51,7 @@ The rest:
 | Path | What it is |
 |---|---|
 | `apps/desktop/ui` | the interface: React, Vite, TypeScript, xterm.js, Monaco with Yjs (`@smurg/desktop-ui`) |
-| `apps/desktop/e2e` | the end-to-end tests of the interface against two or three real daemons (`@smurg/desktop-e2e`, playwright-core driving the system Chrome) |
+| `apps/desktop/e2e` | the end-to-end tests of the interface against two to four real daemons (`@smurg/desktop-e2e`, playwright-core driving the system Chrome) |
 | `apps/desktop/src-tauri` | the Tauri 2 shell (`smurg-desktop`), its own Cargo workspace with its own `Cargo.lock` |
 | `apps/site` | the site's pages: templates, the words of both languages, pictures ([its README](../apps/site/README.md)) |
 | `docs/design/v0.8.0` | the design |
@@ -128,6 +128,8 @@ smurg-cli -p smurg-relay-dev`: `smurg`, `smurg-test-claude`, `smurg-relay-dev`) 
   with `smurg login --relay <url> --dev-name … --dev-email …`;
 - starts a third daemon C on demand (`startThird`): Bo's second computer, with its own state directory, UI bridge
   and page, logged in as Bo;
+- starts one more computer of a person's account on demand (`startComputer`, label `d`, …): a daemon logged in
+  with that account, in no workspace, with its own state directory, UI bridge and page;
 - gives every process it starts (the relay, the daemons, the CLI) the test's environment without `SMURG_*`,
   `CLAUDECODE` and `CLAUDE_CODE_*` (inside a smurg session the commands act as that session, and inside a session
   that works for another member the people commands answer `owner_only`, so a run started from a Claude Code
@@ -135,7 +137,7 @@ smurg-cli -p smurg-relay-dev`: `smurg`, `smurg-test-claude`, `smurg-relay-dev`) 
 - serves `apps/desktop/ui/dist` on 127.0.0.1 and opens it in headless system Chrome (playwright-core, which
   downloads no browser; `SMURG_TEST_CHROME=<absolute path>` names another Chrome), one browser context per daemon,
   at `?bridge=<port>&token=<owner token>`. Chrome resolves no name but the loopback ones;
-- stops everything it started by its pid (the daemons, C too, with `smurg stop`, then SIGTERM and SIGKILL to the
+- stops everything it started by its pid (the daemons, C and the later ones too, with `smurg stop`, then SIGTERM and SIGKILL to the
   same pid if needed) and removes the temporary folder in `afterAll`, also when a scenario fails.
 
 The scenarios (`tests/team.e2e.test.ts`) run in order on that one stack, with clicks and keys in the pages and
@@ -175,7 +177,12 @@ checks on what the pages show; they wait for visible conditions with timeouts, n
     A's page shows a problems banner (the file set aside as `invites.json.damaged-<time>`, nothing deleted), the
     set-aside file keeps the bad bytes, the members and machines are there with B online, the invites list starts
     empty, and the banner can be dismissed;
-13. hardening: in every page `Object.prototype` is frozen (a property cannot be added to it) while an object can
+13. the computers of one account: D, a computer of Bo's account in no workspace, lists Bo's other computers on
+    its welcome page; it opens `bo-box`'s workspace (the top bar says where the window is, with the fingerprint,
+    because the computers have the same name here), starts a session there from the dialog and types a prompt
+    into it; `bo-box`'s own daemon lists the session and its own window shows what D typed; Bo then blocks D in
+    `bo-box`'s Settings, Your computers, and D's window says that the link is lost, why, and offers the way back;
+14. hardening: in every page `Object.prototype` is frozen (a property cannot be added to it) while an object can
     still take its own `toString`, and no page raised an uncaught script error in any scenario above.
 
 When a scenario fails, the test prints the end of every daemon's log and the text of every page; the later

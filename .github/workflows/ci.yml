@@ -3,7 +3,7 @@
 # (apps/desktop/src-tauri, its own Cargo workspace) on Linux. The same commands run locally: `pnpm check:rust`,
 # `pnpm check:ui` and `pnpm check:shell`; `pnpm check` runs all three (docs/DEVELOPMENT.md).
 #
-# The e2e job runs the interface against three real daemons and a dev relay in the runner's own Google Chrome
+# The e2e job runs the interface against four real daemons and a dev relay in the runner's own Google Chrome
 # (apps/desktop/e2e, `pnpm check:e2e`).
 #
 # Not checked here: the shell's window (no display) and the Worker under wrangler. No job deploys or releases

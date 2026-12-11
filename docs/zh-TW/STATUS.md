@@ -12,6 +12,28 @@
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
+- 0.8.5 之後、尚未發行的部分：同一個帳號的電腦。每一台登入同一個帳號的電腦，都透過 relay 上屬於這個帳號的房間找到彼此，
+  其中一台可以以擁有者的身分使用另一台（`smurg computers`、`smurg settings --own-computers`、app 裡的電腦清單；見
+  [DESIGN.md](../design/v0.8.0/DESIGN.md) 第 6a 節）。全部只在 Linux 上跑過，用的是 Claude Code 的替身程式和開發用 relay 的
+  dev login。2026-12-12 在這個 pull request 的分支上跑一次 `pnpm check`：406 個 Rust 測試通過、0 個失敗、1 個略過；
+  介面的單元測試 242 個（30 個檔案）和 Tauri shell 的 40 個也都通過。Rust 測試裡，在同一個測試中跑兩到三個
+  daemon 加一個 relay 的有：一台電腦列出另一台的工作區，在那裡啟動 session、輸入文字、再關閉
+  （`one_computer_uses_another_of_its_account`）；設成 `ask` 的電腦讓新的電腦等到擁有者允許為止
+  （`a_computer_that_asks_first_lets_another_in_on_its_owners_word`）；被封鎖的電腦進不來，這台也不會再去使用它
+  （`a_blocked_computer_is_not_used_from_here_either`）；另一台電腦離開時連結結束、回來後重新建立；在帳號的房間裡，
+  拿不出 relay 為它的金鑰簽的 token 的 socket 不會被放進來
+  （`a_socket_in_the_accounts_room_must_show_whose_computer_it_is`）；一台被使用中的電腦（由測試手動操控）無法把自己
+  寫的內容冒充成這台電腦的（`a_computer_in_use_cannot_pass_its_lines_off_as_this_computers`）；以及指令印出的內容
+  符合使用者的預期（`the_computers_commands_as_a_person_runs_them`）。relay 的部分：房間的准入、上限和身分 token 的
+  測試，以及 smoke test（同帳號的兩台電腦相遇、別的帳號的電腦誰也遇不到、為別的房間做的證明被拒絕）。這個 smoke test
+  對著 wrangler 本機 runtime 裡的 Worker 也通過；透過那個本機 Worker，同一個虛構帳號的兩個 daemon 列出了彼此，一個帶
+  `via` 的請求在另一台上啟動了 shell session，而帶 `via` 的 `stop` 被拒絕。14 個端對端情境通過（`pnpm check:e2e`）。
+  新的那一個：第四個 daemon 屬於 Bo 的帳號、不在任何工作區裡，它在自己的視窗裡打開 Bo 另一台電腦的工作區，在那裡啟動
+  session 並輸入文字；另一台電腦自己的視窗顯示了打進去的字；在那一台封鎖它之後，第一個視窗顯示連結中斷和原因。另外請
+  第二個、沒有參與撰寫的模型審查了 daemon 的這個部分，得到九項發現。其中八項是缺陷，都已修正，能用測試守住的也都加了
+  測試（例如：被使用中的電腦可以把自己編造的一行內容放到 app 的連線上；登出之後請求仍然被執行）。第九項是設計本身的
+  性質，現在寫在文件裡：信任會透過 shell 傳遞下去，所以只有帳號的每一台電腦都設成 `ask` 時，`ask` 才有保護作用
+  （見 [SECURITY-MODEL.md](SECURITY-MODEL.md#你的其他電腦)）。沒試過的列在下面。
 - 0.8.5 新增的部分：`smurg update`。測試在 Linux 和 macOS 上用指令的複本、對測試自己這台電腦提供的 release 執行它：
   `--check` 什麼都不下載；checksum 不對時指令維持原樣；更新會換掉檔案；release 和目前同版或更舊時什麼都不改。在 Linux 上
   另有測試確認：背景啟動的 daemon 會被停掉並由新指令重新啟動，不是背景啟動的 daemon 則繼續跑。沒有對真的 GitHub release
@@ -131,5 +153,9 @@
   螢幕上對著真的 daemon 執行；用真的 Claude Code 跑任務在新 session 裡的第一個提示；以及在 Mac 上用真的 Claude Code 確
   認：為別的成員的任務啟動的 session，把 session 變數拿掉之後（`env -u SMURG_SESSION -u SMURG_SESSION_TOKEN smurg
   grant …`）執行 `smurg grant` 會拿到 `owner_only`，這能證明 macOS 上沿著父行程往上找是有效的。
+- 同一個帳號的電腦（0.8.5 之後）的部分：共用的 relay，它要重新部署之後這個功能才能在上面運作（Worker 的新路徑只在
+  wrangler 的本機 runtime 裡跑過）；兩台真的電腦；macOS（只有 CI 的 macOS 工作跑過 Rust 測試）；新的畫面在 app 自己的
+  視窗裡（它們是在無頭 Chrome 裡透過 UI bridge、以及對著模擬的 daemon 跑的）；app 裡同一個帳號有不只一台其他電腦的
+  情況；以及一台電腦在被另一台顯示的期間進入睡眠或換網路。
 
 另外：smurg 只能在 Unix（Linux 和 macOS）上跑，不支援 Windows。

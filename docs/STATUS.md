@@ -14,6 +14,35 @@ Verified
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
+- What comes after 0.8.5 and is not released: the computers of one account. Every computer logged in to an
+  account finds the others through a room of that account at the relay, and one uses another as its owner
+  (`smurg computers`, `smurg settings --own-computers`, the app's list of computers;
+  [DESIGN.md](design/v0.8.0/DESIGN.md), section 6a). All of it ran on Linux only, with the stand-in for Claude
+  Code and the dev relay's dev login. In one run of `pnpm check` on the branch of its pull request on 2026-12-12,
+  406 Rust tests pass, none fail and one is ignored; 242 unit tests of the interface (30 files) and 40 of the
+  Tauri shell pass. Among the Rust tests, with two or three daemons and a relay in one test: one computer lists
+  another's workspaces and starts, types into and closes a session there
+  (`one_computer_uses_another_of_its_account`); a computer set to `ask` keeps a new one waiting until its owner
+  allows it (`a_computer_that_asks_first_lets_another_in_on_its_owners_word`); a blocked computer is kept out and
+  is not used from here either (`a_blocked_computer_is_not_used_from_here_either`); a link ends when the other
+  computer goes and opens again when it is back; a socket in the account's room that shows no token of the relay
+  for its key is not let in (`a_socket_in_the_accounts_room_must_show_whose_computer_it_is`); a computer in use,
+  driven by hand, cannot pass its lines off as this computer's
+  (`a_computer_in_use_cannot_pass_its_lines_off_as_this_computers`); and the commands print what a person
+  expects (`the_computers_commands_as_a_person_runs_them`). The relay's part: tests of the room's admission, its
+  limits and the identity token, and the smoke test (two computers of one account meet, another account's
+  computer meets nobody, a proof made for another room is refused). That smoke test also passed against the
+  Worker under wrangler's local runtime; through that local Worker two daemons of one made-up account listed
+  each other, a request with `via` started a shell session on the other one, and `stop` with `via` was refused.
+  The 14 end-to-end scenarios pass (`pnpm check:e2e`). The new one: a fourth daemon, of Bo's account and in no
+  workspace, opens the workspace of Bo's other computer in its window, starts a session there and types into
+  it; the other computer's own window shows what was typed; and after a block there, the first window says that
+  the link is lost and why. A review of the daemon's part by a second model that had not written it made nine
+  findings. Eight were faults and are fixed, with tests where a test can hold them (among them: a computer in
+  use could put a line of its own making on the app's connection, and requests were still served after a
+  logout). The ninth is a property of the design and is now said in the documents: trust passes on through a
+  shell, so `ask` protects only when every computer of the account is set to it
+  ([SECURITY-MODEL.md](SECURITY-MODEL.md#your-other-computers)). What was not tried is listed below.
 - What 0.8.5 adds: `smurg update`. Tests run it on Linux and macOS on a copy of the command, against releases
   served from the test's own computer: `--check` downloads nothing; a wrong checksum leaves the command as it
   was; the update replaces the file; a release that is this version or older changes nothing. On Linux a test
@@ -178,5 +207,10 @@ Not verified
   and, on a Mac with the real Claude Code, that a session started for another member's task gets `owner_only` for
   `smurg grant` with its session variables unset (`env -u SMURG_SESSION -u SMURG_SESSION_TOKEN smurg grant …`),
   which is what shows that the walk up a process's parents works on macOS.
+- Of the computers of one account (after 0.8.5): the shared relay, which must be deployed again before this
+  works there (the Worker's new paths ran under wrangler's local runtime only); two real computers; macOS (CI's
+  macOS job runs the Rust tests, nothing else did); the new screens in the app's own window (they ran in headless
+  Chrome over the UI bridge and against the mock daemon); more than one other computer of an account in the
+  app; and a computer that sleeps or changes networks while another one shows it.
 
 Also: smurg runs only on Unix (Linux and macOS); there is no Windows support.
