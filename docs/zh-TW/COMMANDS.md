@@ -34,6 +34,7 @@
 | `smurg session close <SESSION>` | 結束一個 session（自己註冊的 Claude Code 只會從清單拿掉） |
 | `smurg plugin install` | 把 smurg plugin 裝進你這個使用者的 Claude Code（`claude plugin install smurg@smurg`），給你自己啟動的 Claude Code 用（`smurg setup` 會裝它） |
 | `smurg plugin uninstall` | 把它移除 |
+| `smurg uninstall [--yes] [--keep-command]` | 把 smurg 從這台電腦移除。沒有 `--yes` 時只說明它會做什麼，不做任何更動。加上 `--yes` 會停掉 daemon（它的 session 會結束；停不掉就什麼都不刪）、從 Claude Code 移除 plugin、刪掉狀態資料夾（`~/.smurg/node` 或 `$SMURG_HOME`：這台電腦的金鑰和登入、設定、smurg 對你工作區的紀錄），再刪掉 `smurg` 指令本身（`--keep-command` 會留著；指令在 smurg app 或 AppImage 裡面時不刪，並會指出來）。不會動到的：你的專案資料夾和它們的 git worktree、shell 設定檔裡的 PATH 那一行，以及 relay 知道的資料：你的帳號、你的工作區和這台電腦在裡面的紀錄（其他成員執行 `smurg machine remove` 可以把它拿掉）。在 smurg 啟動的 session 裡不能執行；在替其他成員工作的 Claude Code 裡會回 `owner_only` |
 | `smurg plugin path` | 印出 plugin 的資料夾，只給單一 session 用：`claude --plugin-dir "$(smurg plugin path)"` |
 | `smurg attach <SESSION> [--machine <MACHINE>] [--allow-clipboard]` | 看某個 session 的終端機並在裡面打字（Ctrl-] 離開）。`--machine`：另一台機器上的 session，它的輸出會經過過濾（剪貼簿、標題和裝置控制序列都不會傳到你的終端機）。`--allow-clipboard`：讓這台機器上的 session 設定你的剪貼簿（OSC 52） |
 | `smurg worktree create <NAME>` | 建立 worktree（分支 `smurg/<NAME>`） |

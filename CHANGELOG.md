@@ -6,6 +6,18 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.8.5] (unreleased)
+
+### Added
+
+- `smurg uninstall` takes smurg off a computer. Without `--yes` it says what it would do and changes nothing.
+  With `--yes` it stops the daemon (when the daemon does not stop, nothing is removed), removes the plugin from
+  Claude Code, deletes the state folder (`~/.smurg/node` or `$SMURG_HOME`) and deletes the `smurg` command
+  itself (`--keep-command` keeps it). It leaves project folders and their git worktrees, a PATH line in the
+  shell's profile, and what the relay knows (the account, the workspaces and the computer's entry in them). It
+  does not run in a session smurg started, a Claude Code that works for another member gets `owner_only`, and
+  the plugin never approves it: an agent runs it only when its user asked.
+
 ## [0.8.4] - 2026-12-09
 
 The owner asked (2026-12-07) that Claude Code sets smurg up for its person, that other members' mail and tasks
