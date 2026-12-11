@@ -48,7 +48,7 @@ async fn main() {
         ),
         (op, params),
     ] {
-        match sup.request(&op, params, None).await {
+        match sup.request(&op, params, None, None).await {
             Ok(result) => println!("{op}: ok {result}"),
             Err(error) => println!("{op}: error {}: {}", error.code, error.message),
         }
