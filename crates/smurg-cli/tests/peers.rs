@@ -6042,10 +6042,33 @@ async fn a_computer_in_use_cannot_pass_its_lines_off_as_this_computers() {
     let v = read(&mut lines).await;
     assert_eq!((&v["via"], v["event"].as_str()), (&via, Some("inbox")), "{v}");
 
-    // Two lines in one: neither reaches the client. The connection to X ends, the open request is
-    // answered, and both lines that say so are X's.
+    // An answer to a request X was never asked (the client matches answers by their number alone, and
+    // may have that one open with A itself): it is not passed on, and the connection to X ends.
+    let unasked = r#"{"id":3,"ok":true,"result":{"made":"up"}}"#;
+    x.send_own(&mut ch, am, &answer(conn, unasked)).await;
+    let v = read(&mut lines).await;
+    assert_eq!((&v["via"], v["event"].as_str()), (&via, Some("via")), "{v}");
+    assert!(
+        v["data"]["reason"].as_str().unwrap().contains("was not asked"),
+        "{v}"
+    );
+    let first = conn;
+    loop {
+        match x.recv_own(&mut ch, am, 20).await.expect("the close") {
+            OwnMsg::CloseHost { conn: c } => {
+                assert_eq!(c, first);
+                break;
+            }
+            OwnMsg::Info { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    // Two lines in one, on the new connection the next request opens: neither reaches the client.
+    // That connection ends too, the open request is answered, and both lines that say so are X's.
     wr.write_all(ask(2).as_bytes()).await.unwrap();
-    assert_eq!(asked(&mut x, &mut ch, am, 2).await, conn);
+    let conn = asked(&mut x, &mut ch, am, 2).await;
+    assert_ne!(conn, first);
     let two = format!("{}\n{event}", r#"{"id":2,"ok":true,"result":{}}"#);
     x.send_own(&mut ch, am, &answer(conn, &two)).await;
     let v = read(&mut lines).await;

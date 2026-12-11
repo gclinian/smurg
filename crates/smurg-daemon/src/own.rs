@@ -278,16 +278,17 @@ fn tag_line(line: &str, machine: &MachineId) -> String {
 }
 
 /// A line that another computer's local API sent, made fit for a client of this daemon: `None`
-/// unless it is one JSON object. The line is written anew from what was parsed, so it is one line
-/// whatever bytes came (a line break inside it would otherwise reach the client as a second line,
-/// one that does not say where it is from), and `via` is that computer whatever the line said.
-/// With it: the id of a response line (none for an event line).
+/// unless it is one JSON object that is an event (it has `event`) or a response (it has an `id`).
+/// The line is written anew from what was parsed, so it is one line whatever bytes came (a line
+/// break inside it would otherwise reach the client as a second line, one that does not say where
+/// it is from), and `via` is that computer whatever the line said. With it: the id of a response
+/// line (none for an event line), which the caller holds against the requests it sent there.
 fn remote_line(line: &str, machine: &MachineId) -> Option<(String, Option<RequestId>)> {
     let mut obj: serde_json::Map<String, serde_json::Value> = serde_json::from_str(line).ok()?;
     obj.insert("via".to_string(), serde_json::Value::String(machine.to_string()));
     let id = match obj.contains_key("event") {
         true => None,
-        false => obj.get("id").and_then(|v| RequestId::deserialize(v).ok()),
+        false => Some(RequestId::deserialize(obj.get("id")?).ok()?),
     };
     let mut out = serde_json::to_string(&obj).ok()?;
     out.push('\n');
@@ -1774,6 +1775,12 @@ impl Actor {
                             // serves others too): its link ends, and it is told once it reads again.
                             let why = match line {
                                 None => Some("that computer sent a line that is no answer and no event"),
+                                // The client matches a response by its id alone, and the other computer
+                                // has seen ids of this client: it answers only what it was asked, never
+                                // a request the client has open with this daemon or a third computer.
+                                Some((_, Some(id))) if !l.inflight.contains(&id) => {
+                                    Some("that computer answered a request it was not asked")
+                                }
                                 Some((line, answered)) => match l.to_app.try_send(line) {
                                     Ok(()) => {
                                         if let Some(id) = answered {
@@ -1937,6 +1944,15 @@ mod tests {
         );
         // Whatever is no object is no line.
         for odd in ["", "[1]", "3", "\"x\"", "null", "nonsense", "{\"id\":1", "{} {}"] {
+            assert!(remote_line(odd, &m).is_none(), "{odd:?}");
+        }
+        // An object that is neither an event nor a response (no id, or one that is none) is no line.
+        for odd in [
+            "{}",
+            "{\"ok\":true}",
+            "{\"id\":null,\"ok\":true}",
+            "{\"id\":[1],\"ok\":true}",
+        ] {
             assert!(remote_line(odd, &m).is_none(), "{odd:?}");
         }
     }
