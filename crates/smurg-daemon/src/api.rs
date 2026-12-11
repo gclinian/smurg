@@ -190,6 +190,13 @@ impl Daemon {
             ));
         }
         let me = self.machine_name();
+        // Only over a channel that is up now, in the room of the account logged in now: a request that
+        // was still queued when the channel closed, or when the login ended or changed, is not run.
+        if !self.own_channel_is_up(from) {
+            return Err(ApiError::unavailable(format!(
+                "the channel between {me} and this computer closed"
+            )));
+        }
         match self.own_access(from) {
             smurg_proto::own::OwnAccess::Allowed => {}
             other => {

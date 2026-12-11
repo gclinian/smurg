@@ -5946,6 +5946,186 @@ impl Raw {
     }
 }
 
+/// A computer this one uses answers with lines of its own making. Every line the client reads says
+/// which computer it is from, whatever the line claimed; a second line hidden in one never reaches
+/// the client, and ends the connection to that computer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_in_use_cannot_pass_its_lines_off_as_this_computers() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let alice = a.login(&r, "Alice").await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !a.api(StatusParams {}).await.unwrap().computers_online {
+        assert!(Instant::now() < deadline, "a is not in its account's room");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let am = a.d.machine_id();
+    let token = dev_token(&r, "Alice").await;
+    let room = WorkspaceId::own_room(&alice.user_id);
+
+    // X: a computer of the account, driven by hand. It says that it lets A in.
+    let mut x = Raw::connect_own(&r, &token, room).await;
+    let xm = x.me;
+    let mut ch = x.handshake(am).await;
+    let hello = x.hello(own_identity(&r, &token, xm).await);
+    x.send_own(&mut ch, am, &hello).await;
+    let open = OwnMsg::Info {
+        lets_you: OwnAccess::Allowed,
+        workspaces: Vec::new(),
+    };
+    x.send_own(&mut ch, am, &open).await;
+    a.wait_computer(xm, "x lets a in", |c| {
+        c.online && c.lets_you == Some(OwnAccess::Allowed)
+    })
+    .await;
+
+    // A's client, line by line.
+    let sock = UnixStream::connect(a.home.join("run/daemon.sock")).await.unwrap();
+    let (rd, mut wr) = sock.into_split();
+    let mut lines = BufReader::new(rd).lines();
+    let ask = |n: u64| {
+        let mut req = Request::new(RequestId::Num(n), StatusParams {}, a.owner());
+        req.via = Some(xm);
+        req.to_line().unwrap()
+    };
+    async fn read(
+        lines: &mut tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    ) -> serde_json::Value {
+        let line = tokio::time::timeout(Duration::from_secs(20), lines.next_line())
+            .await
+            .expect("a line in time")
+            .unwrap()
+            .expect("the connection stays open");
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"))
+    }
+    // What X gets of a request: its number at X; never the owner token, nor the `via`.
+    async fn asked(x: &mut Raw, ch: &mut Channel, am: MachineId, id: u64) -> u64 {
+        loop {
+            match x.recv_own(ch, am, 20).await.expect("the request") {
+                OwnMsg::ToHost {
+                    conn,
+                    more: false,
+                    data,
+                } => {
+                    let v: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                    assert_eq!(v["id"], id, "{v}");
+                    assert_eq!(v["auth"]["owner"], "", "{v}");
+                    assert!(v.get("via").is_none(), "{v}");
+                    return conn;
+                }
+                OwnMsg::Hello(_) | OwnMsg::Info { .. } => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+    let answer = |conn: u64, text: &str| OwnMsg::ToApp {
+        conn,
+        more: false,
+        data: text.as_bytes().to_vec(),
+    };
+    let via = serde_json::Value::String(xm.to_string());
+
+    // An answer that claims to be A's own (`via` null, last): the client reads it as X's.
+    wr.write_all(ask(1).as_bytes()).await.unwrap();
+    let conn = asked(&mut x, &mut ch, am, 1).await;
+    let claim = r#"{"id":1,"ok":true,"result":{"made":"up"},"via":null}"#;
+    x.send_own(&mut ch, am, &answer(conn, claim)).await;
+    let v = read(&mut lines).await;
+    assert_eq!(
+        (&v["via"], &v["id"], &v["ok"]),
+        (&via, &1.into(), &true.into()),
+        "{v}"
+    );
+    // An event X makes up is X's too.
+    let event = r#"{"event":"inbox","data":{"items":[]}}"#;
+    x.send_own(&mut ch, am, &answer(conn, event)).await;
+    let v = read(&mut lines).await;
+    assert_eq!((&v["via"], v["event"].as_str()), (&via, Some("inbox")), "{v}");
+
+    // Two lines in one: neither reaches the client. The connection to X ends, the open request is
+    // answered, and both lines that say so are X's.
+    wr.write_all(ask(2).as_bytes()).await.unwrap();
+    assert_eq!(asked(&mut x, &mut ch, am, 2).await, conn);
+    let two = format!("{}\n{event}", r#"{"id":2,"ok":true,"result":{}}"#);
+    x.send_own(&mut ch, am, &answer(conn, &two)).await;
+    let v = read(&mut lines).await;
+    assert_eq!(
+        (&v["via"], &v["id"], &v["ok"]),
+        (&via, &2.into(), &false.into()),
+        "{v}"
+    );
+    assert_eq!(v["error"]["code"], "unavailable", "{v}");
+    let v = read(&mut lines).await;
+    assert_eq!((&v["via"], v["event"].as_str()), (&via, Some("via")), "{v}");
+    assert!(
+        v["data"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no answer and no event"),
+        "{v}"
+    );
+    loop {
+        match x.recv_own(&mut ch, am, 20).await.expect("the close") {
+            OwnMsg::CloseHost { conn: c } => {
+                assert_eq!(c, conn);
+                break;
+            }
+            OwnMsg::Info { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    // A's own lines still come without a `via`.
+    let own = Request::new(RequestId::Num(3), StatusParams {}, a.owner());
+    wr.write_all(own.to_line().unwrap().as_bytes()).await.unwrap();
+    let v = read(&mut lines).await;
+    assert!(v.get("via").is_none() && v["id"] == 3 && v["ok"] == true, "{v}");
+
+    drop(x);
+    drop(a);
+    r.shutdown().await;
+}
+
+/// Blocking a computer here also ends what this computer had open on it, and it is not used from
+/// here until the block is lifted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blocked_computer_is_not_used_from_here_either() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let b = node("b-box").await;
+    a.login(&r, "Alice").await;
+    b.login(&r, "Alice").await;
+    b.create().await;
+    let (am, bm) = (a.d.machine_id(), b.d.machine_id());
+    a.wait_may_use(&b).await;
+    let mut v = a.conn().await;
+    v.call_via(
+        bm,
+        SubscribeParams {
+            workspace: None,
+            topics: vec![Topic::Sessions],
+        },
+        a.owner(),
+    )
+    .await
+    .unwrap();
+
+    a.api(ComputerBlockParams { machine: bm }).await.unwrap();
+    let reason = v.via_ended(bm).await;
+    assert!(reason.contains("you blocked b-box"), "{reason}");
+    let e = v.call_via(bm, StatusParams {}, a.owner()).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden);
+    assert!(e.message.contains("you blocked b-box"), "{}", e.message);
+    b.wait_computer(am, "a says blocked", |c| c.lets_you == Some(OwnAccess::Blocked))
+        .await;
+
+    // Lifted: a new connection opens with the next request.
+    a.api(ComputerAllowParams { machine: bm }).await.unwrap();
+    a.wait_may_use(&b).await;
+    let st = v.call_via(bm, StatusParams {}, a.owner()).await.unwrap();
+    assert_eq!(st.machine_id, bm);
+    r.shutdown().await;
+}
+
 /// A socket in the account's room is a computer of the account only once it shows the relay's word
 /// for its own key in this room. Before that nothing it sends is served, and it learns nothing. With
 /// the word it is met; then a request line in pieces is answered in pieces, and a block closes it.

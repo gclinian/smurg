@@ -72,6 +72,8 @@ const TOKEN_REUSE: Duration = Duration::from_secs(120);
 const OLD_RELAY_WAIT: Duration = Duration::from_secs(3600);
 /// The most computers `computers.json` keeps.
 const MAX_KNOWN: usize = 64;
+/// The most requests of one connection that wait for an answer from another computer.
+const MAX_INFLIGHT: usize = 1024;
 
 /// The account's room and what this computer knows about the account's other computers.
 pub(crate) struct Own {
@@ -79,8 +81,9 @@ pub(crate) struct Own {
     known: Mutex<Computers>,
     /// `computers.json` could not be read at the start and was set aside.
     damaged: AtomicBool,
-    /// This computer's identity token for the room, and when it was made.
-    token: tokio::sync::Mutex<Option<(UserId, String, Instant)>>,
+    /// This computer's identity token for the room: the relay and the account it is for, the token,
+    /// and when it was made.
+    token: tokio::sync::Mutex<Option<(String, UserId, String, Instant)>>,
 }
 
 impl Default for Own {
@@ -119,6 +122,9 @@ pub(crate) struct OwnShared {
     /// The account.
     pub user: UserId,
     inner: Mutex<OwnInner>,
+    /// Counts the changes of the setting, the decisions and this computer's workspaces. Every actor
+    /// watches it: unlike a message in an actor's queue, it cannot be lost when the queue is full.
+    changed: watch::Sender<u64>,
 }
 
 #[derive(Default)]
@@ -149,8 +155,6 @@ pub(crate) enum OwnIn {
     Dial,
     /// The relay could not deliver a frame to the computer.
     Unreachable,
-    /// The setting, a decision or this computer's workspaces changed.
-    Changed,
 }
 
 /// An established channel to another computer of the account.
@@ -273,20 +277,38 @@ fn tag_line(line: &str, machine: &MachineId) -> String {
     }
 }
 
-/// The id of a response line; `None` for an event line and for anything else.
-fn response_id(line: &str) -> Option<RequestId> {
-    #[derive(Deserialize)]
-    struct Probe {
-        #[serde(default)]
-        id: Option<RequestId>,
-        #[serde(default)]
-        event: Option<serde::de::IgnoredAny>,
-    }
-    let p: Probe = serde_json::from_str(line).ok()?;
-    if p.event.is_some() {
-        return None;
-    }
-    p.id
+/// A line that another computer's local API sent, made fit for a client of this daemon: `None`
+/// unless it is one JSON object. The line is written anew from what was parsed, so it is one line
+/// whatever bytes came (a line break inside it would otherwise reach the client as a second line,
+/// one that does not say where it is from), and `via` is that computer whatever the line said.
+/// With it: the id of a response line (none for an event line).
+fn remote_line(line: &str, machine: &MachineId) -> Option<(String, Option<RequestId>)> {
+    let mut obj: serde_json::Map<String, serde_json::Value> = serde_json::from_str(line).ok()?;
+    obj.insert("via".to_string(), serde_json::Value::String(machine.to_string()));
+    let id = match obj.contains_key("event") {
+        true => None,
+        false => obj.get("id").and_then(|v| RequestId::deserialize(v).ok()),
+    };
+    let mut out = serde_json::to_string(&obj).ok()?;
+    out.push('\n');
+    Some((out, id))
+}
+
+/// Which computer the full list forgets for a new one: one that waits before one that is let in,
+/// one without a channel now before one with, the one not seen for the longest first. Never a
+/// blocked one: a block holds until its owner lifts it.
+fn forget_index(list: &[KnownComputer], online: &BTreeSet<MachineId>) -> Option<usize> {
+    list.iter()
+        .enumerate()
+        .filter(|(_, c)| c.decision != Decision::Blocked)
+        .min_by_key(|(_, c)| {
+            (
+                c.decision != Decision::Waiting,
+                online.contains(&c.machine_id),
+                c.last_seen,
+            )
+        })
+        .map(|(i, _)| i)
 }
 
 /// A connection of the local API's server that reaches another computer of the account.
@@ -353,6 +375,22 @@ impl Daemon {
             return;
         };
         let user = creds.account.user_id.clone();
+        let mut ctl = lock(&self.net.own.ctl);
+        if let Some(c) = ctl.as_ref()
+            && !c.task.is_finished()
+            && c.shared.user == user
+        {
+            return;
+        }
+        // The room of another account (or one that ended) goes first, with its channels: from here on
+        // none of its computers is served (`own_channel_is_up`), whatever the list below says.
+        if let Some(old) = ctl.take() {
+            let _ = old.stop.send(true);
+            let mut i = old.shared.inner();
+            i.actors.clear();
+            i.peers.clear();
+            i.online = false;
+        }
         {
             // A list that was written for another account is not this account's.
             let mut known = lock(&self.net.own.known);
@@ -364,21 +402,11 @@ impl Daemon {
                 self.persist.write(self.paths.computers(), json_bytes(&*known));
             }
         }
-        let mut ctl = lock(&self.net.own.ctl);
-        if let Some(c) = ctl.as_ref()
-            && !c.task.is_finished()
-            && c.shared.user == user
-        {
-            return;
-        }
-        if let Some(old) = ctl.take() {
-            let _ = old.stop.send(true);
-            old.shared.inner().actors.clear();
-        }
         let shared = Arc::new(OwnShared {
             room: WorkspaceId::own_room(&user),
             user,
             inner: Mutex::new(OwnInner::default()),
+            changed: watch::channel(0).0,
         });
         let (stop, stop_rx) = watch::channel(false);
         let task = tokio::spawn(own_loop(self.clone(), shared.clone(), stop_rx));
@@ -409,14 +437,26 @@ impl Daemon {
         self.own_shared().and_then(|s| s.inner().peers.get(m).cloned())
     }
 
+    /// True while a channel to `m` is up whose hello was checked, in the room of the account this
+    /// computer is logged in to now. Only such a computer is served: a request that was still queued
+    /// when its channel closed, or when the login ended or changed, is not.
+    pub(crate) fn own_channel_is_up(&self, m: &MachineId) -> bool {
+        let Some(s) = self.own_shared() else {
+            return false;
+        };
+        let logged_in = self
+            .state()
+            .credentials
+            .as_ref()
+            .is_some_and(|c| c.account.user_id == s.user);
+        logged_in && s.inner().peers.contains_key(m)
+    }
+
     /// The setting, a decision or this computer's workspaces changed: every channel says what is new
     /// and closes what is no longer let in.
     pub(crate) fn own_changed(&self) {
         if let Some(s) = self.own_shared() {
-            let actors: Vec<mpsc::Sender<OwnIn>> = s.inner().actors.values().cloned().collect();
-            for a in actors {
-                let _ = a.try_send(OwnIn::Changed);
-            }
+            s.changed.send_modify(|n| *n = n.wrapping_add(1));
         }
     }
 
@@ -437,6 +477,12 @@ impl Daemon {
     fn own_meet(&self, m: &MachineId, key: &[u8; 32], name: &str) -> OwnAccess {
         let policy = self.settings().own_computers;
         let now = util::now_ms();
+        // Before the list is locked: the computers with a channel now.
+        let online: BTreeSet<MachineId> = self
+            .own_shared()
+            .map(|s| s.inner().peers.keys().copied().collect())
+            .unwrap_or_default();
+        let mut forgot = false;
         let mut known = lock(&self.net.own.known);
         match known.computers.iter_mut().find(|c| c.machine_id == *m) {
             Some(c) => {
@@ -449,18 +495,14 @@ impl Daemon {
             }
             None => {
                 if known.computers.len() >= MAX_KNOWN {
-                    // The one not seen for the longest goes; a blocked one only when all are blocked.
-                    let oldest = |blocked: bool| {
-                        known
-                            .computers
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, c)| (c.decision == Decision::Blocked) == blocked)
-                            .min_by_key(|(_, c)| c.last_seen)
-                            .map(|(i, _)| i)
-                    };
-                    if let Some(i) = oldest(false).or_else(|| oldest(true)) {
-                        known.computers.remove(i);
+                    match forget_index(&known.computers, &online) {
+                        Some(i) => {
+                            known.computers.remove(i);
+                            forgot = true;
+                        }
+                        // Every one is blocked, and a block is never forgotten: the new computer is not
+                        // remembered. It gets what the setting gives a computer nothing was decided about.
+                        None => return access_of(policy, None),
                     }
                 }
                 known.computers.push(KnownComputer {
@@ -484,7 +526,21 @@ impl Daemon {
             .find(|c| c.machine_id == *m)
             .map(|c| c.decision);
         self.persist.write(self.paths.computers(), json_bytes(&*known));
+        drop(known);
+        if forgot {
+            // The forgotten computer may have a channel: it says anew what it may do here.
+            self.own_changed();
+        }
         access_of(policy, decision)
+    }
+
+    /// A channel to `m` closed: the list says when the computer was last there.
+    fn own_seen(&self, m: &MachineId) {
+        let mut known = lock(&self.net.own.known);
+        if let Some(c) = known.computers.iter_mut().find(|c| c.machine_id == *m) {
+            c.last_seen = util::now_ms();
+            self.persist.write(self.paths.computers(), json_bytes(&*known));
+        }
     }
 
     /// `computer.allow` and `computer.block`.
@@ -588,16 +644,17 @@ impl Daemon {
 
     /// An identity token of the relay for this computer's key in the account's room.
     async fn own_identity_token(&self, user: &UserId) -> ApiResult<String> {
+        let (c, o) = self.credentials()?;
+        if &c.account.user_id != user {
+            return Err(ApiError::new(ErrorCode::NotLoggedIn, "the login changed"));
+        }
         let mut cache = self.net.own.token.lock().await;
-        if let Some((u, t, at)) = cache.as_ref()
+        if let Some((origin, u, t, at)) = cache.as_ref()
+            && origin == &o.origin
             && u == user
             && at.elapsed() < TOKEN_REUSE
         {
             return Ok(t.clone());
-        }
-        let (c, o) = self.credentials()?;
-        if &c.account.user_id != user {
-            return Err(ApiError::new(ErrorCode::NotLoggedIn, "the login changed"));
         }
         let r: IdentityResponse = net::post_json(
             &o,
@@ -608,7 +665,12 @@ impl Daemon {
             },
         )
         .await?;
-        *cache = Some((user.clone(), r.identity_token.clone(), Instant::now()));
+        *cache = Some((
+            o.origin.clone(),
+            user.clone(),
+            r.identity_token.clone(),
+            Instant::now(),
+        ));
         Ok(r.identity_token)
     }
 
@@ -727,8 +789,24 @@ impl Daemon {
             Ok(l) => l,
             Err(e) => return Some(respond(id, Err(ApiError::internal(e.to_string())))),
         };
-        if let Some(l) = lock(&h.links).get_mut(&number) {
-            l.inflight.push(id.clone());
+        {
+            let mut links = lock(&h.links);
+            if let Some(l) = links.get_mut(&number) {
+                if l.inflight.len() >= MAX_INFLIGHT {
+                    drop(links);
+                    return Some(tag_line(
+                        &respond(
+                            id,
+                            Err(ApiError::unavailable(format!(
+                                "{MAX_INFLIGHT} requests of this connection wait for an answer from {}",
+                                h.name
+                            ))),
+                        ),
+                        &machine,
+                    ));
+                }
+                l.inflight.push(id.clone());
+            }
         }
         let bytes = line.trim_end_matches('\n').as_bytes();
         for (more, piece) in line_pieces(bytes) {
@@ -1046,7 +1124,9 @@ struct Incoming {
     tx: mpsc::Sender<Inbound>,
     /// The pieces of the line that is arriving.
     buf: Vec<u8>,
-    task: JoinHandle<()>,
+    /// This connection among all the actor ever served: its task says this number when it ends, so
+    /// the end of an earlier connection is not taken for the end of a later one with the same `conn`.
+    serial: u64,
 }
 
 struct Actor {
@@ -1070,6 +1150,12 @@ struct Actor {
     /// Refusals and closes sent for connections that do not exist: a burst, then a few per second.
     stray_budget: Bucket,
     last_stray_close: Instant,
+    /// Changes of the other computer's `Info` told to the subscribers at once: a burst, then one a
+    /// second; `info_due` is when a change that had to wait is told.
+    info_budget: Bucket,
+    info_due: Option<Instant>,
+    /// Numbers the connections the other computer opened here, for [`Actor::host_done`].
+    next_serial: u64,
 }
 
 async fn run_actor(
@@ -1080,6 +1166,7 @@ async fn run_actor(
     mut rx: mpsc::Receiver<OwnIn>,
 ) {
     let (done, mut done_rx) = mpsc::channel::<u64>(MAX_OWN_CONNECTIONS * 2);
+    let mut changed = shared.changed.subscribe();
     let mut a = Actor {
         me: d.machine_id(),
         d,
@@ -1099,6 +1186,9 @@ async fn run_actor(
         last_stray_close: Instant::now()
             .checked_sub(Duration::from_secs(2))
             .unwrap_or_else(Instant::now),
+        info_budget: Bucket::new(16.0, 1.0),
+        info_due: None,
+        next_serial: 0,
     };
     loop {
         let timer = a.next_timer();
@@ -1116,9 +1206,9 @@ async fn run_actor(
                         a.teardown(false).await;
                     }
                 }
-                Some(OwnIn::Changed) => a.tell().await,
             },
-            Some(conn) = done_rx.recv() => a.host_done(conn).await,
+            Ok(()) = changed.changed() => a.tell().await,
+            Some(serial) = done_rx.recv() => a.host_done(serial).await,
             m = recv_out(&mut a.out_rx) => match m {
                 Some(msg) => {
                     a.seal_and_send(&msg).await;
@@ -1147,16 +1237,21 @@ impl Actor {
 
     fn next_timer(&self) -> Instant {
         let far = Instant::now() + Duration::from_secs(3600);
-        match &self.chan {
+        let chan = match &self.chan {
             Chan::Idle if self.should_dial() => self.next_dial,
             Chan::Idle => far,
             Chan::Hs { deadline, .. } => *deadline,
             Chan::Up { deadline, .. } => deadline.unwrap_or(far),
-        }
+        };
+        self.info_due.map_or(chan, |t| t.min(chan))
     }
 
     async fn on_timer(&mut self) {
         let now = Instant::now();
+        if self.info_due.is_some_and(|t| now >= t) {
+            self.info_due = None;
+            self.d.computers_changed();
+        }
         match &self.chan {
             Chan::Idle => {
                 if self.should_dial() && now >= self.next_dial {
@@ -1387,12 +1482,33 @@ impl Actor {
                     return;
                 }
                 if let Some(h) = &self.handle {
-                    let workspaces = workspaces.into_iter().filter(OwnWorkspace::is_clean).collect();
-                    *lock(&h.info) = (Some(lets_you), workspaces);
+                    let new = (
+                        Some(lets_you),
+                        workspaces
+                            .into_iter()
+                            .filter(OwnWorkspace::is_clean)
+                            .collect::<Vec<_>>(),
+                    );
+                    let changed = {
+                        let mut info = lock(&h.info);
+                        let changed = *info != new;
+                        *info = new;
+                        changed
+                    };
                     if !lets_you.allowed() {
                         h.fail_links(&format!("{} no longer lets this computer in", h.name));
                     }
-                    self.d.computers_changed();
+                    // The newest state is always kept; the subscribers are told of a change at once
+                    // while the budget lasts, and else within a second (a computer that sends `Info`
+                    // after `Info` does not make this one publish as fast).
+                    if changed {
+                        if self.info_budget.take() {
+                            self.info_due = None;
+                            self.d.computers_changed();
+                        } else if self.info_due.is_none() {
+                            self.info_due = Some(Instant::now() + Duration::from_secs(1));
+                        }
+                    }
                 }
             }
             (true, OwnMsg::ToHost { conn, more, data }) => self.host_line(conn, more, data).await,
@@ -1484,6 +1600,12 @@ impl Actor {
         if !access.allowed() {
             self.refuse_all(access).await;
         }
+        if access == OwnAccess::Blocked
+            && let Some(h) = &self.handle
+        {
+            // Blocked here: this computer does not use it either (`via_target` refuses new requests).
+            h.fail_links(&format!("you blocked {} on this computer", h.name));
+        }
         let now = (access, workspaces);
         if self.told.as_ref() == Some(&now) {
             return;
@@ -1554,7 +1676,9 @@ impl Actor {
             let peer = self.peer;
             let out = h.out.clone();
             let done = self.done.clone();
-            let task = tokio::spawn(async move {
+            self.next_serial += 1;
+            let serial = self.next_serial;
+            tokio::spawn(async move {
                 let serve = tokio::spawn(serve_conn(d, in_rx, out_tx, Peer::Own(peer)));
                 'lines: while let Some(line) = out_rx.recv().await {
                     let bytes = line.trim_end_matches('\n').as_bytes();
@@ -1573,14 +1697,14 @@ impl Actor {
                 // (the actor drops them); nothing more is read from it.
                 drop(out_rx);
                 let _ = serve.await;
-                let _ = done.send(conn).await;
+                let _ = done.send(serial).await;
             });
             self.incoming.insert(
                 conn,
                 Incoming {
                     tx: in_tx,
                     buf: Vec::new(),
-                    task,
+                    serial,
                 },
             );
         }
@@ -1606,8 +1730,13 @@ impl Actor {
 
     /// A connection the other computer opened here ended by itself (the daemon stops, a line was too
     /// long): tell the other side, unless it closed the connection itself.
-    async fn host_done(&mut self, conn: u64) {
-        if self.incoming.get(&conn).is_some_and(|i| i.task.is_finished()) {
+    async fn host_done(&mut self, serial: u64) {
+        let conn = self
+            .incoming
+            .iter()
+            .find(|(_, i)| i.serial == serial)
+            .map(|(c, _)| *c);
+        if let Some(conn) = conn {
             let me = self.d.machine_name();
             let reason = if *self.d.shutdown_rx().borrow() {
                 format!("the smurg daemon on {me} stopped")
@@ -1637,21 +1766,27 @@ impl Actor {
                     } else {
                         l.buf.extend_from_slice(&data);
                         if !more {
-                            let line = String::from_utf8_lossy(&std::mem::take(&mut l.buf)).into_owned();
-                            let answered = response_id(&line);
+                            let bytes = std::mem::take(&mut l.buf);
+                            let line = std::str::from_utf8(&bytes)
+                                .ok()
+                                .and_then(|t| remote_line(t, &self.peer));
                             // A local API connection that does not read is not waited for (the channel
                             // serves others too): its link ends, and it is told once it reads again.
-                            if l.to_app.try_send(tag_line(&line, &self.peer)).is_ok() {
-                                if let Some(id) = answered {
-                                    l.inflight.retain(|x| x != &id);
-                                }
-                            } else {
+                            let why = match line {
+                                None => Some("that computer sent a line that is no answer and no event"),
+                                Some((line, answered)) => match l.to_app.try_send(line) {
+                                    Ok(()) => {
+                                        if let Some(id) = answered {
+                                            l.inflight.retain(|x| x != &id);
+                                        }
+                                        None
+                                    }
+                                    Err(_) => Some("this connection read too slowly what that computer sent"),
+                                },
+                            };
+                            if let Some(why) = why {
                                 if let Some(l) = links.remove(&conn) {
-                                    end_link(
-                                        &self.peer,
-                                        l,
-                                        "this connection read too slowly what that computer sent",
-                                    );
+                                    end_link(&self.peer, l, why);
                                 }
                                 close = true;
                             }
@@ -1673,16 +1808,21 @@ impl Actor {
         self.chan = Chan::Idle;
         self.out_rx = None;
         self.told = None;
+        self.info_due = None;
+        let handle = self.handle.take();
+        if let Some(h) = &handle {
+            // Out of the served computers first: a request still queued for one of the servers below
+            // is refused from here on (`own_channel_is_up`).
+            let mut i = self.shared.inner();
+            if i.peers.get(&self.peer).is_some_and(|p| Arc::ptr_eq(p, h)) {
+                i.peers.remove(&self.peer);
+            }
+        }
         // The servers of the other computer's connections end with their request queues.
         self.incoming.clear();
-        if let Some(h) = self.handle.take() {
-            {
-                let mut i = self.shared.inner();
-                if i.peers.get(&self.peer).is_some_and(|p| Arc::ptr_eq(p, &h)) {
-                    i.peers.remove(&self.peer);
-                }
-            }
+        if let Some(h) = handle {
             h.fail_links(&format!("the channel to {} closed", h.name));
+            self.d.own_seen(&self.peer);
             self.d.computers_changed();
         }
         if send_close && was {
@@ -1747,18 +1887,90 @@ mod tests {
     }
 
     #[test]
-    fn only_a_response_has_a_response_id() {
+    fn a_line_from_another_computer_is_written_anew() {
+        let m = machine(1);
+        let via = serde_json::Value::String(m.to_string());
+        // A response: marked, and its id found.
+        let (line, id) = remote_line("{\"id\":\"a-1\",\"ok\":true,\"result\":{}}", &m).unwrap();
+        assert_eq!(id, Some(RequestId::Str("a-1".into())));
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(
-            response_id("{\"id\":\"a-1\",\"ok\":true,\"result\":{}}"),
-            Some(RequestId::Str("a-1".into()))
+            (&v["via"], &v["id"], &v["ok"]),
+            (&via, &"a-1".into(), &true.into())
         );
-        assert_eq!(
-            response_id("{\"id\":3,\"ok\":false,\"error\":{\"code\":\"x\",\"message\":\"y\"}}"),
-            Some(RequestId::Num(3))
+        let (_, id) = remote_line(
+            "{\"id\":3,\"ok\":false,\"error\":{\"code\":\"x\",\"message\":\"y\"}}",
+            &m,
+        )
+        .unwrap();
+        assert_eq!(id, Some(RequestId::Num(3)));
+        // An event has no response id, whatever it carries.
+        for ev in [
+            "{\"event\":\"inbox\",\"data\":{\"id\":3}}",
+            "{\"id\":3,\"event\":\"inbox\",\"data\":{}}",
+        ] {
+            let (line, id) = remote_line(ev, &m).unwrap();
+            assert_eq!(id, None, "{ev}");
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!((&v["via"], v["event"].as_str()), (&via, Some("inbox")));
+        }
+        // What the line says about `via` does not count: not another computer, not "none" at its end.
+        let other = machine(2);
+        for claim in [
+            format!("{{\"via\":\"{other}\",\"id\":1,\"ok\":true}}"),
+            "{\"id\":1,\"ok\":true,\"via\":null}".to_string(),
+            format!("{{\"id\":1,\"via\":\"{m}\",\"ok\":true,\"via\":null}}"),
+        ] {
+            let (line, _) = remote_line(&claim, &m).unwrap();
+            assert_eq!(line.matches("\"via\"").count(), 1, "{line}");
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(v["via"], via, "{claim}");
+        }
+        // A second line hidden in the first, by a line break between or inside: one line comes out, or
+        // none. A client never reads a line of the other computer's that does not say where it is from.
+        let hidden = "{\"id\":1,\"ok\":true}\n{\"event\":\"inbox\",\"data\":{\"items\":[]}}";
+        assert!(remote_line(hidden, &m).is_none());
+        let (line, _) = remote_line("{\"id\":1,\n\"ok\":true,\r\n\"result\":{\"a\":\n1}}", &m).unwrap();
+        assert!(
+            line.ends_with('\n') && !line.trim_end_matches('\n').contains(['\n', '\r']),
+            "{line:?}"
         );
-        assert_eq!(response_id("{\"event\":\"inbox\",\"data\":{\"id\":3}}"), None);
-        assert_eq!(response_id("{\"id\":3,\"event\":\"inbox\",\"data\":{}}"), None);
-        assert_eq!(response_id("not json"), None);
+        // Whatever is no object is no line.
+        for odd in ["", "[1]", "3", "\"x\"", "null", "nonsense", "{\"id\":1", "{} {}"] {
+            assert!(remote_line(odd, &m).is_none(), "{odd:?}");
+        }
+    }
+
+    #[test]
+    fn the_full_list_forgets_a_waiting_computer_first_and_never_a_blocked_one() {
+        let entry = |n: u8, decision: Decision, last_seen: u64| KnownComputer {
+            machine_id: machine(n),
+            key: String::new(),
+            name: format!("c{n}"),
+            decision,
+            first_seen: 0,
+            last_seen,
+        };
+        let none = BTreeSet::new();
+        // A computer that waits goes before one that is let in, however old that one is.
+        let list = [
+            entry(1, Decision::Allowed, 10),
+            entry(2, Decision::Waiting, 500),
+            entry(3, Decision::Waiting, 400),
+            entry(4, Decision::Blocked, 1),
+        ];
+        assert_eq!(forget_index(&list, &none), Some(2));
+        // Among the ones let in: one without a channel first, then the one not seen for the longest.
+        let list = [
+            entry(1, Decision::Allowed, 10),
+            entry(2, Decision::Allowed, 20),
+            entry(3, Decision::Blocked, 1),
+        ];
+        assert_eq!(forget_index(&list, &none), Some(0));
+        assert_eq!(forget_index(&list, &BTreeSet::from([machine(1)])), Some(1));
+        // A block is never forgotten.
+        let list = [entry(1, Decision::Blocked, 1), entry(2, Decision::Blocked, 2)];
+        assert_eq!(forget_index(&list, &none), None);
     }
 
     #[test]
