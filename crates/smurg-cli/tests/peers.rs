@@ -5472,7 +5472,11 @@ async fn one_computer_uses_another_of_its_account() {
         (seen.workspaces[0].id, seen.workspaces[0].name.as_str()),
         (ws, "team")
     );
-    assert_eq!(seen.workspaces[0].folder, b.proj.to_string_lossy());
+    // The folder as the daemon keeps it: resolved (on macOS `/tmp` is a link to `/private/tmp`).
+    assert_eq!(
+        seen.workspaces[0].folder,
+        std::fs::canonicalize(&b.proj).unwrap().to_string_lossy()
+    );
     assert_eq!(seen.fingerprint.replace('-', ""), bm.to_string()[..16]);
     let back = b.wait_may_use(&a).await;
     assert!(back.workspaces.is_empty());
