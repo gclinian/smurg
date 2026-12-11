@@ -23,6 +23,7 @@
 use crate::b64::Base64Bytes;
 use crate::error::ErrorCode;
 use crate::ids::{InboxItemId, InviteId, MachineId, MailId, SessionId, TaskId, UserId, WorkspaceId};
+use crate::own::{OwnAccess, OwnWorkspace};
 use crate::roster::MemberRole;
 use crate::types::{
     AgentInfo, FileEntry, FileRef, Grant, GrantView, InboxAnswer, InboxItem, MailKind, MailPolicy, MailView,
@@ -139,7 +140,8 @@ impl OpAuth {
     }
 }
 
-/// A request: `{id, op, params, auth}`.
+/// A request: `{id, op, params, auth}`, and `via` for a request that another computer of the owner's
+/// account is to run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Request {
@@ -150,6 +152,14 @@ pub struct Request {
     pub op: Op,
     /// Who calls.
     pub auth: Auth,
+    /// Another computer of the owner's account (section 6a): the daemon checks the owner's auth and
+    /// hands the request to that computer's daemon, which runs it as its owner. The response comes
+    /// back with the same id, and every line from that computer (its events too) carries `via` with
+    /// its machine id. A daemon whose `status.api` is below 2 does not know the field and would run
+    /// the request itself: a client sends `via` only to a daemon with `api` 2 or higher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub via: Option<MachineId>,
 }
 
 impl Request {
@@ -159,6 +169,7 @@ impl Request {
             id: id.into(),
             op: params.into_op(),
             auth,
+            via: None,
         }
     }
 
@@ -386,9 +397,18 @@ macro_rules! ops {
     };
 }
 
+/// The `api` from which a daemon has the machine's default grant, `settings.set`, registering with
+/// `auto` and "always" for held tasks (smurg 0.8.4).
+pub const API_SETTINGS: u32 = 1;
+/// The `api` from which a daemon has the computers of one account (section 6a): [`Request::via`],
+/// `computer.allow`, `computer.block`, `computer.leave`, `own_computers` in the settings and the
+/// topic `computers`.
+pub const API_COMPUTERS: u32 = 2;
 /// The local API's capability number, answered in [`StatusResult::api`]. A later change that adds ops
-/// the CLI must not call on an older daemon raises it.
-pub const LOCAL_API: u32 = 1;
+/// the CLI must not call on an older daemon raises it. A caller asks for the number of the thing it
+/// needs ([`API_SETTINGS`], [`API_COMPUTERS`]), not for this one: a daemon that is one step behind
+/// still does everything it knows.
+pub const LOCAL_API: u32 = API_COMPUTERS;
 
 ops! {
     /// The daemon's state.
@@ -436,6 +456,12 @@ ops! {
     GrantDefault = "grant.default", Owner, GrantDefaultParams => GrantDefaultResult;
     /// Change the machine's settings; answers them all.
     SettingsSet = "settings.set", Owner, SettingsSetParams => SettingsResult;
+    /// Let another computer of the owner's account use this one (section 6a).
+    ComputerAllow = "computer.allow", Owner, ComputerAllowParams => ComputersResult;
+    /// Keep another computer of the owner's account out of this one (section 6a).
+    ComputerBlock = "computer.block", Owner, ComputerBlockParams => ComputersResult;
+    /// Close this connection's connection to another computer of the account ([`Request::via`]).
+    ComputerLeave = "computer.leave", Owner, ComputerLeaveParams => Empty;
     /// The inbox.
     InboxList = "inbox.list", Owner, InboxListParams => InboxListResult;
     /// Answer an inbox item.
@@ -736,6 +762,9 @@ pub enum Topic {
     Files,
     /// [`Event::Doc`] (for open documents).
     Doc,
+    /// [`Event::Computers`]. A daemon whose `status.api` is below 2 does not know this topic and
+    /// refuses a `subscribe` that names it.
+    Computers,
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -795,6 +824,81 @@ pub struct StatusResult {
     /// The log of a daemon started in the background (`run/daemon.log`), when it exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// What this computer lets the other computers of its owner's account do (section 6a). Absent, as
+    /// from a daemon with `api` below 2, there is no such thing: the value read then means nothing.
+    #[serde(default)]
+    pub own_computers: OwnPolicy,
+    /// The other computers of the account this one has met, the ones first seen first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computers: Vec<ComputerView>,
+    /// This computer is in its account's room at the relay.
+    #[serde(default)]
+    pub computers_online: bool,
+    /// Why it is not, when the relay or the login is the reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computers_error: Option<String>,
+}
+
+/// What a computer lets the other computers of its owner's account do (`settings.set`, `smurg
+/// settings --own-computers`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum OwnPolicy {
+    /// Every computer that is logged in to the account may use this one, unless it was blocked.
+    #[default]
+    Allow,
+    /// A computer this one has not met waits for the owner's word (`computer.allow`).
+    Ask,
+    /// No other computer may use this one.
+    Off,
+}
+
+impl OwnPolicy {
+    /// The word of `smurg settings --own-computers`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OwnPolicy::Allow => "allow",
+            OwnPolicy::Ask => "ask",
+            OwnPolicy::Off => "off",
+        }
+    }
+}
+
+/// Another computer of the owner's account, as `status` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ComputerView {
+    /// Its machine id.
+    pub machine_id: MachineId,
+    /// Its name, as it last said.
+    pub name: String,
+    /// It is in the account's room and has a channel to this computer now.
+    pub online: bool,
+    /// What this computer lets it do.
+    pub access: OwnAccess,
+    /// What it lets this computer do, as it last said; absent while it is not online.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub lets_you: Option<OwnAccess>,
+    /// The fingerprint of its key: the first 16 characters of its machine id in groups of four, to
+    /// compare with the machine id that `smurg status` prints on that computer.
+    pub fingerprint: String,
+    /// Its smurg version, as it last said; absent while it is not online.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub version: Option<String>,
+    /// Its local API number, as it last said; absent while it is not online.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub api: Option<u32>,
+    /// When this computer first met it (milliseconds since the epoch).
+    pub first_seen: u64,
+    /// When this computer last had a channel to it.
+    pub last_seen: u64,
+    /// Its workspaces, as it last said; none while it is not online.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<OwnWorkspace>,
 }
 
 /// A device-code login in progress, as `status` shows it.
@@ -1218,6 +1322,10 @@ pub struct SettingsSetParams {
     /// without Claude Code's question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approve_messages: Option<bool>,
+    /// What this computer lets the other computers of its owner's account do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub own_computers: Option<OwnPolicy>,
 }
 
 /// The machine's settings (`settings.set` result).
@@ -1232,6 +1340,46 @@ pub struct SettingsResult {
     /// without Claude Code's question. Absent, as from an older daemon, reads true.
     #[serde(default = "yes")]
     pub approve_messages: bool,
+    /// What this computer lets the other computers of its owner's account do. Absent, as from a daemon
+    /// with `api` below 2, there is no such thing.
+    #[serde(default)]
+    pub own_computers: OwnPolicy,
+}
+
+/// `computer.allow`: the computer may use this one from now on (also one that was blocked).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ComputerAllowParams {
+    /// The computer, as `status.computers` lists it.
+    pub machine: MachineId,
+}
+
+/// `computer.block`: the computer may not use this one; what it has open here closes at once. It
+/// stays blocked until `computer.allow`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ComputerBlockParams {
+    /// The computer, as `status.computers` lists it.
+    pub machine: MachineId,
+}
+
+/// `computer.leave`: closes the connection that this client's requests with [`Request::via`] opened
+/// on that computer. What it subscribed to, attached and opened there ends; requests without an
+/// answer yet are answered `unavailable`, and no `via` event follows. The next request with that
+/// `via` opens a new connection. Nothing happens when there is none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ComputerLeaveParams {
+    /// The computer.
+    pub machine: MachineId,
+}
+
+/// The answer of `computer.allow` and `computer.block`: the computers as `status` lists them now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ComputersResult {
+    /// The other computers of the account.
+    pub computers: Vec<ComputerView>,
 }
 
 /// `inbox.list`.
@@ -2130,12 +2278,19 @@ pub enum Event {
     Files(FilesEvent),
     /// A shared document changed.
     Doc(DocEvent),
+    /// The other computers of the account changed (one came or went, what one lets the other do,
+    /// a workspace list). It belongs to no workspace: a subscription for one workspace gets it too.
+    Computers(ComputersEvent),
+    /// The connection to another computer of the account ended ([`Request::via`]). Sent to the
+    /// connection that used it, whatever it subscribed to; no topic asks for it.
+    Via(ViaEvent),
 }
 
 impl Event {
-    /// The topic of this event.
-    pub fn topic(&self) -> Topic {
-        match self {
+    /// The topic of this event; none for [`Event::Via`], which no subscription carries.
+    pub fn topic(&self) -> Option<Topic> {
+        Some(match self {
+            Event::Computers(_) => Topic::Computers,
             Event::Sessions(_) => Topic::Sessions,
             Event::Output(_) => Topic::Output,
             Event::Roster(_) => Topic::Roster,
@@ -2145,13 +2300,40 @@ impl Event {
             Event::Tasks(_) => Topic::Tasks,
             Event::Files(_) => Topic::Files,
             Event::Doc(_) => Topic::Doc,
-        }
+            Event::Via(_) => return None,
+        })
     }
 
     /// The JSON line (with the trailing newline).
     pub fn to_line(&self) -> crate::Result<String> {
         to_line(self)
     }
+}
+
+/// `via` event data: the connection this client had on another computer of the account is gone. What
+/// it subscribed to, attached and opened there is gone with it; the requests that were not answered
+/// yet are answered with `unavailable`. The next request with that `via` opens a new connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ViaEvent {
+    /// The computer.
+    pub machine: MachineId,
+    /// Why, in words for the person.
+    pub reason: String,
+}
+
+/// `computers` event data: what `status` says about the account's other computers, whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ComputersEvent {
+    /// [`StatusResult::computers`].
+    pub computers: Vec<ComputerView>,
+    /// [`StatusResult::computers_online`].
+    pub online: bool,
+    /// [`StatusResult::computers_error`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub error: Option<String>,
 }
 
 /// `sessions` event data.
@@ -2408,7 +2590,7 @@ mod tests {
         assert_eq!(v["event"], "output");
         assert_eq!(v["data"]["data"], "eA==");
         assert_eq!(v["data"]["offset"], 10);
-        assert_eq!(ev.topic(), Topic::Output);
+        assert_eq!(ev.topic(), Some(Topic::Output));
         let m = ServerMessage::from_line(&ev.to_line().unwrap()).unwrap();
         assert_eq!(m, ServerMessage::Event(ev));
     }

@@ -12,6 +12,7 @@
 //! | [`relay`] | 4, 5 | relay control frames, binary frames, HTTP bodies, limits, EdDSA JWTs |
 //! | [`types`] | 7, 8, 10 | sessions, addresses, mail, tasks, grants, the inbox, worktrees, files |
 //! | [`peer`] | 6, 10 | machine-to-machine messages inside the Noise channel |
+//! | [`own`] | 6a | messages between the computers of one account |
 //! | [`local`] | 11 | the local API between the app/CLI and the daemon |
 //! | [`error`] | | the crate's error type and the shared error codes |
 //!
@@ -34,6 +35,7 @@ pub mod invite;
 pub mod local;
 #[cfg(feature = "noise")]
 pub mod noise;
+pub mod own;
 pub mod peer;
 pub mod relay;
 pub mod roster;

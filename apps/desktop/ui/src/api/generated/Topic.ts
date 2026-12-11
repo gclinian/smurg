@@ -3,4 +3,4 @@
 /**
  * An event topic of `subscribe`.
  */
-export type Topic = "sessions" | "output" | "roster" | "presence" | "inbox" | "mail" | "tasks" | "files" | "doc";
+export type Topic = "sessions" | "output" | "roster" | "presence" | "inbox" | "mail" | "tasks" | "files" | "doc" | "computers";
