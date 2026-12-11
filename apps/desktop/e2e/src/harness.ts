@@ -214,6 +214,8 @@ export class Stack {
   readonly b: Daemon;
   /** A third machine, Bo's second computer, started by startThird() for the scenarios that need it. */
   c: Daemon | null = null;
+  /** More computers started by startComputer() (label d, e, …), with their pages. */
+  readonly more: { daemon: Daemon; page: Page }[] = [];
   /** A's workspace folder (a git repository) and B's. */
   readonly projectA: string;
   readonly projectB: string;
@@ -302,14 +304,30 @@ export class Stack {
    * second computer of an existing member. Its folder for the workspace is `projectC`.
    */
   async startThird(person: Person): Promise<{ daemon: Daemon; page: Page; folder: string }> {
-    const daemon = new Daemon('c', join(this.root, 'c'), await freePort(), this.track);
-    this.c = daemon;
+    const third = await this.startNode('c', person);
+    this.c = third.daemon;
+    this.pageC = third.page;
+    return third;
+  }
+
+  /**
+   * One more computer of `person`'s account (label d, e, …): a daemon logged in with that account and nothing else,
+   * in no workspace, with a page of its own. The computers of one account find each other through the relay.
+   */
+  async startComputer(label: string, person: Person): Promise<{ daemon: Daemon; page: Page; folder: string }> {
+    const node = await this.startNode(label, person);
+    this.more.push({ daemon: node.daemon, page: node.page });
+    return node;
+  }
+
+  private async startNode(label: string, person: Person): Promise<{ daemon: Daemon; page: Page; folder: string }> {
+    const daemon = new Daemon(label, join(this.root, label), await freePort(), this.track);
     await daemon.start();
     await daemon.cli(['login', '--relay', this.relayUrl, '--dev-name', person.name, '--dev-email', person.email]);
-    const folder = join(this.root, 'proj-c');
+    const folder = join(this.root, `proj-${label}`);
     mkdirSync(folder, { recursive: true });
-    this.pageC = await this.openPage(daemon);
-    return { daemon, page: this.pageC, folder };
+    const page = await this.openPage(daemon);
+    return { daemon, page, folder };
   }
 
   pageUrl(d: Daemon): string {
@@ -343,7 +361,8 @@ export class Stack {
 
   logs(): string {
     const c = this.c ? [`--- daemon c (${this.c.log})`, this.c.tail()] : [];
-    return [`--- daemon a (${this.a.log})`, this.a.tail(), `--- daemon b (${this.b.log})`, this.b.tail(), ...c].join('\n');
+    const more = this.more.flatMap(({ daemon }) => [`--- daemon ${daemon.label} (${daemon.log})`, daemon.tail()]);
+    return [`--- daemon a (${this.a.log})`, this.a.tail(), `--- daemon b (${this.b.log})`, this.b.tail(), ...c, ...more].join('\n');
   }
 
   async stop(): Promise<void> {
@@ -354,7 +373,7 @@ export class Stack {
     else process.env['TMPDIR'] = this.savedTmp;
     await new Promise<void>((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()));
     // The daemons first (they end their own sessions), then the relay; each by the pid recorded at start.
-    for (const d of [this.a, this.b, this.c]) if (d?.running()) await d.stop().catch(() => {});
+    for (const d of [this.a, this.b, this.c, ...this.more.map((m) => m.daemon)]) if (d?.running()) await d.stop().catch(() => {});
     for (const p of this.processes.splice(0).reverse()) await stopProcess(p);
     rmSync(this.root, { recursive: true, force: true });
   }
