@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The main window: the daemon bridge commands and listening to the events the shell emits. One command opens an https address (or http on this computer) in the person's browser, for the relay's login page. Nothing else: no shell, fs, http, dialog or opener plugin for the webview.",
+  "description": "The main window: the daemon bridge commands and listening to the events the shell emits. One command opens an https address (or http on this computer) in the person's browser, for the relay's login page and the app's download. Two say this app's version and whether a newer release exists (the shell asks the smurg it carries: `smurg update --check --json`). Nothing else: no shell, fs, http, dialog or opener plugin for the webview.",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen",
@@ -9,6 +9,8 @@
     "allow-request",
     "allow-connection-state",
     "allow-take-pending-link",
-    "allow-open-url"
+    "allow-open-url",
+    "allow-app-version",
+    "allow-check-update"
   ]
 }
