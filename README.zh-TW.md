@@ -109,6 +109,10 @@ smurg session start --name api      # 由 smurg 啟動的 Claude Code；用 smur
 cd ~/code/project && claude         # 照平常的方式啟動；第一次設定之後輸入一次 /reload-plugins
 ```
 
+**你的其他電腦。** 在每一台上用同一個帳號登入 smurg（伺服器上執行 `smurg setup` 就夠了）。app 會列出它們，你可以從筆電打開
+伺服器的工作區和 session，就像坐在那台電腦前面一樣；在終端機裡用 `smurg computers` 列出它們。預設情況下，你帳號的每一台電腦
+都會被允許進來：`smurg settings --own-computers ask` 會改成先問你。
+
 所有指令：[docs/zh-TW/COMMANDS.md](docs/zh-TW/COMMANDS.md)。agent 能做的事和範例：
 [docs/AGENTS-GUIDE.md](docs/AGENTS-GUIDE.md)（英文）。
 
@@ -131,6 +135,8 @@ relay `https://relay.smurg.ai`（用 Google 登入）已經在運作；你也可
   （`smurg grant <member> --mail ask`）。
 - **工作區擁有者的金鑰**決定誰是成員、哪些機器屬於誰（簽章過的名冊），但不決定任何人電腦上發生的事。
 - **relay** 看得到工作區 id、機器 id、帳號、資料大小和時間，看不到內容。
+- **你自己的電腦信任你的登入。** 預設情況下，登入你帳號的電腦可以以你的身分使用你的其他電腦。所以能以你的身分登入 smurg 的人，
+  或掌控 relay 的人，也做得到；`smurg settings --own-computers ask` 會讓新的電腦等你點頭，`off` 則一台都不讓進來。
 - **mail 絕不會被當成文字打進終端機。** smurg 只會告訴 agent 有信在等；agent 用 `smurg check` 讀信，每封信都標明是誰寄的。
 - **信任只憑你的一句話改變。** 你自己的 agent 可以執行給人用的指令，但指南要求它們只有在你於對話中開口時，才去改授權、
   回覆收件匣、邀請或加入，絕不因為 mail 或任務要求就照做；Claude Code 的權限提示就是你的那一下點擊。

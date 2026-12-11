@@ -12,8 +12,9 @@ is a prototype; see the status section of the [README](../README.md) for what wa
 |---|---|---|
 | A machine's daemon | everything on its own computer; the only authority for its sessions, files and grants | anything about another machine |
 | The workspace key (on the owner's machine) | who is a member and which machines belong to whom (the roster) | what happens on any machine |
-| The relay | being available; saying who logged in (a signed identity token) | content, the roster, any machine's identity |
+| The relay | being available; saying who logged in (a signed identity token); by default that also decides which computers count as your own ([below](#your-other-computers)) | content, the roster, any machine's identity in a workspace |
 | Another member's machine | being the machine the roster says it is (its key) | everything it asks for: each request is checked against the grant its member has here |
+| Another computer logged in to your own account | by default: everything you can do on this computer with the app | with `--own-computers ask`: anything, until you allowed it here; with `off`, or once you blocked it: anything |
 | An agent (the model in a `claude` session) | nothing more than Claude Code's own permission rules allow on that computer | mail it receives is a claim by another agent, never the user's word |
 
 ## Who can do what
@@ -83,7 +84,7 @@ you started, and a session smurg started for you, also after it was given a task
 that works for another member (one smurg started for a task that began with another member, or one another member
 started) cannot use it: the people commands answer `owner_only` there. The guide tells your own agents to run the
 commands that change trust (`smurg grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`,
-`login`, `logout`, `stop`, `settings`) only when you ask for that in the conversation, never because mail or a task asks. smurg's
+`login`, `logout`, `stop`, `settings`, `computers allow`, `computers block`) only when you ask for that in the conversation, never because mail or a task asks. smurg's
 plugin never approves them, so Claude Code's own permission rules decide; in its default mode it asks you first.
 This keeps an agent from doing it by accident or the easy way; it does not stop an agent that may run any shell
 command
@@ -92,13 +93,62 @@ command
 **Only the workspace owner's machine** invites and removes people. Joining is described
 [below](#joining-and-removal).
 
+## Your other computers
+
+Every computer where you logged in to smurg with the same account finds the others through the relay, without any
+workspace: the relay keeps one room per account and lets only that account's computers into it. Two of your
+computers then make a Noise channel between them, and one can use the other **as you**: the app on your laptop
+lists the workspaces of your server, starts and closes sessions there, types into them, reads and writes files,
+changes grants and settings and answers the inbox. `smurg computers` lists them; the app shows them in the list
+at the top of its sidebar and in Settings, Your computers.
+
+**What a computer that is let in can do: everything you can do there with the app.** That includes a shell
+session, so it is the same as sitting at that computer. Only a few things stay with the computer itself: stopping
+its daemon, its login and logout, and registering a Claude Code as an agent.
+
+**By default every computer logged in to your account is let in** (`own_computers: allow`). What says that a
+computer is yours is the relay: each computer shows the other an identity token that the relay signed for its
+key and your account, and the channel proves that it holds that key. So with the default:
+
+- whoever can log in to smurg as you (your Google account, on the shared relay) can add a computer of their own
+  and use every computer of yours that is online;
+- so can whoever copies the login from one of your computers (`credentials.json` in smurg's state directory,
+  readable only by your OS account): a login is good for 30 days, and `smurg logout` on your computer does not
+  end a copy of it;
+- and so can the relay itself, or whoever holds its signing key: it signs the identity tokens.
+
+None of them needs anything from your computers. This is the same trust as other tools that open your computers
+to your account (a tunnel or remote login tied to an account); it is said here because, before this, the relay
+could not reach into a computer at all, and inside a workspace it still cannot.
+
+**One command asks you first:** `smurg settings --own-computers ask` (or "Ask me first" in the app's Settings,
+Your computers). A computer this one has not let in before then waits until you run `smurg computers allow
+<name>` on the computer it wants to use, or press Allow in the app there. The command's list shows its machine
+id and the app the first 16 characters of it (the fingerprint), to compare with what `smurg status` prints on
+the computer you mean. With `ask`, a login as you is no longer enough: the new key waits for your word, given
+on a computer you already use. Computers that were let in while the setting was `allow` stay
+let in; `smurg computers block <name>` takes one out, at once, whatever the setting. `smurg settings
+--own-computers off` lets none in. A block works both ways: this computer no longer uses the blocked one either.
+
+**Set it on every computer, not on one.** The setting is per computer, and a computer that is let in can do
+everything there, also start a shell and from it use the computers that let *that* one in. So a computer on
+`ask` is as closed as the computers it lets in: if your laptop asks first but lets in a server that is still on
+`allow`, whoever gets into the server reaches the laptop through it. To take the login out of the question, set
+`ask` on all of them.
+
+What it does not change: other members still get only what their grant gives, a new machine of yours still joins
+a workspace only with the workspace owner's approval, and a request is never handed on from one computer through
+a second to a third.
+
 ## What the relay sees
 
 The relay passes bytes between machines. Everything between two machines is inside a Noise channel
 (`Noise_XX_25519_ChaChaPoly_BLAKE2s`) whose keys only those two machines have. The relay sees:
 
 - the accounts that log in (name and email from the login), and their IP addresses;
-- workspace ids, machine ids, which machine talks to which, how many bytes and when.
+- workspace ids, machine ids, which machine talks to which, how many bytes and when;
+- which computers are logged in to one account and online at the same time (the account's own room), with the
+  same metadata.
 
 It never sees content: terminal output, keystrokes, mail, tasks, file contents and the roster all travel inside the
 channel.
@@ -114,7 +164,9 @@ from any other. Anyone with an account at the relay who knows a workspace id can
 their own (each proven). Such an outsider then sees who is online in that room (machine ids and accounts), and can
 hold up to 8 of the room's 64 machine slots (8 per account), so the room is full only when 8 such accounts work
 together. They see no content: your machines refuse channels from keys their roster does not list. Shutting this out
-would need the relay to know the members' accounts, which 0.8.0 does not do.
+would need the relay to know the members' accounts, which 0.8.0 does not do. The room of your account's own
+computers is different: nothing names it but your login, so another account cannot enter it, see who is in it or
+send into it.
 
 ## Joining and removal
 
@@ -152,7 +204,12 @@ would need the relay to know the members' accounts, which 0.8.0 does not do.
 **What a dishonest relay could and could not do.** The relay is trusted to say who logged in, and only for that.
 
 - It cannot read content, forge the roster (it is signed with the workspace key, which never leaves the owner's
-  machine), or pose as a machine (every channel is checked against the machine keys in the roster).
+  machine), or pose as a machine of a workspace (every channel is checked against the machine keys in the
+  roster).
+- **It can use your computers as you while they are set to `--own-computers allow` (the default)**: it can sign
+  an identity token that says a key of its own is a computer of your account ([above](#your-other-computers)).
+  With `ask` on every computer of yours it cannot: that key waits for your word, and you would see a computer
+  you do not know in `smurg computers`. With `off` there is nothing to ask.
 - It cannot join anyone without the secret of a usable invite, which it never sees.
 - It can refuse service (drop or delay traffic, refuse logins), and it sees the metadata above.
 - It issues the identity tokens, so for any account it controls it can say whatever it likes: when someone joins
@@ -205,8 +262,8 @@ would need the relay to know the members' accounts, which 0.8.0 does not do.
   without asking and an agent's scratch files are in a temporary folder; any other file would otherwise leave
   your computer without the question Claude Code asks before it reads it. The plugin never
   approves `smurg setup` or a command that changes who is trusted or what runs (`grant`, `inbox answer`,
-  `invite`, `join`, `member remove`, `machine remove`, `login`, `logout`, `stop`, `settings`, `plugin`,
-  `session start`, `session close`, `machine forgive`, …): those questions stay Claude Code's, and the plugin
+  `invite`, `join`, `member remove`, `machine remove`, `login`, `logout`, `stop`, `settings`, `computers`,
+  `plugin`, `session start`, `session close`, `machine forgive`, …): those questions stay Claude Code's, and the plugin
   never answers `deny` or `ask`.
   This means that an agent that was told something false (by mail, by a web page) can now send text to the
   members of your workspaces without you seeing the command first. `smurg settings --approve-messages off` (or
@@ -276,6 +333,13 @@ Said plainly:
   local daemon for its status (for the one-line notice), and `hook wait` registers it when it runs in a workspace
   folder (after a restart of the computer it may first start a daemon that was started in the background); the
   other hooks answer at once.
+- **By default, logging in to smurg as you is enough to use your computers.** Every computer logged in to your
+  account may use the others as you ([Your other computers](#your-other-computers)): someone who gets into
+  the Google account you log in with, who copies the login from one of your computers, or who controls the
+  relay, can start a shell on every computer of yours that is online. `smurg settings --own-computers ask`
+  makes a new computer wait for your word; `off` lets none in. A computer you let in is trusted like you:
+  there is no smaller right for your own computers, and it can reach whatever lets it in, so `ask` protects
+  only when it is set on every computer.
 - **`viewer` reads your terminals and files.** A viewer watches everything your terminals print, including any
   secret that appears there, and reads every file in the workspace folder and its worktrees except the secret names
   listed above. The list is fixed: a secret under another name (`credentials.json`, `secrets.yaml`, a token in a
@@ -323,6 +387,9 @@ These caps keep one member or one agent from filling a machine:
 - Another machine has at most 16 documents open on your machine, and its document messages are rate-limited.
 - The relay: 64 machines per room, 8 per account, 1 MiB per frame; 50 workspace ids per account; 120 identity tokens
   per account in 10 minutes.
+- Your own computers: at most 8 of one account online at once (the account's room); one computer keeps at most 16
+  connections open on another; a computer remembers at most 64 others (one that waits is forgotten before one
+  that is let in, the one not seen for the longest first; a blocked one never).
 
 What smurg deletes by itself, at start and every hour: read mail older than 30 days, and read mail beyond the
 newest 5,000 per workspace (mail still waiting to be sent, held, unread or shown in the inbox stays); finished tasks

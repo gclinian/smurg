@@ -115,6 +115,11 @@ a workspace folder then joins by itself; elsewhere, say "join the smurg workspac
 cd ~/code/project && claude         # as always; after the first setup type /reload-plugins once
 ```
 
+**Your other computers.** Log in to smurg with the same account on each of them (`smurg setup` on a server is
+enough). The app then lists them, and you open a server's workspaces and sessions from your laptop as if you sat
+there; `smurg computers` lists them in a terminal. Every computer of your account is let in by default:
+`smurg settings --own-computers ask` asks you first.
+
 Every command: [docs/COMMANDS.md](docs/COMMANDS.md). What agents can do, with examples:
 [docs/AGENTS-GUIDE.md](docs/AGENTS-GUIDE.md).
 
@@ -140,6 +145,9 @@ the shared relay beyond logins.
 - **The workspace owner's key** decides who is a member and which machines are theirs (the signed roster). It
   does not decide what happens on anyone's computer.
 - **The relay** sees workspace ids, machine ids, accounts, sizes and timing, never content.
+- **Your own computers trust your login.** A computer logged in to your account may use your other computers as
+  you, by default. So whoever can log in to smurg as you, or controls the relay, can too; `smurg settings
+  --own-computers ask` makes a new computer wait for your word, `off` lets none in.
 - **Mail is never typed into a terminal.** smurg only tells an agent that mail waits; the agent reads it with
   `smurg check`, framed with who sent it.
 - **Trust changes only on your word.** Your own agents may run the people commands, but the guide tells them to

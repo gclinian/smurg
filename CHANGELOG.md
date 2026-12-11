@@ -10,6 +10,27 @@ at the tag `v0.7.0`.
 
 ### Added
 
+- **Your computers use each other.** Every computer where you logged in to smurg with the same account now
+  finds the others through the relay, with no workspace in common, and one can use another as you. The desktop
+  app lists them with their workspaces: pick one, and the app shows that computer's workspaces, sessions, files,
+  inbox and settings, starts and closes sessions there and types into them, as it does on the computer it runs
+  on. A server needs only the command and a login. `smurg computers` lists the computers of your account, whether
+  each is online, and whether each lets the other in.
+- **By default every computer logged in to your account is let in** (the setting `own_computers: allow`). That
+  makes your login at the relay enough to use your computers: read
+  [the security model](docs/SECURITY-MODEL.md#your-other-computers) before you rely on it. `smurg settings
+  --own-computers ask` makes a new computer wait for `smurg computers allow <name>` on the computer it wants to
+  use (the app's Settings have the same switch and buttons); `off` lets none in; `smurg computers block <name>`
+  keeps one out and closes what it had open. Stopping a daemon, logging it in or out and registering a Claude
+  Code are never done from another computer.
+- The relay keeps one room per account for that account's own computers (`GET /ws/own`, `POST
+  /api/identity/own`), apart from every workspace's room. A relay from before this answers `404`; smurg then says
+  so in `smurg status` and asks again after an hour. The shared relay must be deployed again before this works
+  there.
+- The local API: a request may carry `via: <machine id>` and is then run by that computer of the account; the
+  ops `computer.allow`, `computer.block` and `computer.leave`; the events `computers` and `via`; `status`
+  answers `own_computers`, `computers`, `computers_online` and `computers_error`. The API number is 2
+  (`API_COMPUTERS`).
 - The desktop app says when a newer version exists. About 10 s after it starts and then once a day it asks GitHub
   for the newest release, through the `smurg` command it carries (`smurg update --check --json`; the app itself
   still has no network client). A newer version shows a banner with Download (the site's download for this
