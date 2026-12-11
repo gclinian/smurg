@@ -5351,6 +5351,98 @@ impl Client {
     }
 }
 
+/// `smurg computers`, `smurg computers allow` and `block`, and `smurg settings --own-computers`, as a
+/// person runs them: what they print and what they change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_computers_commands_as_a_person_runs_them() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let b = node("b-box").await;
+    let fake_home = b.home.parent().unwrap().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let cli = |args: Vec<&str>| {
+        let (home, fake_home) = (b.home.clone(), fake_home.clone());
+        let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+        async move {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            smurg_at(&home, &fake_home, &args, &[]).await
+        }
+    };
+    let ok = |o: std::process::Output| {
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+        text(&o)
+    };
+
+    // Before any login: the setting, and why no computer is listed.
+    let out = ok(cli(vec!["computers"]).await);
+    assert!(out.contains("own computers: allow"), "{out}");
+    assert!(out.contains("not logged in"), "{out}");
+    assert!(
+        out.contains("no other computer of your account has been met"),
+        "{out}"
+    );
+    let out = ok(cli(vec!["settings", "--own-computers", "ask"]).await);
+    assert!(out.contains("own computers: ask"), "{out}");
+    let o = cli(vec!["computers", "allow", "a-box"]).await;
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(
+        text(&o).contains("error: not_found: this computer has not met"),
+        "{}",
+        text(&o)
+    );
+
+    a.login(&r, "Alice").await;
+    b.login(&r, "Alice").await;
+    a.create().await;
+    let (am, bm) = (a.d.machine_id(), b.d.machine_id());
+    b.wait_computer(am, "b lists a as waiting", |c| {
+        c.online && c.access == OwnAccess::Waiting && c.lets_you == Some(OwnAccess::Allowed)
+    })
+    .await;
+
+    // The list names the computer, says that it waits, and says what to compare and run.
+    let out = ok(cli(vec!["computers"]).await);
+    let row = out.lines().find(|l| l.starts_with("a-box")).expect(&out);
+    assert!(
+        row.contains("waits for you") && row.contains(&am.to_string()),
+        "{out}"
+    );
+    assert!(out.contains("smurg computers allow a-box"), "{out}");
+    let out = ok(cli(vec!["status"]).await);
+    assert!(out.contains("own computers: ask; 1 met, 1 online"), "{out}");
+
+    // Allowed by name: A is told, and sees B's side as open.
+    let out = ok(cli(vec!["computers", "allow", "a-box"]).await);
+    assert!(out.contains("a-box may now use this computer"), "{out}");
+    a.wait_may_use(&b).await;
+    let v: serde_json::Value =
+        serde_json::from_slice(&cli(vec!["--json", "computers"]).await.stdout).unwrap();
+    assert_eq!(v["own_computers"], "ask", "{v}");
+    assert_eq!(v["online"], true, "{v}");
+    assert_eq!(v["computers"][0]["name"], "a-box", "{v}");
+    assert_eq!(v["computers"][0]["access"], "allowed", "{v}");
+    assert_eq!(v["computers"][0]["workspaces"][0]["name"], "team", "{v}");
+
+    // Blocked by id.
+    let out = ok(cli(vec!["computers", "block", &am.to_string()]).await);
+    assert!(out.contains("a-box is blocked"), "{out}");
+    a.wait_computer(bm, "b says blocked", |c| c.lets_you == Some(OwnAccess::Blocked))
+        .await;
+    let out = ok(cli(vec!["computers"]).await);
+    let row = out.lines().find(|l| l.starts_with("a-box")).expect(&out);
+    assert!(row.contains("blocked"), "{out}");
+
+    // Off: an allowed computer is still kept out, and the answer says so.
+    ok(cli(vec!["settings", "--own-computers", "off"]).await);
+    let out = ok(cli(vec!["computers", "allow", "a-box"]).await);
+    assert!(out.contains("a-box is allowed, but the setting is off"), "{out}");
+    a.wait_computer(bm, "b is off", |c| c.lets_you == Some(OwnAccess::Off))
+        .await;
+    let o = cli(vec!["settings", "--own-computers", "sometimes"]).await;
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    r.shutdown().await;
+}
+
 /// Two computers logged in to one account find each other without an invite. One sees the other's
 /// workspaces and uses its local API through its own daemon: status, a session started there, its
 /// terminal and its events. A computer of another account is not part of it.
