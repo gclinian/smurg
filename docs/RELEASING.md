@@ -25,7 +25,9 @@ are deployed by a person:
 1. On the branch to release, set the version everywhere it is named: `[workspace.package] version` in
    `Cargo.toml`, `version` in `apps/desktop/src-tauri/Cargo.toml`, in the three `package.json` files (root,
    `apps/desktop/ui`, `apps/desktop/e2e`) and in `apps/desktop/src-tauri/tauri.conf.json`. Run `cargo check` in
-   both Cargo workspaces so that the two `Cargo.lock` files follow.
+   both Cargo workspaces so that the two `Cargo.lock` files follow. Name it too in the documents that say which
+   version they are about: the Status line of `README.md` and `README.zh-TW.md`, and the first line of
+   `docs/STATUS.md` and `docs/zh-TW/STATUS.md` (`scripts/release-check.sh` checks all of these).
 2. Give the version's section in `CHANGELOG.md` its date: `## [X.Y.Z] - YYYY-MM-DD`. The section is the release
    notes.
 3. Run the checks ([DEVELOPMENT.md](DEVELOPMENT.md)):
