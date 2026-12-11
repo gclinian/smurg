@@ -554,7 +554,7 @@ export const zhTW: Record<Key, string> = {
   'computers.thisTitle': '這台電腦',
   'computers.name': '名稱',
   'computers.fingerprint': '指紋',
-  'computers.fingerprintHint': '把指紋和那台電腦上 smurg status 顯示的 machine id 對照。',
+  'computers.fingerprintHint': '指紋是那台電腦上 smurg status 顯示的 machine id 的前 16 個字元。允許一台電腦之前，先對照兩者。',
   'computers.policyTitle': '你的其他電腦可以在 {name} 上做什麼',
   'computers.policyAllow': '允許使用',
   'computers.policyAllowHelp': '每台用你的帳號登入 smurg 的電腦都能使用這台：開啟它的工作區、啟動 session 並輸入文字。也就是說，任何能以你的身分登入 smurg 的人，都能透過 smurg 使用這台電腦。',

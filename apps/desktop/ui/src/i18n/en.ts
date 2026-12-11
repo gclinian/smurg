@@ -553,7 +553,7 @@ export const en = {
   'computers.thisTitle': 'This computer',
   'computers.name': 'Name',
   'computers.fingerprint': 'Fingerprint',
-  'computers.fingerprintHint': 'Compare a fingerprint with the machine id that smurg status prints on that computer.',
+  'computers.fingerprintHint': 'A fingerprint is the first 16 characters of the machine id that smurg status prints on that computer. Compare the two before you allow a computer.',
   'computers.policyTitle': 'What your other computers may do on {name}',
   'computers.policyAllow': 'Let them in',
   'computers.policyAllowHelp': 'Every computer logged in to smurg with your account can use this one: open its workspaces, start sessions and type into them. So anyone who can log in to smurg as you can use this computer through smurg.',
