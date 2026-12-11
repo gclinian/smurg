@@ -1270,6 +1270,8 @@ impl Daemon {
         let info = w.info(false);
         self.state().workspaces.insert(ws, w);
         self.forget_ended_joins();
+        // The account's other computers list this computer's workspaces.
+        self.own_changed();
         Ok(info)
     }
 

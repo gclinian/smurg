@@ -16,7 +16,7 @@ use crate::config::StatePaths;
 use serde::{Deserialize, Serialize};
 use smurg_proto::ids::{InboxItemId, InviteId, MachineId, MailId, SessionId, TaskId, UserId, WorkspaceId};
 use smurg_proto::invite::InviteRecord;
-use smurg_proto::local::{Account, Standing, WorkspaceInfo};
+use smurg_proto::local::{Account, OwnPolicy, Standing, WorkspaceInfo};
 use smurg_proto::roster::{Roster, SignedRoster};
 use smurg_proto::types::{
     Grant, InboxItem, InboxItemKind, Mail, MailKind, MailView, SessionInfo, SessionStatus, Task, TaskAgent,
@@ -751,7 +751,7 @@ pub fn remove_temp_files(dir: &Path) {
 }
 
 /// Sets a damaged file aside as `<name>.damaged-<time>`; returns the new name.
-fn set_aside(path: &Path) -> String {
+pub(crate) fn set_aside(path: &Path) -> String {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1024,6 +1024,57 @@ pub struct NodeConfig {
     /// without Claude Code's question; `None` is on. The plugin's hook reads it from the file itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approve_messages: Option<bool>,
+    /// What this computer lets the other computers of its owner's account do (section 6a); `None` is
+    /// [`OwnPolicy::Allow`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_computers: Option<OwnPolicy>,
+}
+
+/// What the owner decided about another computer of the account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    /// It may use this computer.
+    Allowed,
+    /// It waits for the owner's word.
+    Waiting,
+    /// It may not.
+    Blocked,
+}
+
+/// Another computer of the account that this one has met.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownComputer {
+    /// Its machine id.
+    pub machine_id: MachineId,
+    /// Its Noise key, as hex: what the decision is about.
+    pub key: String,
+    /// Its name, as it last said.
+    pub name: String,
+    /// The decision.
+    pub decision: Decision,
+    /// When it was first met (milliseconds since the epoch).
+    pub first_seen: u64,
+    /// When a channel to it last came up.
+    pub last_seen: u64,
+}
+
+/// `computers.json`: the other computers of one account that this computer has met, and what its
+/// owner decided about each. A list written for another account is not used.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Computers {
+    /// The account the list belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<UserId>,
+    /// The computers, the ones first met first.
+    #[serde(default)]
+    pub computers: Vec<KnownComputer>,
+}
+
+/// Reads `computers.json` (blocking); an empty list when there is none. An error means that the file
+/// is there and cannot be read: the caller sets it aside and no longer lets new computers in by itself.
+pub fn load_computers(path: &Path) -> std::io::Result<Computers> {
+    read_json(path)
 }
 
 /// Reads `config.json` (blocking).

@@ -66,6 +66,9 @@ pub(crate) enum Peer {
     Unix(Option<i32>),
     /// The WebSocket bridge (it checked the owner token in the URL and the Origin).
     Bridge,
+    /// Another computer of the owner's account, over the channel between them (section 6a): its
+    /// requests run as the owner's, without a token, while this computer lets it in.
+    Own(smurg_proto::ids::MachineId),
 }
 
 /// What a line reader produced.
@@ -178,7 +181,13 @@ pub(crate) async fn serve_conn(
                 continue;
             }
         };
-        if let Some(resp) = d.dispatch(&mut conn, req).await
+        // A request for another computer of the account is handed to it; its answer comes by itself.
+        let resp = if req.via.is_some() {
+            d.via(&mut conn, req).await
+        } else {
+            d.dispatch(&mut conn, req).await
+        };
+        if let Some(resp) = resp
             && out_tx.send(resp).await.is_err()
         {
             break;

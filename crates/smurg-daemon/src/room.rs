@@ -31,11 +31,11 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 /// A socket that received nothing for this long is dropped and opened again.
 const IDLE_LIMIT: Duration = Duration::from_secs(65);
 /// The longest wait between two connection attempts.
-const MAX_BACKOFF: Duration = Duration::from_secs(60);
+pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// Frames queued for the socket writer.
 const WRITE_QUEUE: usize = 1024;
 /// Frames queued for one channel actor; a peer that fills it is dropped.
-const ACTOR_QUEUE: usize = 256;
+pub(crate) const ACTOR_QUEUE: usize = 256;
 /// How long the relay may take to send its admission challenge.
 const CHALLENGE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -52,9 +52,22 @@ pub(crate) async fn open_room(
     ws: &WorkspaceId,
     bearer: &str,
 ) -> Result<net::RoomSocket, WsError> {
+    let path = ws_path(ws, &d.keypair().public, None);
+    open_socket(d, origin, &path, ws, bearer).await
+}
+
+/// [`open_room`] for the room socket at `path`, whose admission proof names `room`: a workspace's
+/// room, or the room of the account's own computers ([`crate::own`]).
+pub(crate) async fn open_socket(
+    d: &Daemon,
+    origin: &net::Origin,
+    path: &str,
+    room: &WorkspaceId,
+    bearer: &str,
+) -> Result<net::RoomSocket, WsError> {
     let kp = d.keypair();
-    let path = ws_path(ws, &kp.public, None);
-    let mut sock = match net::ws_connect(origin, &path, bearer).await {
+    let ws = room;
+    let mut sock = match net::ws_connect(origin, path, bearer).await {
         Ok(s) => s,
         // An old relay reads only ?machine= and refuses the request without it.
         Err(WsError::Refused {
@@ -121,6 +134,8 @@ pub(crate) struct Net {
     pub login_done: crate::account::LoginDone,
     /// Why the last device-code login failed, and when (shown for 10 minutes).
     pub login_error: Mutex<Option<(String, Instant)>>,
+    /// The room of the account's own computers and the channels in it (section 6a).
+    pub own: crate::own::Own,
     /// The joins that wait for the owner's machine to allow this one, or gave up a short while ago
     /// (`join.start`; memory only).
     pub joins: Mutex<BTreeMap<WorkspaceId, crate::join::JoinEntry>>,
@@ -167,9 +182,13 @@ impl RoomShared {
     }
 }
 
-enum End {
+/// How a room socket ended.
+pub(crate) enum End {
+    /// The room was stopped.
     Stop,
+    /// The relay refused the login: no new attempt until the next login.
     Unauthorized(String),
+    /// Connect again, after at least this long.
     Retry(Duration),
 }
 
@@ -179,6 +198,7 @@ impl Daemon {
         for ws in self.workspace_ids() {
             self.ensure_room(ws);
         }
+        self.start_own();
     }
 
     /// Starts the room of a workspace (when logged in and not running yet).
@@ -226,6 +246,7 @@ impl Daemon {
         for ws in all {
             self.stop_room(&ws);
         }
+        self.stop_own();
     }
 
     pub(crate) fn room(&self, ws: &WorkspaceId) -> Option<Arc<RoomShared>> {
@@ -301,7 +322,7 @@ impl Daemon {
     }
 }
 
-fn jitter(d: Duration) -> Duration {
+pub(crate) fn jitter(d: Duration) -> Duration {
     let r = util::random8().map(|b| b[0]).unwrap_or(128) as u64;
     // 75 % to 125 %
     d.mul_f64(0.75 + (r as f64) / 512.0)
@@ -399,6 +420,28 @@ async fn run_socket(
     sock: net::RoomSocket,
     stop: &mut watch::Receiver<bool>,
 ) -> End {
+    let me = d.machine_id();
+    pump_socket(
+        sock,
+        stop,
+        |wtx, msg| on_control(d, shared, wtx, me, msg),
+        |wtx, b| route_frame(d, shared, wtx, me, b),
+        || shared.inner().actors.clear(),
+    )
+    .await
+}
+
+/// Runs an admitted room socket until it ends: the writer task behind a bounded queue, the pings, the
+/// idle limit, and every control message and binary frame handed to the caller with that queue.
+/// `on_control` ends the socket by answering how. `on_end` drops what still holds the queue (the
+/// channel actors), so that the writer can finish.
+pub(crate) async fn pump_socket(
+    sock: net::RoomSocket,
+    stop: &mut watch::Receiver<bool>,
+    mut on_control: impl FnMut(&mpsc::Sender<Message>, RelayMsg) -> Option<End>,
+    mut on_frame: impl FnMut(&mpsc::Sender<Message>, &[u8]),
+    on_end: impl FnOnce(),
+) -> End {
     let (mut sink, mut stream) = sock.split();
     let (wtx, mut wrx) = mpsc::channel::<Message>(WRITE_QUEUE);
     let writer = tokio::spawn(async move {
@@ -412,7 +455,6 @@ async fn run_socket(
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_rx = Instant::now();
-    let me = d.machine_id();
     let end = loop {
         tokio::select! {
             _ = stop.changed() => break End::Stop,
@@ -430,11 +472,11 @@ async fn run_socket(
                 match m {
                     Message::Text(t) => {
                         let Ok(msg) = RelayMsg::from_json(t.as_str()) else { continue };
-                        if let Some(end) = on_control(d, shared, &wtx, me, msg) {
+                        if let Some(end) = on_control(&wtx, msg) {
                             break end;
                         }
                     }
-                    Message::Binary(b) => route_frame(d, shared, &wtx, me, &b),
+                    Message::Binary(b) => on_frame(&wtx, &b),
                     Message::Close(_) => break End::Retry(Duration::from_secs(1)),
                     _ => {}
                 }
@@ -442,10 +484,7 @@ async fn run_socket(
         }
     };
     drop(wtx);
-    {
-        let mut i = shared.inner();
-        i.actors.clear();
-    }
+    on_end();
     let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
     end
 }

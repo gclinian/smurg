@@ -26,6 +26,7 @@ mod inbox;
 mod join;
 mod mail;
 pub mod net;
+mod own;
 mod peercred;
 mod peers;
 pub mod plugin;
@@ -104,6 +105,8 @@ pub(crate) struct Settings {
     pub auto_register: bool,
     /// The plugin approves an agent's own messages without Claude Code's question.
     pub approve_messages: bool,
+    /// What this computer lets the other computers of its owner's account do (section 6a).
+    pub own_computers: smurg_proto::local::OwnPolicy,
 }
 
 /// The daemon's in-memory state.
@@ -262,6 +265,10 @@ impl Daemon {
             default_relay: loaded.relay,
             lock_file: Mutex::new(Some(lock_file)),
         });
+        daemon
+            .net
+            .own
+            .set_loaded(loaded.computers, loaded.computers_damaged);
         plugin::write_plugin(&daemon).await?;
         // No registered session outlives its daemon: the link files of an earlier one name nothing.
         clear_external(&paths)?;
@@ -724,6 +731,7 @@ fn settings_of(cfg: &NodeConfig) -> Settings {
             .unwrap_or(smurg_proto::types::Grant::MEMBER_DEFAULT),
         auto_register: cfg.auto_register.unwrap_or(true),
         approve_messages: cfg.approve_messages.unwrap_or(true),
+        own_computers: cfg.own_computers.unwrap_or_default(),
     }
 }
 
@@ -748,6 +756,9 @@ struct Loaded {
     keypair: StaticKeypair,
     machine_name: String,
     credentials: Option<Credentials>,
+    /// `computers.json`, and whether it was damaged and set aside.
+    computers: state::Computers,
+    computers_damaged: bool,
     workspaces: BTreeMap<WorkspaceId, Ws>,
     damaged: BTreeMap<WorkspaceId, Damaged>,
     rewrites: Vec<(PathBuf, Vec<u8>)>,
@@ -791,6 +802,23 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
         util::write_atomic(&paths.config(), &json_bytes(&cfg))?;
     }
     let credentials = state::load_credentials(&paths.credentials())?;
+    // The other computers of the account. A list that cannot be read fails closed: who was blocked is
+    // no longer known, so no computer is let in by itself any more. That is written to `config.json`
+    // before the file is set aside: a daemon that dies in between has closed already.
+    let (computers, computers_damaged) = match state::load_computers(&paths.computers()) {
+        Ok(c) => (c, false),
+        Err(e) => {
+            if cfg.own_computers.unwrap_or_default() == smurg_proto::local::OwnPolicy::Allow {
+                cfg.own_computers = Some(smurg_proto::local::OwnPolicy::Ask);
+                util::write_atomic(&paths.config(), &json_bytes(&cfg))?;
+            }
+            let new = state::set_aside(&paths.computers());
+            eprintln!(
+                "smurg daemon: {e}; set aside as {new}: the computers of your account now wait for your word before they may use this one"
+            );
+            (state::Computers::default(), true)
+        }
+    };
     let mut workspaces = BTreeMap::new();
     let mut damaged = BTreeMap::new();
     let mut rewrites = Vec::new();
@@ -832,6 +860,8 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
         keypair,
         machine_name,
         credentials,
+        computers,
+        computers_damaged,
         workspaces,
         damaged,
         rewrites,
