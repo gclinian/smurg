@@ -6,6 +6,29 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [Unreleased]
+
+### Added
+
+- The desktop app says when a newer version exists. About 10 s after it starts and then once a day it asks GitHub
+  for the newest release, through the `smurg` command it carries (`smurg update --check --json`; the app itself
+  still has no network client). A newer version shows a banner with Download (the site's download for this
+  computer), What is new (the release's page) and Later (hides that version; the next one shows again). After
+  Download the banner says how to install the new app over the old one. Settings, Account shows the app's version,
+  the last check and Check now; the switch "Check for new versions automatically" (on by default) turns the daily
+  check off.
+- When the daemon on the computer runs an older version than the app (it keeps running after the app was
+  updated), a banner offers to restart it. It first says how many sessions that smurg started on this computer
+  would end; a Claude Code that registered by itself keeps running and joins again. The app then starts the
+  daemon with the smurg it carries.
+
+### Changed
+
+- `smurg update --check` also answers for a command that `smurg update` does not replace (the one inside the app
+  or an AppImage, or one not named `smurg`), and then points to https://smurg.ai instead of `smurg update`. A
+  check no longer asks the daemon anything, so it also works in a Claude Code that works for another member.
+  `--json` names the newest release in a new field, `newest`.
+
 ## [0.8.5] - 2026-12-11
 
 ### Added

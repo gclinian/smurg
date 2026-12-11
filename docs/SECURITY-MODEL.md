@@ -226,9 +226,14 @@ would need the relay to know the members' accounts, which 0.8.0 does not do.
   `claude` on its command line, which every account on the computer can list (`ps`). For a task that is the task's
   whole text, with the requester's name and email. On a computer that other people also log in to, do not put
   secrets in a task.
-- The desktop app's page can ask the app to open an address in your browser (the relay's login page). The app
-  opens only `https` addresses, and `http` ones on this computer. The page has no other way out: no files, no
-  programs, no network of its own.
+- The desktop app's page can ask the app to open an address in your browser (the relay's login page, the app's
+  download). The app opens only `https` addresses, and `http` ones on this computer. The page has no other way
+  out: no files, no programs, no network of its own.
+- The desktop app asks GitHub for the newest release about once a day while it runs: it runs the `smurg` command
+  it carries as `smurg update --check --json`, which reads where
+  `https://github.com/gclinian/smurg/releases/latest` leads and downloads nothing. The app itself has no network
+  client. The switch "Check for new versions automatically" in Settings, Account, turns this off; "Check now"
+  there still asks once.
 - The desktop app keeps its window's own data (the language you chose, the panes that were open) in the system's
   place for the app, not in smurg's state directory: two state directories on one computer share it.
 

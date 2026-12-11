@@ -713,10 +713,19 @@ The skill
   and events, production) and a WebSocket bridge (development and tests: `smurg daemon --ui-bridge <port>` serves
   the local API on 127.0.0.1 with the owner token as a required query value and an Origin check).
 - `apps/desktop/src-tauri`: connects to the daemon's socket (starting `smurg daemon` when none runs), forwards
-  requests and events, registers the `smurg://` link scheme for invites. Its page has four commands and nothing
-  else (no file, shell, network or dialog access): `request`, `connection_state`, `take_pending_link`, and
+  requests and events, registers the `smurg://` link scheme for invites. Its page has six commands and nothing
+  else (no file, shell, network or dialog access): `request`, `connection_state`, `take_pending_link`,
   `open_url`, which hands an `https` address (or an `http` one on this computer) to the person's browser, for
-  the relay's login page.
+  the relay's login page and the app's download, `app_version`, and `check_update`.
+- **The app says when a newer release exists.** The shell has no HTTP client: `check_update` runs the smurg it
+  would start as the daemon (the one beside the app first) as `smurg update --check --json`, stopped after 30 s,
+  and answers this app's version, the newest release's, whether that is newer (three numbers, X.Y.Z), the site's
+  download address for this computer (`https://smurg.ai/download/smurg-desktop-<os>-<arch>.<dmg|deb|AppImage>`;
+  an AppImage when `$APPDIR` holds the app's executable) and the release's page. The page asks about 10 s after
+  the app started and then every 24 h, unless the person turned that off in Settings; a newer version shows a
+  banner with Download, What is new and Later (Later hides that version only). When the daemon runs an older
+  version than the app, a banner offers to restart it: it says how many sessions smurg started on this computer
+  would end, then sends `stop`, and the shell starts the daemon again with its own smurg.
 - **The daemon the app starts gets the environment of the person's login shell.** An app started from the
   Finder or a desktop launcher does not have it (on macOS its `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin`, so
   `claude` in `~/.local/bin` is not found), and the daemon hands its environment to every session. The app asks
