@@ -104,6 +104,8 @@ mod tests {
         "`smurg logout`",
         "`smurg stop`",
         "`smurg settings`",
+        "`smurg computers allow`",
+        "`smurg computers block`",
     ];
 
     fn reference(name: &str) -> &'static str {
