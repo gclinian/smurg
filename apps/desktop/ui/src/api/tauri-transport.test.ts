@@ -117,6 +117,27 @@ describe('TauriTransport', () => {
     expect(links).toEqual(['smurg://join?link=x', 'smurg://relay.example/join/ws_x']);
   });
 
+  it('asks the shell for its version and for the update check; the shell rejects a failed check with a string', async () => {
+    const info = { current: '0.8.5', newest: '0.8.6', available: true, download: 'https://smurg.ai/download/smurg-desktop-linux-x64.deb', notes: 'https://github.com/gclinian/smurg/releases/tag/v0.8.6' };
+    let check: () => unknown = () => info;
+    const invoke: InvokeFn = async (command) => {
+      if (command === 'app_version') return '0.8.5';
+      if (command === 'check_update') return check();
+      if (command === 'connection_state') return { state: 'connected' };
+      return null;
+    };
+    const transport = new TauriTransport({ invoke, listen: async () => () => {} });
+    await transport.ready;
+    expect(await transport.appVersion()).toBe('0.8.5');
+    expect(await transport.checkUpdate()).toEqual(info);
+    check = () => {
+      throw 'the newest release could not be found';
+    };
+    await expect(transport.checkUpdate()).rejects.toMatchObject({ code: 'unavailable', message: 'the newest release could not be found' });
+    check = () => ({ current: '0.8.5' });
+    await expect(transport.checkUpdate()).rejects.toBeInstanceOf(TransportError);
+  });
+
   it('stops listening when closed', async () => {
     const shell = fakeShell();
     const transport = new TauriTransport(shell);

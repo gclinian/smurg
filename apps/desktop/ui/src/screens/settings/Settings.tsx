@@ -1,4 +1,5 @@
-// Settings: grants per member on this machine, invites, joining by link, the account, language and look.
+// Settings: grants per member on this machine, invites, joining by link, the account and the app's version, language
+// and look.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isInviteLink, thisMachineName } from '../../api/adapters.ts';
 import type { Grant, InviteCreateResult, InviteView, LoginStartResult, MachineView, MemberView } from '../../api/generated/index.ts';
@@ -18,6 +19,7 @@ import { Icon } from '../../ui/icons.tsx';
 import { confirmAction } from '../../ui/confirm.tsx';
 import { Badge, Button, Field, IconButton, OnlineGlyph, Select, TextArea, TextInput, cx } from '../../ui/kit.tsx';
 import { DefaultGrantForm, GrantsForm } from './GrantsForm.tsx';
+import { UpdateSection } from './UpdateSection.tsx';
 
 export type SettingsTab = 'grants' | 'invites' | 'join' | 'account' | 'preferences';
 export const settingsTab = createStore<SettingsTab>('grants');
@@ -65,7 +67,12 @@ export function Settings({ noWorkspace = false }: { noWorkspace?: boolean }) {
         {tab === 'grants' && <GrantsSection />}
         {tab === 'invites' && <InvitesSection />}
         {tab === 'join' && <JoinSection />}
-        {tab === 'account' && <AccountSection />}
+        {tab === 'account' && (
+          <>
+            <AccountSection />
+            <UpdateSection />
+          </>
+        )}
         {tab === 'preferences' && <PreferencesSection />}
       </div>
     </div>

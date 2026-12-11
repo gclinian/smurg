@@ -113,7 +113,7 @@ describe('the mock daemon applies the rules the screens depend on', () => {
 
   it('refuses unknown ops like the daemon would', async () => {
     const mock = await connected();
-    await expect(mock.request('stop', {})).rejects.toMatchObject({ code: 'unknown_op' });
+    await expect(mock.request('hook', { session: 'ses_x', event: 'stop' } as never)).rejects.toMatchObject({ code: 'unknown_op' });
   });
 
   it('keeps a real Yjs document per open file, writable only with the editor role', async () => {

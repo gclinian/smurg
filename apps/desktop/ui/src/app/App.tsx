@@ -20,6 +20,7 @@ import { examplePath } from '../ui/format.ts';
 import { Icon, type IconName } from '../ui/icons.tsx';
 import { Button, Field, IconButton, TextInput, cx, useInterval } from '../ui/kit.tsx';
 import { useApp } from './context.tsx';
+import { DaemonBanner, UpdateBanner, useUpdateCheck } from './UpdateBanner.tsx';
 import { returnKeyboard } from '../terminal/keyboard.ts';
 import { SELECTABLE_CONTENT, suppressNativeMenu } from './context-menu.ts';
 import { matchShortcut, shortcutText } from './shortcuts.ts';
@@ -38,6 +39,7 @@ export function App() {
   usePrunePanes();
   usePaneMemory();
   useStatusWatch();
+  useUpdateCheck();
   useEffect(() => suppressNativeMenu(document), []);
   // The window comes to the front (also right after the app started and restored its panes): the keyboard rule again.
   useEffect(() => {
@@ -77,7 +79,11 @@ export function App() {
   return (
     <div className={cx('app', drawer && 'app-drawer')}>
       <TopBar />
-      <ConnectionBanner />
+      <div className="banners">
+        <ConnectionBanner />
+        <UpdateBanner />
+        <DaemonBanner />
+      </div>
       {onboarding ? (
         view === 'settings' ? (
           // Without a workspace: the account, the language and look, and joining one (Settings shows only those).

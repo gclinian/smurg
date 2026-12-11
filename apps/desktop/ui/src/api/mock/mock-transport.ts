@@ -26,7 +26,7 @@ import type {
   WorkspaceInfo,
   WorktreeInfo,
 } from '../generated/index.ts';
-import { BaseTransport, TransportError, type Params, type RequestOptions, type Result } from '../transport.ts';
+import { BaseTransport, TransportError, type Params, type RequestOptions, type Result, type UpdateInfo } from '../transport.ts';
 import { DocHost } from './doc-host.ts';
 import * as fx from './fixtures.ts';
 import { MockTeammate, type TeammateOptions } from './mock-teammate.ts';
@@ -113,6 +113,16 @@ export class MockTransport extends BaseTransport {
   private rosterVersion = fx.WORKSPACE.roster_version;
   /** The machine's default grant for members without a grant of their own (`grant.default`). */
   defaultGrant: Grant = { ...fx.MEMBER_DEFAULT };
+  /** The version the daemon says in `status`. */
+  daemonVersion = '0.8.0-mock';
+  /** The desktop app's version (`appVersion`); null like the bridge unless a test sets one. */
+  appVersionAnswer: string | null = null;
+  /** The answer to `checkUpdate`: the info, or the error it rejects with. */
+  updateAnswer: UpdateInfo | TransportError = new TransportError('unavailable', 'the mock does not check for new versions');
+  /** How many times `checkUpdate` was asked (tests). */
+  updateChecks = 0;
+  /** How many times `stop` was asked (tests). */
+  stops = 0;
   /** The machine's switches (`settings.set`). */
   autoRegister = true;
   approveMessages = true;
@@ -212,6 +222,17 @@ export class MockTransport extends BaseTransport {
     }
     this.docs.clear();
     setTimeout(() => this.setConnection({ state: 'connected' }), ms);
+  }
+
+  override async appVersion(): Promise<string | null> {
+    return this.appVersionAnswer;
+  }
+
+  override async checkUpdate(): Promise<UpdateInfo> {
+    this.updateChecks++;
+    await Promise.resolve();
+    if (this.updateAnswer instanceof TransportError) throw this.updateAnswer;
+    return { ...this.updateAnswer };
   }
 
   close(): void {
@@ -541,8 +562,16 @@ export class MockTransport extends BaseTransport {
       }
     }
     switch (op) {
+      case 'stop':
+        // The daemon ends; the desktop shell starts its own smurg again (the app's version, when one is set).
+        this.stops++;
+        setTimeout(() => {
+          if (this.appVersionAnswer) this.daemonVersion = this.appVersionAnswer;
+          this.simulateRestart(this.options.live ? 1500 : 10);
+        }, 0);
+        return {};
       case 'status':
-        return { version: '0.8.0-mock', protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242, api: 1, default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, problems: this.machineProblems() };
+        return { version: this.daemonVersion, protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242, api: 1, default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, problems: this.machineProblems() };
       case 'workspace.list':
         return { workspaces: this.workspaces };
       case 'workspace.create': {

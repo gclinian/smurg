@@ -131,8 +131,14 @@
   font-size: var(--text-xs);
 }
 
-.banner {
+.banners {
   grid-area: banner;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.banner {
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -145,6 +151,11 @@
 
 .banner-error {
   background: var(--danger-soft);
+}
+
+.banner-update {
+  flex-wrap: wrap;
+  background: var(--accent-soft);
 }
 
 .banner-detail {
@@ -1927,4 +1938,15 @@
 /* Removing a member or a machine, inside the member's card: off the card's edge like the grant form above it. */
 .member > .remove-box {
   margin: 0 var(--space-3) var(--space-3);
+}
+
+/* Settings, Account: the app's version and the check for a newer one. */
+.update-box {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+
+.update-box .card-actions {
+  margin-bottom: var(--space-3);
 }
