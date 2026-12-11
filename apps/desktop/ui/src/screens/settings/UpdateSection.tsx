@@ -8,7 +8,7 @@ import { appVersion, autoUpdateCheck, checkForUpdate, downloadOpened, setAutoUpd
 import { Button } from '../../ui/kit.tsx';
 
 export function UpdateSection() {
-  const { model } = useApp();
+  const { local } = useApp();
   const t = useT();
   const version = useStore(appVersion);
   const check = useStore(updateCheck);
@@ -39,7 +39,7 @@ export function UpdateSection() {
             {t('update.download')}
           </Button>
         )}
-        <Button size="sm" disabled={check.checking} onClick={() => void checkForUpdate(model.transport)}>
+        <Button size="sm" disabled={check.checking} onClick={() => void checkForUpdate(local.transport)}>
           {t('update.checkNow')}
         </Button>
       </div>

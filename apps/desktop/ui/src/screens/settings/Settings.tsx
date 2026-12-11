@@ -19,9 +19,10 @@ import { Icon } from '../../ui/icons.tsx';
 import { confirmAction } from '../../ui/confirm.tsx';
 import { Badge, Button, Field, IconButton, OnlineGlyph, Select, TextArea, TextInput, cx } from '../../ui/kit.tsx';
 import { DefaultGrantForm, GrantsForm } from './GrantsForm.tsx';
+import { ComputersSection } from './ComputersSection.tsx';
 import { UpdateSection } from './UpdateSection.tsx';
 
-export type SettingsTab = 'grants' | 'invites' | 'join' | 'account' | 'preferences';
+export type SettingsTab = 'grants' | 'invites' | 'join' | 'computers' | 'account' | 'preferences';
 export const settingsTab = createStore<SettingsTab>('grants');
 /** An invite link handed to the app (smurg:// link), waiting in the join form. */
 export const pendingInvite = createStore<string | null>(null);
@@ -43,6 +44,7 @@ export function Settings({ noWorkspace = false }: { noWorkspace?: boolean }) {
     { id: 'grants', label: t('settings.tabGrants'), needsWorkspace: true },
     { id: 'invites', label: t('settings.tabInvites'), needsWorkspace: true },
     { id: 'join', label: t('settings.tabJoin'), needsWorkspace: false },
+    { id: 'computers', label: t('settings.tabComputers'), needsWorkspace: false },
     { id: 'account', label: t('settings.tabAccount'), needsWorkspace: false },
     { id: 'preferences', label: t('settings.tabPreferences'), needsWorkspace: false },
   ];
@@ -67,6 +69,7 @@ export function Settings({ noWorkspace = false }: { noWorkspace?: boolean }) {
         {tab === 'grants' && <GrantsSection />}
         {tab === 'invites' && <InvitesSection />}
         {tab === 'join' && <JoinSection />}
+        {tab === 'computers' && <ComputersSection />}
         {tab === 'account' && (
           <>
             <AccountSection />
@@ -469,8 +472,9 @@ function InvitesSection() {
 }
 
 export function JoinSection({ onJoined }: { onJoined?: () => void }) {
-  const { model } = useApp();
+  const { model, machine } = useApp();
   const t = useT();
+  const shownName = useStore(model.status, (s) => s?.machine_name ?? '');
   const pending = useStore(pendingInvite);
   const [link, setLink] = useState(pending ?? '');
   const [folder, setFolder] = useState('');
@@ -513,6 +517,7 @@ export function JoinSection({ onJoined }: { onJoined?: () => void }) {
         {t('join.title')}
       </h3>
       <p className="section-lead">{t('join.lead')}</p>
+      {machine !== null && <p className="callout">{t('join.folderOn', { name: shownName })}</p>}
       <form
         className="form"
         onSubmit={(e) => {
@@ -550,8 +555,9 @@ export function JoinSection({ onJoined }: { onJoined?: () => void }) {
   );
 }
 
+/** The account of THIS computer (the local model), whichever computer the window shows. */
 export function AccountSection() {
-  const { model } = useApp();
+  const { local: model } = useApp();
   const t = useT();
   const status = useStore(model.status);
   const members = useStore(model.roster, (r) => r.members);

@@ -36,7 +36,7 @@ describe('without a workspace', () => {
 
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     const nav = screen.getByRole('navigation', { name: 'Settings' });
-    expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['Join a workspace', 'Account', 'Language and look']);
+    expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['Join a workspace', 'Your computers', 'Account', 'Language and look']);
     expect(screen.getByRole('heading', { name: 'Account' })).toBeTruthy();
     await user.click(within(nav).getByRole('button', { name: 'Language and look' }));
     expect(screen.getByLabelText('Language')).toBeTruthy();
