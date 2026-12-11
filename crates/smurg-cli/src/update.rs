@@ -25,6 +25,9 @@ struct Report {
     /// The version installed, or (with `--check`) available; absent when this one is the newest.
     #[serde(skip_serializing_if = "Option::is_none")]
     to: Option<String>,
+    /// The newest release's version, whenever the installer said it (also when it is this one).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    newest: Option<String>,
     /// True when the command's file was replaced.
     updated: bool,
     /// The command's file.
@@ -89,12 +92,36 @@ fn daemon() -> Result<Option<Daemon>, CliError> {
     }
 }
 
-/// `smurg update [--check]`.
+/// The newest release's version in a line of the installer: "Up to date: smurg <this> (the newest
+/// release is <v>)", "Available: smurg <v> (this is <this>). …" or "Installed: <file> (smurg <v>
+/// (protocol N))".
+fn newest_in(line: &str) -> Option<String> {
+    let word = |rest: &str| {
+        rest.split([' ', ')'])
+            .next()
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(rest) = line.strip_prefix("Installed: ") {
+        rest.split("(smurg ").nth(1).and_then(word)
+    } else if let Some(rest) = line.strip_prefix("Available: smurg ") {
+        word(rest)
+    } else if line.starts_with("Up to date: ") {
+        line.split("(the newest release is ").nth(1).and_then(word)
+    } else {
+        None
+    }
+}
+
+/// `smurg update [--check]`. `--check` replaces nothing, so it also answers for a command that
+/// `smurg update` would not replace (the one inside the desktop app asks it).
 pub fn run(check: bool, json: bool) -> Result<(), CliError> {
     let from = env!("CARGO_PKG_VERSION");
-    let before = daemon()?;
+    // Only an update may restart the daemon; a check does not ask it anything.
+    let before = if check { None } else { daemon()? };
     let exe = std::env::current_exe()?;
-    if let Some(why) = uninstall::command_kept_because(&exe) {
+    let kept = uninstall::command_kept_because(&exe);
+    if let (Some(why), false) = (&kept, check) {
         return Err(CliError::new(
             ErrorCode::BadRequest,
             format!(
@@ -128,22 +155,28 @@ pub fn run(check: bool, json: bool) -> Result<(), CliError> {
         let _ = stdin.write_all(INSTALLER.as_bytes());
     }
     let mut to = None;
+    let mut newest = None;
     let mut updated = false;
     if let Some(out) = child.stdout.take() {
         for line in BufReader::new(out).lines().map_while(Result::ok) {
-            // "Installed: <file> (smurg X.Y.Z (protocol N))", "Available: smurg X.Y.Z (…".
-            if let Some(rest) = line.strip_prefix("Installed: ") {
-                updated = true;
-                to = rest
-                    .split("(smurg ")
-                    .nth(1)
-                    .and_then(|v| v.split([' ', ')']).next())
-                    .map(str::to_string);
-            } else if let Some(rest) = line.strip_prefix("Available: smurg ") {
-                to = rest.split(' ').next().map(str::to_string);
+            if let Some(v) = newest_in(&line) {
+                if line.starts_with("Installed: ") {
+                    updated = true;
+                }
+                if !line.starts_with("Up to date: ") {
+                    to = Some(v.clone());
+                }
+                newest = Some(v);
             }
-            if !json {
-                say!("{line}");
+            if json {
+                continue;
+            }
+            // This command is not one `smurg update` replaces: the hint at the end would be wrong.
+            match (&kept, line.strip_suffix(" To install it: smurg update")) {
+                (Some(_), Some(available)) => {
+                    say!("{available} Get the newest version from https://smurg.ai");
+                }
+                _ => say!("{line}"),
             }
         }
     }
@@ -151,7 +184,11 @@ pub fn run(check: bool, json: bool) -> Result<(), CliError> {
     if !status.success() {
         return Err(CliError::new(
             ErrorCode::Unavailable,
-            "the update did not finish (the line above says why); the command was not replaced",
+            if check {
+                "the check did not finish (the line above says why)"
+            } else {
+                "the update did not finish (the line above says why); the command was not replaced"
+            },
         ));
     }
 
@@ -219,6 +256,7 @@ pub fn run(check: bool, json: bool) -> Result<(), CliError> {
         return crate::print_json(&Report {
             from,
             to,
+            newest,
             updated,
             command: exe,
             daemon,
@@ -246,4 +284,37 @@ pub fn run(check: bool, json: bool) -> Result<(), CliError> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::newest_in;
+
+    #[test]
+    fn the_newest_version_in_each_line_of_the_installer() {
+        let cases = [
+            (
+                "Up to date: smurg 0.8.5 (the newest release is 0.8.5)",
+                Some("0.8.5"),
+            ),
+            (
+                "Up to date: smurg 0.8.5 (the newest release is 0.8.0)",
+                Some("0.8.0"),
+            ),
+            (
+                "Available: smurg 0.8.6 (this is 0.8.5). To install it: smurg update",
+                Some("0.8.6"),
+            ),
+            (
+                "Installed: /home/x/.local/bin/smurg (smurg 0.8.6 (protocol 8))",
+                Some("0.8.6"),
+            ),
+            ("Downloading smurg-0.8.6-linux-x64.tar.gz", None),
+            ("Up to date: smurg 0.8.5", None),
+            ("", None),
+        ];
+        for (line, want) in cases {
+            assert_eq!(newest_in(line).as_deref(), want, "{line}");
+        }
+    }
 }

@@ -6933,6 +6933,81 @@ fn update_replaces_the_command_with_the_newest_release() {
     assert_eq!(std::fs::metadata(odd.join("smurg-dev")).unwrap().len(), real);
 }
 
+/// `smurg update --check` replaces nothing, so it also answers for a command that `smurg update`
+/// would not replace (the desktop app asks the one it carries): `--json` names the newest release,
+/// the text points to https://smurg.ai instead of `smurg update`, and without `--check` the command
+/// is still refused.
+#[test]
+fn update_check_answers_for_a_command_it_would_not_replace() {
+    let tmp = tempfile::Builder::new().prefix("sc").tempdir_in("/tmp").unwrap();
+    let fake_home = tmp.path().join("fh");
+    let home = tmp.path().join("h");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let releases = Releases::start("9.9.9");
+    releases.publish("9.9.9", true);
+    let odd = tmp.path().join("odd");
+    std::fs::create_dir_all(&odd).unwrap();
+    std::fs::copy(SMURG, odd.join("smurg-dev")).unwrap();
+    let odd = odd.join("smurg-dev");
+    let real = std::fs::metadata(SMURG).unwrap().len();
+    let run = |exe: &Path, releases: &Releases, args: &[&str]| -> Output {
+        let mut c = std::process::Command::new(exe);
+        without_session_env(&mut c);
+        c.args(args)
+            .env("SMURG_HOME", &home)
+            .env("HOME", &fake_home)
+            .env("SMURG_RELEASES", releases.address());
+        output_of_a_copy(&mut c)
+    };
+    let this = env!("CARGO_PKG_VERSION");
+
+    let o = run(&odd, &releases, &["update", "--check", "--json"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let v: serde_json::Value = serde_json::from_str(&out_of(&o)).unwrap();
+    assert_eq!(v["from"], this, "{v}");
+    assert_eq!(v["newest"], "9.9.9", "{v}");
+    assert_eq!(v["to"], "9.9.9", "{v}");
+    assert_eq!(v["updated"], false, "{v}");
+    assert_eq!(v["daemon"], "unchanged", "{v}");
+
+    let o = run(&odd, &releases, &["update", "--check"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    assert!(
+        out_of(&o).contains(&format!(
+            "Available: smurg 9.9.9 (this is {this}). Get the newest version from https://smurg.ai"
+        )),
+        "{}",
+        out_of(&o)
+    );
+    assert!(!out_of(&o).contains("smurg update"), "{}", out_of(&o));
+
+    // Up to date: `newest` is still said, `to` is not.
+    let same = Releases::start(this);
+    let o = run(&odd, &same, &["update", "--check", "--json"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let v: serde_json::Value = serde_json::from_str(&out_of(&o)).unwrap();
+    assert_eq!(v["newest"], this, "{v}");
+    assert!(v.get("to").is_none(), "{v}");
+
+    // Without --check it is still refused, and nothing was downloaded or changed.
+    let o = run(&odd, &releases, &["update", "--json"]);
+    assert_eq!(o.status.code(), Some(1), "{}", out_of(&o));
+    assert!(err_of(&o).contains("error: bad_request:"), "{}", err_of(&o));
+    assert_eq!(std::fs::metadata(&odd).unwrap().len(), real);
+    assert!(
+        releases
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|a| !a.contains("/download/")),
+        "{:?}",
+        releases.asked.lock().unwrap()
+    );
+    assert!(!home.join("run/daemon.sock").exists());
+    assert!(!fake_home.join(".local").exists() && !fake_home.join(".smurg").exists());
+}
+
 /// After an update the daemon is started again with the new command when it was started in the
 /// background and runs no session smurg started; a daemon without `run/daemon.started` (one in a
 /// terminal of its own) is left and named.
