@@ -3736,20 +3736,257 @@ async fn plugin_commands_inside_a_session_use_the_daemons_state() {
         &format!(
             "run: env {vars} smurg plugin install; echo one-done\n\
              run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN {vars} smurg plugin uninstall; printf 'two-%s\\n' done\n\
+             run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN {vars} smurg uninstall --yes --keep-command; printf 'three-%s\\n' done\n\
+             run: env {vars} smurg uninstall --yes --keep-command; printf 'four-%s\\n' done\n\
              hold: 30"
         ),
     )
     .await;
     // The command line is shown before it runs; `two-done` is only in what the last one prints.
-    e.wait_output(&a.id, "two-done").await;
+    e.wait_output(&a.id, "four-done").await;
     let out = e.output(&a.id);
     assert!(
         out.contains("error: owner_only: `plugin install` is for the machine's owner"),
         "{out}"
     );
-    assert_eq!(out.matches("error: owner_only:").count(), 2, "{out}");
+    // `smurg uninstall` too: `owner_only` without the session variables (the daemon's process
+    // check), and with them it does not run in a session smurg started at all. The daemon still
+    // runs and its folder is whole.
+    assert_eq!(out.matches("error: owner_only:").count(), 3, "{out}");
+    assert!(
+        out.contains("error: bad_request: `smurg uninstall` does not run in a session smurg started"),
+        "{out}"
+    );
     assert!(!calls.exists(), "claude was run");
     assert!(!fake_home.join(".smurg").exists());
+    assert!(e.home.join("node.key").exists());
+    e.info(&a.id);
+}
+
+/// A stand-in `claude` that records each call in `calls`.
+fn recording_claude(dir: &Path) -> (PathBuf, PathBuf) {
+    let calls = dir.join("claude-calls");
+    let stand_in = dir.join("claude-stand-in");
+    std::fs::write(
+        &stand_in,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stand_in, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    (stand_in, calls)
+}
+
+/// `smurg uninstall` without `--yes` changes nothing and says what it would do; with `--yes` it
+/// removes the plugin from Claude Code, the state folder and its own file. It leaves a folder that
+/// is not smurg's, removes `~/.smurg` only when empty, and goes on without a `claude`. Every command
+/// runs with a made-up `HOME` and a stand-in `claude`, and on a copy of the command or with
+/// `--keep-command`.
+#[test]
+fn uninstall_removes_smurg_from_the_computer() {
+    let tmp = tempfile::Builder::new().prefix("su").tempdir_in("/tmp").unwrap();
+    let fake_home = tmp.path().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let (stand_in, calls) = recording_claude(tmp.path());
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let copy = bin.join("smurg");
+    std::fs::copy(SMURG, &copy).unwrap();
+    let run = |exe: &Path, args: &[&str], home: Option<&Path>, claude: &Path| -> Output {
+        let mut c = std::process::Command::new(exe);
+        without_session_env(&mut c);
+        c.args(args)
+            .env_remove("SMURG_HOME")
+            // As under a program that runs from an AppImage: the command is not inside it.
+            .env("APPIMAGE", "/somewhere/Other.AppImage")
+            .env("APPDIR", "/tmp/.mount_Other")
+            .env("HOME", &fake_home)
+            .env("SMURG_CLAUDE_BIN", claude);
+        if let Some(h) = home {
+            c.env("SMURG_HOME", h);
+        }
+        c.output().unwrap()
+    };
+    let state = |dir: &Path| {
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        std::fs::create_dir_all(dir.join("workspaces/w")).unwrap();
+        std::fs::write(dir.join("node.key"), "k").unwrap();
+        std::fs::write(dir.join("workspaces/w/x"), "x").unwrap();
+    };
+
+    // Without --yes: the plan, and nothing changed.
+    let home = tmp.path().join("h");
+    state(&home);
+    let o = run(&copy, &["uninstall"], Some(&home), &stand_in);
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let out = out_of(&o);
+    assert!(out.contains("stop no daemon (none runs)"), "{out}");
+    assert!(out.contains(&format!("delete {}:", home.display())), "{out}");
+    assert!(out.contains("delete the command "), "{out}");
+    assert!(
+        out.contains("Nothing was changed. To do it: smurg uninstall --yes"),
+        "{out}"
+    );
+    assert!(home.join("node.key").exists() && copy.exists() && !calls.exists());
+    let o = run(&copy, &["uninstall", "--json"], Some(&home), &stand_in);
+    let v: serde_json::Value = serde_json::from_str(&out_of(&o)).unwrap();
+    assert_eq!(v["done"], false, "{v}");
+    assert_eq!(v["state"], "to_remove", "{v}");
+    assert_eq!(v["command_state"], "to_remove", "{v}");
+    assert!(home.join("node.key").exists() && copy.exists() && !calls.exists());
+
+    // A session smurg started: refused, nothing changed.
+    let mut c = std::process::Command::new(&copy);
+    without_session_env(&mut c);
+    let o = c
+        .args(["uninstall", "--yes"])
+        .env("HOME", &fake_home)
+        .env("SMURG_HOME", &home)
+        .env("SMURG_CLAUDE_BIN", &stand_in)
+        .env("SMURG_SESSION", SessionId::generate().unwrap().to_string())
+        .env("SMURG_SESSION_TOKEN", "made-up")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", out_of(&o));
+    assert!(err_of(&o).contains("error: bad_request:"), "{}", err_of(&o));
+    assert!(home.join("node.key").exists() && copy.exists() && !calls.exists());
+
+    // With --yes: the plugin, the folder and the command are gone.
+    let o = run(&copy, &["uninstall", "--yes"], Some(&home), &stand_in);
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let out = out_of(&o);
+    assert!(out.contains("smurg is uninstalled from this computer:"), "{out}");
+    assert!(out.contains("no daemon ran"), "{out}");
+    assert!(
+        out.contains("the plugin smurg@smurg is removed from Claude Code"),
+        "{out}"
+    );
+    assert!(out.contains("/reload-plugins"), "{out}");
+    assert!(!home.exists(), "the state folder is still there");
+    assert!(!copy.exists(), "the command is still there");
+    let called = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(
+        called.lines().collect::<Vec<_>>(),
+        ["plugin uninstall smurg@smurg", "plugin marketplace remove smurg"],
+        "{called}"
+    );
+    // The real folders of this test's own state were never named.
+    assert!(!out.contains("/.smurg"), "{out}");
+
+    // A folder that is not smurg's is left; --keep-command keeps the command.
+    let other = tmp.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("notes.txt"), "mine").unwrap();
+    let o = run(
+        Path::new(SMURG),
+        &["uninstall", "--yes", "--keep-command", "--json"],
+        Some(&other),
+        &stand_in,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let v: serde_json::Value = serde_json::from_str(&out_of(&o)).unwrap();
+    assert_eq!(v["done"], true, "{v}");
+    assert_eq!(v["state"], "not_smurgs", "{v}");
+    assert_eq!(v["command_state"], "kept", "{v}");
+    assert_eq!(std::fs::read_to_string(other.join("notes.txt")).unwrap(), "mine");
+    assert!(Path::new(SMURG).exists());
+
+    // The default folder `~/.smurg/node`, without a `claude`: `~/.smurg` goes when it is empty and
+    // stays when it holds something else; the output says how to remove the plugin by hand.
+    let no_claude = tmp.path().join("no-claude");
+    state(&fake_home.join(".smurg/node"));
+    std::fs::write(fake_home.join(".smurg/old-notes"), "0.7").unwrap();
+    let o = run(
+        Path::new(SMURG),
+        &["uninstall", "--yes", "--keep-command"],
+        None,
+        &no_claude,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let out = out_of(&o);
+    assert!(out.contains("was not found"), "{out}");
+    assert!(out.contains("claude plugin uninstall smurg@smurg"), "{out}");
+    assert!(out.contains("is kept (--keep-command)"), "{out}");
+    assert!(!fake_home.join(".smurg/node").exists());
+    assert!(fake_home.join(".smurg/old-notes").exists());
+    std::fs::remove_file(fake_home.join(".smurg/old-notes")).unwrap();
+    state(&fake_home.join(".smurg/node"));
+    let o = run(
+        Path::new(SMURG),
+        &["uninstall", "--yes", "--keep-command"],
+        None,
+        &no_claude,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    assert!(!fake_home.join(".smurg").exists());
+
+    // Nothing to remove at all is no error.
+    let o = run(
+        Path::new(SMURG),
+        &["uninstall", "--yes", "--keep-command", "--json"],
+        None,
+        &stand_in,
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let v: serde_json::Value = serde_json::from_str(&out_of(&o)).unwrap();
+    assert_eq!(v["state"], "absent", "{v}");
+    assert!(Path::new(SMURG).exists());
+}
+
+/// `smurg uninstall --yes` stops a running daemon first and waits until it ended, then removes the
+/// state folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn uninstall_stops_the_daemon_first() {
+    let tmp = tempfile::Builder::new().prefix("sv").tempdir_in("/tmp").unwrap();
+    let home = tmp.path().join("h");
+    let fake_home = tmp.path().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let (stand_in, calls) = recording_claude(tmp.path());
+    let _guard = StopGuard {
+        home: home.clone(),
+        fake_home: fake_home.clone(),
+    };
+    let smurg = |args: &[&str]| -> Output {
+        let mut c = std::process::Command::new(SMURG);
+        without_session_env(&mut c);
+        c.args(args)
+            .env("SMURG_HOME", &home)
+            .env("SMURG_CLAUDE_BIN", &stand_in)
+            .env("HOME", &fake_home)
+            .output()
+            .unwrap()
+    };
+    let o = smurg(&["daemon", "--background"]);
+    assert!(o.status.success(), "{}{}", out_of(&o), err_of(&o));
+    let (pid, _) = read_marker(&home).expect("run/daemon.started");
+    assert!(!proc_gone(pid));
+
+    let o = smurg(&["uninstall"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    assert!(
+        out_of(&o).contains(&format!(
+            "stop the daemon (pid {pid}): every session smurg started ends"
+        )),
+        "{}",
+        out_of(&o)
+    );
+    assert!(!proc_gone(pid) && home.join("node.key").exists());
+
+    let o = smurg(&["uninstall", "--yes", "--keep-command", "--json"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let v: serde_json::Value = serde_json::from_str(&out_of(&o)).unwrap();
+    assert_eq!(v["daemon"], "stopped", "{v}");
+    assert_eq!(v["plugin"], "removed", "{v}");
+    assert_eq!(v["state"], "removed", "{v}");
+    // The command returned only after the daemon ended.
+    assert!(proc_gone(pid), "the daemon still runs");
+    assert!(!home.exists());
+    assert!(
+        std::fs::read_to_string(&calls)
+            .unwrap()
+            .contains("plugin uninstall smurg@smurg")
+    );
+    assert!(Path::new(SMURG).exists());
 }
 
 /// A session's token used from a process of a session that works for another member is refused

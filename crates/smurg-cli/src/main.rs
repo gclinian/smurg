@@ -21,6 +21,7 @@ mod render;
 mod sanitize;
 mod setup;
 mod skills;
+mod uninstall;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use client::{CliError, Client, new_request_id};
@@ -216,6 +217,16 @@ enum Cmd {
     /// The smurg plugin for a Claude Code you started yourself (`smurg setup` installs it).
     #[command(subcommand)]
     Plugin(PluginCmd),
+    /// Take smurg off this computer: stop the daemon, remove the plugin from Claude Code, delete the
+    /// state folder and this command. Without `--yes` it only says what it would do.
+    Uninstall {
+        /// Do it (without this, nothing is changed).
+        #[arg(long)]
+        yes: bool,
+        /// Keep the `smurg` command's file.
+        #[arg(long)]
+        keep_command: bool,
+    },
     /// Print the version.
     Version,
 }
@@ -1381,6 +1392,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             Ok(())
         }
         Cmd::Plugin(cmd) => plugin_cmd(cmd, json),
+        Cmd::Uninstall { yes, keep_command } => uninstall::run(yes, keep_command, json),
         Cmd::Session(SessionCmd::Register { name, title }) => {
             session_register(explicit_ws, name, title, json)
         }

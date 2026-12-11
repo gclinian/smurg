@@ -1056,6 +1056,8 @@ mod tests {
                 "smurg settings --approve-messages on",
                 "smurg settings",
                 "smurg stop",
+                "smurg uninstall",
+                "smurg uninstall --yes",
                 "smurg login",
                 "smurg logout",
                 "smurg session leave",
