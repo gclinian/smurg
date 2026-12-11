@@ -7,9 +7,10 @@
 
 use crate::sanitize::{prefixed_body, show_line};
 use smurg_proto::local::{
-    JoinPending, JoinStartResult, LOCAL_API, MailCheckResult, MailSendResult, MembersResult, SettingsResult,
-    StatusResult, WorkspaceInfo,
+    ComputerView, JoinPending, JoinStartResult, MailCheckResult, MailSendResult, MembersResult, OwnPolicy,
+    SettingsResult, StatusResult, WorkspaceInfo,
 };
+use smurg_proto::own::OwnAccess;
 use smurg_proto::types::{
     Address, AgentInfo, Grant, InboxItem, InboxItemKind, MailKind, MailPolicy, MailView, Role, SessionInfo,
     SessionStatus, Task, TaskState, WorktreeInfo,
@@ -52,7 +53,8 @@ pub fn grant(g: Grant) -> String {
 }
 
 /// `smurg settings`.
-pub fn settings(r: &SettingsResult) {
+/// `has_computers`: the daemon knows the setting `own_computers` (its `api`).
+pub fn settings(r: &SettingsResult, has_computers: bool) {
     say!("default grant: {}", grant(r.default_grant));
     say!(
         "auto-register: {} (a Claude Code opened in a workspace folder becomes an agent by itself)",
@@ -66,6 +68,118 @@ pub fn settings(r: &SettingsResult) {
         say!(
             "approve messages: off (Claude Code asks before each send, reply, task start and task done; on: smurg settings --approve-messages on)"
         );
+    }
+    if has_computers {
+        say!("own computers: {}", own_policy(r.own_computers));
+    }
+}
+
+/// The setting `own_computers` with what it means and how to change it.
+fn own_policy(p: OwnPolicy) -> &'static str {
+    match p {
+        OwnPolicy::Allow => {
+            "allow (every computer logged in to your account may use this one, unless you blocked it; to be asked first: smurg settings --own-computers ask)"
+        }
+        OwnPolicy::Ask => {
+            "ask (a new computer of your account waits for smurg computers allow <name>; to let every one in: smurg settings --own-computers allow)"
+        }
+        OwnPolicy::Off => {
+            "off (no other computer may use this one; to let them in: smurg settings --own-computers allow)"
+        }
+    }
+}
+
+fn own_access(a: OwnAccess) -> &'static str {
+    match a {
+        OwnAccess::Allowed => "yes",
+        OwnAccess::Waiting => "waits for you",
+        OwnAccess::Blocked => "blocked",
+        OwnAccess::Off => "no (off)",
+    }
+}
+
+/// `smurg computers`: the setting, this computer's connection, and one row for each other computer
+/// of the account that this one has met.
+pub fn computers(st: &StatusResult) {
+    say!("own computers: {}", own_policy(st.own_computers));
+    if st.account.is_none() {
+        say!("not logged in: computers find each other through the relay login (smurg login)");
+    } else if !st.computers_online {
+        match &st.computers_error {
+            Some(e) => say!("not connected to your other computers: {}", l(e)),
+            None => say!("not connected to your other computers yet"),
+        }
+    }
+    if st.computers.is_empty() {
+        say!(
+            "no other computer of your account has been met: one shows up here once it is logged in to smurg with the same account and online"
+        );
+        return;
+    }
+    table(
+        &[
+            "NAME",
+            "ONLINE",
+            "MAY USE THIS ONE",
+            "LETS THIS ONE IN",
+            "WORKSPACES",
+            "ID",
+        ],
+        st.computers
+            .iter()
+            .map(|c| {
+                vec![
+                    l(&c.name),
+                    if c.online {
+                        "yes".into()
+                    } else {
+                        format!("no (seen {})", ago(c.last_seen))
+                    },
+                    own_access(c.access).into(),
+                    match c.lets_you {
+                        Some(a) => own_access(a).replace("waits for you", "waits for its owner"),
+                        None => "-".into(),
+                    },
+                    if c.workspaces.is_empty() {
+                        "-".into()
+                    } else {
+                        c.workspaces
+                            .iter()
+                            .map(|w| l(&w.name))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    },
+                    c.machine_id.to_string(),
+                ]
+            })
+            .collect(),
+    );
+    for c in &st.computers {
+        if c.access == OwnAccess::Waiting {
+            say!(
+                "{} waits for your word. Its id must be the one that smurg status shows on that computer (machine: … (id)); then: smurg computers allow {}",
+                l(&c.name),
+                l(&c.name)
+            );
+        }
+    }
+}
+
+/// The line after `smurg computers allow` or `block`.
+pub fn computer_decided(c: &ComputerView, allowed: bool, policy: OwnPolicy) {
+    match (allowed, policy) {
+        (true, OwnPolicy::Off) => say!(
+            "{} is allowed, but the setting is off: no computer may use this one until smurg settings --own-computers allow (or ask)",
+            l(&c.name)
+        ),
+        (true, _) => say!(
+            "{} may now use this computer: its sessions, files and workspaces, as you can here",
+            l(&c.name)
+        ),
+        (false, _) => say!(
+            "{} is blocked: it may not use this computer, and what it had open here is closed",
+            l(&c.name)
+        ),
     }
 }
 
@@ -99,8 +213,32 @@ pub fn status_lines(r: &StatusResult) {
             );
         }
     }
-    if r.api >= LOCAL_API {
+    if r.api >= smurg_proto::local::API_SETTINGS {
         say!("default grant: {}", grant(r.default_grant));
+    }
+    if r.api >= smurg_proto::local::API_COMPUTERS && r.account.is_some() {
+        let online = r.computers.iter().filter(|c| c.online).count();
+        let policy = match r.own_computers {
+            OwnPolicy::Allow => "allow",
+            OwnPolicy::Ask => "ask",
+            OwnPolicy::Off => "off",
+        };
+        say!(
+            "own computers: {policy}; {} met, {online} online (smurg computers)",
+            r.computers.len()
+        );
+        for c in r.computers.iter().filter(|c| c.access == OwnAccess::Waiting) {
+            say!(
+                "computer {} of your account waits for your word: smurg computers allow {}",
+                l(&c.name),
+                l(&c.name)
+            );
+        }
+        if !r.computers_online
+            && let Some(e) = &r.computers_error
+        {
+            say!("own computers: not connected: {}", l(e));
+        }
     }
     if let Some(log) = &r.log {
         say!("log: {}", l(log));
@@ -982,7 +1120,7 @@ mod tests {
             account: None,
             workspaces: Vec::new(),
             pid: 1,
-            api: LOCAL_API,
+            api: smurg_proto::local::LOCAL_API,
             default_grant: Grant::MEMBER_DEFAULT,
             auto_register: true,
             approve_messages: true,
@@ -991,6 +1129,10 @@ mod tests {
             joins: Vec::new(),
             problems: Vec::new(),
             log: None,
+            own_computers: OwnPolicy::Allow,
+            computers: Vec::new(),
+            computers_online: false,
+            computers_error: None,
         }
     }
 

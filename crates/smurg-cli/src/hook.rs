@@ -22,7 +22,7 @@ use crate::client::{self, CliError};
 use smurg_proto::ErrorCode;
 use smurg_proto::ids::{SessionId, WorkspaceId};
 use smurg_proto::local::{
-    Auth, HOOK_TIMEOUT_MS, HookEvent, HookParams, HookPayload, HookResult, LOCAL_API, LocalOp, Request,
+    API_SETTINGS, Auth, HOOK_TIMEOUT_MS, HookEvent, HookParams, HookPayload, HookResult, LocalOp, Request,
     RequestId, ServerMessage, SessionMeParams, SessionRegisterParams, SessionWaitParams, StatusParams,
     wake_note,
 };
@@ -264,7 +264,7 @@ fn register(
             StatusParams {},
             Some(Duration::from_secs(20)),
         )?;
-        if st.api < LOCAL_API {
+        if st.api < API_SETTINGS {
             return Err(CliError::new(
                 ErrorCode::Conflict,
                 format!("the running daemon is smurg {}", st.version),
@@ -438,7 +438,7 @@ fn notice(v: &serde_json::Value, start: Instant, cap: Duration) -> Option<String
     });
     let folders: Vec<(String, PathBuf)> = match status {
         Ok(st) => {
-            if st.api < LOCAL_API || !st.auto_register {
+            if st.api < API_SETTINGS || !st.auto_register {
                 return None;
             }
             st.workspaces

@@ -160,7 +160,8 @@ enum Cmd {
         #[arg(long)]
         mail: Option<MailArg>,
     },
-    /// This machine's settings: the default grant, auto-register and the approval of agents' messages.
+    /// This machine's settings: the default grant, auto-register, the approval of agents' messages
+    /// and what the other computers of your account may do here.
     Settings {
         /// A Claude Code opened in a workspace folder becomes an agent by itself.
         #[arg(long, value_name = "on|off")]
@@ -169,6 +170,16 @@ enum Cmd {
         /// Code's question.
         #[arg(long, value_name = "on|off")]
         approve_messages: Option<OnOff>,
+        /// Which other computers logged in to your account may use this one: allow (every one you did
+        /// not block), ask (a new one waits for `smurg computers allow`), off (none).
+        #[arg(long, value_name = "allow|ask|off")]
+        own_computers: Option<OwnArg>,
+    },
+    /// The other computers logged in to your account, what each may do here and what it lets this
+    /// one do; allow or block one.
+    Computers {
+        #[command(subcommand)]
+        cmd: Option<ComputersCmd>,
     },
     /// The inbox: held mail and tasks, mail to you, sessions that need you.
     Inbox {
@@ -285,6 +296,20 @@ enum MachineCmd {
     Forgive {
         /// The removed machine (its id or the name it had).
         machine: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ComputersCmd {
+    /// Let a computer of your account use this one (its sessions, files and workspaces, as you can).
+    Allow {
+        /// The computer (name or id, from `smurg computers`).
+        computer: String,
+    },
+    /// Keep a computer of your account out of this one.
+    Block {
+        /// The computer (name or id, from `smurg computers`).
+        computer: String,
     },
 }
 
@@ -547,6 +572,51 @@ enum MailArg {
 enum OnOff {
     On,
     Off,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OwnArg {
+    Allow,
+    Ask,
+    Off,
+}
+
+/// `smurg computers --json`.
+#[derive(serde::Serialize)]
+struct ComputersReport {
+    own_computers: OwnPolicy,
+    online: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    computers: Vec<ComputerView>,
+}
+
+/// The computer a name or an id means, among the ones this computer has met.
+fn find_computer(list: &[ComputerView], word: &str) -> Result<smurg_proto::ids::MachineId, CliError> {
+    if let Some(c) = list.iter().find(|c| c.machine_id.to_string() == word) {
+        return Ok(c.machine_id);
+    }
+    let named: Vec<&ComputerView> = list.iter().filter(|c| c.name == word).collect();
+    match named.as_slice() {
+        [one] => Ok(one.machine_id),
+        [] => Err(CliError::new(
+            ErrorCode::NotFound,
+            format!(
+                "this computer has not met a computer {word:?} of your account (smurg computers lists them; one shows up once it is logged in to the same account and online)"
+            ),
+        )),
+        many => Err(CliError::new(
+            ErrorCode::Conflict,
+            format!(
+                "{} computers are named {word:?}: give the id ({})",
+                many.len(),
+                many.iter()
+                    .map(|c| c.machine_id.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
 }
 
 impl RoleArg {
@@ -970,7 +1040,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             relay, no_wait: true, ..
         } => {
             let mut c = Client::connect()?;
-            c.require_api()?;
+            c.require_api(API_SETTINGS)?;
             let s = c.call(LoginStartParams { relay })?;
             if json {
                 return print_json(&s);
@@ -985,7 +1055,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         }
         Cmd::Login { wait: Some(secs), .. } => {
             let mut c = Client::connect()?;
-            c.require_api()?;
+            c.require_api(API_SETTINGS)?;
             let r = c.call_id(
                 RequestId::Str(new_request_id()),
                 LoginWaitParams {
@@ -1174,7 +1244,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if let Some(n) = r.invites_revoked {
                 say!("removed; {n} open invite(s) revoked with it");
             }
-            render::members(&r, c.daemon_api()? >= smurg_proto::local::LOCAL_API);
+            render::members(&r, c.daemon_api()? >= API_SETTINGS);
             Ok(())
         }
         Cmd::Machine(MachineCmd::Remove { machine }) => {
@@ -1186,7 +1256,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            render::members(&r, c.daemon_api()? >= smurg_proto::local::LOCAL_API);
+            render::members(&r, c.daemon_api()? >= API_SETTINGS);
             Ok(())
         }
         Cmd::Machine(MachineCmd::Forgive { machine }) => {
@@ -1202,7 +1272,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 "forgave {}: it may join again with an invite",
                 render::l(&machine)
             );
-            render::members(&r, c.daemon_api()? >= smurg_proto::local::LOCAL_API);
+            render::members(&r, c.daemon_api()? >= API_SETTINGS);
             Ok(())
         }
         Cmd::Join {
@@ -1212,7 +1282,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         } => {
             let folder = std::path::absolute(&folder)?;
             let mut c = Client::connect()?;
-            c.require_api()?;
+            c.require_api(API_SETTINGS)?;
             let r = c.call(JoinStartParams {
                 link,
                 folder: folder.to_string_lossy().into_owned(),
@@ -1230,7 +1300,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            render::members(&r, c.daemon_api()? >= smurg_proto::local::LOCAL_API);
+            render::members(&r, c.daemon_api()? >= API_SETTINGS);
             Ok(())
         }
         Cmd::Grant {
@@ -1244,7 +1314,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             let role = role.map(RoleArg::role);
             let mail = mail.map(MailArg::policy);
             let Some(member) = member.filter(|_| !default) else {
-                c.require_api()?;
+                c.require_api(API_SETTINGS)?;
                 let changes = role.is_some() || mail.is_some();
                 let r = c.call(GrantDefaultParams { role, mail })?;
                 if json {
@@ -1259,7 +1329,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 return Ok(());
             };
             if reset {
-                c.require_api()?;
+                c.require_api(API_SETTINGS)?;
             }
             let r = c.call(GrantSetParams {
                 workspace: ws,
@@ -1291,17 +1361,62 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Cmd::Settings {
             auto_register,
             approve_messages,
+            own_computers,
         } => {
             let mut c = Client::connect()?;
-            c.require_api()?;
+            // A daemon that does not know a setting would answer as if it had set it.
+            c.require_api(if own_computers.is_some() {
+                API_COMPUTERS
+            } else {
+                API_SETTINGS
+            })?;
+            let has_computers = c.daemon_api()? >= API_COMPUTERS;
             let r = c.call(SettingsSetParams {
                 auto_register: auto_register.map(|o| matches!(o, OnOff::On)),
                 approve_messages: approve_messages.map(|o| matches!(o, OnOff::On)),
+                own_computers: own_computers.map(|o| match o {
+                    OwnArg::Allow => OwnPolicy::Allow,
+                    OwnArg::Ask => OwnPolicy::Ask,
+                    OwnArg::Off => OwnPolicy::Off,
+                }),
             })?;
             if json {
                 return print_json(&r);
             }
-            render::settings(&r);
+            render::settings(&r, has_computers);
+            Ok(())
+        }
+        Cmd::Computers { cmd } => {
+            let mut c = Client::connect()?;
+            c.require_api(API_COMPUTERS)?;
+            let mut st = c.call(StatusParams {})?;
+            let done = match cmd {
+                None => None,
+                Some(ComputersCmd::Allow { computer }) => {
+                    let machine = find_computer(&st.computers, &computer)?;
+                    st.computers = c.call(ComputerAllowParams { machine })?.computers;
+                    Some((machine, true))
+                }
+                Some(ComputersCmd::Block { computer }) => {
+                    let machine = find_computer(&st.computers, &computer)?;
+                    st.computers = c.call(ComputerBlockParams { machine })?.computers;
+                    Some((machine, false))
+                }
+            };
+            if json {
+                return print_json(&ComputersReport {
+                    own_computers: st.own_computers,
+                    online: st.computers_online,
+                    error: st.computers_error,
+                    computers: st.computers,
+                });
+            }
+            if let Some((machine, allowed)) = done
+                && let Some(v) = st.computers.iter().find(|v| v.machine_id == machine)
+            {
+                render::computer_decided(v, allowed, st.own_computers);
+            }
+            render::computers(&st);
             Ok(())
         }
         Cmd::Inbox { cmd: None } => {

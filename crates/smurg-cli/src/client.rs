@@ -327,12 +327,13 @@ impl Client {
         Ok(self.status.as_ref().map_or(0, |s| s.api))
     }
 
-    /// `bad_request` when the daemon runs an older smurg than this command (its `status.api` is below
-    /// [`smurg_proto::local::LOCAL_API`]). Asked once.
-    pub fn require_api(&mut self) -> Result<(), CliError> {
+    /// `bad_request` when the daemon runs a smurg too old for what this command needs (its
+    /// `status.api` is below `need`: [`smurg_proto::local::API_SETTINGS`] or
+    /// [`smurg_proto::local::API_COMPUTERS`]). Asked once.
+    pub fn require_api(&mut self, need: u32) -> Result<(), CliError> {
         self.daemon_api()?;
         if let Some(st) = &self.status
-            && st.api < smurg_proto::local::LOCAL_API
+            && st.api < need
         {
             return Err(CliError::new(
                 ErrorCode::BadRequest,
