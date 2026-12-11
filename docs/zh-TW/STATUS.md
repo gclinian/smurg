@@ -1,17 +1,25 @@
 # 目前狀態：驗證過和沒驗證過的部分
 
-這裡說的是 0.8.4 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
+這裡說的是 0.8.5 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
 版本。那次測試找到 18 個問題；0.8.2 修了其中 15 個，以及後來兩輪視窗測試找到的問題（[CHANGELOG.md](../../CHANGELOG.md)，
 英文）。如果你裝的是 0.8.0 或 0.8.1，請換成新版：0.8.1 的 app 裡，需要確認的按鈕按了沒反應（結束 session、撤銷邀請、
 移除成員）。
 
 驗證過
 
-- Rust workspace（`cargo test --workspace`）：286 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
+- Rust workspace（`cargo test --workspace`）：290 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
   smoke test）。其中 34 個是網站（smurg.ai：下載連結、頁面產生器和指令的安裝腳本）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
+- 0.8.5 新增的部分：`smurg update`。測試在 Linux 和 macOS 上用指令的複本、對測試自己這台電腦提供的 release 執行它：
+  `--check` 什麼都不下載；checksum 不對時指令維持原樣；更新會換掉檔案；release 和目前同版或更舊時什麼都不改。在 Linux 上
+  另有測試確認：背景啟動的 daemon 會被停掉並由新指令重新啟動，不是背景啟動的 daemon 則繼續跑。沒有對真的 GitHub release
+  跑過（要等 0.8.5 之後有新版），沒有在 Mac 上手動試過，也沒有在 smurg 啟動的 session 還在跑的情況下試過。
+- 0.8.5 也新增了 `smurg uninstall`。測試在 Linux 和 macOS 上用假的家目錄、替身 `claude` 和指令的複本執行它：
+  沒有 `--yes` 時什麼都不變；加上 `--yes` 會呼叫移除 plugin 的指令，狀態資料夾和指令都消失；不是 smurg 的資料夾會留著；
+  `~/.smurg` 空了才刪。在 Linux 上另有一個測試確認：指令回來之前，在跑的 daemon 已經結束。沒有用真的 Claude Code 跑過，
+  沒有在 Mac 上手動試過，也沒有試過放在 smurg app 或 AppImage 裡的指令。
 - 0.8.4 新增的部分（在 pull request #27 的分支上做的）：Claude Code 幫你設定 smurg（`smurg setup`、在背景跑的 daemon、分兩步的
   登入、會一直重試的加入）、給人用的指令在你自己的 Claude Code 裡可以用，以及在替別的成員做事的 session 裡被拒絕、這台
   機器的預設授權和同時管任務的 mail 設定、交給正在跑的 agent 的任務（單機和跨機器，以及對沒有這項功能的對端會被拒絕）、

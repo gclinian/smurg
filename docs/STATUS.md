@@ -1,19 +1,30 @@
 # Status: what was and was not verified
 
-For version 0.8.4 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
+For version 0.8.5 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
 whose desktop window somebody used. That test found 18 problems; 0.8.2 fixes 15 of them, and what two more rounds
 in the window found ([CHANGELOG.md](../CHANGELOG.md)). If you have 0.8.0 or 0.8.1, replace it: in 0.8.1 the app's
 buttons that ask for a confirmation do nothing (ending a session, revoking an invite, removing someone).
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 286 tests pass, none fail, and one is ignored (the relay smoke
+- The Rust workspace (`cargo test --workspace`): 290 tests pass, none fail, and one is ignored (the relay smoke
   test against a relay that is already running). 34 of them are of the site (smurg.ai: its download links, its
   generator and the installer of the command). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
+- What 0.8.5 adds: `smurg update`. Tests run it on Linux and macOS on a copy of the command, against releases
+  served from the test's own computer: `--check` downloads nothing; a wrong checksum leaves the command as it
+  was; the update replaces the file; a release that is this version or older changes nothing. On Linux a test
+  also holds that a background daemon is stopped and the new command is asked to start one, and that a daemon
+  not started in the background is left running. Not run against the real GitHub release (that needs a version
+  after 0.8.5), not by hand on a Mac, and not with a session that smurg started still running.
+- 0.8.5 also adds `smurg uninstall`. Tests run it on Linux and macOS with a made-up home folder, a stand-in
+  `claude` and a copy of the command: without `--yes` nothing changes; with `--yes` the plugin calls are made and
+  the state folder and the command are gone; a folder that is not smurg's stays; `~/.smurg` goes only when empty.
+  On Linux a test also holds that a running daemon ended before the command returns. Not run with the real
+  Claude Code, nor by hand on a Mac, nor on a command inside the smurg app or an AppImage.
 - What 0.8.4 adds (made on the branch of pull request #27): Claude Code sets smurg up (`smurg setup`, the
   daemon in the background, the two-step login, the join that keeps trying), the people commands in your own Claude
   Code and their refusal in a session that works for another member, the machine's default grant and the mail setting
