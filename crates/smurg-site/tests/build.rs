@@ -68,6 +68,19 @@ fn the_site_of_this_checkout_builds() {
     for page in [&en, &zh] {
         assert!(page.contains("<code>curl -fsSL https://smurg.ai/install.sh | sh</code>"));
     }
+    // The one line stands right under the download buttons, before anything else of the page, and the
+    // part about agents across computers and accounts follows with its drawing in both sizes. The
+    // recording is not on the pages any more.
+    for page in [&en, &zh] {
+        let at = |words: &str| page.find(words).unwrap_or_else(|| panic!("no {words}"));
+        assert!(at("id=\"get-note\"") < at("id=\"cli\""));
+        assert!(at("id=\"cli\"") < at("install.sh | sh</code>"));
+        assert!(at("install.sh | sh</code>") < at("id=\"together\""));
+        assert!(at("id=\"together\"") < at("id=\"features\""));
+        assert_eq!(page.matches("<svg class=\"dg ").count(), 2);
+        assert_eq!(page.matches("install.sh | sh</code>").count(), 1);
+        assert!(!page.contains("demo"), "the recording is back");
+    }
     assert!(en.contains("<link rel=\"canonical\" href=\"https://smurg.ai/\">"));
     assert!(zh.contains("<link rel=\"canonical\" href=\"https://smurg.ai/zh-TW/\">"));
     assert!(en.contains("hreflang=\"x-default\" href=\"https://smurg.ai/\""));
