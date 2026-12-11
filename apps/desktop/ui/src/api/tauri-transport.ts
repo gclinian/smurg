@@ -1,6 +1,6 @@
 // The desktop shell (apps/desktop/src-tauri). The shell holds the daemon connection and the owner token; the webview
 // only ever calls these commands and listens to three events:
-//   invoke('request', {op, params, id?})   -> the op's result, or rejects with {code, message}
+//   invoke('request', {op, params, id?, via?}) -> the op's result, or rejects with {code, message}
 //   invoke('connection_state')             -> ConnectionState (once, on load)
 //   invoke('take_pending_link')            -> a smurg:// link that started the app, or null
 //   invoke('app_version')                  -> this app's version
@@ -91,6 +91,7 @@ export class TauriTransport extends BaseTransport {
     try {
       const args: Record<string, unknown> = { op, params };
       if (options?.id !== undefined) args['id'] = options.id;
+      if (options?.via !== undefined) args['via'] = options.via;
       return (await this.invoke('request', args)) as Result<O>;
     } catch (error) {
       throw toTransportError(error);

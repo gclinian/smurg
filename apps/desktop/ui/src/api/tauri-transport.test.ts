@@ -48,6 +48,25 @@ describe('TauriTransport', () => {
     expect(shell.calls.at(-1)?.args).toEqual({ op: 'mail.reply', params: { id: 'm_1', body: 'ok' }, id: 'retry-1' });
   });
 
+  it('passes `via` for another computer, and gives that computer’s events only to its own listeners', async () => {
+    const shell = fakeShell();
+    const transport = new TauriTransport(shell);
+    await transport.ready;
+    const machine = '0123456789abcdef0123456789abcdef';
+    await transport.request('status', {}, { via: machine });
+    expect(shell.calls.at(-1)?.args).toEqual({ op: 'status', params: {}, via: machine });
+    const here: string[] = [];
+    const there: string[] = [];
+    transport.onEvent((e) => here.push(e.event));
+    transport.onViaEvent(machine, (e) => there.push(e.event));
+    transport.onViaEvent('ffffffffffffffffffffffffffffffff', (e) => there.push(`other:${e.event}`));
+    shell.emit(SHELL_EVENTS.daemon, { via: machine, event: 'sessions', data: { workspace: 'ws_x', machine, sessions: [] } });
+    shell.emit(SHELL_EVENTS.daemon, { event: 'inbox', data: { workspace: 'ws_x', items: [] } });
+    shell.emit(SHELL_EVENTS.daemon, { via: machine, event: 'via', data: { machine, reason: 'b-box is not online now' } });
+    expect(here).toEqual(['inbox']);
+    expect(there).toEqual(['sessions', 'via']);
+  });
+
   it('turns the shell’s {code, message} rejection into a TransportError', async () => {
     const shell = fakeShell();
     shell.setAnswer(() => {

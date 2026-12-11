@@ -6,6 +6,7 @@
 // simulated teammates edit with the roles this machine's owner gave them (mock-teammate.ts).
 import { fromBase64, toBase64, utf8 } from '../base64.ts';
 import type {
+  ComputerView,
   Event,
   FileEntry,
   FileRef,
@@ -18,6 +19,8 @@ import type {
   MemberView,
   MembersResult,
   OpName,
+  OwnAccess,
+  OwnPolicy,
   RemovedMachineView,
   Role,
   SessionInfo,
@@ -26,7 +29,7 @@ import type {
   WorkspaceInfo,
   WorktreeInfo,
 } from '../generated/index.ts';
-import { BaseTransport, TransportError, type Params, type RequestOptions, type Result, type UpdateInfo } from '../transport.ts';
+import { BaseTransport, TransportError, type Params, type RequestOptions, type Result, type Unlisten, type UpdateInfo } from '../transport.ts';
 import { DocHost } from './doc-host.ts';
 import * as fx from './fixtures.ts';
 import { MockTeammate, type TeammateOptions } from './mock-teammate.ts';
@@ -71,6 +74,25 @@ export interface MockOptions {
   readonly damagedGrants?: boolean;
   /** The daemon runs an older smurg: `status` has no `api` and none of the settings of `LOCAL_API` 1. */
   readonly older?: boolean;
+  /** The daemon runs smurg 0.8.4 or 0.8.5 (`api` 1): no computers of one account, `via` ignored. */
+  readonly api1?: boolean;
+  /**
+   * This mock is another computer of the account (served to an outer mock's requests with `via`): a world of its
+   * own with this machine id and name, these workspaces (none by default), only its owner in the roster and no
+   * sessions, mail or tasks yet.
+   */
+  readonly computer?: { readonly id: MachineId; readonly name: string; readonly workspaces?: readonly WorkspaceInfo[] };
+}
+
+/** Ops a computer refuses when another computer of the account asks (as the daemon). */
+const NOT_VIA = new Set<string>(['stop', 'login.start', 'login.wait', 'login.cancel', 'login.dev', 'login.logout', 'hook', 'session.register', 'session.me', 'session.leave', 'session.wait']);
+
+/** Another computer of the account the mock knows, and the world that answers for it (when it has one). */
+interface MockComputer {
+  view: ComputerView;
+  world: MockTransport | null;
+  /** The link this app's connection has there (its events come back with `via`). */
+  link: Unlisten | null;
 }
 
 const TAIL_KEEP = 256 * 1024;
@@ -105,7 +127,7 @@ export class MockTransport extends BaseTransport {
   readonly terminals = new Map<string, Terminal>();
   readonly attached = new Set<string>();
   /** Every request as received (tests). */
-  readonly log: { op: string; params: unknown }[] = [];
+  readonly log: { op: string; params: unknown; via?: MachineId }[] = [];
   private topics = new Set<Topic>();
   private timers: ReturnType<typeof setInterval>[] = [];
   private seq = 100;
@@ -131,10 +153,22 @@ export class MockTransport extends BaseTransport {
   private invites: InviteView[] = [];
   /** Removed machine keys the roster remembers, newest first (`machine.forgive` lets one join again). */
   readonly removedKeys: RemovedMachineView[];
+  /** This machine (the demo's ian-laptop unless `computer` says otherwise). */
+  readonly self: MachineId;
+  readonly selfName: string;
+  /** What this computer lets the account's other computers do (`settings.set own_computers`). */
+  ownComputers: OwnPolicy = 'allow';
+  /** This computer is in its account's room at the relay, or why not. */
+  computersOnline = true;
+  computersError: string | null = null;
+  /** The account's other computers this one has met, by machine id, in the order they were met. */
+  readonly computers = new Map<MachineId, MockComputer>();
 
   constructor(options: MockOptions = {}) {
     super();
     this.options = options;
+    this.self = options.computer?.id ?? fx.M.ianLaptop;
+    this.selfName = options.computer?.name ?? 'ian-laptop';
     // dev:mock also shows a workspace whose roster file is damaged and a problem of the demo workspace.
     this.grantsDamaged = Boolean((options.damagedGrants ?? options.live) && !options.empty);
     const demo: WorkspaceInfo = this.grantsDamaged ? { ...fx.WORKSPACE, problems: [...fx.DEMO_PROBLEMS] } : { ...fx.WORKSPACE };
@@ -154,7 +188,20 @@ export class MockTransport extends BaseTransport {
     this.worktrees = { [fx.M.ianLaptop]: fx.worktrees(), [fx.M.mei]: [{ name: 'checkout-app', branch: 'main', dirty: false, main: true }] };
     this.files = fx.fileText();
     this.bytes = fx.fileBytes();
+    if (options.computer) {
+      // Another computer of the account: its own workspaces, its owner alone in the roster, nothing running yet.
+      this.workspaces = [...(options.computer.workspaces ?? [])];
+      this.roster = [{ user_id: fx.ME.user_id, name: fx.ME.name, email: fx.ME.email, role: 'owner', you: true, grant: null, grant_is_default: false, machines: [{ machine_id: this.self, name: this.selfName, online: true, this_machine: true, grants_for_you: null }] }];
+      this.removedKeys.splice(0);
+      this.sessions = { [this.self]: [] };
+      this.mail = [];
+      this.tasks = [];
+      this.inbox = [];
+      this.worktrees = { [this.self]: [{ name: this.workspaces[0]?.name ?? 'main', branch: 'main', dirty: false, main: true }] };
+      this.grantsDamaged = false;
+    }
     for (const list of Object.values(this.sessions)) for (const s of list) this.terminals.set(s.id, this.newTerminal(s));
+    if (options.live && !options.computer && !options.empty) this.addDemoComputers();
     queueMicrotask(() => this.setConnection({ state: 'connected' }));
     if (options.live) {
       this.timers.push(setInterval(() => this.tick(), 900));
@@ -189,6 +236,110 @@ export class MockTransport extends BaseTransport {
     this.emitFiles(machine, [path]);
   }
 
+  /** The workspace the events name (the first one; the demo's when there is none). */
+  private wsId(): string {
+    return this.workspaces[0]?.id ?? fx.WORKSPACE.id;
+  }
+
+  // ---- the computers of one account ---------------------------------------------------------------------------
+
+  /**
+   * Another computer of the account comes to be known. `world` answers its requests (`via`); without one it can
+   * be listed but not reached. Its workspaces are the world's while it lets this one in.
+   */
+  addComputer(view: Partial<ComputerView> & Pick<ComputerView, 'machine_id' | 'name'>, world: MockTransport | null = null): MockComputer {
+    const full: ComputerView = {
+      online: true,
+      access: 'allowed',
+      lets_you: 'allowed',
+      fingerprint: fingerprintOf(view.machine_id),
+      version: '0.8.6',
+      api: 2,
+      first_seen: fx.NOW - 86_400_000,
+      last_seen: Date.now(),
+      workspaces: [],
+      ...view,
+    };
+    if (world && !view.workspaces && full.lets_you === 'allowed') full.workspaces = world.workspaces.map((w) => ({ id: w.id, name: w.name, folder: w.folder }));
+    const computer: MockComputer = { view: full, world, link: null };
+    this.computers.set(full.machine_id, computer);
+    this.emitComputers();
+    return computer;
+  }
+
+  /** A computer changes (comes online, goes, lets this one in or not): the `computers` event says so. */
+  setComputer(machine: MachineId, change: Partial<ComputerView>): void {
+    const computer = this.computers.get(machine);
+    if (!computer) return;
+    computer.view = { ...computer.view, ...change };
+    if (computer.view.lets_you !== 'allowed' || !computer.view.online) computer.view.workspaces = change.workspaces ?? [];
+    else if (!change.workspaces && computer.world) computer.view.workspaces = computer.world.workspaces.map((w) => ({ id: w.id, name: w.name, folder: w.folder }));
+    this.emitComputers();
+  }
+
+  /**
+   * The link to a computer ends (it went offline, blocked this one, its daemon stopped): what was subscribed,
+   * attached and opened there is gone, and the app gets the `via` event with the reason.
+   */
+  endLink(machine: MachineId, reason: string): void {
+    const computer = this.computers.get(machine);
+    if (!computer?.link) return;
+    this.dropLink(computer);
+    this.later(() => this.emitEvent({ event: 'via', data: { machine, reason }, via: machine } as unknown as Event));
+  }
+
+  private dropLink(computer: MockComputer): void {
+    computer.link?.();
+    computer.link = null;
+    computer.world?.forgetClient();
+  }
+
+  /** The connection that used this world is gone: its subscriptions and attachments with it. */
+  forgetClient(): void {
+    this.topics.clear();
+    this.attached.clear();
+    for (const open of this.docs.values()) open.host.close('app');
+  }
+
+  private computerViews(): ComputerView[] {
+    return [...this.computers.values()].map((c) => structuredClone(c.view));
+  }
+
+  private emitComputers(): void {
+    const data = { computers: this.computerViews(), online: this.computersOnline, ...(this.computersError ? { error: this.computersError } : {}) };
+    this.emit({ event: 'computers', data });
+  }
+
+  /** A request with `via`: refused as the daemon refuses it, or run by that computer's world over the link. */
+  private viaRequest<O extends OpName>(machine: MachineId, op: O, params: Params<O>): Promise<Result<O>> {
+    return new Promise((resolve, reject) => {
+      this.later(() => {
+        const computer = this.computers.get(machine);
+        const name = computer?.view.name ?? machine.slice(0, 8);
+        if (!computer || !computer.world) return reject(new TransportError('unavailable', `${name} is not a computer of your account that this computer knows`));
+        if (!computer.view.online) return reject(new TransportError('unavailable', `${name} is not online now`));
+        const refused = refusalOf(computer.view.lets_you ?? 'allowed', name, this.selfName);
+        if (refused) return reject(new TransportError('forbidden', refused));
+        if (NOT_VIA.has(op)) return reject(new TransportError('forbidden', `${op} is not done from another computer`));
+        const world = computer.world;
+        if (!computer.link) computer.link = world.onEvent((event) => this.emitEvent({ ...event, via: machine } as unknown as Event));
+        world.request(op, params).then(resolve, reject);
+      });
+    });
+  }
+
+  /** dev:mock: a Linux server of the account with a workspace, an old Mac offline, a new one waiting. */
+  private addDemoComputers(): void {
+    const server = new MockTransport({
+      live: true,
+      latencyMs: this.options.latencyMs ?? 0,
+      computer: { id: 'b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0', name: 'ian-server', workspaces: [{ id: 'ws_TGludXhTZXJ2ZXJJbmZyYTE', name: 'infra', folder: '/srv/infra', owner: true, roster_version: 1, online: true }] },
+    });
+    this.addComputer({ machine_id: 'b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0', name: 'ian-server' }, server);
+    this.addComputer({ machine_id: 'd0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0', name: 'old-mac', online: false, version: undefined, api: undefined, lets_you: undefined, last_seen: fx.NOW - 3 * 3_600_000 });
+    this.addComputer({ machine_id: 'cafe0000cafe0000cafe0000cafe0000', name: 'new-mini', access: 'waiting', lets_you: 'waiting', first_seen: Date.now() });
+  }
+
   // ---- the world moving -------------------------------------------------------------------------------------
 
   /** One step: working sessions print a line; now and then a status changes. */
@@ -200,8 +351,8 @@ export class MockTransport extends BaseTransport {
         term.ticks++;
         if (s.status === 'working') {
           this.write(s, enc(WORKING_LINES[term.ticks % WORKING_LINES.length] as string));
-          if (s.machine !== fx.M.ianLaptop && term.ticks % 14 === 0) this.setStatus(s, 'idle');
-        } else if (s.status === 'idle' && s.machine !== fx.M.ianLaptop && s.kind === 'claude' && term.ticks % 23 === 0) {
+          if (s.machine !== this.self && term.ticks % 14 === 0) this.setStatus(s, 'idle');
+        } else if (s.status === 'idle' && s.machine !== this.self && s.kind === 'claude' && term.ticks % 23 === 0) {
           this.setStatus(s, 'working');
         } else if (s.status === 'starting' && term.ticks % 9 === 0) {
           this.write(s, enc('\n Do you trust the files in this folder?\n ❯ 1. Yes, proceed\n   2. No, exit\n'));
@@ -214,6 +365,8 @@ export class MockTransport extends BaseTransport {
   simulateRestart(ms = 1500): void {
     this.setConnection({ state: 'disconnected', retry_in_ms: ms, message: 'the daemon closed the connection' });
     this.attached.clear();
+    // The links to other computers belonged to the connection that closed (no `via` event: the app saw it close).
+    for (const computer of this.computers.values()) if (computer.link) this.dropLink(computer);
     // A daemon that restarts has saved its documents and loads them again on the next open, with new ids.
     for (const open of this.docs.values()) {
       this.files[open.path] = open.host.text();
@@ -236,6 +389,11 @@ export class MockTransport extends BaseTransport {
   }
 
   close(): void {
+    for (const computer of this.computers.values()) {
+      computer.link?.();
+      computer.link = null;
+      computer.world?.close();
+    }
     for (const timer of this.timers) clearInterval(timer);
     this.timers = [];
     for (const open of this.docs.values()) {
@@ -302,7 +460,7 @@ export class MockTransport extends BaseTransport {
     if (!term) return;
     const offset = this.append(term, bytes);
     if (this.attached.has(s.id)) {
-      this.emit({ event: 'output', data: { workspace: fx.WORKSPACE.id, machine: s.machine, session: s.id, offset, data: toBase64(bytes) } });
+      this.emit({ event: 'output', data: { workspace: this.wsId(), machine: s.machine, session: s.id, offset, data: toBase64(bytes) } });
     }
   }
 
@@ -321,7 +479,7 @@ export class MockTransport extends BaseTransport {
   }
 
   private emitFiles(machine: MachineId, paths: string[]): void {
-    this.emit({ event: 'files', data: { workspace: fx.WORKSPACE.id, machine, worktree: null, paths } });
+    this.emit({ event: 'files', data: { workspace: this.wsId(), machine, worktree: null, paths } });
   }
 
   private docKey(machine: MachineId, path: string): string {
@@ -344,7 +502,7 @@ export class MockTransport extends BaseTransport {
     });
     const open: OpenDoc = { host, machine, path, teammates: [] };
     this.docs.set(key, open);
-    if (this.options.live && machine === fx.M.ianLaptop) {
+    if (this.options.live && machine === this.self) {
       for (const mate of TEAMMATES[path] ?? []) open.teammates.push(new MockTeammate({ ...mate, host }));
     }
     return open;
@@ -369,7 +527,7 @@ export class MockTransport extends BaseTransport {
     const host = open.host;
     switch (op) {
       case 'doc.open':
-        return host.open('app', { deliver: (kind, data) => this.emit({ event: 'doc', data: { workspace: fx.WORKSPACE.id, machine: m.id, file: { worktree: file.worktree ?? null, path: file.path }, kind: kind as 'update', data: toBase64(data) } }) }, writable);
+        return host.open('app', { deliver: (kind, data) => this.emit({ event: 'doc', data: { workspace: this.wsId(), machine: m.id, file: { worktree: file.worktree ?? null, path: file.path }, kind: kind as 'update', data: toBase64(data) } }) }, writable);
       case 'doc.sync':
         return host.sync('app', String(params['message']), writable);
       case 'doc.update':
@@ -453,16 +611,16 @@ export class MockTransport extends BaseTransport {
   }
 
   private emitSessions(machine: MachineId): void {
-    this.emit({ event: 'sessions', data: { workspace: fx.WORKSPACE.id, machine, sessions: [...(this.sessions[machine] ?? [])].map((s) => ({ ...s })) } });
+    this.emit({ event: 'sessions', data: { workspace: this.wsId(), machine, sessions: [...(this.sessions[machine] ?? [])].map((s) => ({ ...s })) } });
   }
 
   private emitInbox(): void {
-    this.emit({ event: 'inbox', data: { workspace: fx.WORKSPACE.id, items: this.inbox.map(fx.previewItem) } });
+    this.emit({ event: 'inbox', data: { workspace: this.wsId(), items: this.inbox.map(fx.previewItem) } });
   }
 
   private emitRoster(): void {
     this.rosterVersion += 1;
-    this.emit({ event: 'roster', data: { workspace: fx.WORKSPACE.id, ...this.membersResult() } });
+    this.emit({ event: 'roster', data: { workspace: this.wsId(), ...this.membersResult() } });
   }
 
   /** The `members` answer, as the daemon gives it (also after `member.remove`, `machine.remove` and `machine.forgive`). */
@@ -493,8 +651,11 @@ export class MockTransport extends BaseTransport {
 
   // ---- requests ------------------------------------------------------------------------------------------
 
-  request<O extends OpName>(op: O, params: Params<O>, _options?: RequestOptions): Promise<Result<O>> {
-    this.log.push({ op, params: structuredClone(params) });
+  request<O extends OpName>(op: O, params: Params<O>, options?: RequestOptions): Promise<Result<O>> {
+    // A daemon without the computers of one account (api below 2) does not know `via` and runs the request itself.
+    const via = this.options.older || this.options.api1 ? undefined : options?.via;
+    this.log.push({ op, params: structuredClone(params), ...(via ? { via } : {}) });
+    if (via !== undefined && this.connection().state === 'connected') return this.viaRequest(via, op, params);
     return new Promise((resolve, reject) => {
       if (this.connection().state !== 'connected') {
         reject(new TransportError('unavailable', 'not connected to the smurg daemon'));
@@ -515,7 +676,7 @@ export class MockTransport extends BaseTransport {
   }
 
   private machine(id: MachineId | null | undefined): { id: MachineId; online: boolean; mine: boolean; role: string | null } {
-    const machineId = id ?? fx.M.ianLaptop;
+    const machineId = id ?? this.self;
     for (const member of this.roster) {
       for (const m of member.machines) {
         if (m.machine_id !== machineId) continue;
@@ -553,7 +714,7 @@ export class MockTransport extends BaseTransport {
     if (this.options.older) {
       // A daemon of smurg 0.8.3: no `api`, no default grant, no switches, no new ops, no "always" for a held task.
       if (op === 'status') {
-        return { version: '0.8.3', protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242 };
+        return { version: '0.8.3', protocol: 8, machine_id: this.self, machine_name: this.selfName, account: this.account, workspaces: this.workspaces, pid: 4242 };
       }
       if (op === 'grant.default' || op === 'settings.set' || op === 'join.start') throw new TransportError('bad_request', `unknown op ${op}`);
       if (op === 'grant.set' && params['reset']) throw new TransportError('bad_request', 'unknown field `reset`');
@@ -570,8 +731,12 @@ export class MockTransport extends BaseTransport {
           this.simulateRestart(this.options.live ? 1500 : 10);
         }, 0);
         return {};
-      case 'status':
-        return { version: this.daemonVersion, protocol: 8, machine_id: fx.M.ianLaptop, machine_name: 'ian-laptop', account: this.account, workspaces: this.workspaces, pid: 4242, api: 1, default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, problems: this.machineProblems() };
+      case 'status': {
+        const base = { version: this.daemonVersion, protocol: 8, machine_id: this.self, machine_name: this.selfName, account: this.account, workspaces: this.workspaces, pid: 4242, default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, problems: this.machineProblems() };
+        // smurg 0.8.4 and 0.8.5 have no computers of one account (the fields' defaults are read then).
+        if (this.options.api1) return { ...base, api: 1, own_computers: 'allow', computers_online: false };
+        return { ...base, api: 2, own_computers: this.ownComputers, computers: this.computerViews(), computers_online: this.computersOnline, ...(this.computersError ? { computers_error: this.computersError } : {}) };
+      }
       case 'workspace.list':
         return { workspaces: this.workspaces };
       case 'workspace.create': {
@@ -617,9 +782,35 @@ export class MockTransport extends BaseTransport {
         return { grant: { ...this.defaultGrant } };
       }
       case 'settings.set': {
+        if (this.options.api1 && params['own_computers'] !== undefined) throw new TransportError('bad_request', 'unknown field `own_computers`');
         if (typeof params['auto_register'] === 'boolean') this.autoRegister = params['auto_register'];
         if (typeof params['approve_messages'] === 'boolean') this.approveMessages = params['approve_messages'];
-        return { default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages };
+        const policy = params['own_computers'] as OwnPolicy | undefined;
+        if (policy !== undefined && policy !== this.ownComputers) {
+          this.ownComputers = policy;
+          // As the daemon: what each other computer may do here follows the new setting (a blocked one stays blocked).
+          for (const c of this.computers.values()) {
+            if (c.view.access === 'blocked') continue;
+            c.view.access = policy === 'off' ? 'off' : policy === 'allow' || c.view.access === 'allowed' ? 'allowed' : 'waiting';
+          }
+          this.emitComputers();
+        }
+        return { default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, own_computers: this.ownComputers };
+      }
+      case 'computer.allow':
+      case 'computer.block': {
+        if (this.options.api1) throw new TransportError('bad_request', `unknown op ${op}`);
+        const computer = this.computers.get(String(params['machine']));
+        if (!computer) throw new TransportError('not_found', `no computer ${String(params['machine'])} of your account has been seen here`);
+        computer.view.access = op === 'computer.allow' ? 'allowed' : 'blocked';
+        this.emitComputers();
+        return { computers: this.computerViews() };
+      }
+      case 'computer.leave': {
+        if (this.options.api1) throw new TransportError('bad_request', `unknown op ${op}`);
+        const computer = this.computers.get(String(params['machine']));
+        if (computer?.link) this.dropLink(computer);
+        return {};
       }
       case 'invite.create': {
         if (!this.workspaces[0]?.owner) throw new TransportError('forbidden', 'only the owner machine can invite');
@@ -754,7 +945,7 @@ export class MockTransport extends BaseTransport {
       }
       case 'session.resize': {
         const s = this.findSession(String(params['session']));
-        if (s.machine !== fx.M.ianLaptop) throw new TransportError('forbidden', 'only this machine resizes its sessions');
+        if (s.machine !== this.self) throw new TransportError('forbidden', 'only this machine resizes its sessions');
         const term = this.terminals.get(s.id) as Terminal;
         term.cols = Number(params['cols']);
         term.rows = Number(params['rows']);
@@ -766,7 +957,7 @@ export class MockTransport extends BaseTransport {
       }
       case 'session.close': {
         const s = this.findSession(String(params['session']));
-        if (s.machine !== fx.M.ianLaptop) throw new TransportError('forbidden', 'only sessions on this machine can be closed here');
+        if (s.machine !== this.self) throw new TransportError('forbidden', 'only sessions on this machine can be closed here');
         this.write(s, enc('\n\x1b[2m[session ended]\x1b[0m\n'));
         this.setStatus(s, 'exited');
         return {};
@@ -805,7 +996,7 @@ export class MockTransport extends BaseTransport {
           reply_command: '',
         };
         this.mail.push(reply);
-        this.emit({ event: 'mail', data: { workspace: fx.WORKSPACE.id, session: null, mail: reply } });
+        this.emit({ event: 'mail', data: { workspace: this.wsId(), session: null, mail: reply } });
         // A reply to mail addressed to the person clears its inbox item (as the daemon does).
         const before = this.inbox.length;
         this.inbox = this.inbox.filter((i) => !(i.item.kind === 'person_mail' && i.item.mail.id === original.mail.id));
@@ -849,7 +1040,7 @@ export class MockTransport extends BaseTransport {
       }
       case 'files.list': {
         const m = this.reachable(params['machine'] as string | null);
-        if (m.id !== fx.M.ianLaptop && m.id !== fx.M.mei && m.id !== fx.M.ravi) return { entries: [] };
+        if (m.id !== this.self && m.id !== fx.M.mei && m.id !== fx.M.ravi) return { entries: [] };
         const dir = ((params['dir'] as { path?: string } | undefined)?.path ?? '').replace(/\/$/, '');
         const all = fx.fileEntries(this.files, this.bytes, this.dirs);
         const entries: FileEntry[] = all.filter((e) => {
@@ -880,6 +1071,7 @@ export class MockTransport extends BaseTransport {
       case 'doc.close':
         return this.docOp(op, params);
       case 'subscribe':
+        if ((this.options.older || this.options.api1) && ((params['topics'] as Topic[] | undefined) ?? []).includes('computers')) throw new TransportError('bad_request', 'unknown variant `computers`');
         for (const topic of (params['topics'] as Topic[] | undefined) ?? []) this.topics.add(topic);
         return {};
       case 'login.start':
@@ -940,7 +1132,7 @@ export class MockTransport extends BaseTransport {
           task.result = { outcome: 'failed', body: `the agent ${agent.name} exited before the task was allowed`, mail: null };
         } else task.state = 'running';
         task.updated_at = Date.now();
-        this.later(() => this.emit({ event: 'tasks', data: { workspace: fx.WORKSPACE.id, task: { ...task } } }));
+        this.later(() => this.emit({ event: 'tasks', data: { workspace: this.wsId(), task: { ...task } } }));
       }
     }
     // As the daemon: "always" on held mail or a held task sets mail: allow for that member (keeping the role).
@@ -987,4 +1179,17 @@ export class MockTransport extends BaseTransport {
       }
     }
   }
+}
+
+/** The first 16 hex characters of a machine id in groups of four (as the daemon says it). */
+export function fingerprintOf(machine: MachineId): string {
+  return (machine.slice(0, 16).match(/.{1,4}/g) ?? []).join(' ');
+}
+
+/** Why a computer refuses this one, as the daemon says it; null when it lets it in. */
+function refusalOf(letsYou: OwnAccess, name: string, me: string): string | null {
+  if (letsYou === 'waiting') return `${name} waits for your word before it lets ${me} in. On ${name}: smurg computers allow ${me}`;
+  if (letsYou === 'blocked') return `${name} blocked ${me}. On ${name}: smurg computers allow ${me}`;
+  if (letsYou === 'off') return `${name} lets no other computer in (smurg settings --own-computers off)`;
+  return null;
 }

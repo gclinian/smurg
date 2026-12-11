@@ -3,10 +3,12 @@
 //    owner auth, so the token never enters the webview;
 //  - WsTransport: the daemon's `--ui-bridge` WebSocket (development, tests), exactly the socket's envelope;
 //  - MockTransport: an in-memory fake daemon (unit tests, `pnpm dev:mock`).
+// And one that sits on top of them: ViaTransport (via-transport.ts), the local API of another computer of the
+// owner's account, reached through this computer's daemon (requests with `via`).
 //
 // Every request is typed from the generated `OpTypes`. Events are the generated `Event` union, but a daemon newer
 // than this build may send event names or fields it does not know: consumers ignore what they do not handle.
-import type { ErrorCode, Event, OpName, OpTypes, RequestId, Topic, WorkspaceId } from './generated/index.ts';
+import type { ErrorCode, Event, MachineId, OpName, OpTypes, RequestId, Topic, WorkspaceId } from './generated/index.ts';
 
 export type Params<O extends OpName> = OpTypes[O]['params'];
 export type Result<O extends OpName> = OpTypes[O]['result'];
@@ -66,6 +68,11 @@ export interface RequestOptions {
    * the request id, so a retry with the same id stores the mail once. Left out, the transport makes a unique one.
    */
   readonly id?: RequestId;
+  /**
+   * Another computer of the owner's account that is to run the request (DESIGN.md section 6a). Only for a daemon
+   * whose `status.api` is at least `API_COMPUTERS`: an older one ignores the field and would run the request itself.
+   */
+  readonly via?: MachineId;
 }
 
 export type Unlisten = () => void;
@@ -90,10 +97,27 @@ export interface Transport {
   close(): void;
 }
 
+/**
+ * A transport to this computer's own daemon: it also hands out the lines that came back from another computer of
+ * the account (those that carry `via`), to the listeners of that computer only.
+ */
+export interface HostTransport extends Transport {
+  onViaEvent(machine: MachineId, listener: (event: Event) => void): Unlisten;
+}
+
+/** The machine id a line from another computer carries (`via`), if any. */
+export function viaOf(value: unknown): MachineId | null {
+  if (!value || typeof value !== 'object') return null;
+  const via = (value as { via?: unknown }).via;
+  return typeof via === 'string' ? via : null;
+}
+
 /** Listener bookkeeping, connection state and remembered subscriptions shared by the transports. */
-export abstract class BaseTransport implements Transport {
+export abstract class BaseTransport implements HostTransport {
   abstract readonly kind: TransportKind;
   private readonly eventListeners = new Set<(event: Event) => void>();
+  /** machine -> listeners for the lines that came back from that computer */
+  private readonly viaListeners = new Map<MachineId, Set<(event: Event) => void>>();
   private readonly connectionListeners = new Set<(state: ConnectionState) => void>();
   private readonly linkListeners = new Set<(url: string) => void>();
   private state: ConnectionState = { state: 'connecting' };
@@ -118,6 +142,17 @@ export abstract class BaseTransport implements Transport {
     return () => this.eventListeners.delete(listener);
   }
 
+  /** Events that came back from another computer of the account (`via`): never given to `onEvent`'s listeners. */
+  onViaEvent(machine: MachineId, listener: (event: Event) => void): Unlisten {
+    let set = this.viaListeners.get(machine);
+    if (!set) this.viaListeners.set(machine, (set = new Set()));
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0 && this.viaListeners.get(machine) === set) this.viaListeners.delete(machine);
+    };
+  }
+
   connection(): ConnectionState {
     return this.state;
   }
@@ -140,8 +175,14 @@ export abstract class BaseTransport implements Transport {
     throw new TransportError('unavailable', 'only the desktop app checks for new versions');
   }
 
+  /**
+   * Hands an event to its listeners. One that carries `via` came from another computer of the account: only that
+   * computer's listeners get it (this computer's model must never take another computer's `sessions` for its own).
+   */
   protected emitEvent(event: Event): void {
-    for (const listener of [...this.eventListeners]) {
+    const via = viaOf(event);
+    const listeners = via === null ? this.eventListeners : this.viaListeners.get(via);
+    for (const listener of [...(listeners ?? [])]) {
       try {
         listener(event);
       } catch (error) {
