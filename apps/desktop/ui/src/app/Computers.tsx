@@ -23,13 +23,32 @@ export function useComputers(): readonly ComputerView[] {
   return useStore(local.status, selectComputers);
 }
 
+/**
+ * How each other computer is called on screen: its name, and its fingerprint after it when another computer of the
+ * account (this one included) has the same name, as computers named after the same host name do.
+ */
+export function shownName(computer: ComputerView, computers: readonly ComputerView[], localName: string): string {
+  const twin = computer.name === localName || computers.some((c) => c !== computer && c.name === computer.name);
+  return twin ? `${computer.name} · ${computer.fingerprint}` : computer.name;
+}
+
+/** shownName for every computer at once (`machine -> name`). */
+function useShownNames(): (computer: ComputerView) => string {
+  const { local } = useApp();
+  const computers = useComputers();
+  const localName = useStore(local.status, (s) => s?.machine_name ?? '');
+  return (computer) => shownName(computer, computers, localName);
+}
+
 /** The name of the computer the window shows (another computer's), as the best source says it. */
 export function useViewedName(): string | null {
   const { machine, model } = useApp();
   const computers = useComputers();
+  const nameOf = useShownNames();
   const remoteName = useStore(model.status, (s) => s?.machine_name ?? null);
   if (machine === null) return null;
-  return computers.find((c) => c.machine_id === machine)?.name ?? remoteName ?? machine.slice(0, 8);
+  const listed = computers.find((c) => c.machine_id === machine);
+  return listed ? nameOf(listed) : (remoteName ?? machine.slice(0, 8));
 }
 
 /** The picker's group label of a computer that cannot be opened now. */
@@ -54,6 +73,7 @@ export function ComputerPicker() {
   const { local, model, machine, views } = useApp();
   const t = useT();
   const computers = useComputers();
+  const nameOf = useShownNames();
   const localStatus = useStore(local.status);
   const viewedStatus = useStore(model.status);
   const workspaceId = useStore(model.workspaceId);
@@ -88,7 +108,7 @@ export function ComputerPicker() {
         const shown = c.machine_id === machine ? (viewedStatus?.workspaces ?? c.workspaces ?? []) : (c.workspaces ?? []);
         if (closed) {
           return (
-            <optgroup key={c.machine_id} label={t(closedGroupKey(c), { name: c.name })}>
+            <optgroup key={c.machine_id} label={t(closedGroupKey(c), { name: nameOf(c) })}>
               <option value={`closed|${c.machine_id}`} disabled>
                 {t('computers.optionClosed')}
               </option>
@@ -96,13 +116,13 @@ export function ComputerPicker() {
           );
         }
         return (
-          <optgroup key={c.machine_id} label={c.name}>
+          <optgroup key={c.machine_id} label={nameOf(c)}>
             {shown.map((w) => (
               <option key={w.id} value={optionValue(c.machine_id, w.id)}>
                 {w.name}
               </option>
             ))}
-            {shown.length === 0 && <option value={optionValue(c.machine_id, null)}>{t('computers.optionNoWorkspace', { name: c.name })}</option>}
+            {shown.length === 0 && <option value={optionValue(c.machine_id, null)}>{t('computers.optionNoWorkspace', { name: nameOf(c) })}</option>}
           </optgroup>
         );
       })}
@@ -224,6 +244,7 @@ export function OtherComputersCard() {
   const { local, views } = useApp();
   const t = useT();
   const computers = useComputers();
+  const nameOf = useShownNames();
   const supported = useStore(local.status, hasComputers);
   const loggedIn = useStore(local.status, (s) => Boolean(s?.account));
   if (!supported || !loggedIn) return null;
@@ -245,13 +266,14 @@ export function OtherComputersCard() {
                     <Icon name="laptop" size={14} />
                     <strong>{c.name}</strong>
                     <SeenText computer={c} />
+                    <span className="mono muted">{c.fingerprint}</span>
                   </div>
                   {reason ? (
                     <p className="field-hint">{t(reason)}</p>
                   ) : workspaces.length === 0 ? (
                     <div className="computer-ws">
                       <span className="muted">{t('computers.noWorkspaces')}</span>
-                      <Button size="sm" aria-label={t('computers.openComputer', { name: c.name })} onClick={() => views.open(c.machine_id)}>
+                      <Button size="sm" aria-label={t('computers.openComputer', { name: nameOf(c) })} onClick={() => views.open(c.machine_id)}>
                         {t('computers.open')}
                       </Button>
                     </div>
@@ -261,7 +283,7 @@ export function OtherComputersCard() {
                         <li key={w.id} className="computer-ws">
                           <span className="computer-ws-name">{w.name}</span>
                           <span className="mono muted computer-ws-folder">{w.folder}</span>
-                          <Button size="sm" variant="primary" aria-label={t('computers.openLabel', { workspace: w.name, name: c.name })} onClick={() => views.open(c.machine_id, w.id)}>
+                          <Button size="sm" variant="primary" aria-label={t('computers.openLabel', { workspace: w.name, name: nameOf(c) })} onClick={() => views.open(c.machine_id, w.id)}>
                             {t('computers.open')}
                           </Button>
                         </li>

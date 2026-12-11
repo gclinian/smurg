@@ -68,6 +68,8 @@ describe('the picker', () => {
     expect((screen.getByRole('combobox', { name: 'Computer and workspace' }) as HTMLSelectElement).value).toBe(`${SERVER}|${INFRA.id}`);
     // The sidebar's foot names the computer shown.
     expect(screen.getByText('another of your computers')).toBeTruthy();
+    // Its own tree does not call it "this computer".
+    expect(screen.queryByText('this computer')).toBeNull();
     expect(within(screen.getByRole('navigation', { name: 'Workspace' })).getAllByText('ian-server').length).toBeGreaterThan(0);
     // Its requests went with via; this computer's model saw none of its events.
     expect(mock.log.some((l) => l.op === 'session.list' && l.via === SERVER)).toBe(true);
@@ -91,6 +93,18 @@ describe('the picker', () => {
     expect(screen.getByText('The folder is on ian-server, the computer this window shows.')).toBeTruthy();
     // No card of "your other computers" about the computer shown.
     expect(screen.queryByRole('heading', { name: 'Your other computers' })).toBeNull();
+  });
+});
+
+describe('names', () => {
+  it('a computer named like another (the same host name) is told apart by its fingerprint', async () => {
+    const { shownName } = await import('./Computers.tsx');
+    const view = (machine_id: string, name: string) => ({ machine_id, name, online: true, access: 'allowed' as const, fingerprint: machine_id.slice(0, 4), first_seen: 0, last_seen: 0 });
+    const a = view('aaaa0000000000000000000000000000', 'box');
+    const b = view('bbbb0000000000000000000000000000', 'box');
+    const c = view('cccc0000000000000000000000000000', 'server');
+    expect([a, b, c].map((x) => shownName(x, [a, b, c], 'laptop'))).toEqual(['box · aaaa', 'box · bbbb', 'server']);
+    expect(shownName(c, [c], 'server')).toBe('server · cccc');
   });
 });
 
@@ -146,7 +160,7 @@ describe('a computer that waits for approval here', () => {
     const user = userEvent.setup();
     const { renderWindow, mock } = await withApp(account(), fast);
     renderWindow(<App />);
-    const banner = screen.getByText('new-mini is a computer of your account and wants to use this one. Its fingerprint is cafe 0000 cafe 0000.').closest('.banner') as HTMLElement;
+    const banner = screen.getByText('new-mini is a computer of your account and wants to use this one. Its fingerprint is cafe-0000-cafe-0000.').closest('.banner') as HTMLElement;
     await user.click(within(banner).getByRole('button', { name: 'Later' }));
     expect(screen.queryByText(/new-mini is a computer of your account/)).toBeNull();
     act(() => laterComputers.set(new Set()));
@@ -170,7 +184,7 @@ describe('Settings, Your computers', () => {
     const user = userEvent.setup();
     const { renderApp, mock } = await withApp(account());
     renderApp(<ComputersSection />);
-    expect(screen.getByText('a1b2 c3d4 e5f6 0718')).toBeTruthy();
+    expect(screen.getByText('a1b2-c3d4-e5f6-0718')).toBeTruthy();
     expect(screen.getByText(/anyone who can log in to smurg as you can use this computer through smurg/)).toBeTruthy();
     expect(screen.getByText(/waits until you allow it here, once/)).toBeTruthy();
     await user.click(screen.getByRole('radio', { name: /Ask me first/ }));
@@ -197,7 +211,7 @@ describe('Settings, Your computers', () => {
     act(() => views.open(SERVER, INFRA.id));
     await loaded(views.current.get().model);
     await userEvent.setup().click(screen.getByRole('button', { name: /^Settings/ }));
-    expect(screen.getByText('a1b2 c3d4 e5f6 0718')).toBeTruthy();
+    expect(screen.getByText('a1b2-c3d4-e5f6-0718')).toBeTruthy();
     expect(screen.getByText('What your other computers may do on ian-laptop')).toBeTruthy();
   });
 

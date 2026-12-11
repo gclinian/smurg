@@ -1183,7 +1183,7 @@ export class MockTransport extends BaseTransport {
 
 /** The first 16 hex characters of a machine id in groups of four (as the daemon says it). */
 export function fingerprintOf(machine: MachineId): string {
-  return (machine.slice(0, 16).match(/.{1,4}/g) ?? []).join(' ');
+  return (machine.slice(0, 16).match(/.{1,4}/g) ?? []).join('-');
 }
 
 /** Why a computer refuses this one, as the daemon says it; null when it lets it in. */

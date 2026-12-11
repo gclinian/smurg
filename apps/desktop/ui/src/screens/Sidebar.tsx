@@ -87,7 +87,7 @@ function MemberNode({ member, thisMachine, members }: { member: MemberView; this
 }
 
 function MachineNode({ machine, thisMachine, members }: { machine: MachineView; thisMachine: string | null; members: readonly MemberView[] }) {
-  const { model, ui } = useApp();
+  const { model, ui, machine: viewed } = useApp();
   const t = useT();
   const sessions = useStore(model.sessions, (all) => all[machine.machine_id]);
   const error = useStore(model.sessionErrors, (all) => all[machine.machine_id]);
@@ -99,7 +99,8 @@ function MachineNode({ machine, thisMachine, members }: { machine: MachineView; 
       <div className="tree-machine-row">
         <OnlineGlyph online={machine.online} />
         <span className="tree-machine-name">{machine.name}</span>
-        {machine.this_machine && <span className="muted">{t('sidebar.thisMachine')}</span>}
+        {/* "This computer" is the one the app runs on: not the other computer of the account the window shows. */}
+        {machine.this_machine && viewed === null && <span className="muted">{t('sidebar.thisMachine')}</span>}
         {mayStart && (
           <IconButton
             icon="plus"

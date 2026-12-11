@@ -40,9 +40,9 @@ export function canOpen(status: StatusResult | null, machine: MachineId): boolea
   return computer !== undefined && closedReason(computer) === null;
 }
 
-/** The first 16 hex characters of a machine id in groups of four, as the daemon writes a fingerprint. */
+/** The first 16 hex characters of a machine id in groups of four (`a1b2-c3d4-e5f6-0718`), as the daemon writes a fingerprint. */
 export function fingerprint(machine: MachineId): string {
-  return (machine.slice(0, 16).match(/.{1,4}/g) ?? []).join(' ');
+  return (machine.slice(0, 16).match(/.{1,4}/g) ?? []).join('-');
 }
 
 function readViewed(): MachineId | null {
