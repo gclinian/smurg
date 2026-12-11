@@ -38,7 +38,7 @@ You do not need the app or a session that smurg started:
    a folder in smurg's state directory), starts the login and registers itself. You open the login link, say
    whether you have an invite link (else it creates a workspace in the project folder), and type
    `/reload-plugins` once when it asks. Run in a terminal of your own, `smurg setup` speaks to you: its `Next:`
-   line says what you do next. `smurg plugin uninstall` removes the plugin, and `smurg uninstall` takes
+   line says what you do next. `smurg update` gets the newest release. `smurg plugin uninstall` removes the plugin, and `smurg uninstall` takes
    smurg off the computer (it says what it would remove; `--yes` does it). For one session only:
    `claude --plugin-dir "$(smurg plugin path)"`.
 2. From then on, a Claude Code you start in a workspace folder (or one of its worktrees) becomes an agent by

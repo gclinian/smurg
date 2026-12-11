@@ -1058,6 +1058,8 @@ mod tests {
                 "smurg stop",
                 "smurg uninstall",
                 "smurg uninstall --yes",
+                "smurg update",
+                "smurg update --check",
                 "smurg login",
                 "smurg logout",
                 "smurg session leave",

@@ -49,7 +49,7 @@ curl -fsSL https://smurg.ai/install.sh | sh
 - **那一行指令**執行的是 [scripts/install.sh](scripts/install.sh)：從 GitHub 下載最新版裡適合這台電腦的 `smurg`，
   和該版的 `SHA256SUMS` 比對，再放進 `~/.local/bin`。不用 sudo，也不會改你的 shell 設定檔。`SMURG_INSTALL_DIR`
   可以指定別的資料夾，`SMURG_VERSION` 可以指定別的版本。Linux 的指令是靜態連結的程式：x86-64 和 64 位元 ARM
-  的任何 Linux 都能跑。
+  的任何 Linux 都能跑。之後用 `smurg update` 就能以同樣的方式換成最新版，`smurg uninstall` 則把 smurg 從電腦移除。
 - **手動下載。** 所有檔案都在[最新的 release](https://github.com/gclinian/smurg/releases/latest)，附 `SHA256SUMS`：
   app 的安裝檔，以及只有指令的 `smurg-<版本>-<target>.tar.gz`。App 裡面也帶著指令。
 - **從原始碼。** [docs/zh-TW/TRY-FROM-SOURCE.md](docs/zh-TW/TRY-FROM-SOURCE.md) 說明怎麼編譯 smurg，並在一台機器上跑
