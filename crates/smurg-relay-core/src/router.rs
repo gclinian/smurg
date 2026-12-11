@@ -4,7 +4,8 @@
 
 use crate::auth::{
     Account, GOOGLE_ACCOUNT_PREFIX, OAUTH_TX_AUDIENCE, OAUTH_TX_TTL_SECS, OAuthTx, RelayConfig, TokenError,
-    clean_name, dev_account, issue_identity, issue_session, issue_tx, verify_session, verify_tx,
+    clean_name, dev_account, issue_identity, issue_own_identity, issue_session, issue_tx, verify_session,
+    verify_tx,
 };
 use crate::device::{
     DeviceRecord, DeviceStatus, POLL_SLACK_MS, SLOW_DOWN_SECS, Window, format_user_code, limit_key, limits,
@@ -25,7 +26,8 @@ use smurg_proto::ids::{MachineId, UserId, WorkspaceId};
 use smurg_proto::relay::{
     Bytes32, CLOCK_LEEWAY_SECS, ClaimWorkspaceRequest, ClaimWorkspaceResponse, DEVICE_CODE_TTL_SECS,
     DEVICE_POLL_INTERVAL_SECS, DevLoginRequest, DevicePollRequest, DevicePollResponse, DeviceStartResponse,
-    IdentityRequest, IdentityResponse, MAX_TOKEN_BYTES, SESSION_TOKEN_TTL_SECS, SessionTokenResponse, paths,
+    IdentityRequest, IdentityResponse, MAX_TOKEN_BYTES, OwnIdentityRequest, SESSION_TOKEN_TTL_SECS,
+    SessionTokenResponse, paths,
 };
 use subtle::ConstantTimeEq;
 
@@ -101,9 +103,15 @@ fn too_many(w: &Window, now: u64, message: &str) -> Response {
 /// A room socket request that passed every check: the shell upgrades it, sends the admission
 /// challenge ([`crate::admission::PendingProof::new`]) and, once the key is proven, calls
 /// [`crate::Room::connect`] with `account.user` and `machine`.
+///
+/// An own room (`own`, from `GET /ws/own`) is the room of one account's own computers. Its
+/// `workspace` is [`WorkspaceId::own_room`] of the account, which a workspace claim may also name: a
+/// shell must keep own rooms and workspace rooms apart (another key, another Durable Object name) and
+/// put a socket into an own room only when [`Admission::fits_own_room`] holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Admission {
-    /// The workspace (the room).
+    /// The workspace (the room); for an own room, [`WorkspaceId::own_room`] of the account, the id the
+    /// admission proof is made over.
     pub workspace: WorkspaceId,
     /// The machine id derived from [`Admission::machine_key`].
     pub machine: MachineId,
@@ -111,8 +119,25 @@ pub struct Admission {
     pub machine_key: [u8; 32],
     /// The account of the bearer.
     pub account: Account,
-    /// The account that claimed the workspace.
+    /// The account that claimed the workspace; for an own room, the account itself.
     pub owner_user: UserId,
+    /// True for the room of the account's own computers (`GET /ws/own`).
+    pub own: bool,
+}
+
+impl Admission {
+    /// For an own room: the bearer's account is the room's account and the room id is the one derived
+    /// from it. Always true for a workspace's room. Shells check it where the socket enters the room.
+    pub fn fits_own_room(&self) -> bool {
+        own_room_fits(self.own, &self.account.user, &self.owner_user, &self.workspace)
+    }
+}
+
+/// [`Admission::fits_own_room`] over the values one by one (a Durable Object gets them in internal
+/// headers): for an own room, `user` is `owner_user` and `workspace` is [`WorkspaceId::own_room`] of
+/// it. Always true when `own` is false.
+pub fn own_room_fits(own: bool, user: &UserId, owner_user: &UserId, workspace: &WorkspaceId) -> bool {
+    !own || (user == owner_user && *workspace == WorkspaceId::own_room(user))
 }
 
 /// The relay: configuration plus what the shell provides.
@@ -368,15 +393,27 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
     /// claimed, and the per-account rate limits ([`account_limits`]). The error response is sent instead of
     /// upgrading. The key is not proven yet: the shell runs the admission proof
     /// ([`crate::admission`]) before the socket joins the room.
+    ///
+    /// `GET /ws/own?key=…` is the room of the bearer's own computers: the same checks except the
+    /// claim, with [`WorkspaceId::own_room`] of the account in the place of the workspace id and
+    /// [`Admission::own`] set. No other path names that room.
     pub async fn admit(&self, req: &Request) -> Result<Admission, Response> {
         if req.method != "GET" {
             return Err(method_not_allowed());
         }
-        let ws = req
-            .path
-            .strip_prefix(paths::WS_PREFIX)
-            .and_then(|s| s.parse::<WorkspaceId>().ok())
-            .ok_or_else(|| Response::error(404, ErrorCode::InvalidId, "not a workspace id"))?;
+        // `own` is matched first: it is no workspace id, and every other id that does not parse keeps
+        // the 404 by which a new daemon recognises an old relay.
+        let own = req.path == paths::OWN_ROOM;
+        let ws = if own {
+            None
+        } else {
+            Some(
+                req.path
+                    .strip_prefix(paths::WS_PREFIX)
+                    .and_then(|s| s.parse::<WorkspaceId>().ok())
+                    .ok_or_else(|| Response::error(404, ErrorCode::InvalidId, "not a workspace id"))?,
+            )
+        };
         let machine_key = match req.query_param("key") {
             Some(k) => {
                 Bytes32::from_base64url(&k)
@@ -422,16 +459,19 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             }
         };
         let account = verify_session(&self.config, &token, self.now_secs()).map_err(|e| token_error(&e))?;
-        let owner_user = match self.claim_owner(&ws).await {
-            Ok(Some(o)) => o,
-            Ok(None) => {
-                return Err(Response::error(
-                    404,
-                    ErrorCode::NoWorkspace,
-                    "the workspace is not claimed",
-                ));
-            }
-            Err(e) => return Err(unavailable(&e)),
+        let (ws, owner_user) = match ws {
+            None => (WorkspaceId::own_room(&account.user), account.user.clone()),
+            Some(ws) => match self.claim_owner(&ws).await {
+                Ok(Some(o)) => (ws, o),
+                Ok(None) => {
+                    return Err(Response::error(
+                        404,
+                        ErrorCode::NoWorkspace,
+                        "the workspace is not claimed",
+                    ));
+                }
+                Err(e) => return Err(unavailable(&e)),
+            },
         };
         self.room_limits(&account.user, &ws).await?;
         Ok(Admission {
@@ -440,6 +480,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             machine_key,
             account,
             owner_user,
+            own,
         })
     }
 
@@ -487,6 +528,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             }
             paths::WORKSPACES => self.post(m).map(|()| self.claim(req))?.await,
             paths::IDENTITY => self.post(m).map(|()| self.identity(req))?.await,
+            paths::OWN_IDENTITY => self.post(m).map(|()| self.own_identity(req))?.await,
             paths::JWKS => match m {
                 "GET" | "HEAD" => {
                     let mut r = Response::json(200, &self.config.jwks());
@@ -971,18 +1013,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             }
             Err(e) => return Err(unavailable(&e)),
         }
-        let now = self.now_ms();
-        let k = limit_key("identity-account", account.user.as_str());
-        let w: Option<Window> = self.get_json(&k).await?;
-        if let Some(w) = w.filter(|w| w.blocks(account_limits::IDENTITY_TOKENS_PER_ACCOUNT, now)) {
-            return Err(too_many(
-                &w,
-                now,
-                "too many identity tokens for this account; try later",
-            ));
-        }
-        let w = Window::take(w, now);
-        self.put_json(&k, &w, Some(w.end)).await?;
+        self.identity_limit(&account).await?;
         let token = issue_identity(
             &self.config,
             &account,
@@ -997,6 +1028,39 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                 identity_token: token,
             },
         ))
+    }
+
+    /// `POST /api/identity/own`: an identity token for the room of the caller's own computers. No claim
+    /// is involved; it counts against the same window as `/api/identity`.
+    async fn own_identity(&self, req: &Request) -> Result<Response, Response> {
+        let account = self.authenticate(req)?;
+        let body: OwnIdentityRequest = json_body(req)?;
+        self.identity_limit(&account).await?;
+        let token = issue_own_identity(&self.config, &account, &body.machine_id, self.now_secs())
+            .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot sign the identity token"))?;
+        Ok(Response::json(
+            200,
+            &IdentityResponse {
+                identity_token: token,
+            },
+        ))
+    }
+
+    /// Counts one identity token of `account` ([`account_limits::IDENTITY_TOKENS_PER_ACCOUNT`] per
+    /// window, both kinds together).
+    async fn identity_limit(&self, account: &Account) -> Result<(), Response> {
+        let now = self.now_ms();
+        let k = limit_key("identity-account", account.user.as_str());
+        let w: Option<Window> = self.get_json(&k).await?;
+        if let Some(w) = w.filter(|w| w.blocks(account_limits::IDENTITY_TOKENS_PER_ACCOUNT, now)) {
+            return Err(too_many(
+                &w,
+                now,
+                "too many identity tokens for this account; try later",
+            ));
+        }
+        let w = Window::take(w, now);
+        self.put_json(&k, &w, Some(w.end)).await
     }
 
     fn join_page(&self, path: &str) -> Result<Response, Response> {

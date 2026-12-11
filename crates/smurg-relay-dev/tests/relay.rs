@@ -4,11 +4,11 @@
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use smurg_proto::ids::{MachineId, WorkspaceId};
+use smurg_proto::ids::{MachineId, UserId, WorkspaceId};
 use smurg_proto::relay::{
     BYE_ACCOUNT_FULL, BYE_BAD_FRAME, BYE_REPLACED, BYE_UNAUTHORIZED, Bytes32, IdentityClaims, Jwks,
     MAX_FRAME_BYTES, MAX_MACHINES_PER_ACCOUNT, MachineMsg, RelayMsg, admission_mac, decode_frame,
-    encode_frame, identity_audience, jwt_verify_jwks, ws_path, x25519_public_key,
+    encode_frame, identity_audience, jwt_verify_jwks, own_audience, own_ws_path, ws_path, x25519_public_key,
 };
 use smurg_relay_dev::{DevRelayConfig, RelayHandle, spawn};
 use std::time::Duration;
@@ -548,5 +548,252 @@ async fn failed_proofs_lock_out_only_that_account() {
     // the member whose id was tried is not affected
     let mut a = connect(&relay, &ann, 1).await;
     assert!(matches!(next_ctl(&mut a).await, RelayMsg::Hello { .. }));
+    relay.shutdown().await;
+}
+
+// -------------------------------------------------------------------------------------------------
+// The rooms of one account's own computers (`/ws/own`)
+
+fn user(email: &str) -> UserId {
+    format!("dev:{email}").parse().unwrap()
+}
+
+/// The room id of `email`'s own computers, as the machines compute it for the proof.
+fn own_id(email: &str) -> WorkspaceId {
+    WorkspaceId::own_room(&user(email))
+}
+
+/// Opens a socket at `url` and reads the challenge.
+async fn open_url(url: String) -> (Ws, [u8; 32], [u8; 32]) {
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    match next_ctl(&mut ws).await {
+        RelayMsg::Challenge { relay_key, nonce } => (ws, relay_key.0, nonce.0),
+        other => panic!("expected the challenge, got {other:?}"),
+    }
+}
+
+/// The `prove` answer of machine `b` for the room `room`.
+fn prove_in(room: &WorkspaceId, b: u8, relay_key: &[u8; 32], nonce: &[u8; 32]) -> Message {
+    let mac = admission_mac(&secret(b), relay_key, room, nonce, &key(b), relay_key).unwrap();
+    Message::Text(MachineMsg::Prove { mac: Bytes32(mac) }.to_json().unwrap().into())
+}
+
+/// Machine `b` of `email` (logged in as `token`) in its account's own room, proven.
+async fn connect_own(relay: &RelayHandle, token: &str, email: &str, b: u8) -> Ws {
+    let (mut ws, rk, n) = open_url(format!("{}{}", relay.ws_url(), own_ws_path(&key(b), Some(token)))).await;
+    ws.send(prove_in(&own_id(email), b, &rk, &n)).await.unwrap();
+    ws
+}
+
+/// Machine `b` in the room of workspace `id`, proven.
+async fn connect_ws(relay: &RelayHandle, token: &str, id: &WorkspaceId, b: u8) -> Ws {
+    let (mut ws, rk, n) = open_url(format!("{}{}", relay.ws_url(), ws_path(id, &key(b), Some(token)))).await;
+    ws.send(prove_in(id, b, &rk, &n)).await.unwrap();
+    ws
+}
+
+async fn hello(ws: &mut Ws) -> (MachineId, UserId, Vec<MachineId>) {
+    match next_ctl(ws).await {
+        RelayMsg::Hello {
+            you,
+            owner_user,
+            peers,
+        } => (you, owner_user, peers.into_iter().map(|p| p.machine).collect()),
+        other => panic!("expected hello, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn own_room_holds_the_machines_of_one_account() {
+    let relay = spawn(DevRelayConfig::default()).await.unwrap();
+    let ann = login(&relay, "ann@example.com").await;
+    let bob = login(&relay, "bob@example.com").await;
+
+    // no claim: ann's first machine is alone in her own room
+    let mut a1 = connect_own(&relay, &ann, "ann@example.com", 1).await;
+    assert_eq!(hello(&mut a1).await, (m(1), user("ann@example.com"), vec![]));
+    // her second one, with the bearer in Authorization (no ?token=)
+    let mut req = format!("{}{}", relay.ws_url(), own_ws_path(&key(2), None))
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {ann}").parse().unwrap());
+    let (mut a2, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let RelayMsg::Challenge { relay_key, nonce } = next_ctl(&mut a2).await else {
+        panic!("no challenge")
+    };
+    a2.send(prove_in(&own_id("ann@example.com"), 2, &relay_key.0, &nonce.0))
+        .await
+        .unwrap();
+    assert_eq!(hello(&mut a2).await, (m(2), user("ann@example.com"), vec![m(1)]));
+    assert_eq!(
+        next_ctl(&mut a1).await,
+        RelayMsg::PeerOnline {
+            machine: m(2),
+            user: user("ann@example.com"),
+            owner: true
+        }
+    );
+    a1.send(Message::Binary(encode_frame(&m(2), b"hi me").unwrap().into()))
+        .await
+        .unwrap();
+    match next(&mut a2).await {
+        Message::Binary(f) => assert_eq!(decode_frame(&f).unwrap(), (m(1), &b"hi me"[..])),
+        other => panic!("{other:?}"),
+    }
+
+    // bob on /ws/own lands in his own room: he sees neither of ann's machines, they hear nothing
+    let mut b = connect_own(&relay, &bob, "bob@example.com", 3).await;
+    assert_eq!(hello(&mut b).await, (m(3), user("bob@example.com"), vec![]));
+    silent(&mut a1, 200).await;
+    silent(&mut a2, 100).await;
+    b.send(Message::Binary(encode_frame(&m(1), b"x").unwrap().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_ctl(&mut b).await, RelayMsg::Unreachable { machine: m(1) });
+    a1.send(Message::Binary(encode_frame(&m(3), b"x").unwrap().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_ctl(&mut a1).await, RelayMsg::Unreachable { machine: m(3) });
+    // ping, and the others see a machine go
+    a2.send(Message::Text(r#"{"t":"ping"}"#.into())).await.unwrap();
+    assert_eq!(next_ctl(&mut a2).await, RelayMsg::Pong);
+    b.close(None).await.unwrap();
+    silent(&mut a1, 200).await;
+    a2.close(None).await.unwrap();
+    assert_eq!(next_ctl(&mut a1).await, RelayMsg::PeerOffline { machine: m(2) });
+    relay.shutdown().await;
+}
+
+/// Anyone can compute an account's own-room id and claim it as a workspace: that workspace's room is
+/// another room, and nothing in it reaches the account's own machines.
+#[tokio::test]
+async fn a_workspace_claimed_under_an_own_room_id_is_another_room() {
+    let relay = spawn(DevRelayConfig::default()).await.unwrap();
+    let ann = login(&relay, "ann@example.com").await;
+    let mal = login(&relay, "mallory@example.com").await;
+    let mut a1 = connect_own(&relay, &ann, "ann@example.com", 1).await;
+    hello(&mut a1).await;
+
+    let id = own_id("ann@example.com");
+    let (st, v) = http(
+        &relay,
+        "POST",
+        "/api/workspaces",
+        Some(&mal),
+        Some(json!({"workspace_id": id})),
+    )
+    .await;
+    assert_eq!(st, 200, "{v}");
+    let mut w = connect_ws(&relay, &mal, &id, 5).await;
+    assert_eq!(hello(&mut w).await, (m(5), user("mallory@example.com"), vec![]));
+    silent(&mut a1, 200).await;
+    w.send(Message::Binary(encode_frame(&m(1), b"x").unwrap().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_ctl(&mut w).await, RelayMsg::Unreachable { machine: m(1) });
+    silent(&mut a1, 200).await;
+
+    // ann's machine in that workspace's room meets mallory's there, not her own machine
+    let mut a2 = connect_ws(&relay, &ann, &id, 2).await;
+    let (you, owner, peers) = hello(&mut a2).await;
+    assert_eq!(
+        (you, owner, peers),
+        (m(2), user("mallory@example.com"), vec![m(5)])
+    );
+    assert!(matches!(
+        next_ctl(&mut w).await,
+        RelayMsg::PeerOnline { owner: false, .. }
+    ));
+    silent(&mut a1, 200).await;
+    // and her own room still holds only her own machine
+    a1.send(Message::Binary(encode_frame(&m(5), b"x").unwrap().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_ctl(&mut a1).await, RelayMsg::Unreachable { machine: m(5) });
+    let mut a3 = connect_own(&relay, &ann, "ann@example.com", 3).await;
+    assert_eq!(hello(&mut a3).await, (m(3), user("ann@example.com"), vec![m(1)]));
+    silent(&mut w, 200).await;
+    silent(&mut a2, 100).await;
+    relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn own_room_refusals() {
+    let relay = spawn(DevRelayConfig::default()).await.unwrap();
+    let ann = login(&relay, "ann@example.com").await;
+    let mut a1 = connect_own(&relay, &ann, "ann@example.com", 1).await;
+    hello(&mut a1).await;
+    let url = || format!("{}{}", relay.ws_url(), own_ws_path(&key(2), Some(&ann)));
+
+    // a wrong MAC
+    let (mut w, rk, n) = open_url(url()).await;
+    let mut bad = n;
+    bad[0] ^= 1;
+    w.send(prove_in(&own_id("ann@example.com"), 2, &rk, &bad))
+        .await
+        .unwrap();
+    expect_bye(&mut w, BYE_UNAUTHORIZED).await;
+    // a proof over another id (a workspace's, or another account's own room)
+    for other in [ws_id(), own_id("bob@example.com")] {
+        let (mut w, rk, n) = open_url(url()).await;
+        w.send(prove_in(&other, 2, &rk, &n)).await.unwrap();
+        expect_bye(&mut w, BYE_UNAUTHORIZED).await;
+    }
+    // someone else's key
+    let (mut w, rk, n) = open_url(url()).await;
+    let mac = admission_mac(&secret(9), &rk, &own_id("ann@example.com"), &n, &key(2), &rk).unwrap();
+    w.send(Message::Text(
+        MachineMsg::Prove { mac: Bytes32(mac) }.to_json().unwrap().into(),
+    ))
+    .await
+    .unwrap();
+    expect_bye(&mut w, BYE_UNAUTHORIZED).await;
+    silent(&mut a1, 200).await;
+
+    // upgrades refused before the socket opens
+    let status = |r: Result<_, tokio_tungstenite::tungstenite::Error>| match r {
+        Err(tokio_tungstenite::tungstenite::Error::Http(r)) => r.status().as_u16(),
+        Ok(_) => panic!("upgraded"),
+        Err(e) => panic!("{e:?}"),
+    };
+    let base = relay.ws_url();
+    let no_token = format!("{base}{}", own_ws_path(&key(2), None));
+    assert_eq!(status(tokio_tungstenite::connect_async(no_token).await), 401);
+    let bad_token = format!("{base}{}", own_ws_path(&key(2), Some("x.y.z")));
+    assert_eq!(status(tokio_tungstenite::connect_async(bad_token).await), 401);
+    let old = format!("{base}/ws/own?machine={}&token={ann}", m(2));
+    assert_eq!(status(tokio_tungstenite::connect_async(old).await), 400);
+    for bad in ["/ws/ownx", "/ws/own/"] {
+        let u = format!("{base}{bad}?key={}&token={ann}", Bytes32(key(2)).to_base64url());
+        assert_eq!(status(tokio_tungstenite::connect_async(u).await), 404, "{bad}");
+    }
+    relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn own_identity_over_http() {
+    let relay = spawn(DevRelayConfig::default()).await.unwrap();
+    let ann = login(&relay, "ann@example.com").await;
+    let body = json!({"machine_id": m(4)});
+    let (st, _) = http(&relay, "POST", "/api/identity/own", None, Some(body.clone())).await;
+    assert_eq!(st, 401);
+    let (st, v) = http(&relay, "POST", "/api/identity/own", Some(&ann), Some(body)).await;
+    assert_eq!(st, 200, "{v}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let c: IdentityClaims = jwt_verify_jwks(
+        v["identity_token"].as_str().unwrap(),
+        &relay.jwks,
+        &own_audience(&user("ann@example.com")),
+        now,
+    )
+    .unwrap();
+    assert_eq!(
+        (c.sub, c.mk, c.iss),
+        (user("ann@example.com"), m(4), relay.url.clone())
+    );
     relay.shutdown().await;
 }
