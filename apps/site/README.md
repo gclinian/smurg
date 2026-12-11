@@ -37,8 +37,10 @@ a Mac gets the Apple silicon file, with the Intel one beside it. Without scripts
 
 - **Words:** `strings/en.json` and `strings/zh-TW.json` have the same keys; a value is HTML. Change both. The
   two home pages are one template, so they always have the same parts in the same order.
-- **Keep the home page short:** one sentence, the download button, the app, four features (a heading and a picture
-  each) and the downloads. Do not add explanations or warnings to it: they belong in the documents. A test holds
+- **Keep the home page short:** the main sentence and one line under it, the download button with the one line that
+  installs the command right below it (large: it was easy to miss lower down), the diagram of agents working
+  across computers and accounts, the app, four features (a heading and a picture each) and the downloads. Do
+  not add explanations or warnings to it: they belong in the documents. A test holds
   that each home page links the security model and that it says there is no sandbox.
 - **Say agents, not one agent's name,** in the titles and the main sentence (a test holds this). Claude Code is
   named where it is a fact a reader needs, such as what smurg runs today and what must be installed.
@@ -60,6 +62,24 @@ a Mac gets the Apple silicon file, with the Intel one beside it. Without scripts
 - **Addresses of the 0.7 site** that other pages may still name (`/docs/…`, `/license/`, `/github`) are answered
   by `public/_redirects`, without the Worker. `/install.sh` is the installer of the 0.8 command: the generator
   copies `scripts/install.sh` there, and `public/_headers` serves it as text.
+
+## The diagram
+
+The second part of a home page shows what smurg is for: agents on different computers and under different
+accounts reach each other. It is a drawing, not a recording: three computers (two of Ann's account, one of Bo's)
+around the relay, and four messages that travel in a loop of 14 seconds (a task and its result, a question and
+its answer).
+
+- The drawing is `pages/partials/diagram-wide.html` and, below 720 pixels, `diagram-tall.html`: inline SVG, the
+  same parts at other places. Its words are strings (`dg.*`), so both languages have it.
+- Everything that moves is in `public/style.css` (`dg-*` keyframes; the roads of the messages are the
+  `offset-path` rules, which must follow the drawing's coordinates). The two cards under the drawing light up in
+  step with it. Change the times in all keyframes together.
+- People who ask for reduced motion get the drawing still, with one message on each road; so does a browser that
+  cannot move a mark along a path, without the messages. `site.js` adds a Pause button (a loop longer than five
+  seconds needs one).
+- The drawing claims only what the documents say: messages pass through the relay, which cannot read them
+  ([docs/SECURITY-MODEL.md](../../docs/SECURITY-MODEL.md)).
 
 ## Pictures
 
@@ -94,12 +114,13 @@ Code 2.1.333. To make them again:
 - Read every picture at full size before keeping it, and search the page's text for the names that must not be
   there.
 
-### The recording at the top
+### The recording in the READMEs
 
 `public/shots/demo.webp` and `demo.zh-TW.webp` (1600 x 925, about 1 MB each, 26 and 29 seconds) are recordings of
 the same stage, not drawings: Ann types a question for the agent on Bo's computer, and the frames show what her
-window showed until the answer was back. The home pages show them first (people who ask for reduced motion get
-the still picture `terminals*.webp`), and so do the READMEs. They were made on 2026-12-03 from 0.8.3 on macOS
+window showed until the answer was back. The READMEs show them first. The home pages did until 2026-12-11: the
+owner found the recording too crowded there, so the pages show the diagram above and the still picture
+`terminals*.webp` instead. They were made on 2026-12-03 from 0.8.3 on macOS
 27.2 with Claude Code 2.1.333, at 1280 x 740 CSS pixels and twice the density. To make them again:
 
 1. `STAGE_DIR=<an empty private folder> VW=1280 VH=740 node apps/site/scripts/demo-stage.mjs` (its header says

@@ -2,6 +2,7 @@
 //  1. The first button offers the file for the visitor's system (the buttons and their notes are all in the
 //     page, hidden; this shows the one that fits).
 //  2. Each command gets a Copy button.
+//  3. The picture that moves gets a button that stops it and starts it again.
 // The page's policy requires Trusted Types and allows none, so nothing here writes HTML: only text and attributes.
 (function () {
   'use strict';
@@ -59,6 +60,28 @@
   if (copyWord && copiedWord && navigator.clipboard && navigator.clipboard.writeText) {
     var commands = document.querySelectorAll('.cmd');
     for (var c = 0; c < commands.length; c++) addCopy(commands[c]);
+  }
+
+  // The diagram plays by itself in a loop: a visitor can stop it.
+  var together = document.getElementById('together');
+  var pauseWord = words.getAttribute('data-pause');
+  var playWord = words.getAttribute('data-play');
+  var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (together && pauseWord && playWord && !still) {
+    var box = together.querySelector('.dg-box');
+    if (box) {
+      var toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'dg-pause';
+      toggle.textContent = pauseWord;
+      toggle.setAttribute('aria-pressed', 'false');
+      toggle.addEventListener('click', function () {
+        var paused = together.classList.toggle('is-paused');
+        toggle.textContent = paused ? playWord : pauseWord;
+        toggle.setAttribute('aria-pressed', paused ? 'true' : 'false');
+      });
+      box.insertBefore(toggle, box.firstChild);
+    }
   }
 
   function addCopy(box) {

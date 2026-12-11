@@ -4,13 +4,14 @@
 {{>head}}
 <script src="/site.js" defer></script>
 </head>
-<body data-copy="{{copy.do}}" data-copied="{{copy.done}}">
+<body data-copy="{{copy.do}}" data-copied="{{copy.done}}" data-pause="{{dg.pause}}" data-play="{{dg.play}}">
 {{>header}}
 <main id="main">
 
 <section class="hero">
   <div class="wrap hero-text">
     <h1>{{hero.h1}}</h1>
+    <p class="hero-sub">{{hero.sub}}</p>
     <div class="cta" id="get">
       <a class="btn btn-primary" data-for="any" href="#download">{{cta.any}}</a>
       <a class="btn btn-primary" data-for="darwin-arm64" href="/download/smurg-desktop-darwin-arm64.dmg" hidden>{{cta.mac}}</a>
@@ -28,20 +29,43 @@
       <p data-for="windows" hidden>{{note.windows}}</p>
       <p data-for="mobile" hidden>{{note.mobile}}</p>
     </div>
-  </div>
-  <div class="hero-stage">
-    <div class="wrap wide">
-    <figure class="shot hero-shot">
-      <picture>
-        <source media="(prefers-reduced-motion: reduce)" srcset="{{shot.terminals}}" width="2480" height="1550">
-        <img src="{{shot.demo}}" width="1600" height="925" alt="{{shot.demoAlt}}" fetchpriority="high">
-      </picture>
-    </figure>
+    <div class="cli" id="cli">
+      <p class="cli-label">{{cli.label}}</p>
+      <div class="cmd cmd-big"><pre><code>curl -fsSL https://smurg.ai/install.sh | sh</code></pre></div>
+      <p class="cli-note">{{cli.note}}</p>
     </div>
   </div>
 </section>
 
+<section class="band band-sunk together" id="together">
+  <div class="wrap">
+    <h2 class="section-title">{{tg.title}}</h2>
+    <p class="section-lead">{{tg.lead}}</p>
+    <figure class="dg-box">
+{{>diagram-wide}}
+{{>diagram-tall}}
+      <figcaption>{{dg.caption}}</figcaption>
+    </figure>
+    <ol class="flow">
+      <li class="flow-a">
+        <h3>{{tg.a.h}}</h3>
+        <p>{{tg.a.p}}</p>
+      </li>
+      <li class="flow-b">
+        <h3>{{tg.b.h}}</h3>
+        <p>{{tg.b.p}}</p>
+      </li>
+    </ol>
+  </div>
+</section>
+
 <section class="band" id="features">
+  <div class="wrap">
+    <article class="feature feature-wide">
+      <h2>{{f.app.h}}</h2>
+      <img src="{{shot.terminals}}" width="2480" height="1550" alt="{{f.app.alt}}" loading="lazy">
+    </article>
+  </div>
   <div class="wrap features">
     <article class="feature">
       <h2>{{f.mail.h}}</h2>
@@ -103,7 +127,6 @@
 
     <div class="more-files">
       <p><strong>{{dl.cli.title}}</strong> {{dl.cli.p}}</p>
-      <div class="cmd"><pre><code>curl -fsSL https://smurg.ai/install.sh | sh</code></pre></div>
       <p>{{dl.cli.or}}
         <a href="/download/smurg-darwin-arm64.tar.gz">{{dl.cli.macArm}}</a>,
         <a href="/download/smurg-darwin-x64.tar.gz">{{dl.cli.macIntel}}</a>,
