@@ -3763,6 +3763,21 @@ async fn plugin_commands_inside_a_session_use_the_daemons_state() {
     e.info(&a.id);
 }
 
+/// Runs a command whose file this test just copied. Another test's thread may fork while the copy
+/// is still open for writing and so hold it open for a moment: the kernel then refuses to run the
+/// file ("text file busy"), and the run is tried again.
+fn output_of_a_copy(c: &mut std::process::Command) -> Output {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        match c.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            r => return r.unwrap(),
+        }
+    }
+}
+
 /// A stand-in `claude` that records each call in `calls`.
 fn recording_claude(dir: &Path) -> (PathBuf, PathBuf) {
     let calls = dir.join("claude-calls");
@@ -3804,7 +3819,7 @@ fn uninstall_removes_smurg_from_the_computer() {
         if let Some(h) = home {
             c.env("SMURG_HOME", h);
         }
-        c.output().unwrap()
+        output_of_a_copy(&mut c)
     };
     let state = |dir: &Path| {
         std::fs::create_dir_all(dir.join("run")).unwrap();
@@ -3837,15 +3852,13 @@ fn uninstall_removes_smurg_from_the_computer() {
     // A session smurg started: refused, nothing changed.
     let mut c = std::process::Command::new(&copy);
     without_session_env(&mut c);
-    let o = c
-        .args(["uninstall", "--yes"])
+    c.args(["uninstall", "--yes"])
         .env("HOME", &fake_home)
         .env("SMURG_HOME", &home)
         .env("SMURG_CLAUDE_BIN", &stand_in)
         .env("SMURG_SESSION", SessionId::generate().unwrap().to_string())
-        .env("SMURG_SESSION_TOKEN", "made-up")
-        .output()
-        .unwrap();
+        .env("SMURG_SESSION_TOKEN", "made-up");
+    let o = output_of_a_copy(&mut c);
     assert_eq!(o.status.code(), Some(1), "{}", out_of(&o));
     assert!(err_of(&o).contains("error: bad_request:"), "{}", err_of(&o));
     assert!(home.join("node.key").exists() && copy.exists() && !calls.exists());
@@ -3952,9 +3965,8 @@ fn uninstall_stops_the_daemon_first() {
         c.args(args)
             .env("SMURG_HOME", &home)
             .env("SMURG_CLAUDE_BIN", &stand_in)
-            .env("HOME", &fake_home)
-            .output()
-            .unwrap()
+            .env("HOME", &fake_home);
+        output_of_a_copy(&mut c)
     };
     let o = smurg(&["daemon", "--background"]);
     assert!(o.status.success(), "{}{}", out_of(&o), err_of(&o));
@@ -6655,4 +6667,337 @@ fn setup_says_why_the_daemon_could_not_start() {
     let o = smurg(&["daemon", "--background"]);
     assert_eq!(o.status.code(), Some(1));
     assert!(err_of(&o).contains("cannot make the folder "), "{}", err_of(&o));
+}
+
+// ---------------------------------------------------------------------------------------------------
+// `smurg update`
+
+/// The releases, served on 127.0.0.1 the way GitHub serves them: `latest` redirects to the newest
+/// tag, `download/v<version>/<file>` is a file. The released `smurg` is a shell script that answers
+/// `version` and writes every other call into `calls` beside it.
+struct Releases {
+    port: u16,
+    newest: Arc<std::sync::Mutex<String>>,
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+    files: Arc<std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>>,
+}
+
+impl Releases {
+    fn start(newest: &str) -> Self {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let me = Releases {
+            port,
+            newest: Arc::new(std::sync::Mutex::new(newest.to_string())),
+            asked: Arc::default(),
+            files: Arc::default(),
+        };
+        let (newest, asked, files) = (me.newest.clone(), me.asked.clone(), me.files.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+                let Some(Ok(first)) = lines.next() else { continue };
+                for line in lines {
+                    if line.map(|l| l.is_empty()).unwrap_or(true) {
+                        break;
+                    }
+                }
+                let mut parts = first.split(' ');
+                let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                asked.lock().unwrap().push(format!("{method} {path}"));
+                let answer: Vec<u8> = if path == "/releases/latest" {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: /releases/tag/v{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        newest.lock().unwrap()
+                    )
+                    .into_bytes()
+                } else if path.starts_with("/releases/tag/") {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                } else if let Some(body) = files.lock().unwrap().get(path) {
+                    let mut out = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes();
+                    if method != "HEAD" {
+                        out.extend_from_slice(body);
+                    }
+                    out
+                } else {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                };
+                let _ = stream.write_all(&answer);
+            }
+        });
+        me
+    }
+
+    fn address(&self) -> String {
+        format!("http://127.0.0.1:{}/releases", self.port)
+    }
+
+    /// Publishes `version`; with `good` false its `SHA256SUMS` lists another sum.
+    fn publish(&self, version: &str, good: bool) {
+        let os = if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            "linux"
+        };
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
+        let name = format!("smurg-{version}-{os}-{arch}");
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(&name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("smurg"),
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n  version) echo 'smurg {version} (protocol 1)' ;;\n  *) echo \"$@\" >> \"$(dirname \"$0\")/calls\" ;;\nesac\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            dir.join("smurg"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let file = tmp.path().join("a.tar.gz");
+        let o = std::process::Command::new("tar")
+            .arg("-C")
+            .arg(tmp.path())
+            .arg("-czf")
+            .arg(&file)
+            .arg(&name)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{o:?}");
+        let mut sum = String::new();
+        for (tool, args) in [("sha256sum", vec![]), ("shasum", vec!["-a", "256"])] {
+            if let Ok(o) = std::process::Command::new(tool).args(&args).arg(&file).output()
+                && o.status.success()
+            {
+                sum = String::from_utf8_lossy(&o.stdout)
+                    .split_whitespace()
+                    .next()
+                    .unwrap()
+                    .to_owned();
+                break;
+            }
+        }
+        assert!(!sum.is_empty(), "no sha256sum and no shasum on this computer");
+        if !good {
+            sum = "0".repeat(64);
+        }
+        let mut files = self.files.lock().unwrap();
+        files.insert(
+            format!("/releases/download/v{version}/{name}.tar.gz"),
+            std::fs::read(&file).unwrap(),
+        );
+        files.insert(
+            format!("/releases/download/v{version}/SHA256SUMS"),
+            format!("{sum}  {name}.tar.gz\n").into_bytes(),
+        );
+    }
+}
+
+/// A copy of the built command in a folder of its own under `dir`.
+fn command_copy(dir: &Path, folder: &str) -> PathBuf {
+    let bin = dir.join(folder);
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::copy(SMURG, bin.join("smurg")).unwrap();
+    bin.join("smurg")
+}
+
+/// `smurg update` replaces the command with the newest release, after the installer's checks:
+/// `--check` only tells, a release that is not newer changes nothing, and a download whose checksum
+/// is not the listed one leaves the command as it was. Every run uses a copy of the command, a
+/// made-up `HOME` and releases served from this computer.
+#[test]
+fn update_replaces_the_command_with_the_newest_release() {
+    let tmp = tempfile::Builder::new().prefix("sp").tempdir_in("/tmp").unwrap();
+    let fake_home = tmp.path().join("fh");
+    let home = tmp.path().join("h");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let releases = Releases::start("9.9.9");
+    releases.publish("9.9.9", true);
+    let copy = command_copy(tmp.path(), "bin");
+    let real = std::fs::metadata(SMURG).unwrap().len();
+    let run = |exe: &Path, args: &[&str]| -> Output {
+        let mut c = std::process::Command::new(exe);
+        without_session_env(&mut c);
+        c.args(args)
+            .env("SMURG_HOME", &home)
+            .env("HOME", &fake_home)
+            .env("SMURG_RELEASES", releases.address())
+            // A version named for the installer does not reach the update.
+            .env("SMURG_VERSION", "0.8.0");
+        output_of_a_copy(&mut c)
+    };
+    let this = env!("CARGO_PKG_VERSION");
+
+    // --check: says so, downloads nothing.
+    let o = run(&copy, &["update", "--check"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    assert!(
+        out_of(&o).contains(&format!(
+            "Available: smurg 9.9.9 (this is {this}). To install it: smurg update"
+        )),
+        "{}",
+        out_of(&o)
+    );
+    assert_eq!(std::fs::metadata(&copy).unwrap().len(), real);
+    assert!(
+        releases
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|a| !a.contains("/download/")),
+        "{:?}",
+        releases.asked.lock().unwrap()
+    );
+
+    // A wrong checksum: an error, and the command is as it was.
+    let bad = Releases::start("9.9.8");
+    bad.publish("9.9.8", false);
+    let mut c = std::process::Command::new(&copy);
+    without_session_env(&mut c);
+    c.arg("update")
+        .env("SMURG_HOME", &home)
+        .env("HOME", &fake_home)
+        .env("SMURG_RELEASES", bad.address());
+    let o = output_of_a_copy(&mut c);
+    assert_eq!(o.status.code(), Some(1), "{}", out_of(&o));
+    assert!(err_of(&o).contains("nothing was installed"), "{}", err_of(&o));
+    assert!(
+        err_of(&o).contains("the command was not replaced"),
+        "{}",
+        err_of(&o)
+    );
+    assert_eq!(std::fs::metadata(&copy).unwrap().len(), real);
+
+    // The update: the file is the released one; no daemon ran, so none is started.
+    let o = run(&copy, &["update", "--json"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let v: serde_json::Value = serde_json::from_str(&out_of(&o)).unwrap();
+    assert_eq!(v["from"], this, "{v}");
+    assert_eq!(v["to"], "9.9.9", "{v}");
+    assert_eq!(v["updated"], true, "{v}");
+    assert_eq!(v["daemon"], "not_running", "{v}");
+    let now = std::fs::read_to_string(&copy).unwrap();
+    assert!(now.contains("smurg 9.9.9 (protocol 1)"), "{now}");
+    assert!(!copy.with_file_name("calls").exists());
+    assert!(!home.join("run/daemon.sock").exists());
+    assert!(!fake_home.join(".local").exists() && !fake_home.join(".smurg").exists());
+
+    // The newest release is this version, or an older one: nothing is downloaded or changed.
+    for newest in [this, "0.8.0"] {
+        let same = Releases::start(newest);
+        let copy = command_copy(tmp.path(), &format!("bin-{newest}"));
+        let mut c = std::process::Command::new(&copy);
+        without_session_env(&mut c);
+        c.arg("update")
+            .env("SMURG_HOME", &home)
+            .env("HOME", &fake_home)
+            .env("SMURG_RELEASES", same.address());
+        let o = output_of_a_copy(&mut c);
+        assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+        assert!(
+            out_of(&o).contains(&format!(
+                "Up to date: smurg {this} (the newest release is {newest})"
+            )),
+            "{}",
+            out_of(&o)
+        );
+        assert_eq!(std::fs::metadata(&copy).unwrap().len(), real);
+        assert_eq!(
+            same.asked.lock().unwrap().len(),
+            2,
+            "{:?}",
+            same.asked.lock().unwrap()
+        );
+    }
+
+    // A command that is not named smurg is not one the installer put there: it is not replaced.
+    let odd = tmp.path().join("odd");
+    std::fs::create_dir_all(&odd).unwrap();
+    std::fs::copy(SMURG, odd.join("smurg-dev")).unwrap();
+    let o = run(&odd.join("smurg-dev"), &["update"]);
+    assert_eq!(o.status.code(), Some(1), "{}", out_of(&o));
+    assert!(err_of(&o).contains("error: bad_request:"), "{}", err_of(&o));
+    assert_eq!(std::fs::metadata(odd.join("smurg-dev")).unwrap().len(), real);
+}
+
+/// After an update the daemon is started again with the new command when it was started in the
+/// background and runs no session smurg started; a daemon without `run/daemon.started` (one in a
+/// terminal of its own) is left and named.
+#[cfg(target_os = "linux")]
+#[test]
+fn update_starts_the_daemon_again() {
+    let tmp = tempfile::Builder::new().prefix("sq").tempdir_in("/tmp").unwrap();
+    let fake_home = tmp.path().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let releases = Releases::start("9.9.9");
+    releases.publish("9.9.9", true);
+    let run = |exe: &Path, home: &Path, args: &[&str]| -> Output {
+        let mut c = std::process::Command::new(exe);
+        without_session_env(&mut c);
+        c.args(args)
+            .env("SMURG_HOME", home)
+            .env("SMURG_CLAUDE_BIN", FAKE)
+            .env("HOME", &fake_home)
+            .env("SMURG_RELEASES", releases.address());
+        output_of_a_copy(&mut c)
+    };
+
+    // Started in the background: stopped, and the new command is asked to start it.
+    let home = tmp.path().join("h1");
+    let _guard = StopGuard {
+        home: home.clone(),
+        fake_home: fake_home.clone(),
+    };
+    let copy = command_copy(tmp.path(), "bin1");
+    let o = run(&copy, &home, &["daemon", "--background"]);
+    assert!(o.status.success(), "{}{}", out_of(&o), err_of(&o));
+    let (pid, _) = read_marker(&home).expect("run/daemon.started");
+    let o = run(&copy, &home, &["update", "--json"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let v: serde_json::Value = serde_json::from_str(&out_of(&o)).unwrap();
+    assert_eq!(v["updated"], true, "{v}");
+    assert_eq!(v["daemon"], "restarted", "{v}");
+    assert!(proc_gone(pid), "the old daemon still runs");
+    assert_eq!(
+        std::fs::read_to_string(copy.with_file_name("calls")).unwrap(),
+        "daemon --background\n"
+    );
+
+    // Not started in the background: left running, and the output says what to do.
+    let home = tmp.path().join("h2");
+    let _guard2 = StopGuard {
+        home: home.clone(),
+        fake_home: fake_home.clone(),
+    };
+    let copy = command_copy(tmp.path(), "bin2");
+    let o = run(&copy, &home, &["daemon", "--background"]);
+    assert!(o.status.success(), "{}{}", out_of(&o), err_of(&o));
+    let (pid, _) = read_marker(&home).expect("run/daemon.started");
+    std::fs::remove_file(home.join("run/daemon.started")).unwrap();
+    let o = run(&copy, &home, &["update"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err_of(&o));
+    let out = out_of(&o);
+    assert!(out.contains("Installed: "), "{out}");
+    assert!(
+        out.contains(&format!(
+            "The daemon still runs smurg {}: it runs in a terminal of its own",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{out}"
+    );
+    assert!(!proc_gone(pid), "the daemon was stopped");
+    assert!(!copy.with_file_name("calls").exists());
 }

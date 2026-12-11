@@ -22,6 +22,7 @@ mod sanitize;
 mod setup;
 mod skills;
 mod uninstall;
+mod update;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use client::{CliError, Client, new_request_id};
@@ -226,6 +227,13 @@ enum Cmd {
         /// Keep the `smurg` command's file.
         #[arg(long)]
         keep_command: bool,
+    },
+    /// Replace this command with the newest release (checked against the release's SHA256SUMS), and
+    /// start the daemon again with it when that ends no session.
+    Update {
+        /// Only say whether a newer release exists.
+        #[arg(long)]
+        check: bool,
     },
     /// Print the version.
     Version,
@@ -1393,6 +1401,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         }
         Cmd::Plugin(cmd) => plugin_cmd(cmd, json),
         Cmd::Uninstall { yes, keep_command } => uninstall::run(yes, keep_command, json),
+        Cmd::Update { check } => update::run(check, json),
         Cmd::Session(SessionCmd::Register { name, title }) => {
             session_register(explicit_ws, name, title, json)
         }

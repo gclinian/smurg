@@ -16,6 +16,9 @@
 # Settings (environment variables; with the one line: `curl -fsSL https://smurg.ai/install.sh | SMURG_VERSION=0.8.3 sh`):
 #   SMURG_VERSION       the version to install, X.Y.Z (default: the newest release)
 #   SMURG_INSTALL_DIR   where `smurg` goes (default: ~/.local/bin)
+#   SMURG_UPDATE        set by `smurg update` to the version that runs: nothing is installed unless the release
+#                       is newer, and the closing lines for a first install are left out
+#   SMURG_UPDATE_CHECK  with SMURG_UPDATE: only say whether a newer release exists
 #   SMURG_RELEASES      the address of the releases (default: https://github.com/gclinian/smurg/releases); another
 #                       address must hold the same files at `download/vX.Y.Z/<file>` and redirect `latest` to
 #                       `tag/vX.Y.Z`
@@ -97,6 +100,19 @@ pick_target() {
   target="$os-$arch"
 }
 
+# newer A B: true when version A is above version B (both X.Y.Z).
+newer() {
+  a1="${1%%.*}" a2="${1#*.}" a3="${1##*.}"
+  a2="${a2%%.*}"
+  b1="${2%%.*}" b2="${2#*.}" b3="${2##*.}"
+  b2="${b2%%.*}"
+  [ "$a1" -gt "$b1" ] && return 0
+  [ "$a1" -lt "$b1" ] && return 1
+  [ "$a2" -gt "$b2" ] && return 0
+  [ "$a2" -lt "$b2" ] && return 1
+  [ "$a3" -gt "$b3" ]
+}
+
 main() {
   releases="${SMURG_RELEASES:-$RELEASES_DEFAULT}"
   releases="${releases%/}"
@@ -131,6 +147,20 @@ main() {
   minor="${minor%%.*}"
   if [ "$major" -eq 0 ] && [ "$minor" -lt "$FIRST_MINOR" ]; then
     fail "this installer is for smurg 0.$FIRST_MINOR.0 and later, not $version"
+  fi
+
+  # `smurg update`: only a newer release is installed.
+  update="${SMURG_UPDATE:-}"
+  if [ -n "$update" ]; then
+    is_version "$update" || fail "SMURG_UPDATE must be like 0.8.3 (it is \"$update\")"
+    if [ -z "${SMURG_VERSION:-}" ] && ! newer "$version" "$update"; then
+      say "Up to date: smurg $update (the newest release is $version)"
+      exit 0
+    fi
+    if [ -n "${SMURG_UPDATE_CHECK:-}" ]; then
+      say "Available: smurg $version (this is $update). To install it: smurg update"
+      exit 0
+    fi
   fi
 
   name="smurg-$version-$target"
@@ -185,6 +215,8 @@ main() {
   }
 
   say "Installed: $dir/smurg ($line)"
+  # `smurg update` says the rest itself: it knows the daemon and its sessions.
+  [ -z "$update" ] || exit 0
 
   # `smurg status` answers 0 only when a daemon runs (3 when none does).
   if [ "$had" = yes ] && "$dir/smurg" status >/dev/null 2>&1; then

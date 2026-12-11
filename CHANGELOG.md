@@ -10,6 +10,12 @@ at the tag `v0.7.0`.
 
 ### Added
 
+- `smurg update` replaces the `smurg` command with the newest release. It runs the installer that the command
+  carries, with the installer's checks (the release's `SHA256SUMS`, and the downloaded program must answer
+  `version`). A release that is not newer changes nothing, and `smurg update --check` only tells. After the
+  update the daemon is started again with the new command when it was started in the background and runs no
+  session that smurg started; else the output says how. `scripts/install.sh` has two new settings for it
+  (`SMURG_UPDATE`, `SMURG_UPDATE_CHECK`). Not for the command inside the smurg app or an AppImage.
 - `smurg uninstall` takes smurg off a computer. Without `--yes` it says what it would do and changes nothing.
   With `--yes` it stops the daemon (when the daemon does not stop, nothing is removed), removes the plugin from
   Claude Code, deletes the state folder (`~/.smurg/node` or `$SMURG_HOME`) and deletes the `smurg` command

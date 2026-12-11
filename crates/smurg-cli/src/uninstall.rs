@@ -66,7 +66,7 @@ fn judge_state(root: &Path) -> &'static str {
 }
 
 /// Why this command's file is not deleted, if it is not: it belongs to something else.
-fn command_kept_because(exe: &Path) -> Option<String> {
+pub fn command_kept_because(exe: &Path) -> Option<String> {
     let real = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     let text = real.to_string_lossy();
     if text.contains(".app/Contents/") {
@@ -87,18 +87,19 @@ fn command_kept_because(exe: &Path) -> Option<String> {
     None
 }
 
-/// Stops the daemon and waits until it ended. `Ok(false)` when none ran.
-fn stop_daemon(socket: &Path, pid: Option<u32>) -> Result<bool, CliError> {
+/// Stops the daemon and waits until it ended. `Ok(false)` when none ran. `then` ends the error of a
+/// daemon that did not stop: what that means for the caller, and what to do.
+pub fn stop_daemon(socket: &Path, pid: Option<u32>, then: &str) -> Result<bool, CliError> {
     match Client::connect().and_then(|mut c| c.call(StopParams {})) {
         Ok(_) => {}
         Err(e) if e.code == ErrorCode::DaemonNotRunning => return Ok(false),
+        // A daemon that ends may close the connection before its answer is out: the wait below
+        // finds out whether it stopped.
+        Err(e) if e.code == ErrorCode::Unavailable => {}
         Err(e) => {
             return Err(CliError::new(
                 e.code,
-                format!(
-                    "the daemon could not be stopped ({}); nothing was removed. Run `smurg stop` in a terminal of your own, then `smurg uninstall --yes` again",
-                    e.message
-                ),
+                format!("the daemon could not be stopped ({}). {then}", e.message),
             ));
         }
     }
@@ -113,7 +114,7 @@ fn stop_daemon(socket: &Path, pid: Option<u32>) -> Result<bool, CliError> {
             return Err(CliError::new(
                 ErrorCode::Timeout,
                 format!(
-                    "the daemon{} did not end in {} s; nothing was removed. Run `smurg uninstall --yes` again when it ended",
+                    "the daemon{} did not end in {} s. {then}",
                     pid.map(|p| format!(" (pid {p})")).unwrap_or_default(),
                     STOP_WAIT.as_secs()
                 ),
@@ -216,7 +217,11 @@ pub fn run(yes: bool, keep_command: bool, json: bool) -> Result<(), CliError> {
 
     // 1. The daemon. When it does not stop, nothing is removed.
     let stopped = if running {
-        stop_daemon(&paths.socket(), pid)?
+        stop_daemon(
+            &paths.socket(),
+            pid,
+            "Nothing was removed. Run `smurg stop` in a terminal of your own, then `smurg uninstall --yes` again",
+        )?
     } else {
         false
     };

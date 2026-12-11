@@ -51,7 +51,8 @@ Or paste that line into Claude Code: it sets smurg up for you. You also need [Cl
 - **The one line** runs [scripts/install.sh](scripts/install.sh): it downloads the newest release's `smurg` for
   your computer from GitHub, checks it against the release's `SHA256SUMS`, and puts it in `~/.local/bin`. No
   sudo, and no shell profile is edited. `SMURG_INSTALL_DIR` names another folder and `SMURG_VERSION` another
-  version. The Linux command is a static program: it runs on any Linux for x86-64 or 64-bit ARM.
+  version. The Linux command is a static program: it runs on any Linux for x86-64 or 64-bit ARM. Later,
+  `smurg update` gets the newest release the same way, and `smurg uninstall` takes smurg off the computer.
 - **By hand.** Every file is in the [newest release](https://github.com/gclinian/smurg/releases/latest), with
   `SHA256SUMS`: the app's packages, and `smurg-<version>-<target>.tar.gz` with only the command. The app carries
   the command too.
