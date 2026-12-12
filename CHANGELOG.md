@@ -43,6 +43,12 @@ at the tag `v0.7.0`.
 - After an update, a Claude Code that was already running keeps its older waiting hook until its next turn ends.
   A prompt for it is then announced with the line smurg uses for mail, and handed over when that turn ends.
 
+### Fixed
+
+- Closing a file of another machine in the shared editor and opening another one at once could be refused with
+  "at most 16 documents open at once from one machine" when 16 were open: the other machine learned of the close
+  after the open. The close now waits (at most 3 s) until the other machine knows.
+
 ## [0.8.6] - 2026-12-12
 
 ### Added
