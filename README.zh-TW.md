@@ -46,6 +46,9 @@ curl -fsSL https://smurg.ai/install.sh | sh
   `xattr -dr com.apple.quarantine /Applications/smurg.app`。如果已經先打開了：在警告視窗按**「完成」**，不要按
   「丟到垃圾桶」，再到「系統設定」的「隱私權與安全性」按**「強制打開」**。（在 macOS 27 上，警告還開著的那一份
   app，執行這行指令沒有用：先回應警告，或從 `.dmg` 再複製一次。）
+- **App 的新版本。** App 大約每天一次，透過它自己帶的 `smurg` 指令向 GitHub 查詢最新版（和 `smurg update --check`
+  查的方式相同），有新版時會告訴你。在「設定」的「帳號」裡可以關掉這個檢查。要更新時，再下載一次 app，安裝在舊版上
+  （在 macOS 上，新的那一份也要執行上面的 `xattr` 指令）。
 - **那一行指令**執行的是 [scripts/install.sh](scripts/install.sh)：從 GitHub 下載最新版裡適合這台電腦的 `smurg`，
   和該版的 `SHA256SUMS` 比對，再放進 `~/.local/bin`。不用 sudo，也不會改你的 shell 設定檔。`SMURG_INSTALL_DIR`
   可以指定別的資料夾，`SMURG_VERSION` 可以指定別的版本。Linux 的指令是靜態連結的程式：x86-64 和 64 位元 ARM

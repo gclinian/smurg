@@ -8,7 +8,11 @@
 //! - forwards every event line to the webview as `smurg:event`, and every connection change as
 //!   `smurg:connection`;
 //! - hands `smurg://` links (invites) to the webview as `smurg:deep-link` (and `take_pending_link` for a link
-//!   that started the app).
+//!   that started the app);
+//! - `open_url` opens a web address in the person's browser;
+//! - `app_version` says this app's version, and `check_update` whether a newer release exists, by asking the
+//!   smurg it would start as the daemon (`smurg update --check --json`; [`update`]): the shell has no HTTP
+//!   client of its own.
 //!
 //! The owner token stays on this side: it is read here and written into each request line here, and never
 //! crosses into the webview.
@@ -17,6 +21,7 @@ pub mod bridge;
 pub mod login_env;
 pub mod protocol;
 pub mod supervisor;
+pub mod update;
 
 use std::sync::{Arc, Mutex};
 
@@ -93,6 +98,21 @@ fn open_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+/// This app's version (the webview shows it, and compares the daemon's with it).
+#[tauri::command]
+fn app_version() -> &'static str {
+    update::APP_VERSION
+}
+
+/// Whether a newer release exists, and where it is downloaded. Runs `smurg update --check --json` with the
+/// smurg the shell would start as the daemon; at most [`update::CHECK_LIMIT`].
+#[tauri::command]
+async fn check_update() -> Result<update::UpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(update::check)
+        .await
+        .map_err(|error| format!("the check failed: {error}"))?
+}
+
 /// True for an address [`open_url`] hands to the browser: `https://host…`, or `http://` on 127.0.0.1,
 /// localhost or [::1]; at most 2048 printable ASCII characters, so nothing in it can be read as an
 /// option or as a second argument.
@@ -159,7 +179,9 @@ pub fn run() {
             request,
             connection_state,
             take_pending_link,
-            open_url
+            open_url,
+            app_version,
+            check_update
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

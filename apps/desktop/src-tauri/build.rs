@@ -8,6 +8,8 @@ fn main() {
             "connection_state",
             "take_pending_link",
             "open_url",
+            "app_version",
+            "check_update",
         ]),
     ))
     .unwrap_or_else(|error| panic!("tauri-build: {error:#}"));

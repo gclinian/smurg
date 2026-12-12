@@ -22,6 +22,20 @@ export type ConnectionState =
 
 export type TransportKind = 'tauri' | 'ws' | 'mock';
 
+/** Whether a newer smurg release exists (the desktop shell's `check_update`). */
+export interface UpdateInfo {
+  /** This app's version. */
+  readonly current: string;
+  /** The newest release's version, when it could be read. */
+  readonly newest: string | null;
+  /** `newest` is above `current`. */
+  readonly available: boolean;
+  /** Where the newest app for this computer is downloaded (an https address). */
+  readonly download: string;
+  /** The newest release's page. */
+  readonly notes: string | null;
+}
+
 /** A failed request: the daemon's `{code, message}`, or the transport's own (`unavailable`, `daemon_not_running`). */
 export class TransportError extends Error {
   readonly code: ErrorCode | (string & {});
@@ -69,6 +83,10 @@ export interface Transport {
   onConnection(listener: (state: ConnectionState) => void): Unlisten;
   /** `smurg://` links handed to the app (Tauri only; the others never call it). */
   onDeepLink(listener: (url: string) => void): Unlisten;
+  /** The desktop app's own version; null outside the app (the bridge, the mock unless a test set one). */
+  appVersion(): Promise<string | null>;
+  /** Whether a newer release exists. Only the desktop app asks; elsewhere it rejects with `unavailable`. */
+  checkUpdate(): Promise<UpdateInfo>;
   close(): void;
 }
 
@@ -112,6 +130,14 @@ export abstract class BaseTransport implements Transport {
   onDeepLink(listener: (url: string) => void): Unlisten {
     this.linkListeners.add(listener);
     return () => this.linkListeners.delete(listener);
+  }
+
+  async appVersion(): Promise<string | null> {
+    return null;
+  }
+
+  async checkUpdate(): Promise<UpdateInfo> {
+    throw new TransportError('unavailable', 'only the desktop app checks for new versions');
   }
 
   protected emitEvent(event: Event): void {

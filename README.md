@@ -48,6 +48,10 @@ Or paste that line into Claude Code: it sets smurg up for you. You also need [Cl
   **Done** in the warning, not Move to Trash, then **Open Anyway** in System Settings, Privacy & Security. (On
   macOS 27 the command did not help a copy whose warning was still open: answer the warning, or copy the app
   from the `.dmg` again.)
+- **New versions of the app.** The app asks GitHub for the newest release about once a day, through the `smurg`
+  command it carries (the same lookup as `smurg update --check`), and says when there is a newer one. The switch
+  in Settings, Account turns that off. To update, download the app again and install it over the old one (on
+  macOS the new copy needs the `xattr` step above too).
 - **The one line** runs [scripts/install.sh](scripts/install.sh): it downloads the newest release's `smurg` for
   your computer from GitHub, checks it against the release's `SHA256SUMS`, and puts it in `~/.local/bin`. No
   sudo, and no shell profile is edited. `SMURG_INSTALL_DIR` names another folder and `SMURG_VERSION` another
