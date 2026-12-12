@@ -84,7 +84,8 @@ the inbox (below).
 
 smurg gives every `claude` session a plugin directory (inside smurg's state directory, nothing global is changed)
 with the smurg skill and Claude Code hooks. The hooks tell the daemon what the session is doing. They never send
-prompt text, tool input or model output. The **status** of a `claude` session is:
+prompt text, tool input or model output (for a Claude Code you started yourself they also send where it keeps its
+conversation, [below](#a-claude-code-you-started-yourself)). The **status** of a `claude` session is:
 
 | Status | Meaning |
 |---|---|
@@ -113,8 +114,27 @@ A registered session is in the workspace whose folder (or worktrees folder) it r
 folder it is in the only workspace of the machine, or the one named with `--workspace`. It has an address, sends
 and gets mail and gives tasks like every agent. What is different:
 
-- **smurg has no terminal of it.** Nobody can watch it, type into it or resize it through smurg: the app shows it
-  in the list with the mark "own", and `smurg attach` says so.
+- **smurg has no terminal of it.** Nobody can watch its terminal, type into it or resize it through smurg: the
+  app shows it in the list with the mark "own", and `smurg attach` says so.
+- **You read its conversation and write it prompts in the app.** Open it in the app on the computer it runs on,
+  or on another computer of yours that this one lets in (see [Your other computers](#your-other-computers)): the
+  pane shows its conversation in place of a terminal and has a field for your next prompt. The plugin's hooks
+  tell the daemon where that Claude Code keeps its conversation (a file of Claude Code's own), and the daemon
+  reads that file when the app asks; it keeps no copy. Shown are what was typed in its terminal, Claude Code's
+  answers, each tool call and the start of each tool result; not its thinking, a subagent's own conversation or
+  attachments. Long texts are cut, and only the end of a long conversation is read. smurg never types your
+  prompt anywhere: while the Claude Code is idle, its background hook hands the prompt over and wakes it; while
+  it works, the prompt goes with the end of its turn and the turn goes on with it. Each prompt is handed over
+  once, and one that still waits can be taken back. The prompt starts with a fixed sentence that says you wrote
+  it in the smurg app and that it was not typed in that terminal; the guide tells the agent that it is your own
+  request, but not your word for the commands that change who is trusted. This is not a terminal: a question
+  Claude Code itself asks (a permission prompt, a menu, the folder trust question) and slash commands are
+  answered and typed only in its own terminal, and while such a question is open your prompt waits. What
+  Claude Code does with the prompt is decided by its own permission mode. Without a smurg hook loaded it gets no
+  prompt, and the app says so. Up to 8 prompts wait per session; a prompt that still waits when the daemon
+  stops is gone. Only you see the conversation and write prompts: never a teammate, whatever their grant. For a
+  full terminal in the app, start the session with smurg (New session in the app, or `smurg session start` and
+  `smurg attach`).
 - **Its hooks tell and wake it.** The plugin's hooks report its status, as for every session. A background hook
   (Claude Code's `asyncRewake`) starts when it ends a turn or starts a conversation; when mail arrives while it is
   idle, that hook wakes Claude Code with the fixed line. Without the plugin's hooks it has no status and is not
@@ -183,6 +203,10 @@ has no terminal, so the third is a hook for it, see above):
    that terminal for 3 s and nothing is half-typed in its prompt. Otherwise the mail waits and smurg checks again
    every 2 s. What you typed there counts as half-typed until smurg knows it is gone: you sent it, you pressed
    Ctrl-C or Ctrl-U, or the screen shows Claude Code's input box empty (after one of its menus, for example).
+
+Besides that line, the one other thing smurg hands an agent through its hooks is a prompt you wrote in the app for
+a Claude Code you started yourself (see above). It comes from you, never from mail or from another member, and when mail waits too the
+fixed line follows it.
 
 `smurg check` prints the unread mail like this:
 
@@ -298,9 +322,11 @@ one wait until you allow it (`smurg computers allow <name>`), `off` lets none in
 <name>` keeps one out. What the default means for your security is said in
 [the security model](SECURITY-MODEL.md#your-other-computers).
 
-What does not go this way: a Claude Code you started yourself (a registered session) has no terminal that smurg
-can show, on any computer, so the app lists it and sends it mail and tasks but cannot show it. Stopping a daemon
-and logging it in or out are done on that computer itself.
+A Claude Code you started yourself (a registered session) on another computer has no terminal that smurg can
+show, but the app shows its conversation and takes your prompts for it once you open that computer in the list,
+when smurg there is new enough (see [A Claude Code you started yourself](#a-claude-code-you-started-yourself)).
+What stays on that computer itself: the registered session's own terminal, stopping a daemon, and logging it in
+or out.
 
 ## The relay
 
