@@ -1,20 +1,20 @@
 # Status: what was and was not verified
 
-For version 0.8.5 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
+For version 0.8.6 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
 whose desktop window somebody used. That test found 18 problems; 0.8.2 fixes 15 of them, and what two more rounds
 in the window found ([CHANGELOG.md](../CHANGELOG.md)). If you have 0.8.0 or 0.8.1, replace it: in 0.8.1 the app's
 buttons that ask for a confirmation do nothing (ending a session, revoking an invite, removing someone).
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 290 tests pass, none fail, and one is ignored (the relay smoke
+- The Rust workspace (`cargo test --workspace`): 406 tests pass, none fail, and one is ignored (the relay smoke
   test against a relay that is already running). 34 of them are of the site (smurg.ai: its download links, its
   generator and the installer of the command). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
-- What comes after 0.8.5 and is not released: the computers of one account. Every computer logged in to an
+- What 0.8.6 adds: the computers of one account. Every computer logged in to an
   account finds the others through a room of that account at the relay, and one uses another as its owner
   (`smurg computers`, `smurg settings --own-computers`, the app's list of computers;
   [DESIGN.md](design/v0.8.0/DESIGN.md), section 6a). All of it ran on Linux only, with the stand-in for Claude
@@ -43,6 +43,11 @@ Verified
   logout). The ninth is a property of the design and is now said in the documents: trust passes on through a
   shell, so `ask` protects only when every computer of the account is set to it
   ([SECURITY-MODEL.md](SECURITY-MODEL.md#your-other-computers)). What was not tried is listed below.
+- 0.8.6 also adds the desktop app's check for a newer version. Tests of the Tauri shell hold what it reads from
+  `smurg update --check --json`, when a release counts as newer, and the download address for each platform;
+  tests of the interface against the mock daemon hold the banner (Download, What is new, Later), the switch in
+  Settings and the banner that offers to restart an older daemon. Not seen in the app's own window, and not
+  against a real release newer than the app (0.8.6 is the first version that asks).
 - What 0.8.5 adds: `smurg update`. Tests run it on Linux and macOS on a copy of the command, against releases
   served from the test's own computer: `--check` downloads nothing; a wrong checksum leaves the command as it
   was; the update replaces the file; a release that is this version or older changes nothing. On Linux a test
@@ -207,8 +212,8 @@ Not verified
   and, on a Mac with the real Claude Code, that a session started for another member's task gets `owner_only` for
   `smurg grant` with its session variables unset (`env -u SMURG_SESSION -u SMURG_SESSION_TOKEN smurg grant …`),
   which is what shows that the walk up a process's parents works on macOS.
-- Of the computers of one account (after 0.8.5): the shared relay, which must be deployed again before this
-  works there (the Worker's new paths ran under wrangler's local runtime only); two real computers; macOS (CI's
+- Of the computers of one account (0.8.6): two computers through the shared relay (before the release the
+  Worker's new paths ran under wrangler's local runtime only); two real computers; macOS (CI's
   macOS job runs the Rust tests, nothing else did); the new screens in the app's own window (they ran in headless
   Chrome over the UI bridge and against the mock daemon); more than one other computer of an account in the
   app; and a computer that sleeps or changes networks while another one shows it.
