@@ -6,7 +6,7 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
-## [Unreleased]
+## [0.8.6] - 2026-12-12
 
 ### Added
 
@@ -25,8 +25,7 @@ at the tag `v0.7.0`.
   Code are never done from another computer.
 - The relay keeps one room per account for that account's own computers (`GET /ws/own`, `POST
   /api/identity/own`), apart from every workspace's room. A relay from before this answers `404`; smurg then says
-  so in `smurg status` and asks again after an hour. The shared relay must be deployed again before this works
-  there.
+  so in `smurg status` and asks again after an hour. The shared relay was deployed again for this version.
 - The local API: a request may carry `via: <machine id>` and is then run by that computer of the account; the
   ops `computer.allow`, `computer.block` and `computer.leave`; the events `computers` and `via`; `status`
   answers `own_computers`, `computers`, `computers_online` and `computers_error`. The API number is 2

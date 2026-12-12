@@ -328,7 +328,7 @@ Room socket
 - Every request is checked against the caller's grant before anything else happens; a refusal is `PeerError
   { code: Forbidden, message }`.
 
-## 6a. The machines of one account (added after 0.8.5)
+## 6a. The machines of one account (added in 0.8.6)
 
 A person's machines find each other without any workspace: every machine that is logged in to an account sits in
 that account's own room at the relay, and one of them can use the local API of another as its owner. This is how

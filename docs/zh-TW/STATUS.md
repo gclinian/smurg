@@ -1,18 +1,18 @@
 # 目前狀態：驗證過和沒驗證過的部分
 
-這裡說的是 0.8.5 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
+這裡說的是 0.8.6 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
 版本。那次測試找到 18 個問題；0.8.2 修了其中 15 個，以及後來兩輪視窗測試找到的問題（[CHANGELOG.md](../../CHANGELOG.md)，
 英文）。如果你裝的是 0.8.0 或 0.8.1，請換成新版：0.8.1 的 app 裡，需要確認的按鈕按了沒反應（結束 session、撤銷邀請、
 移除成員）。
 
 驗證過
 
-- Rust workspace（`cargo test --workspace`）：290 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
+- Rust workspace（`cargo test --workspace`）：406 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
   smoke test）。其中 34 個是網站（smurg.ai：下載連結、頁面產生器和指令的安裝腳本）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
-- 0.8.5 之後、尚未發行的部分：同一個帳號的電腦。每一台登入同一個帳號的電腦，都透過 relay 上屬於這個帳號的房間找到彼此，
+- 0.8.6 新增的部分：同一個帳號的電腦。每一台登入同一個帳號的電腦，都透過 relay 上屬於這個帳號的房間找到彼此，
   其中一台可以以擁有者的身分使用另一台（`smurg computers`、`smurg settings --own-computers`、app 裡的電腦清單；見
   [DESIGN.md](../design/v0.8.0/DESIGN.md) 第 6a 節）。全部只在 Linux 上跑過，用的是 Claude Code 的替身程式和開發用 relay 的
   dev login。2026-12-12 在這個 pull request 的分支上跑一次 `pnpm check`：406 個 Rust 測試通過、0 個失敗、1 個略過；
@@ -34,6 +34,10 @@
   測試（例如：被使用中的電腦可以把自己編造的一行內容放到 app 的連線上；登出之後請求仍然被執行）。第九項是設計本身的
   性質，現在寫在文件裡：信任會透過 shell 傳遞下去，所以只有帳號的每一台電腦都設成 `ask` 時，`ask` 才有保護作用
   （見 [SECURITY-MODEL.md](SECURITY-MODEL.md#你的其他電腦)）。沒試過的列在下面。
+- 0.8.6 也新增了桌面 app 檢查新版的功能。Tauri shell 的測試守住它從 `smurg update --check --json` 讀到的內容、什麼情況
+  算是有新版，以及每個平台的下載位址；介面對著模擬 daemon 的測試守住橫幅（下載、更新內容、稍後）、設定裡的開關，以及
+  提議重新啟動舊版 daemon 的橫幅。沒有在 app 自己的視窗裡看過，也沒有對著一個比 app 新的真實 release 試過（0.8.6 是
+  第一個會檢查的版本）。
 - 0.8.5 新增的部分：`smurg update`。測試在 Linux 和 macOS 上用指令的複本、對測試自己這台電腦提供的 release 執行它：
   `--check` 什麼都不下載；checksum 不對時指令維持原樣；更新會換掉檔案；release 和目前同版或更舊時什麼都不改。在 Linux 上
   另有測試確認：背景啟動的 daemon 會被停掉並由新指令重新啟動，不是背景啟動的 daemon 則繼續跑。沒有對真的 GitHub release
@@ -153,8 +157,8 @@
   螢幕上對著真的 daemon 執行；用真的 Claude Code 跑任務在新 session 裡的第一個提示；以及在 Mac 上用真的 Claude Code 確
   認：為別的成員的任務啟動的 session，把 session 變數拿掉之後（`env -u SMURG_SESSION -u SMURG_SESSION_TOKEN smurg
   grant …`）執行 `smurg grant` 會拿到 `owner_only`，這能證明 macOS 上沿著父行程往上找是有效的。
-- 同一個帳號的電腦（0.8.5 之後）的部分：共用的 relay，它要重新部署之後這個功能才能在上面運作（Worker 的新路徑只在
-  wrangler 的本機 runtime 裡跑過）；兩台真的電腦；macOS（只有 CI 的 macOS 工作跑過 Rust 測試）；新的畫面在 app 自己的
+- 同一個帳號的電腦（0.8.6）的部分：兩台電腦透過共用的 relay（發行之前，Worker 的新路徑只在 wrangler 的本機 runtime
+  裡跑過）；兩台真的電腦；macOS（只有 CI 的 macOS 工作跑過 Rust 測試）；新的畫面在 app 自己的
   視窗裡（它們是在無頭 Chrome 裡透過 UI bridge、以及對著模擬的 daemon 跑的）；app 裡同一個帳號有不只一台其他電腦的
   情況；以及一台電腦在被另一台顯示的期間進入睡眠或換網路。
 
