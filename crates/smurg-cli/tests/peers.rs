@@ -5592,6 +5592,92 @@ async fn one_computer_uses_another_of_its_account() {
     }
     b.wait_output(&s.id, "typed-on-a-42").await;
 
+    // A Claude Code that its person started on B has no terminal: A reads what it said and did from its
+    // conversation file on B, and writes it a prompt, which B hands over at the end of its turn.
+    let own = KillOnDrop(std::process::Command::new("sleep").arg("600").spawn().unwrap());
+    let reg = b
+        .api(SessionRegisterParams {
+            workspace: None,
+            cwd: b.proj.to_string_lossy().into_owned(),
+            name: Some("own".into()),
+            title: None,
+            claude_pid: own.0.id(),
+            auto: false,
+        })
+        .await
+        .unwrap()
+        .session;
+    let conv = b.home.join("conv.jsonl");
+    std::fs::write(
+        &conv,
+        format!(
+            "{}\n",
+            serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "said on b"}]}})
+        ),
+    )
+    .unwrap();
+    let link: ExternalLink = serde_json::from_slice(
+        &std::fs::read(b.home.join(format!("run/external/{}.json", own.0.id()))).unwrap(),
+    )
+    .unwrap();
+    let hook = |event: HookEvent| {
+        let (auth, path) = (
+            Auth::Session {
+                session: link.session,
+                token: link.token.clone(),
+            },
+            conv.to_string_lossy().into_owned(),
+        );
+        let b = &b;
+        async move {
+            let mut c = Client::connect(&b.home.join("run/daemon.sock")).await;
+            c.call(
+                HookParams {
+                    event,
+                    payload: HookPayload {
+                        transcript_path: Some(path),
+                        ..Default::default()
+                    },
+                },
+                auth,
+            )
+            .await
+            .unwrap()
+        }
+    };
+    hook(HookEvent::UserPromptSubmit).await;
+    let t = v
+        .call_via(
+            bm,
+            SessionTranscriptParams {
+                session: reg.id,
+                after: None,
+            },
+            a.owner(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(t.items.len(), 1);
+    assert_eq!(t.items[0].text, "said on b");
+    let sent = v
+        .call_via(
+            bm,
+            SessionPromptParams {
+                session: reg.id,
+                text: "written on a".into(),
+            },
+            a.owner(),
+        )
+        .await
+        .unwrap();
+    assert!(sent.prompts[0].delivered_ms.is_none());
+    let told = hook(HookEvent::Stop).await;
+    assert_eq!(
+        told.stop_context,
+        Some(prompt_note(&["written on a".to_string()], 0))
+    );
+    drop(own);
+
     // A leaves: what it had open on B ends without a `via` event, and nothing more comes from B.
     v.call(ComputerLeaveParams { machine: bm }, a.owner())
         .await

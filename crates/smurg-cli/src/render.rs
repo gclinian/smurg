@@ -1268,6 +1268,19 @@ mod tests {
         assert!(guide.contains(&format!("{tail}```")), "{tail}");
     }
 
+    /// The guide shows the sentence a prompt from the smurg app starts with as the program says it.
+    #[test]
+    fn guide_shows_the_sentence_of_a_prompt_from_the_app() {
+        let head = smurg_proto::local::prompt_note(&[], 0);
+        let guide = include_str!("../skill/guide.md");
+        assert!(guide.contains(&format!("\n> {head}\n")), "{head}");
+        let two = smurg_proto::local::prompt_note(&["a".into(), " b \n".into()], 2);
+        assert_eq!(
+            two,
+            format!("{head}\n\na\n\nb\n\nAlso: {}", smurg_proto::local::wake_note(2))
+        );
+    }
+
     /// V4: smurg's own sentence about a task result is printed only for mail bound to a task.
     #[test]
     fn result_sentence_only_with_a_task() {

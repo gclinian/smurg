@@ -36,6 +36,7 @@ mod server;
 mod sessions;
 mod tasks;
 pub mod termq;
+mod transcript;
 mod wake;
 mod worktree;
 

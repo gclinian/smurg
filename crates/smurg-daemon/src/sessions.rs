@@ -7,8 +7,10 @@ use crate::state::{SessionRec, Ws};
 use crate::{Daemon, Save, lock, util, worktree};
 use smurg_proto::ids::{InboxItemId, MailId, SessionId, TaskId, WorkspaceId};
 use smurg_proto::local::{
-    ExternalLink, HookEvent, HookParams, HookResult, SessionRegisterParams, SessionRegisterResult, Standing,
-    wake_note,
+    AppPrompt, ExternalLink, HookEvent, HookParams, HookResult, PROMPT_KEEP, PROMPT_MAX_BYTES,
+    PROMPT_QUEUE_MAX, SessionPromptResult, SessionRegisterParams, SessionRegisterResult,
+    SessionTranscriptParams, SessionTranscriptResult, SessionWaitParams, SessionWaitResult, Standing,
+    prompt_note, wake_note,
 };
 use smurg_proto::types::{
     Address, MAX_LINE_CHARS, SessionInfo, SessionKind, SessionStatus, clean_line, validate_name,
@@ -74,12 +76,61 @@ pub(crate) struct Meta {
     /// A registered session only: when it last ran a hook or a `smurg` command. It stands in for the
     /// terminal's silence in the status fallbacks.
     pub last_active: Instant,
-    /// A registered session only: the `session.wait` that tells it about mail while it is idle. A newer
-    /// one replaces it (the older gets 0).
-    pub waker: Option<oneshot::Sender<u32>>,
+    /// A registered session only: the `session.wait` that tells it about mail and hands it its owner's
+    /// prompts while it is idle. A newer one replaces it (the older gets nothing).
+    pub waker: Option<Waker>,
     /// A registered session only: the plugin's hook registered it (`auto`) or a `session.wait` came
     /// from it once, so smurg can wake it although no other hook came yet.
     pub waited: bool,
+    /// A registered session only: where its Claude Code keeps the conversation (`transcript_path` of
+    /// its hooks), read for its owner by `session.transcript`.
+    pub transcript: Option<std::path::PathBuf>,
+    /// A registered session only: the prompts its owner wrote for it (`session.prompt`), oldest
+    /// first, the last [`PROMPT_KEEP`]. They are kept in memory only: a prompt that still waits when
+    /// the daemon stops is gone.
+    pub prompts: Vec<AppPrompt>,
+    /// The number of the last prompt.
+    pub last_prompt: u64,
+}
+
+/// The pending `session.wait` of a registered session.
+pub(crate) struct Waker {
+    pub tx: oneshot::Sender<SessionWaitResult>,
+    /// The caller prints prompts ([`SessionWaitParams::prompts`]); one from before them is told about
+    /// mail only.
+    pub prompts: bool,
+}
+
+impl Meta {
+    /// The texts of the prompts that wait, oldest first.
+    pub(crate) fn waiting_prompts(&self) -> Vec<String> {
+        self.prompts
+            .iter()
+            .filter(|p| p.delivered_ms.is_none())
+            .map(|p| p.text.clone())
+            .collect()
+    }
+
+    /// The prompts and whether a hook waits for a wake, as `session.prompt` answers them.
+    pub(crate) fn prompts_now(&self) -> SessionPromptResult {
+        SessionPromptResult {
+            prompts: self.prompts.clone(),
+            listens: self.listens(),
+        }
+    }
+
+    /// A `session.wait` of the session is pending.
+    pub(crate) fn listens(&self) -> bool {
+        self.waker.as_ref().is_some_and(|w| !w.tx.is_closed())
+    }
+
+    /// The prompts that wait were handed to the Claude Code now.
+    pub(crate) fn prompts_handed_over(&mut self) {
+        let now = util::now_ms();
+        for p in self.prompts.iter_mut().filter(|p| p.delivered_ms.is_none()) {
+            p.delivered_ms = Some(now);
+        }
+    }
 }
 
 /// What a person typed into a session that may still be in its prompt (section 7).
@@ -395,6 +446,9 @@ impl Daemon {
                 last_active: Instant::now(),
                 waker: None,
                 waited: false,
+                transcript: None,
+                prompts: Vec::new(),
+                last_prompt: 0,
             }),
             mail_notify: Notify::new(),
         });
@@ -690,6 +744,9 @@ impl Daemon {
                 waker: None,
                 // Only the plugin's `hook wait` registers with `auto`, and it waits next.
                 waited: p.auto,
+                transcript: None,
+                prompts: Vec::new(),
+                last_prompt: 0,
             }),
             mail_notify: Notify::new(),
         });
@@ -823,35 +880,48 @@ impl Daemon {
         format!("{}/{name}", self.name_in_ws(ws))
     }
 
-    /// `session.wait`: answers with the number of unread messages once the wake engine finds this
-    /// registered session idle with mail it was not told about; with 0 when a newer `session.wait` of
-    /// the session took over, the session ended or the caller went away. A session with a terminal
-    /// gets 0 at once (the note is typed there). While the daemon stops (`smurg stop`), the session's
-    /// end answers `unavailable` instead of 0, so the plugin's hook registers its Claude Code again
-    /// with the next daemon.
+    /// `session.wait`: answers once the wake engine finds this registered session idle with mail it
+    /// was not told about (the number of unread messages) or with prompts of its owner (their texts,
+    /// for a caller that asked for them); with nothing when a newer `session.wait` of the session took
+    /// over, the session ended or the caller went away. A session with a terminal gets nothing at once
+    /// (the note is typed there). While the daemon stops (`smurg stop`), the session's end answers
+    /// `unavailable` instead, so the plugin's hook registers its Claude Code again with the next
+    /// daemon.
     pub(crate) async fn session_wait(
         &self,
         s: &Arc<Session>,
+        p: SessionWaitParams,
         mut closed: watch::Receiver<bool>,
-    ) -> ApiResult<u32> {
+    ) -> ApiResult<SessionWaitResult> {
         if !s.pty.is_detached() || s.pty.has_exited() {
-            return Ok(0);
+            return Ok(SessionWaitResult::default());
         }
         let (tx, rx) = oneshot::channel();
         {
             let mut m = lock(&s.meta);
             m.waited = true;
-            if let Some(old) = m.waker.replace(tx) {
-                let _ = old.send(0);
+            if let Some(path) = p
+                .transcript_path
+                .as_deref()
+                .and_then(crate::transcript::acceptable)
+            {
+                m.transcript = Some(path);
+            }
+            let new = Waker {
+                tx,
+                prompts: p.prompts,
+            };
+            if let Some(old) = m.waker.replace(new) {
+                let _ = old.tx.send(SessionWaitResult::default());
             }
         }
         self.poke_wake();
         let stopping = || *self.shutdown.borrow();
         tokio::select! {
             r = rx => match r {
-                Ok(n) => Ok(n),
+                Ok(w) => Ok(w),
                 Err(_) if stopping() => Err(ApiError::unavailable("the daemon stops")),
-                Err(_) => Ok(0),
+                Err(_) => Ok(SessionWaitResult::default()),
             },
             _ = async {
                 while !*closed.borrow() {
@@ -859,8 +929,125 @@ impl Daemon {
                         break;
                     }
                 }
-            } => if stopping() { Err(ApiError::unavailable("the daemon stops")) } else { Ok(0) },
+            } => if stopping() { Err(ApiError::unavailable("the daemon stops")) } else { Ok(SessionWaitResult::default()) },
         }
+    }
+
+    /// A session of this machine that is a registered one, for `session.transcript` and
+    /// `session.prompt`.
+    fn registered(&self, id: &SessionId) -> ApiResult<Arc<Session>> {
+        let s = self
+            .session(id)
+            .ok_or_else(|| ApiError::not_found("no such session on this machine"))?;
+        if !s.pty.is_detached() {
+            return Err(ApiError::conflict(
+                "smurg started this session and has its terminal: watch it and type into it there (session.attach, session.input)",
+            ));
+        }
+        Ok(s)
+    }
+
+    /// `session.transcript`: what a registered session said and did after the caller's cursor, read
+    /// from the conversation file its hooks named, and its owner's prompts.
+    pub(crate) async fn session_transcript(
+        &self,
+        p: SessionTranscriptParams,
+    ) -> ApiResult<SessionTranscriptResult> {
+        let s = self.registered(&p.session)?;
+        let (path, prompts, listens) = {
+            let m = lock(&s.meta);
+            (m.transcript.clone(), m.prompts.clone(), m.listens())
+        };
+        let mut out = match path {
+            None => SessionTranscriptResult::default(),
+            Some(path) => {
+                let after = p.after;
+                let read =
+                    tokio::task::spawn_blocking(move || crate::transcript::read(&path, after.as_ref()))
+                        .await
+                        .map_err(|e| ApiError::internal(e.to_string()))?;
+                read.map_err(|e| {
+                    ApiError::unavailable(format!(
+                        "the conversation file of this Claude Code cannot be read ({})",
+                        e.kind()
+                    ))
+                })?
+            }
+        };
+        out.prompts = prompts;
+        out.listens = listens;
+        Ok(out)
+    }
+
+    /// `session.prompt`: a prompt of the owner for a registered session. It is handed over by the wake
+    /// engine when the session is idle (the answer to its `session.wait`), or in the answer to its
+    /// next `Stop` hook; never typed anywhere.
+    pub(crate) fn session_prompt(&self, id: &SessionId, text: &str) -> ApiResult<SessionPromptResult> {
+        let s = self.registered(id)?;
+        if s.pty.has_exited() {
+            return Err(ApiError::conflict("the session has exited"));
+        }
+        // Text only: line ends as `\n`, no other control characters.
+        let text: String = text
+            .replace("\r\n", "\n")
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            .collect();
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(ApiError::bad("the prompt is empty"));
+        }
+        if text.len() > PROMPT_MAX_BYTES {
+            return Err(ApiError::bad(format!(
+                "the prompt is {} bytes long (at most {PROMPT_MAX_BYTES})",
+                text.len()
+            )));
+        }
+        let out = {
+            let mut m = lock(&s.meta);
+            let waiting = m.prompts.iter().filter(|p| p.delivered_ms.is_none()).count();
+            if waiting >= PROMPT_QUEUE_MAX {
+                return Err(ApiError::conflict(format!(
+                    "{waiting} prompts wait for this Claude Code already (at most {PROMPT_QUEUE_MAX}): it takes them when its turn ends"
+                )));
+            }
+            m.last_prompt += 1;
+            let id = m.last_prompt;
+            m.prompts.push(AppPrompt {
+                id,
+                text: text.to_string(),
+                at_ms: util::now_ms(),
+                delivered_ms: None,
+            });
+            // The oldest that were handed over go first; those that wait all stay.
+            while m.prompts.len() > PROMPT_KEEP {
+                match m.prompts.iter().position(|p| p.delivered_ms.is_some()) {
+                    Some(i) => {
+                        m.prompts.remove(i);
+                    }
+                    None => break,
+                }
+            }
+            m.prompts_now()
+        };
+        self.poke_wake();
+        Ok(out)
+    }
+
+    /// `session.prompt.drop`: takes back a prompt that still waits.
+    pub(crate) fn session_prompt_drop(&self, id: &SessionId, prompt: u64) -> ApiResult<SessionPromptResult> {
+        let s = self.registered(id)?;
+        let mut m = lock(&s.meta);
+        let Some(i) = m.prompts.iter().position(|p| p.id == prompt) else {
+            return Err(ApiError::not_found("no such prompt of this session"));
+        };
+        if m.prompts.get(i).is_some_and(|p| p.delivered_ms.is_some()) {
+            return Err(ApiError::conflict(
+                "this prompt was handed to the Claude Code already",
+            ));
+        }
+        m.prompts.remove(i);
+        Ok(m.prompts_now())
     }
 
     /// The `PATH` of every session: the folder of this `smurg` first (so that `smurg` inside a session is this
@@ -884,7 +1071,7 @@ impl Daemon {
             if let Some(pid) = s.pty.pid() {
                 let _ = std::fs::remove_file(self.paths.external_link(pid));
             }
-            // A `session.wait` of it ends with 0.
+            // A `session.wait` of it ends with nothing.
             lock(&s.meta).waker.take();
         }
         // A registered session that ends because the daemon stops ended by the restart (A9).
@@ -988,6 +1175,15 @@ impl Daemon {
             let mut m = lock(&s.meta);
             m.last_hook = Some(p.event);
             m.last_active = Instant::now();
+            if s.pty.is_detached()
+                && let Some(path) = p
+                    .payload
+                    .transcript_path
+                    .as_deref()
+                    .and_then(crate::transcript::acceptable)
+            {
+                m.transcript = Some(path);
+            }
             if p.event == HookEvent::UserPromptSubmit {
                 m.draft = Draft::None;
             }
@@ -1006,37 +1202,63 @@ impl Daemon {
                 m.woken_for.clear();
             }
         }
-        if let Some(st) = status {
-            self.set_status(s, st);
-        }
         if p.event != HookEvent::Stop {
+            if let Some(st) = status {
+                self.set_status(s, st);
+            }
             return HookResult::default();
         }
         let active = p.payload.stop_hook_active.unwrap_or(false);
-        let st = self.state();
-        let Some(ws) = st.workspaces.get(&s.workspace) else {
-            return HookResult::default();
+        // What the answer to this `Stop` says: the owner's prompts that wait (a registered session),
+        // and the mail the session was not told about.
+        let (prompts, unread, ended) = {
+            let st = self.state();
+            let Some(ws) = st.workspaces.get(&s.workspace) else {
+                return HookResult::default();
+            };
+            let unread: Vec<MailId> = ws.unread(&s.id).iter().map(|m| m.mail.id).collect();
+            let mut m = lock(&s.meta);
+            let prompts = if s.pty.is_detached() {
+                m.waiting_prompts()
+            } else {
+                Vec::new()
+            };
+            m.prompts_handed_over();
+            let told = active && unread.iter().all(|id| m.woken_for.contains_key(id));
+            let tell = if unread.is_empty() || told {
+                0
+            } else {
+                unread.len()
+            };
+            if tell > 0 {
+                // Told at this Stop: if the answer never reached Claude Code and the mail stays unread,
+                // the idle note still goes out after `stop_grace`.
+                let now = Instant::now();
+                for id in &unread {
+                    m.woken_for.entry(*id).or_insert(Woken::Stop(now));
+                }
+            }
+            (prompts, tell, unread.is_empty())
         };
-        let unread: Vec<MailId> = ws.unread(&s.id).iter().map(|m| m.mail.id).collect();
-        if unread.is_empty() {
+        if !prompts.is_empty() {
+            // The turn goes on with the prompt.
+            self.set_status(s, SessionStatus::Working);
+            return HookResult {
+                stop_context: Some(prompt_note(&prompts, unread)),
+            };
+        }
+        self.set_status(s, SessionStatus::Idle);
+        if ended {
             // The turn really ends here: a question the agent read and did not answer now waits for
             // somebody else (section 8).
-            drop(st);
             self.turn_ended(s);
             return HookResult::default();
         }
-        let mut m = lock(&s.meta);
-        if active && unread.iter().all(|id| m.woken_for.contains_key(id)) {
+        if unread == 0 {
             return HookResult::default();
         }
-        // Told at this Stop: if the answer never reached Claude Code and the mail stays unread, the
-        // idle note still goes out after `stop_grace`.
-        let now = Instant::now();
-        for id in &unread {
-            m.woken_for.entry(*id).or_insert(Woken::Stop(now));
-        }
         HookResult {
-            stop_context: Some(wake_note(unread.len())),
+            stop_context: Some(wake_note(unread)),
         }
     }
 
@@ -1127,8 +1349,7 @@ impl Daemon {
     /// True while a `session.wait` of a registered session is pending: its plugin's hook waits for
     /// mail (tests and diagnostics).
     pub fn session_waits(&self, id: &SessionId) -> Option<bool> {
-        self.session(id)
-            .map(|s| lock(&s.meta).waker.as_ref().is_some_and(|w| !w.is_closed()))
+        self.session(id).map(|s| lock(&s.meta).listens())
     }
 
     /// Looks a session up in the records of a workspace (live or exited) by name.

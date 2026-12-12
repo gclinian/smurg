@@ -118,33 +118,62 @@ fn due(
 
 /// The wake of a registered session (a Claude Code its person started): there is no terminal to type
 /// the note into, so the `session.wait` its `asyncRewake` hook holds open is answered with the number
-/// of unread messages, and the hook wakes Claude Code with the fixed note. Without such a call (the
-/// plugin's hooks are not installed, or the hook ran out of time) the mail waits for the session's
-/// next `Stop` or `smurg check`.
+/// of unread messages and with the prompts its owner wrote for it (`session.prompt`), and the hook
+/// wakes Claude Code with the fixed note and the prompts. Without such a call (the plugin's hooks are
+/// not installed, or the hook ran out of time) the mail waits for the session's next `Stop` or `smurg
+/// check`, and a prompt for its next `Stop`.
+///
+/// A `session.wait` from before the prompts (the hook of a smurg that was updated while its Claude
+/// Code ran) cannot print one: it is told that there is a message, its Claude Code runs `smurg check`,
+/// and the prompt is in the answer to the `Stop` that ends that turn.
 fn tell_registered(d: &Arc<Daemon>, s: &Arc<Session>) {
     let quiet = d.cfg.timings.typing_quiet;
     let grace = d.cfg.timings.stop_grace;
-    let st = d.state();
-    let Some(ws) = st.workspaces.get(&s.workspace) else {
-        return;
-    };
-    let unread: Vec<MailId> = ws.unread(&s.id).iter().map(|m| m.mail.id).collect();
-    if unread.is_empty() {
-        return;
-    }
-    let mut m = lock(&s.meta);
-    if blocked(&m, quiet) || !due(&m.woken_for, &unread, grace) {
-        return;
-    }
-    let Some(tx) = m.waker.take() else {
-        return;
-    };
-    let n = u32::try_from(unread.len()).unwrap_or(u32::MAX);
-    // A caller that went away was told nothing: the mail stays due for the next one.
-    if tx.send(n).is_ok() {
-        for id in &unread {
-            m.woken_for.insert(*id, Woken::Note);
+    let handed = {
+        let st = d.state();
+        let Some(ws) = st.workspaces.get(&s.workspace) else {
+            return;
+        };
+        let unread: Vec<MailId> = ws.unread(&s.id).iter().map(|m| m.mail.id).collect();
+        let mut m = lock(&s.meta);
+        let prompts = m.waiting_prompts();
+        let mail_due = !unread.is_empty() && due(&m.woken_for, &unread, grace);
+        if blocked(&m, quiet) || (!mail_due && prompts.is_empty()) {
+            return;
         }
+        let Some(w) = m.waker.take() else {
+            return;
+        };
+        let n = u32::try_from(unread.len()).unwrap_or(u32::MAX);
+        let answer = if w.prompts {
+            smurg_proto::local::SessionWaitResult {
+                unread: if mail_due { n } else { 0 },
+                prompts: prompts.clone(),
+            }
+        } else {
+            smurg_proto::local::SessionWaitResult {
+                unread: n.max(1),
+                prompts: Vec::new(),
+            }
+        };
+        let handed = w.prompts && !prompts.is_empty();
+        // A caller that went away was told nothing: the mail and the prompts stay due for the next one.
+        if w.tx.send(answer).is_err() {
+            return;
+        }
+        if mail_due || !w.prompts {
+            for id in &unread {
+                m.woken_for.insert(*id, Woken::Note);
+            }
+        }
+        if handed {
+            m.prompts_handed_over();
+        }
+        handed
+    };
+    if handed {
+        // Its turn starts with the prompt.
+        d.set_status(s, SessionStatus::Working);
     }
 }
 
@@ -264,6 +293,9 @@ mod tests {
             last_active: Instant::now(),
             waker: None,
             waited: false,
+            transcript: None,
+            prompts: Vec::new(),
+            last_prompt: 0,
         };
         let q = Duration::from_secs(3);
         assert!(!blocked(&m, q));
