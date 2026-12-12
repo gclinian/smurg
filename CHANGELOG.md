@@ -6,6 +6,49 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.8.7] - 2026-12-12
+
+### Added
+
+- **The app shows what a Claude Code you started yourself says and does, and takes your prompts for it.** A
+  Claude Code that you started in a terminal of your own and that registered with smurg has no terminal for
+  smurg to show. Its pane in the desktop app now shows its conversation instead: what was typed in its terminal,
+  what it answered, each tool it called and the start of each result, read from the conversation file that Claude
+  Code keeps. A field under it hands your next prompt to that Claude Code: at once while it is idle, at the end
+  of its turn while it works. A prompt that still waits can be taken back. This works on the computer the session
+  runs on and, in the app on another computer of your account, after you open that computer from the list at
+  the top of the sidebar: a server without a screen is read and prompted from the app on your laptop.
+- It is not a terminal. A question that Claude Code itself asks (a permission prompt, a menu) and slash commands
+  are answered in that Claude Code's own terminal; while such a question is open, a prompt waits, and the pane
+  says so. What Claude Code does with a prompt is decided under its own permission mode. For a full terminal in
+  the app, let smurg start the session (New session in the app, or `smurg session start`).
+- Only you read it and write to it: both need the owner token of the computer the session runs on, which the
+  app on that computer has and which another computer of your account uses when that computer lets it in (the
+  setting `own_computers`). Another member of the workspace never sees the conversation through smurg, whatever
+  their grant, and an agent cannot prompt another one this way. The daemon reads the conversation file only when
+  asked and keeps no copy. See [the security model](docs/SECURITY-MODEL.md).
+- The guide built into `smurg` tells an agent how such a prompt looks (it starts with a fixed sentence and comes
+  as feedback of a `Stop` hook), that it is its user's own request, and that it is not its user's word for the
+  commands that change who is trusted (`smurg grant`, `smurg invite`, `smurg settings` and the others of rule 7).
+- The local API: `session.transcript`, `session.prompt` and `session.prompt.drop` (owner only, for registered
+  sessions on this computer); `session.wait` and the hook payload carry `transcript_path` for a registered
+  session, and `session.wait` answers prompts to a hook that asks for them. The API number is 3
+  (`API_TRANSCRIPT`).
+
+### Changed
+
+- Where the app cannot show a registered session's conversation, its pane says what to do: update smurg on
+  that computer, or, for your own other computer seen through a shared workspace, open that computer from the
+  list at the top of the sidebar. A teammate's registered session shows the text it showed before.
+- After an update, a Claude Code that was already running keeps its older waiting hook until its next turn ends.
+  A prompt for it is then announced with the line smurg uses for mail, and handed over when that turn ends.
+
+### Fixed
+
+- Closing a file of another machine in the shared editor and opening another one at once could be refused with
+  "at most 16 documents open at once from one machine" when 16 were open: the other machine learned of the close
+  after the open. The close now waits (at most 3 s) until the other machine knows.
+
 ## [0.8.6] - 2026-12-12
 
 ### Added

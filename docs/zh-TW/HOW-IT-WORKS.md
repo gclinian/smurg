@@ -69,8 +69,8 @@ mail 和任務不必你點一下就會到你的 agent。`smurg grant --default -
 它沒讀的 mail 會進收件匣（見下方）。
 
 smurg 會給每個 `claude` session 一個 plugin 目錄（放在 smurg 的狀態目錄裡，不會動到任何全域設定），裡面有 smurg 的 skill
-和 Claude Code 的 hook。hook 把 session 正在做什麼告訴 daemon，但絕不會送出提示詞內容、工具的輸入或模型的輸出。`claude`
-session 的**狀態**有這幾種：
+和 Claude Code 的 hook。hook 把 session 正在做什麼告訴 daemon，但絕不會送出提示詞內容、工具的輸入或模型的輸出（你自己啟動的
+Claude Code，hook 還會送出它把對話紀錄存在哪裡，見[下方](#你自己啟動的-claude-code)）。`claude` session 的**狀態**有這幾種：
 
 | 狀態 | 意思 |
 |---|---|
@@ -96,8 +96,20 @@ session 不一定要由 smurg 啟動。你在自己的終端機裡啟動的 Clau
 註冊的 session 屬於它所在資料夾（或 worktree 資料夾）的那個工作區；不在任何工作區資料夾裡時，屬於這台機器唯一的工作區，
 或用 `--workspace` 指定的那個。它有地址，跟其他 agent 一樣收發 mail、派任務。不同的地方：
 
-- **smurg 沒有它的終端機。** 沒有人能透過 smurg 看它、對它打字或改它的大小：app 在清單裡把它標成「自開」，`smurg attach`
-  也會這樣說。
+- **smurg 沒有它的終端機。** 沒有人能透過 smurg 看它的終端機、對它打字或改它的大小：app 在清單裡把它標成「自開」，
+  `smurg attach` 也會這樣說。
+- **你在 app 裡閱讀它的對話、寫提示給它。** 在它所在的電腦上，或在你另一台被這台允許進來的電腦上（見[你的其他電腦](#你的其他電腦)），
+  用 app 打開它：窗格會顯示它的對話來取代終端機，下方有一個欄位讓你寫下一個提示。plugin 的 hook 會告訴 daemon 這個
+  Claude Code 把對話紀錄存在哪裡（Claude Code 自己的檔案），app 要看時 daemon 才去讀那個檔案，不留副本。顯示的是在它的
+  終端機輸入的內容、Claude Code 的回覆、每次工具呼叫，以及每個工具結果的開頭；不顯示它的思考過程、subagent 自己的對話或附件。
+  太長的內容會被截斷，很長的對話只讀它的結尾。smurg 絕不會把你的提示打進任何地方：Claude Code 閒置時，它的背景 hook 會把
+  提示交給它並叫醒它；它正在工作時，提示會在這一輪結束時交給它，這一輪就接著做。每個提示只交一次，還在等的可以收回。提示
+  開頭是一句固定的話，說明這是你在 smurg app 裡寫的、不是在那個終端機打的；指南告訴 agent 這是你自己的要求，但不算你對
+  改變信任對象的指令點了頭。這不是終端機：Claude Code 自己提出的問題（權限詢問、選單、資料夾信任的問題）和斜線指令，只能在
+  它自己的終端機裡回答和輸入，這種問題還開著時，你的提示會等著。Claude Code 拿到提示後怎麼做，由它自己的權限模式決定。
+  沒有載入 smurg 的 hook 時，它收不到提示，app 會這樣告訴你。每個 session 最多 8 個提示在等；daemon 停止時還在等的提示會消失。
+  只有你能看對話、寫提示：隊友不管有什麼授權都不行。要在 app 裡有完整的終端機，請用 smurg 啟動 session（app 裡的新 session，
+  或 `smurg session start` 再 `smurg attach`）。
 - **靠 hook 回報狀態和叫醒。** plugin 的 hook 回報它的狀態，跟其他 session 一樣。它結束一輪或開始一段對話時，會啟動一個
   背景 hook（Claude Code 的 `asyncRewake`）；它閒置時有 mail 進來，這個 hook 就用那行固定文字叫醒 Claude Code。沒有 plugin 的
   hook 時，它沒有狀態，也不會被叫醒：mail 會等到它執行 `smurg check`。它還沒送過任何 hook 時，派任務給它的一方
@@ -150,6 +162,9 @@ smurg 絕不會把訊息內容打進終端機。它只會用一行固定的文�
 3. 處於 `idle` 的 agent，會在終端機裡被打上那行固定文字再按 Enter，但前提是 3 秒內沒有人在那個終端機打字，而且提示列裡沒有
    打到一半的內容。否則 mail 會繼續等，smurg 每 2 秒再檢查一次。你在那裡打過的字，在 smurg 確定它已經不在之前都算
    「打到一半」：你送出了、按了 Ctrl-C 或 Ctrl-U，或畫面上 Claude Code 的輸入框是空的（例如用完它的選單之後）。
+
+除了那行文字，smurg 透過 hook 交給 agent 的另一樣東西，只有你在 app 裡寫給你自己啟動的 Claude Code 的提示（見上方）。它來自你，絕不來自
+mail 或其他成員；同時有信在等時，那行固定文字會接在它後面。
 
 `smurg check` 印出未讀 mail 的樣子如下：
 
@@ -245,8 +260,9 @@ daemon 重新啟動後，原本在那裡 `running` 的任務會變成 `lost`（�
 （`smurg computers allow <名稱>`），`off` 是一台都不讓進來，`smurg computers block <名稱>` 則把某一台擋在外面。這個預設值對
 安全性代表什麼，寫在[安全模型](SECURITY-MODEL.md#你的其他電腦)。
 
-不走這條路的事：你自己啟動的 Claude Code（註冊的 session）在任何電腦上都沒有 smurg 能顯示的終端機，所以 app 會列出它、能寄
-mail 和派任務給它，但無法顯示它的畫面。停止 daemon，以及它的登入和登出，要在那台電腦上自己做。
+另一台電腦上你自己啟動的 Claude Code（註冊的 session）沒有 smurg 能顯示的終端機，但只要那台的 smurg 夠新，你在清單裡打開
+那台電腦後，app 就會顯示它的對話並接收你寫給它的提示（見[你自己啟動的 Claude Code](#你自己啟動的-claude-code)）。留在那台
+電腦上自己做的事：註冊的 session 自己的終端機、停止 daemon，以及它的登入和登出。
 
 ## Relay
 

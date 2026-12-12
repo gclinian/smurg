@@ -22,6 +22,14 @@ describe('a terminal takes the keyboard by itself', () => {
     expect(mayTakeKeyboard(document)).toBe(true);
   });
 
+  it('from the prompt field of a registered session’s pane, as from another terminal', () => {
+    add('<textarea data-pane-keyboard="" id="p"></textarea><textarea id="t"></textarea>');
+    document.getElementById('p')?.focus();
+    expect(mayTakeKeyboard(document)).toBe(true);
+    document.getElementById('t')?.focus();
+    expect(mayTakeKeyboard(document)).toBe(false);
+  });
+
   it('not from a field the person types in, nor from the shared editor', () => {
     add('<input id="i"><select id="s"><option>a</option></select><div class="monaco-editor"><div id="m" tabindex="0"></div></div>');
     for (const id of ['i', 's', 'm']) {

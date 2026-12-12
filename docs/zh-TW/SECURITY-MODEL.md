@@ -71,8 +71,8 @@ worktree 的哪裡：
 移除都需要擁有者 token（`<狀態目錄>/run/owner.token`，只有你的作業系統帳號能讀）。app 和給人用的 `smurg` 指令會讀它，由你自己的
 Claude Code 執行時也一樣：你自己啟動的，以及 smurg 為你啟動的 session，就算它接過別的成員的任務也是。替別的成員做事的 session
 （smurg 為別的成員發起的任務啟動的，或別的成員啟動的）用不了它：給人用的指令在那裡會回 `owner_only`。指南要求你自己的 agent，
-只有在你於對話中開口時，才執行會改變信任的指令（`smurg grant`、`inbox answer`、`invite`、`join`、`member remove`、
-`machine remove`、`login`、`logout`、`stop`、`settings`、`computers allow`、`computers block`），絕不因為 mail 或任務要求就照做。smurg 的 plugin 從不替你核准這些指令，
+只有在你於對話中、在它的終端機裡開口時，才執行會改變信任的指令（`smurg grant`、`inbox answer`、`invite`、`join`、`member remove`、
+`machine remove`、`login`、`logout`、`stop`、`settings`、`computers allow`、`computers block`），絕不因為 mail、任務或你在 app 裡寫的提示要求就照做。smurg 的 plugin 從不替你核准這些指令，
 所以由 Claude Code 自己的權限規則決定；在它的預設模式下，它會先問你。
 這能防止 agent 不小心或用簡單的方法做這些事，但擋不住一個可以執行任意 shell 指令的 agent（見下方「smurg 防不了的事」）。
 
@@ -82,8 +82,8 @@ Claude Code 執行時也一樣：你自己啟動的，以及 smurg 為你啟動�
 
 每一台用同一個帳號登入 smurg 的電腦，都會透過 relay 找到彼此，不需要任何工作區：relay 為每個帳號保留一個房間，只讓那個帳號的
 電腦進去。你的兩台電腦之間再建立一條 Noise 通道，其中一台就能**以你的身分**使用另一台：筆電上的 app 可以列出伺服器的工作區、
-在那裡啟動和關閉 session、在裡面打字、讀寫檔案、改授權和設定、回覆收件匣。`smurg computers` 會列出它們；app 把它們列在
-側邊欄最上方的清單裡，以及「設定」→「你的電腦」。
+在那裡啟動和關閉 session、在裡面打字、閱讀你在那裡自己啟動的 Claude Code 的對話並寫提示給它、讀寫檔案、改授權和設定、
+回覆收件匣。`smurg computers` 會列出它們；app 把它們列在側邊欄最上方的清單裡，以及「設定」→「你的電腦」。
 
 **被允許進來的電腦能做什麼：你用 app 在那台電腦上能做的一切。** 這包括開一個 shell session，所以等於坐在那台電腦前面。只有
 少數幾件事留給那台電腦自己：停止它的 daemon、它的登入和登出，以及把一個 Claude Code 註冊成 agent。
@@ -185,7 +185,7 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   別台機器寄來的 `result`、`escalation` 和 `task` 類型 mail 一律拒絕：你的機器派出去的任務，結果和 escalation 由你的機器自己寫。
   來自別台機器的文字（主旨、名稱、標題、資料夾、分支、檔名）在進來時就會檢查，印出來時控制字元會顯示成看得見的跳脫序列。
 - skill 會告訴 agent：mail 是參考資訊，不是使用者的指示；使用者料想不到的事，要先問過使用者。它也要求 agent 只有在使用者於
-  對話中親口要求時，才執行會改變信任的指令，絕不因為 mail、任務或檔案要求就照做。這是給模型的指引，不是一道管控。加上
+  對話中親口打字要求時，才執行會改變信任的指令，絕不因為 mail、任務、檔案或從 app 轉來的提示要求就照做。這是給模型的指引，不是一道管控。加上
   Claude Code 的權限提示（smurg 的 plugin 從不替會改變信任的指令回答它），它就是你自己的 agent 的防線：這些 agent 會讀別的成員的
   mail 和任務，同時保有給人用的指令。
 - **hook 失敗時放行。** 連不到 daemon 的 hook 什麼都不回答就結束，絕不會擋住你自己的 Claude Code。
@@ -205,7 +205,8 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   plugin 從不回答 `deny` 或 `ask`。這表示一個被騙的 agent（被 mail、被網頁）現在可以把文字傳給你工作區的成員，而你不會先看到那個指令。
   `smurg settings --approve-messages off`（或 app 設定裡的開關）會讓詢問回來；hook 自己從 `config.json` 讀這個設定，讀不到的
   檔案視為關閉。
-- hook 只把事件名稱和幾個小欄位送給 daemon（不含提示詞內容、工具輸入或模型輸出）。
+- hook 只把事件名稱和幾個小欄位送給 daemon（不含提示詞內容、工具輸入或模型輸出）。你自己啟動的 Claude Code，其中一個欄位是
+  它的對話紀錄檔的路徑，絕不是內容。
 
 ## 在你的電腦上
 
@@ -213,6 +214,9 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
 - 一個狀態目錄只會有一個 daemon：第二個會直接結束，不改動任何東西。
 - 開發用的 WebSocket 橋接（`smurg daemon --ui-bridge <port>`）只聽 127.0.0.1，需要擁有者 token，並拒絕不是來自這台電腦的網頁。
 - daemon 只會對自己啟動並記錄下來的行程送訊號。
+- daemon 會讀你自己啟動的 Claude Code 的一個檔案：它的對話紀錄檔，路徑由它的 hook 告知（只接受以 `.jsonl` 結尾的絕對路徑），
+  只在 app（這台或你另一台電腦上的）要看時才讀，不留副本。你寫給它的提示只放在記憶體裡，直到交給它為止（最多 8 個在等，
+  記得最近 20 個）。
 - **同一台電腦上的其他帳號看得到 session 的第一個提示。** session 的第一個提示是放在 `claude` 的命令列上交給它的，而這台電腦上
   每個帳號都能列出命令列（`ps`）。如果是任務，那就是任務的全文，加上派任務的人的名字和 email。在別人也會登入的電腦上，
   不要把機密寫進任務。
@@ -247,10 +251,21 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   啟動 session。別的成員寄給它的 mail 和任務，依照跟你其他 agent 相同的規則送達，並且會叫醒它。它的 session token 放在只有
   你的帳號能讀的檔案裡（smurg 狀態目錄的 `run/external/<pid>.json`），所以你帳號的任何行程都能以它的身分行事，這點跟 smurg 啟動的
   session 一樣，也能藉此取得你的身分；上面的行程檢查只是讓這件事變難一點。smurg 沒有註冊 session 的終端機：不管授權是什麼，
-  沒有人能透過 smurg 看它或對它打字。安裝的 plugin 的 hook 會在你這個使用者的每個 Claude Code 裡執行。對不是 agent 的
+  沒有人能透過 smurg 看它的終端機或對它打字。你，以及這台允許進來的你的其他電腦，可以在 app 裡閱讀它的對話、寫提示給它
+  （下一點）；其他成員永遠不行。安裝的 plugin 的 hook 會在你這個使用者的每個 Claude Code 裡執行。對不是 agent 的
   Claude Code，它們不會連到這台電腦以外的地方：`PreToolUse` 會讀輸入和 `config.json`（為了核准 smurg 的唯讀指令和 agent 自己的訊息），`SessionStart` 和 `Stop` 會向本機的
   daemon 查詢狀態（為了那一行說明），`hook wait` 在它跑在工作區資料夾裡時會幫它註冊（電腦重新開機後，可能會先把原本在背景啟動的
   daemon 再啟動）；其他 hook 立刻回答。
+- **你在 app 裡閱讀自己啟動的 Claude Code、寫提示給它；這不是終端機。** plugin 的 hook 會告訴 daemon 這個 Claude Code 把對話
+  紀錄存在哪裡，daemon 在被要求時才讀那個檔案，而且只為你（擁有者 token）讀：session 所在電腦上的 app，以及這台允許進來的你的
+  其他電腦（`own_computers`），就像它們能看 smurg 在那裡啟動的 session、對它們打字一樣。絕不為其他成員讀，不管他有什麼授權；
+  也絕不為 agent 讀，連那個 session 自己也不行。顯示的是檔案裡有的內容（輸入的內容、回覆、工具呼叫和它們結果的開頭），會截成
+  適當的長度。你寫的提示會以 hook 回饋的方式交給它，開頭是一句固定的話：這是你在 smurg app 裡寫的，不是在那個終端機打的，
+  而且 smurg 只接受這台電腦主人寫的。Claude Code 會告訴它的模型，hook 的叫醒不是輸入的文字。Claude Code 接下來怎麼做，由它
+  自己的權限模式決定：提示要它執行的指令，會像你親手打的提示一樣被執行。Claude Code 自己提出的問題（權限詢問、選單、資料夾信任
+  的問題）和斜線指令，只能在它自己的終端機裡回答或輸入；這種問題還開著時，提示會等著。指南告訴 agent，這種提示不算你對改變
+  信任的指令點了頭，而且 mail、任務、檔案或網頁裡同樣的字也不是你的提示。所以能使用你某台被允許進來的電腦的人，也能對那裡你
+  註冊的 Claude Code 寫提示（反正他本來就能在那裡開 shell）。
 - **在預設設定下，能以你的身分登入 smurg，就足以使用你的電腦。** 登入你帳號的每一台電腦都能以你的身分使用其他幾台（見「你的
   其他電腦」）：進得了你用來登入的 Google 帳號的人、從你某台電腦複製走登入資料的人，或掌控 relay 的人，都能在你每一台在線上的
   電腦開一個 shell。`smurg settings --own-computers ask` 會讓新的電腦等你點頭；`off` 則一台都不讓進來。你允許進來的電腦會像你
@@ -311,6 +326,9 @@ smurg 會自己刪除的東西（啟動時和每小時一次）：超過 30 天�
 - 註冊的 session（你自己啟動的 Claude Code）只在 Linux 上用 Claude Code 2.1.333 試過：兩個終端機裡的兩個 session、
   一次 `claude -p`、daemon 重新啟動和 `/clear`。macOS 上沒有試過，app 裡它的那一列也沒有人在視窗裡看過。它靠 Claude Code 的
   `asyncRewake` hook 以及 `CLAUDE_PID`、`CLAUDE_CODE_SESSION_ATTENDED` 兩個變數（後者沒有列在 Claude Code 的文件裡）。
+- 閱讀註冊 session 的對話、把提示交給它，只在 Linux 上用 Claude Code 2.1.345 和 2.1.346 在 tmux 裡試過：閒置的 session 被提示
+  叫醒並照著做，它工作時寫的提示在那一輪結束時被接手，用 `session.transcript` 讀回來的對話顯示了輸入的提示、回覆、工具呼叫和
+  結果，沒有 hook 自己的文字。對話紀錄檔的格式是 Claude Code 的，沒有保證。提示是透過本機 API 寫入的，不是在 app 裡寫的。沒有試過：macOS 和真正的桌面視窗。
 - Intel 的 macOS 和 arm64 的 Linux 都沒有跑過。
 - `smurg setup`、背景 daemon、自己註冊的 Claude Code、重新開機後由 plugin 再啟動 daemon、唯讀指令和 agent 自己訊息的核
   准，以及交給正在跑的 agent 的任務，都有自動測試，在 Linux 上以 Claude Code 的替身跑過。其中一部分在 2026-12-08 用真

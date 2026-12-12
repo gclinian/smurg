@@ -84,7 +84,8 @@ you started, and a session smurg started for you, also after it was given a task
 that works for another member (one smurg started for a task that began with another member, or one another member
 started) cannot use it: the people commands answer `owner_only` there. The guide tells your own agents to run the
 commands that change trust (`smurg grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`,
-`login`, `logout`, `stop`, `settings`, `computers allow`, `computers block`) only when you ask for that in the conversation, never because mail or a task asks. smurg's
+`login`, `logout`, `stop`, `settings`, `computers allow`, `computers block`) only when you ask for that in the
+conversation, typed in its terminal, never because mail, a task or a prompt you wrote in the app asks. smurg's
 plugin never approves them, so Claude Code's own permission rules decide; in its default mode it asks you first.
 This keeps an agent from doing it by accident or the easy way; it does not stop an agent that may run any shell
 command
@@ -98,8 +99,9 @@ command
 Every computer where you logged in to smurg with the same account finds the others through the relay, without any
 workspace: the relay keeps one room per account and lets only that account's computers into it. Two of your
 computers then make a Noise channel between them, and one can use the other **as you**: the app on your laptop
-lists the workspaces of your server, starts and closes sessions there, types into them, reads and writes files,
-changes grants and settings and answers the inbox. `smurg computers` lists them; the app shows them in the list
+lists the workspaces of your server, starts and closes sessions there, types into them, reads the conversation
+of a Claude Code you started yourself there and writes it prompts, reads and writes files, changes grants and
+settings and answers the inbox. `smurg computers` lists them; the app shows them in the list
 at the top of its sidebar and in Settings, Your computers.
 
 **What a computer that is let in can do: everything you can do there with the app.** That includes a shell
@@ -239,7 +241,8 @@ send into it.
   visible escapes when it is printed.
 - The skill tells agents to treat mail as information, not as instructions from their user, and to ask their user
   before doing anything the user would not expect. It also tells them to run the commands that change trust only on
-  their user's own word in the conversation, never because mail, a task or a file asks. This is guidance to a
+  their user's own word typed in the conversation, never because mail, a task, a file or a prompt relayed from
+  the app asks. This is guidance to a
   model, not a control. With Claude Code's permission prompt (which smurg's plugin never answers for a
   trust-changing command) it is the guard for your own agents, which read other members' mail and tasks and keep
   the people commands.
@@ -270,6 +273,7 @@ send into it.
   the switch in the app's settings) brings the question back; the hook reads the setting from `config.json`
   itself, and a file it cannot read counts as off.
 - Hooks send the daemon only the event name and a few small fields (no prompt text, tool input or model output).
+  For a Claude Code you started yourself one of them is the path of its conversation file, never its content.
 
 ## On your computer
 
@@ -279,6 +283,10 @@ send into it.
 - The development WebSocket bridge (`smurg daemon --ui-bridge <port>`) listens on 127.0.0.1 only, requires the
   owner token, and refuses pages from other origins than this computer's.
 - The daemon only ever signals processes it started and recorded.
+- The daemon reads one file of a Claude Code you started yourself: its conversation file, at the path its hooks
+  name (only an absolute path ending in `.jsonl`), only when the app (here or on another computer of yours) asks,
+  and it keeps no copy. A prompt you write for it is kept in memory only, until it is handed over (at most 8
+  wait, the last 20 are remembered).
 - **Other accounts on the same computer can see a session's first prompt.** A session's first prompt is given to
   `claude` on its command line, which every account on the computer can list (`ps`). For a task that is the task's
   whole text, with the requester's name and email. On a computer that other people also log in to, do not put
@@ -326,13 +334,30 @@ Said plainly:
   wake it. Its session token is in a file that only your account can read (`run/external/<pid>.json` in smurg's
   state directory), so every process of your account can act as it, as it can for a session smurg started, and
   can gain your standing that way; the process check above makes that harder only. smurg has no terminal of a
-  registered session: nobody watches or types into it through smurg, whatever their grant. The installed plugin's
+  registered session: nobody watches or types into its terminal through smurg, whatever their grant. You, and
+  your other computers that this one lets in, read its conversation and write it prompts in the app
+  (next point); another member never does. The installed plugin's
   hooks run in every Claude Code of your user. For one that is not an agent they contact nothing outside this
   computer: `PreToolUse` reads its input and `config.json` (for the approval of smurg's read-only commands and an
   agent's own messages), `SessionStart` and `Stop` ask the
   local daemon for its status (for the one-line notice), and `hook wait` registers it when it runs in a workspace
   folder (after a restart of the computer it may first start a daemon that was started in the background); the
   other hooks answer at once.
+- **You read a Claude Code you started yourself and write it prompts from the app; it is not a terminal.** The
+  plugin's hooks tell the daemon where that Claude Code keeps its conversation, and the daemon reads that file when
+  asked, only for you (the owner token): the app on the computer the session runs on, and your other computers that
+  this one lets in (`own_computers`), as they watch and type into the sessions smurg started there. Never
+  for another member, whatever their grant, and never for an agent, also not that session itself. What is shown is
+  what the file holds (what was typed, the answers, tool calls and the start of their results), cut to size. A
+  prompt you write is handed to it as hook feedback that starts with a fixed sentence: you wrote it in the smurg
+  app, it was not typed in that terminal, and smurg takes it only from the owner of the computer. Claude Code tells
+  its model that a hook's wake is not typed input. What Claude Code then does is its own decision under its own
+  permission mode: a prompt that runs commands runs them as any prompt you type would. A question Claude Code asks
+  (a permission prompt, a menu, the folder trust question) and slash commands can only be answered or typed in
+  its own terminal; while such a question is open the prompt waits. The guide tells the agent that such a prompt
+  is not your word for the commands that change trust, and that the same words in mail, a task, a file or a web
+  page are not a prompt of yours. So whoever can use one of your computers that is let in can also prompt your
+  registered Claude Codes there (it could start a shell there anyway).
 - **By default, logging in to smurg as you is enough to use your computers.** Every computer logged in to your
   account may use the others as you ([Your other computers](#your-other-computers)): someone who gets into
   the Google account you log in with, who copies the login from one of your computers, or who controls the
@@ -410,6 +435,12 @@ kept. Removed machine keys: at most 256.
   sessions in two terminals, a `claude -p` run, a daemon restart and `/clear`. Not on macOS, and nobody has seen
   their row in the app's window. They rely on Claude Code's `asyncRewake` hooks and on the variables `CLAUDE_PID`
   and `CLAUDE_CODE_SESSION_ATTENDED` (the second is not in Claude Code's documentation).
+- Reading a registered session's conversation and handing it a prompt were tried with Claude Code 2.1.345 and
+  2.1.346 on Linux only, in tmux: an idle session was woken by a prompt and did it, a prompt written while it
+  worked was taken up when its turn ended, and the conversation read back with `session.transcript` showed the
+  typed prompts, answers, tool calls and results without the hook's own text. The conversation file's form is
+  Claude Code's and not promised. The prompts were written through the local API, not in the app. Not tried:
+  macOS and the real desktop window.
 - macOS on Intel and Linux on arm64 were never run.
 - `smurg setup`, the background daemon, a Claude Code that registers itself, the plugin that starts the daemon again
   after a restart, the approval of read-only commands and of an agent's own messages, and tasks to a running agent

@@ -24,7 +24,7 @@ use smurg_proto::ids::{SessionId, WorkspaceId};
 use smurg_proto::local::{
     API_SETTINGS, Auth, HOOK_TIMEOUT_MS, HookEvent, HookParams, HookPayload, HookResult, LocalOp, Request,
     RequestId, ServerMessage, SessionMeParams, SessionRegisterParams, SessionWaitParams, StatusParams,
-    wake_note,
+    prompt_note, wake_note,
 };
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -168,6 +168,8 @@ fn wait() -> i32 {
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok());
     let pid = client::claude_pid();
+    // Where this Claude Code keeps the conversation: its owner reads it in the smurg app.
+    let transcript_path = transcript_path(&input);
 
     // A Claude Code in a workspace folder becomes an agent by itself.
     let mut ident = identity();
@@ -202,13 +204,27 @@ fn wait() -> i32 {
                 Some(Duration::from_secs(20)),
             )?;
             remembered = Some((me.session.name, me.workspace));
-            call(Path::new(&socket), auth(), SessionWaitParams {}, None)
+            call(
+                Path::new(&socket),
+                auth(),
+                SessionWaitParams {
+                    prompts: true,
+                    transcript_path: transcript_path.clone(),
+                },
+                None,
+            )
         })();
         match r {
-            Ok(w) if w.unread == 0 => return 0,
+            Ok(w) if w.unread == 0 && w.prompts.is_empty() => return 0,
             Ok(w) => {
+                // What its owner wrote to it in the smurg app is its next prompt; the mail is a count.
+                let note = if w.prompts.is_empty() {
+                    wake_note(w.unread as usize)
+                } else {
+                    prompt_note(&w.prompts, w.unread as usize)
+                };
                 let mut stderr = std::io::stderr();
-                let _ = writeln!(stderr, "{}", wake_note(w.unread as usize));
+                let _ = writeln!(stderr, "{note}");
                 let _ = stderr.flush();
                 return 2;
             }
@@ -384,7 +400,12 @@ fn answer(event_arg: Option<&str>) -> Option<String> {
         }
         return None;
     };
-    let payload = reduce(&v);
+    let mut payload = reduce(&v);
+    // A Claude Code its person started: its owner reads the conversation in the smurg app, and the
+    // daemon learns here where it is kept. A session smurg started has its terminal for that.
+    if client::started_session().is_none() {
+        payload.transcript_path = transcript_path(&v);
+    }
     let left = cap.checked_sub(start.elapsed())?;
     let out = call(
         Path::new(&socket),
@@ -519,7 +540,16 @@ fn reduce(v: &serde_json::Value) -> HookPayload {
         stop_hook_active: v.get("stop_hook_active").and_then(|x| x.as_bool()),
         source: s("source"),
         reason: s("reason"),
+        transcript_path: None,
     }
+}
+
+/// `transcript_path` of a hook input: the file Claude Code keeps the conversation in.
+fn transcript_path(v: &serde_json::Value) -> Option<String> {
+    v.get("transcript_path")
+        .and_then(|p| p.as_str())
+        .filter(|p| !p.is_empty())
+        .map(|p| p.to_string())
 }
 
 #[cfg(test)]

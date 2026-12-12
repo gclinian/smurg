@@ -18,14 +18,18 @@ export function returnKeyboard(): void {
 // dialog is open, and not from a field the person is typing in (a text input, a select, the shared editor). Focus
 // on a button, a link, the page itself or another terminal is taken over.
 
+/** Marks a pane's own text field that takes the keyboard like a terminal does (TranscriptPane's prompt field). */
+export const PANE_KEYBOARD_ATTR = 'data-pane-keyboard';
+
 const FIELDS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 
 export function mayTakeKeyboard(doc: Document): boolean {
   if (doc.querySelector('dialog[open]')) return false;
   const active = doc.activeElement as HTMLElement | null;
   if (!active || active === doc.body || active === doc.documentElement) return true;
-  // xterm.js reads the keyboard through a hidden textarea: another terminal hands it over.
-  if (active.classList.contains('xterm-helper-textarea')) return true;
+  // xterm.js reads the keyboard through a hidden textarea, a registered session's pane through its prompt field
+  // (TranscriptPane, marked PANE_KEYBOARD_ATTR): another pane hands it over.
+  if (active.classList.contains('xterm-helper-textarea') || active.hasAttribute(PANE_KEYBOARD_ATTR)) return true;
   if (active.closest('.monaco-editor')) return false;
   return !(FIELDS.has(active.tagName) || active.isContentEditable);
 }

@@ -3,4 +3,13 @@
 /**
  * `session.wait`.
  */
-export type SessionWaitParams = Record<symbol, never>;
+export type SessionWaitParams = { 
+/**
+ * The caller prints [`SessionWaitResult::prompts`]. A caller from before them leaves it out and
+ * is answered for mail only; its session gets a prompt at its next `Stop`.
+ */
+prompts?: boolean, 
+/**
+ * The conversation file of this Claude Code (`transcript_path` of the hook input).
+ */
+transcript_path?: string | null, };

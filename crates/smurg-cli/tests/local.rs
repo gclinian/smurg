@@ -5,11 +5,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use smurg_daemon::{Config, Daemon, DaemonHandle, Timings};
-use smurg_proto::Base64Bytes;
 use smurg_proto::ids::{MachineId, MailId, SessionId, UserId, WorkspaceId};
 use smurg_proto::local::*;
 use smurg_proto::roster::{Machine, Member, MemberRole};
 use smurg_proto::types::*;
+use smurg_proto::{Base64Bytes, ErrorCode};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
@@ -3389,6 +3389,277 @@ async fn registered_sessions_are_woken_by_their_hooks() {
             .await
             .is_err()
     );
+}
+
+/// The owner reads what a registered session said and did from the conversation file its hooks name,
+/// and writes prompts to it: handed over in the answer to its `Stop` while it works, through its
+/// waiting hook while it is idle, never twice, and taken back while they wait. Only the owner, and
+/// only for a session that has no terminal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owner_reads_and_prompts_a_registered_session() {
+    let timings = Timings {
+        recheck: Duration::from_millis(200),
+        ..Timings::default()
+    };
+    let e = env_with(false, timings, None).await;
+    let (a, b) = (OwnClaude::start(), OwnClaude::start());
+    let sa = a.register(&e, "a").await;
+    b.register(&e, "b").await;
+    let transcript = || {
+        e.api(SessionTranscriptParams {
+            session: sa.id,
+            after: None,
+        })
+    };
+    let prompt = |text: &str| {
+        e.api(SessionPromptParams {
+            session: sa.id,
+            text: text.to_string(),
+        })
+    };
+    let context = |answer: &serde_json::Value| {
+        answer["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+
+    // no hook came yet: smurg does not know the conversation file
+    let t = transcript().await.unwrap();
+    assert!(t.cursor.is_none() && t.items.is_empty() && t.prompts.is_empty() && !t.listens);
+
+    // a hook names it
+    let conv = e.root.join("conv");
+    std::fs::create_dir_all(&conv).unwrap();
+    let file = conv.join("11111111-2222-3333-4444-555555555555.jsonl");
+    let line = |ty: &str, content: serde_json::Value| {
+        serde_json::json!({"type": ty, "timestamp": "2026-01-02T03:04:05.000Z", "message": {"content": content}})
+            .to_string()
+    };
+    std::fs::write(
+        &file,
+        format!(
+            "{}\n{}\n",
+            line("user", serde_json::json!("fix the login page")),
+            line(
+                "assistant",
+                serde_json::json!([{"type": "text", "text": "I look at it."},
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "cargo test"}}])
+            ),
+        ),
+    )
+    .unwrap();
+    let input = |event: &str| {
+        serde_json::json!({"hook_event_name": event, "stop_hook_active": false,
+            "transcript_path": file.to_string_lossy()})
+    };
+    assert_eq!(
+        a.hook(&e, "UserPromptSubmit", input("UserPromptSubmit")).await,
+        serde_json::json!({})
+    );
+    e.wait_status(&sa.id, SessionStatus::Working).await;
+    let t = transcript().await.unwrap();
+    assert!(t.reset && !t.earlier);
+    let said: Vec<(TranscriptKind, &str)> = t.items.iter().map(|i| (i.kind, i.text.as_str())).collect();
+    assert_eq!(
+        said,
+        [
+            (TranscriptKind::User, "fix the login page"),
+            (TranscriptKind::Assistant, "I look at it."),
+            (TranscriptKind::ToolUse, "cargo test"),
+        ]
+    );
+    // the next read goes on from the cursor
+    let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+    std::io::Write::write_all(
+        &mut f,
+        format!(
+            "{}\n",
+            line(
+                "assistant",
+                serde_json::json!([{"type": "text", "text": "Fixed."}])
+            )
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let next = e
+        .api(SessionTranscriptParams {
+            session: sa.id,
+            after: t.cursor.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(!next.reset);
+    assert_eq!(next.items.len(), 1);
+    assert_eq!(next.items[0].text, "Fixed.");
+
+    // a prompt while it works waits, with the mail that came meanwhile, for the end of the turn
+    let r = prompt("  run the tests\r\nand tell me\u{1b}[0m  ").await.unwrap();
+    assert_eq!(r.prompts.len(), 1);
+    assert_eq!(r.prompts[0].id, 1);
+    assert_eq!(r.prompts[0].text, "run the tests\nand tell me[0m");
+    assert!(r.prompts[0].delivered_ms.is_none());
+    let o = b
+        .cli(
+            &e,
+            &[
+                "send",
+                "--to",
+                &Env::addr("a"),
+                "--subject",
+                "fyi",
+                "--body",
+                "done",
+            ],
+        )
+        .await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    let told = context(&a.hook(&e, "Stop", input("Stop")).await);
+    assert_eq!(
+        told,
+        prompt_note(&["run the tests\nand tell me[0m".to_string()], 1)
+    );
+    assert!(
+        told.starts_with("smurg relays what your user wrote to you in the smurg app"),
+        "{told}"
+    );
+    assert!(told.ends_with(
+        "Also: You have 1 smurg message(s). Run: smurg check (alone, with nothing added to the command)"
+    ));
+    // the turn goes on with it
+    assert_eq!(e.info(&sa.id).status, SessionStatus::Working);
+    let t = transcript().await.unwrap();
+    assert!(t.prompts[0].delivered_ms.is_some());
+    // handed over once: the next Stop says nothing of it (the mail was told and is read now)
+    let o = a.cli(&e, &["check"]).await;
+    assert!(out_of(&o).contains("| done"), "{}", out_of(&o));
+    assert_eq!(a.hook(&e, "Stop", input("Stop")).await, serde_json::json!({}));
+    e.wait_status(&sa.id, SessionStatus::Idle).await;
+
+    // idle, its hook waits: a prompt reaches it at once
+    let waiter = a.waiter(&e);
+    e.hook_waits(&sa.id).await;
+    assert!(transcript().await.unwrap().listens);
+    prompt("what is the status?").await.unwrap();
+    let (code, said) = waiter_ends(waiter, 10).await;
+    assert_eq!(code, Some(2));
+    assert_eq!(said.trim(), prompt_note(&["what is the status?".to_string()], 0));
+    e.wait_status(&sa.id, SessionStatus::Working).await;
+    let t = transcript().await.unwrap();
+    assert!(!t.listens && t.prompts.iter().all(|p| p.delivered_ms.is_some()));
+    assert_eq!(a.hook(&e, "Stop", input("Stop")).await, serde_json::json!({}));
+    e.wait_status(&sa.id, SessionStatus::Idle).await;
+
+    // a hook from before the prompts (a smurg updated while its Claude Code ran) cannot print one: it
+    // is told that there is a message, and the prompt is in the answer to the Stop of that turn
+    let link: ExternalLink = serde_json::from_slice(
+        &std::fs::read(e.home.join(format!("run/external/{}.json", a.pid()))).unwrap(),
+    )
+    .unwrap();
+    let auth = Auth::Session {
+        session: link.session,
+        token: link.token.clone(),
+    };
+    let mut old = e.conn().await;
+    let rid = old.send(SessionWaitParams::default(), auth.clone()).await;
+    e.hook_waits(&sa.id).await;
+    prompt("third").await.unwrap();
+    let w: SessionWaitResult = old.response(&rid).await.into_result().unwrap();
+    assert_eq!((w.unread, w.prompts.len()), (1, 0));
+    let t = transcript().await.unwrap();
+    assert!(t.prompts.last().unwrap().delivered_ms.is_none());
+    assert_eq!(
+        context(&a.hook(&e, "Stop", input("Stop")).await),
+        prompt_note(&["third".to_string()], 0)
+    );
+
+    // taken back while it waits; not after it was handed over
+    let r = prompt("never mind").await.unwrap();
+    let id = r.prompts.last().unwrap().id;
+    let r = e
+        .api(SessionPromptDropParams { session: sa.id, id })
+        .await
+        .unwrap();
+    assert!(r.prompts.iter().all(|p| p.id != id));
+    let again = e.api(SessionPromptDropParams { session: sa.id, id }).await;
+    assert_eq!(again.unwrap_err().code, ErrorCode::NotFound);
+    let late = e
+        .api(SessionPromptDropParams {
+            session: sa.id,
+            id: 1,
+        })
+        .await;
+    assert_eq!(late.unwrap_err().code, ErrorCode::Conflict);
+    assert_eq!(a.hook(&e, "Stop", input("Stop")).await, serde_json::json!({}));
+
+    // the limits
+    assert_eq!(prompt(" \n ").await.unwrap_err().code, ErrorCode::BadRequest);
+    let long = "x".repeat(PROMPT_MAX_BYTES + 1);
+    assert_eq!(prompt(&long).await.unwrap_err().code, ErrorCode::BadRequest);
+    assert_eq!(
+        a.hook(&e, "UserPromptSubmit", input("UserPromptSubmit")).await,
+        serde_json::json!({})
+    );
+    for i in 0..PROMPT_QUEUE_MAX {
+        prompt(&format!("p{i}")).await.unwrap();
+    }
+    let full = prompt("one too many").await.unwrap_err();
+    assert_eq!(full.code, ErrorCode::Conflict);
+    assert!(full.message.contains("8 prompts wait"), "{}", full.message);
+    let all = context(&a.hook(&e, "Stop", input("Stop")).await);
+    assert!(all.contains("\n\np0\n\np1\n\n") && all.ends_with("p7"), "{all}");
+    let t = transcript().await.unwrap();
+    assert!(t.prompts.len() <= PROMPT_KEEP && t.prompts.iter().all(|p| p.delivered_ms.is_some()));
+
+    // only the owner: a session's auth is refused, also the session's own
+    let mut c = e.conn().await;
+    let refused = c
+        .call(
+            SessionPromptParams {
+                session: sa.id,
+                text: "from an agent".into(),
+            },
+            auth.clone(),
+        )
+        .await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::OwnerOnly);
+    let refused = c
+        .call(
+            SessionTranscriptParams {
+                session: sa.id,
+                after: None,
+            },
+            auth,
+        )
+        .await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::OwnerOnly);
+
+    // a session smurg started has its terminal for both
+    let s = e.start("t", None).await;
+    let r = e
+        .api(SessionPromptParams {
+            session: s.id,
+            text: "hello".into(),
+        })
+        .await;
+    assert_eq!(r.unwrap_err().code, ErrorCode::Conflict);
+    let r = e
+        .api(SessionTranscriptParams {
+            session: s.id,
+            after: None,
+        })
+        .await;
+    assert_eq!(r.unwrap_err().code, ErrorCode::Conflict);
+
+    // a path that is no conversation file is not taken; a file that is not there (yet) says nothing
+    let odd = serde_json::json!({"hook_event_name": "PostToolUse", "transcript_path": "/etc/passwd"});
+    assert_eq!(a.hook(&e, "PostToolUse", odd).await, serde_json::json!({}));
+    assert_eq!(transcript().await.unwrap().items.len(), 4);
+    std::fs::remove_file(&file).unwrap();
+    let t = transcript().await.unwrap();
+    assert!(t.reset && t.items.is_empty());
+    assert_eq!(t.cursor.unwrap().offset, 0);
 }
 
 /// A registered session ends when its Claude Code process ends; closing it (or stopping the daemon)

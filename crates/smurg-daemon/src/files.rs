@@ -46,6 +46,9 @@ use tokio::task::JoinHandle;
 pub(crate) const MAX_PEER_DOCS: usize = 16;
 /// How long a request about a document on another machine may take.
 const DOC_FORWARD_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the answer to `doc.close` waits for the other machine to learn of it; the telling itself
+/// goes on after that.
+const DOC_CLOSE_WAIT: Duration = Duration::from_secs(3);
 /// How long a message to a client that was too slow (its `closed`, a late answer) may wait for room
 /// in its queue. It waits in a task of its own, never in the engine or a channel actor.
 const CLOSED_NOTICE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -494,15 +497,20 @@ impl Daemon {
 
     /// A local connection left a remote document: the other machine closes it for this machine when
     /// it was the last one here, and otherwise forgets its cursors.
-    fn remote_leave(self: &Arc<Self>, key: RemoteKey, rc: RemoteConn, last: bool) {
+    /// A connection leaves a document of another machine: that machine is told in the background.
+    /// The answer is the task that tells it.
+    fn remote_leave(
+        self: &Arc<Self>,
+        key: RemoteKey,
+        rc: RemoteConn,
+        last: bool,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         let (ws, m, file) = key;
         let req = if last {
             PeerReq::DocClose { file }
         } else {
             let states: Vec<(u64, u32)> = rc.aw.into_iter().collect();
-            let Some(removal) = awareness_removal(&states) else {
-                return;
-            };
+            let removal = awareness_removal(&states)?;
             self.remote_fan_out(&(ws, m, file.clone()), None, DocEventKind::Awareness, &removal);
             PeerReq::DocAwareness {
                 file,
@@ -510,9 +518,9 @@ impl Daemon {
             }
         };
         let d = self.clone();
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             let _ = d.peer_call(&ws, &m, req, DOC_FORWARD_TIMEOUT).await;
-        });
+        }))
     }
 
     /// A channel ended: the peer leaves this machine's documents; this machine's connections lose the
@@ -940,8 +948,13 @@ impl Daemon {
                         }
                         left
                     };
-                    if let Some((rc, last)) = left {
-                        self.remote_leave(key, rc, last);
+                    if let Some((rc, last)) = left
+                        && let Some(told) = self.remote_leave(key, rc, last)
+                    {
+                        // The answer waits a moment for the other machine to know: an open that follows
+                        // this close at once (a tab closed, another opened) must not be counted there
+                        // while this document still is, which could refuse it at the limit.
+                        let _ = tokio::time::timeout(DOC_CLOSE_WAIT, told).await;
                     }
                     return Ok(DocAnswer::Now(empty()?, After::Nothing));
                 }

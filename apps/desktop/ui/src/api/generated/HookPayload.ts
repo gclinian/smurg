@@ -2,6 +2,7 @@
 
 /**
  * The reduced hook payload: never prompt text, tool input, a notification's message or model output.
+ * `transcript_path` is where Claude Code keeps the conversation, not the conversation.
  */
 export type HookPayload = { 
 /**
@@ -31,4 +32,9 @@ source?: string | null,
 /**
  * `reason` (`SessionEnd`).
  */
-reason?: string | null, };
+reason?: string | null, 
+/**
+ * The conversation file of this Claude Code (`transcript_path`), sent for a registered session
+ * only: its owner reads the conversation from it (`session.transcript`).
+ */
+transcript_path?: string | null, };

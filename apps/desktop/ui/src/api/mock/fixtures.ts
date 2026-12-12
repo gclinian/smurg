@@ -11,6 +11,7 @@ import type {
   RemovedMachineView,
   SessionInfo,
   Task,
+  TranscriptItem,
   WorkspaceInfo,
   WorktreeInfo,
 } from '../generated/index.ts';
@@ -134,6 +135,36 @@ const session = (id: string, machine: MachineId, name: string, rest: Partial<Ses
   ...rest,
 });
 
+/** The demo's registered session on this machine (see `ownConversation`). */
+export const OWN_SESSION = 's_1a00000000000004';
+
+const iso = (minutesAgo: number): string => new Date(min(minutesAgo)).toISOString();
+
+/** What the registered session said and did so far (its conversation file, as `session.transcript` reads it). */
+export function ownConversation(): TranscriptItem[] {
+  return [
+    { kind: 'user', text: 'The cart test fails about one run in five. Find out why and fix it.', time: iso(17) },
+    { kind: 'assistant', text: 'I will run the test a few times and look at what differs between the runs.', time: iso(17) },
+    { kind: 'tool_use', tool: 'Bash', text: 'for i in 1 2 3 4 5; do pnpm test cart -- --run; done', time: iso(16) },
+    {
+      kind: 'tool_result',
+      text: '✓ adds an item (4 ms)\n✓ removes an item (2 ms)\n✗ totals in JPY (11 ms)\n  Expected: "¥1,200"\n  Received: "¥1,200.00"',
+      error: true,
+      time: iso(16),
+    },
+    { kind: 'tool_use', tool: 'Read', text: 'src/cart/total.ts', time: iso(15) },
+    { kind: 'tool_result', text: "export function total(items: Item[], currency: string): string {\n  const sum = items.reduce((n, i) => n + i.price, 0);\n  return format(sum, currency);\n}", time: iso(15), cut: true },
+    {
+      kind: 'assistant',
+      text: 'The failing runs share one thing: the currency comes from a cache that another test fills.\n\nWhen that test runs first, the cart is formatted with the cached EUR settings, so JPY gets two decimals. I will give the cart test its own currency settings.',
+      time: iso(14),
+    },
+    { kind: 'tool_use', tool: 'Edit', text: 'src/cart/total.test.ts', time: iso(13) },
+    { kind: 'tool_result', text: 'Updated src/cart/total.test.ts with 6 additions and 1 removal', time: iso(13) },
+    { kind: 'assistant', text: 'Fixed: the test resets the currency cache before it runs. Ten runs in a row pass now.', time: iso(12) },
+  ];
+}
+
 export function sessions(): Record<MachineId, SessionInfo[]> {
   return {
     [M.ianLaptop]: [
@@ -146,6 +177,8 @@ export function sessions(): Record<MachineId, SessionInfo[]> {
         created_at: min(40),
       }),
       session('s_1a00000000000003', M.ianLaptop, 'shell-1', { kind: 'shell', created_at: min(30) }),
+      // A Claude Code Ian started in a terminal of his own; it registered itself (no terminal in smurg).
+      session(OWN_SESSION, M.ianLaptop, 'flaky-test', { external: true, title: 'Fix the flaky cart test', created_at: min(18), cols: 0, rows: 0 }),
     ],
     [M.mei]: [
       session('s_2b00000000000001', M.mei, 'checkout', { status: 'working', title: 'Currency tests', created_at: min(25) }),

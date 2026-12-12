@@ -2054,3 +2054,277 @@
   margin-bottom: var(--space-2);
   font-size: var(--text-sm);
 }
+
+/* ---- a registered session's conversation (TranscriptPane) ------------------------------------------------------- */
+.pane-body-transcript {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+
+.pane-overlay-top {
+  inset: var(--space-3) var(--space-3) auto auto;
+}
+
+.tr {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.tr-feed {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  overflow-anchor: none;
+}
+
+.tr-feed:focus {
+  outline: none;
+}
+
+.tr-note {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.tr-earlier,
+.tr-empty {
+  text-align: center;
+  padding: var(--space-1) 0;
+}
+
+.tr-empty {
+  margin: auto 0;
+  font-size: var(--text-sm);
+}
+
+.tr-row {
+  min-width: 0;
+}
+
+.tr-label {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--text-3);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.tr-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.tr-user {
+  align-self: flex-end;
+  max-width: min(90%, 640px);
+  padding: 6px 10px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.tr-user .tr-label {
+  text-align: right;
+}
+
+.tr-assistant {
+  max-width: 100%;
+}
+
+.tr-app {
+  align-self: flex-end;
+  max-width: min(90%, 640px);
+  padding: 6px 10px;
+  border-radius: var(--radius-lg);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+}
+
+.tr-app-waits {
+  border-style: dashed;
+}
+
+.tr-app .tr-label {
+  color: var(--accent-strong);
+}
+
+.tr-app-state {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: 4px;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.tr-app-state .btn-sm {
+  height: 22px;
+  padding: 0 7px;
+  font-size: var(--text-xs);
+}
+
+.tr-tool-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  padding: 2px 6px;
+  border: 0;
+  border-left: 2px solid var(--line-strong);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.tr-tool-line:hover {
+  background: var(--surface-hover);
+}
+
+.tr-tool-name {
+  flex: none;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tr-tool-text {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.tr-open .tr-tool-text {
+  display: block;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+}
+
+.tr-result {
+  margin-left: 8px;
+  font-size: var(--text-xs);
+  color: var(--text-3);
+}
+
+.tr-result > summary {
+  cursor: pointer;
+  width: max-content;
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+}
+
+.tr-result > summary:hover {
+  background: var(--surface-hover);
+}
+
+.tr-result-error > summary {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.tr-result-text {
+  margin: 4px 0 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  background: var(--bg-sunk);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tr-result-error .tr-result-text {
+  border-left: 2px solid var(--danger);
+}
+
+.tr-cut {
+  margin-left: 6px;
+  color: var(--text-3);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  font-style: italic;
+}
+
+.tr-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.tr-note-attn {
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  background: var(--warn-soft);
+  color: var(--text);
+}
+
+.tr-note-problem {
+  color: var(--danger);
+}
+
+.tr-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tr-composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.tr-input {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  overflow-y: auto;
+}
+
+.tr-input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.tr-composer-row > .btn {
+  flex: none;
+  height: 30px;
+}
+
+/* A narrow pane: the send button keeps only its mark. */
+@container (max-width: 380px) {
+  .tr-composer-row > .btn > span {
+    display: none;
+  }
+  .tr-user,
+  .tr-app {
+    max-width: 100%;
+  }
+}

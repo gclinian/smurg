@@ -268,7 +268,7 @@ impl Daemon {
             }
         }
         match op {
-            Op::SessionWait(_) => {
+            Op::SessionWait(p) => {
                 let Caller::Session(s) = caller else {
                     return Some(respond(id, Err(session_only("session.wait"))));
                 };
@@ -276,10 +276,7 @@ impl Daemon {
                 let out = conn.out.clone();
                 let closed = conn.closed.clone();
                 tokio::spawn(async move {
-                    let r = d
-                        .session_wait(&s, closed)
-                        .await
-                        .and_then(|unread| ok(&SessionWaitResult { unread }));
+                    let r = d.session_wait(&s, p, closed).await.and_then(|w| ok(&w));
                     let _ = out.send(respond(id, r)).await;
                 });
                 None
@@ -864,6 +861,9 @@ impl Daemon {
                 empty()
             }
             Op::SessionRegister(p) => ok(&self.register_external(p).await?),
+            Op::SessionTranscript(p) => ok(&self.session_transcript(p).await?),
+            Op::SessionPrompt(p) => ok(&self.session_prompt(&p.session, &p.text)?),
+            Op::SessionPromptDrop(p) => ok(&self.session_prompt_drop(&p.session, p.id)?),
             Op::SessionMe(_) => {
                 let Caller::Session(s) = caller else {
                     return Err(session_only("session.me"));

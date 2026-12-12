@@ -12,8 +12,8 @@ export const TERMINAL_SELECTION_ATTR = 'data-has-selection';
 
 /**
  * Text a person may want to copy: mail and inbox bodies, task specs and results, ids, fingerprints, paths and
- * addresses (`.mono`), error texts, the invite link and the login address. styles/base.css makes exactly these
- * selectable again (a test compares the two lists).
+ * addresses (`.mono`), error texts, the invite link, the login address and a registered session’s conversation
+ * (`.transcript-text`). styles/base.css makes exactly these selectable again (a test compares the two lists).
  */
 export const SELECTABLE_CONTENT = [
   'pre',
@@ -26,6 +26,7 @@ export const SELECTABLE_CONTENT = [
   '.message-notice',
   '.message-from',
   '.message-to',
+  '.transcript-text',
   '.copy-text',
   '.login-code-value',
   '.facts dd',

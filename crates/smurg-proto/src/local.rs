@@ -404,11 +404,26 @@ pub const API_SETTINGS: u32 = 1;
 /// `computer.allow`, `computer.block`, `computer.leave`, `own_computers` in the settings and the
 /// topic `computers`.
 pub const API_COMPUTERS: u32 = 2;
+/// The `api` from which a daemon shows what a registered session said and did and takes a prompt for
+/// it (section 7a): `session.transcript`, `session.prompt`.
+pub const API_TRANSCRIPT: u32 = 3;
 /// The local API's capability number, answered in [`StatusResult::api`]. A later change that adds ops
 /// the CLI must not call on an older daemon raises it. A caller asks for the number of the thing it
-/// needs ([`API_SETTINGS`], [`API_COMPUTERS`]), not for this one: a daemon that is one step behind
-/// still does everything it knows.
-pub const LOCAL_API: u32 = API_COMPUTERS;
+/// needs ([`API_SETTINGS`], [`API_COMPUTERS`], [`API_TRANSCRIPT`]), not for this one: a daemon that is
+/// one step behind still does everything it knows.
+pub const LOCAL_API: u32 = API_TRANSCRIPT;
+
+/// The longest prompt `session.prompt` takes, in bytes.
+pub const PROMPT_MAX_BYTES: usize = 16 * 1024;
+/// How many prompts of `session.prompt` may wait for one session.
+pub const PROMPT_QUEUE_MAX: usize = 8;
+/// How many prompts of `session.prompt` a session remembers (waiting and handed over) for
+/// `session.transcript`.
+pub const PROMPT_KEEP: usize = 20;
+/// The most items one `session.transcript` answers.
+pub const TRANSCRIPT_ITEMS_MAX: usize = 200;
+/// The longest text of one transcript item, in bytes; a longer one is cut ([`TranscriptItem::cut`]).
+pub const TRANSCRIPT_TEXT_MAX: usize = 8 * 1024;
 
 ops! {
     /// The daemon's state.
@@ -489,9 +504,17 @@ ops! {
     SessionMe = "session.me", Any, SessionMeParams => SessionMeResult;
     /// Take the caller's registered session off the list (`smurg session leave`; a session's auth only).
     SessionLeave = "session.leave", Any, SessionLeaveParams => Empty;
-    /// Wait until the caller's registered session is idle and has mail it was not told about (the
-    /// `asyncRewake` hook of a registered session; a session's auth only).
+    /// Wait until the caller's registered session is idle and has mail it was not told about, or a
+    /// prompt of its owner (the `asyncRewake` hook of a registered session; a session's auth only).
     SessionWait = "session.wait", Any, SessionWaitParams => SessionWaitResult;
+    /// What a registered session's Claude Code said and did, read from its conversation file (this
+    /// machine's registered sessions only; section 7a).
+    SessionTranscript = "session.transcript", Owner, SessionTranscriptParams => SessionTranscriptResult;
+    /// Hand a prompt of the owner to a registered session (this machine's registered sessions only;
+    /// section 7a).
+    SessionPrompt = "session.prompt", Owner, SessionPromptParams => SessionPromptResult;
+    /// Take back a prompt of `session.prompt` that still waits.
+    SessionPromptDrop = "session.prompt.drop", Owner, SessionPromptDropParams => SessionPromptResult;
     /// Every agent the caller may see (`smurg agents`).
     Agents = "agents", Any, AgentsParams => AgentsResult;
     /// Send mail (`smurg send`).
@@ -713,6 +736,7 @@ impl HookEvent {
 }
 
 /// The reduced hook payload: never prompt text, tool input, a notification's message or model output.
+/// `transcript_path` is where Claude Code keeps the conversation, not the conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct HookPayload {
@@ -737,6 +761,10 @@ pub struct HookPayload {
     /// `reason` (`SessionEnd`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The conversation file of this Claude Code (`transcript_path`), sent for a registered session
+    /// only: its owner reads the conversation from it (`session.transcript`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_path: Option<String>,
 }
 
 /// An event topic of `subscribe`.
@@ -1664,15 +1692,168 @@ pub struct SessionLeaveParams {}
 /// `session.wait`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct SessionWaitParams {}
+pub struct SessionWaitParams {
+    /// The caller prints [`SessionWaitResult::prompts`]. A caller from before them leaves it out and
+    /// is answered for mail only; its session gets a prompt at its next `Stop`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompts: bool,
+    /// The conversation file of this Claude Code (`transcript_path` of the hook input).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_path: Option<String>,
+}
 
 /// `session.wait` result.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionWaitResult {
-    /// How many unread messages the session is to be told about. 0: a newer `session.wait` of the
-    /// same session took over, or the session ended; the caller says nothing.
+    /// How many unread messages the session is to be told about. 0 with no prompts: a newer
+    /// `session.wait` of the same session took over, or the session ended; the caller says nothing.
     pub unread: u32,
+    /// The prompts its owner wrote for the session (`session.prompt`), oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompts: Vec<String>,
+}
+
+/// `session.transcript`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionTranscriptParams {
+    /// The session.
+    pub session: SessionId,
+    /// Where the caller's last answer ended ([`SessionTranscriptResult::cursor`]); left out, the answer
+    /// is the end of the conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<TranscriptCursor>,
+}
+
+/// A place in a conversation file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TranscriptCursor {
+    /// Which conversation: it changes when the Claude Code starts another one (`/clear`, a resume).
+    pub conversation: String,
+    /// The byte after the last line read.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub offset: u64,
+}
+
+/// `session.transcript` result.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionTranscriptResult {
+    /// What was said and done after `after`, oldest first; at most [`TRANSCRIPT_ITEMS_MAX`].
+    pub items: Vec<TranscriptItem>,
+    /// Where this answer ends: the next call's `after`. `None`: smurg does not know the conversation
+    /// file yet (no hook of this Claude Code came since it registered).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<TranscriptCursor>,
+    /// The items do not go on from `after` (no `after`, another conversation, a file that became
+    /// shorter): the caller drops what it shows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
+    /// There is more to read now: ask again at once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+    /// With `reset`: the conversation has earlier lines that were left out (only its end is read).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub earlier: bool,
+    /// The prompts the owner wrote for this session with `session.prompt`, oldest first, the last
+    /// [`PROMPT_KEEP`]: those that wait and those that were handed over.
+    #[serde(default)]
+    pub prompts: Vec<AppPrompt>,
+    /// A hook of this Claude Code waits for a wake (`session.wait`): a prompt reaches it while it is
+    /// idle. False: a prompt waits for the end of its next turn (the smurg plugin's hooks are not
+    /// loaded in it, or its hook ran out of time).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listens: bool,
+}
+
+/// One thing said or done in a registered session's conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TranscriptItem {
+    /// What it is.
+    pub kind: TranscriptKind,
+    /// The text: what was typed or said, a tool's input in short, or the start of a tool's result.
+    pub text: String,
+    /// The tool's name (`tool_use`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// The result is an error (`tool_result`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub error: bool,
+    /// When, as the conversation file says it (ISO 8601).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<String>,
+    /// The text was longer and is cut.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
+/// The kind of a [`TranscriptItem`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptKind {
+    /// What the person typed into Claude Code.
+    User,
+    /// What Claude Code answered.
+    Assistant,
+    /// A tool Claude Code called.
+    ToolUse,
+    /// What the tool answered.
+    ToolResult,
+}
+
+/// A prompt the owner wrote for a registered session with `session.prompt`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AppPrompt {
+    /// Its number in this session, counted from 1.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+    /// The text.
+    pub text: String,
+    /// When it was written, in milliseconds since the epoch.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub at_ms: u64,
+    /// When smurg handed it to the Claude Code; `None` while it waits (the Claude Code works, or waits
+    /// for an answer in its own terminal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null", optional))]
+    pub delivered_ms: Option<u64>,
+}
+
+/// `session.prompt`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionPromptParams {
+    /// The session.
+    pub session: SessionId,
+    /// The prompt, at most [`PROMPT_MAX_BYTES`].
+    pub text: String,
+}
+
+/// `session.prompt.drop`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionPromptDropParams {
+    /// The session.
+    pub session: SessionId,
+    /// The prompt ([`AppPrompt::id`]). One that was handed over already answers `conflict`.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub id: u64,
+}
+
+/// `session.prompt` and `session.prompt.drop` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionPromptResult {
+    /// The session's prompts now ([`SessionTranscriptResult::prompts`]).
+    pub prompts: Vec<AppPrompt>,
+    /// [`SessionTranscriptResult::listens`], now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listens: bool,
 }
 
 /// The file in `run/external/` that links a Claude Code process to its registered session: the
@@ -2239,6 +2420,27 @@ impl HookResult {
 /// It names the plain form because smurg's plugin approves only a plain command.
 pub fn wake_note(unread: usize) -> String {
     format!("You have {unread} smurg message(s). Run: smurg check (alone, with nothing added to the command)")
+}
+
+/// The text that hands a registered session the prompts its owner wrote in the smurg app
+/// (`session.prompt`, section 7a), with [`wake_note`] after them when there is unread mail too. It is
+/// what the `Stop` hook answer and the `asyncRewake` hook say. It says what is true and no more: who
+/// wrote the text and how it came. Claude Code tells its model that a hook's wake is not typed input.
+pub fn prompt_note(prompts: &[String], unread: usize) -> String {
+    let mut out = String::from(
+        "smurg relays what your user wrote to you in the smurg app, on this computer or on another of \
+         theirs; it was not typed in this terminal. smurg takes this only from the owner of this \
+         computer, never from mail or from another member. It is their prompt to you now:",
+    );
+    for p in prompts {
+        out.push_str("\n\n");
+        out.push_str(p.trim());
+    }
+    if unread > 0 {
+        out.push_str("\n\nAlso: ");
+        out.push_str(&wake_note(unread));
+    }
+    out
 }
 
 /// `subscribe`.
