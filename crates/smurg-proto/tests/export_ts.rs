@@ -6,7 +6,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use smurg_proto::local::{
-    API_COMPUTERS, API_SETTINGS, INVITE_MAX_DAYS, INVITE_MAX_USES, LOCAL_API, OPS, OpAuth, export_ts,
+    API_COMPUTERS, API_SETTINGS, API_TRANSCRIPT, INVITE_MAX_DAYS, INVITE_MAX_USES, LOCAL_API, OPS, OpAuth,
+    PROMPT_MAX_BYTES, export_ts,
 };
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -61,7 +62,11 @@ fn export_typescript() {
          /** The `status.api` from which a daemon has the default grant, `settings.set` and `always` for held tasks. */\n\
          export const API_SETTINGS = {API_SETTINGS};\n\
          /** The `status.api` from which a daemon has the computers of one account (`via`, `computer.allow`, the topic `computers`). */\n\
-         export const API_COMPUTERS = {API_COMPUTERS};\n"
+         export const API_COMPUTERS = {API_COMPUTERS};\n\
+         /** The `status.api` from which a daemon shows a registered session's conversation and takes a prompt for it (`session.transcript`, `session.prompt`). */\n\
+         export const API_TRANSCRIPT = {API_TRANSCRIPT};\n\
+         /** The longest prompt `session.prompt` takes, in bytes of UTF-8. */\n\
+         export const PROMPT_MAX_BYTES = {PROMPT_MAX_BYTES};\n"
     );
     std::fs::write(dir.join("limits.ts"), limits).unwrap();
 

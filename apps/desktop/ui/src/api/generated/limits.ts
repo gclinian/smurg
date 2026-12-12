@@ -5,8 +5,12 @@ export const INVITE_MAX_USES = 100;
 /** The longest an invite lasts, in days (`invite.create`'s `days`, from 1). */
 export const INVITE_MAX_DAYS = 90;
 /** The local API's capability number (`status.api`); a daemon that answers less runs an older smurg. */
-export const LOCAL_API = 2;
+export const LOCAL_API = 3;
 /** The `status.api` from which a daemon has the default grant, `settings.set` and `always` for held tasks. */
 export const API_SETTINGS = 1;
 /** The `status.api` from which a daemon has the computers of one account (`via`, `computer.allow`, the topic `computers`). */
 export const API_COMPUTERS = 2;
+/** The `status.api` from which a daemon shows a registered session's conversation and takes a prompt for it (`session.transcript`, `session.prompt`). */
+export const API_TRANSCRIPT = 3;
+/** The longest prompt `session.prompt` takes, in bytes of UTF-8. */
+export const PROMPT_MAX_BYTES = 16384;

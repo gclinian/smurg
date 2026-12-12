@@ -5,7 +5,11 @@
  */
 export type SessionWaitResult = { 
 /**
- * How many unread messages the session is to be told about. 0: a newer `session.wait` of the
- * same session took over, or the session ended; the caller says nothing.
+ * How many unread messages the session is to be told about. 0 with no prompts: a newer
+ * `session.wait` of the same session took over, or the session ended; the caller says nothing.
  */
-unread: number, };
+unread: number, 
+/**
+ * The prompts its owner wrote for the session (`session.prompt`), oldest first.
+ */
+prompts?: Array<string>, };
