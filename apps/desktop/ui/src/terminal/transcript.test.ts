@@ -194,6 +194,21 @@ describe('the follower', () => {
     f.dispose();
   });
 
+  it('reads an ended session once more and then no more, also when that read fails', async () => {
+    const { f, asked, answer, states } = follower();
+    f.start();
+    await answer({ prompts: [], items: [say('a')], cursor: at('c', 1), reset: true });
+    f.finish();
+    expect(asked).toHaveLength(2);
+    await answer({ prompts: [], items: [say('its last words')], cursor: at('c', 2) });
+    expect(states.at(-1)?.entries.map((e) => e.item.text)).toEqual(['a', 'its last words']);
+    await vi.advanceTimersByTimeAsync(120_000);
+    f.setActive(true, true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(asked).toHaveLength(2);
+    f.dispose();
+  });
+
   it('applies no answer after it was disposed', async () => {
     const { f, states, answer, asked } = follower();
     f.start();

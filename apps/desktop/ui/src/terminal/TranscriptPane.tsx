@@ -70,6 +70,13 @@ export function TranscriptPane({
     followerRef.current?.setActive(visible, connected);
   }, [visible, connected]);
 
+  // An ended session's conversation is read once more and then left alone: nothing is added to it, and after its
+  // smurg started again the daemon does not know it any more.
+  const ended = session.status === 'exited';
+  useEffect(() => {
+    if (ended) followerRef.current?.finish();
+  }, [ended, model, session.id]);
+
   // The status changed (it ended a turn, took a prompt, waits in its terminal): read at once.
   const status = session.status;
   const firstStatus = useRef(true);
@@ -120,7 +127,7 @@ export function TranscriptPane({
     <div className="tr">
       <Feed state={state} name={name} onTakeBack={takeBack} canTakeBack={connected && !exited} />
       <div className="tr-foot">
-        {problem && (
+        {problem && !ended && (
           <p className="tr-note tr-note-problem" role="status">
             {t('transcript.readFailed', { message: problem })}
           </p>

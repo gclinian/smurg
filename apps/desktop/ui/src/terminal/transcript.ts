@@ -147,6 +147,8 @@ export class TranscriptFollower {
   private failures = 0;
   private visible = true;
   private connected = true;
+  /** The session ended: after the read that follows, no more. */
+  private finished = false;
   /** Counts the times the app set the prompts itself (a request sent before the last one carries older prompts). */
   private promptEdits = 0;
 
@@ -176,7 +178,14 @@ export class TranscriptFollower {
       return;
     }
     if (woke) this.poke();
-    else if (!this.busy && !this.disposed) this.schedule(this.failures > 0 ? this.backoff() : this.nextDelay());
+    else if (!this.busy && !this.disposed && !this.finished) this.schedule(this.failures > 0 ? this.backoff() : this.nextDelay());
+  }
+
+  /** The session ended: one more read (what it said last), then no more, also when that read fails. */
+  finish(): void {
+    if (this.disposed || this.finished) return;
+    this.finished = true;
+    this.poke();
   }
 
   /** Ask now (or right after the request in flight). */
@@ -227,7 +236,7 @@ export class TranscriptFollower {
     }
     if (this.disposed || !this.connected) return;
     if (!failed && (more || this.again)) this.schedule(0);
-    else this.schedule(failed ? this.backoff() : this.nextDelay());
+    else if (!this.finished) this.schedule(failed ? this.backoff() : this.nextDelay());
   }
 
   private nextDelay(): number {

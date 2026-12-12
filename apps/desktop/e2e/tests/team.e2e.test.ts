@@ -4,11 +4,13 @@
 // on what a page shows (the CLI only sets up a starting state and reads the file on disk).
 //
 // The scenarios build on each other, in order: the workspace of the first is the one of all the others.
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ANN, BO, Stack, until } from '../src/harness.ts';
+import { SMURG } from '../src/paths.ts';
 
 let stack: Stack;
 let A: Page;
@@ -529,7 +531,7 @@ describe('the desktop interface against two real daemons', () => {
       await gone(banner, 'the banner dismissed');
     }));
 
-  it('the computers of one account: Bo’s computer without a workspace opens bo-box’s workspace, starts a session there and types into it; blocked on bo-box, its window says the link is lost', () =>
+  it('the computers of one account: Bo’s computer without a workspace opens bo-box’s workspace, starts a session there and types into it, reads the conversation of a Claude Code Bo started there himself and writes it a prompt; blocked on bo-box, its window says the link is lost', () =>
     step(async () => {
       // The computers of one account are named by their daemons (here all after the same host name): told apart
       // by their fingerprints, the start of the machine id.
@@ -572,6 +574,52 @@ describe('the desktop interface against two real daemons', () => {
       await visible(onB, 'the session in bo-box’s own tree');
       await onB.click();
       await termShows(pane(B, `${B_NAME}/from-d`), '$ echo typed-on-d-77', 'bo-box’s window shows what D typed');
+
+      // A Claude Code that Bo started on bo-box in a terminal of his own has no terminal for smurg (here a stand-in
+      // process, registered the way the real one registers, with the hooks the plugin would run for it). D's window
+      // shows its conversation, which bo-box reads from the conversation file, and takes a prompt for it, which it
+      // gets when its turn ends.
+      const own = spawn('sleep', ['600'], { stdio: 'ignore' });
+      try {
+        const asOwn = (args: string[], input = ''): string =>
+          execFileSync(SMURG, args, { cwd: stack.projectB, env: { ...stack.b.env(), CLAUDECODE: '1', CLAUDE_PID: String(own.pid) }, input, encoding: 'utf8', timeout: 30_000 });
+        asOwn(['session', 'register', '--name', 'own-term']);
+        const conversation = join(stack.b.home, 'conversation.jsonl');
+        const line = (type: string, content: unknown): string => JSON.stringify({ type, timestamp: new Date().toISOString(), message: { content } });
+        writeFileSync(
+          conversation,
+          `${line('user', 'why is the cart test flaky?')}\n${line('assistant', [
+            { type: 'text', text: 'It shares a cache with another test.' },
+            { type: 'tool_use', name: 'Bash', input: { command: 'pnpm test cart' } },
+          ])}\n`,
+        );
+        const hookInput = (event: string): string => JSON.stringify({ hook_event_name: event, stop_hook_active: false, transcript_path: conversation });
+        asOwn(['hook', 'UserPromptSubmit'], hookInput('UserPromptSubmit'));
+        const ownButton = sessionButton(D, B_NAME, 'own-term');
+        await visible(ownButton, 'Bo’s own Claude Code in bo-box’s tree on D');
+        await ownButton.click();
+        const ownPane = pane(D, `${B_NAME}/own-term`);
+        await visible(ownPane.getByText('why is the cart test flaky?'), 'what Bo typed in its terminal, in D’s window');
+        await visible(ownPane.getByText('It shares a cache with another test.'), 'what it answered');
+        await visible(ownPane.locator('.tr-tool', { hasText: 'pnpm test cart' }), 'the tool it called');
+        expect(await ownPane.locator('.xterm').count()).toBe(0);
+        const field = ownPane.getByRole('textbox', { name: /^Next prompt for / });
+        await field.fill('give the cart test its own cache');
+        await field.press('Enter');
+        const written = ownPane.locator('.tr-app', { hasText: 'give the cart test its own cache' });
+        await visible(written.getByText('Waits to be handed over'), 'the prompt waits while it works');
+        // Its turn ends: the answer to its Stop hook carries the prompt, and D's window says that it was handed over.
+        const told = JSON.parse(asOwn(['hook', 'Stop'], hookInput('Stop'))) as { hookSpecificOutput?: { additionalContext?: string } };
+        expect(told.hookSpecificOutput?.additionalContext ?? '').toContain('give the cart test its own cache');
+        await visible(written.getByText(/^Handed over /), 'D’s window says that the prompt was handed over');
+        // bo-box's own window shows the same conversation.
+        const ownOnB = sessionButton(B, B_NAME, 'own-term');
+        await visible(ownOnB, 'the Claude Code in bo-box’s own tree');
+        await ownOnB.click();
+        await visible(pane(B, `${B_NAME}/own-term`).locator('.tr-app', { hasText: 'give the cart test its own cache' }), 'bo-box’s window shows the prompt written on D');
+      } finally {
+        own.kill();
+      }
 
       // Bo blocks D on bo-box (Settings, Your computers): D's window says the link is lost and why.
       await view(B, 'Settings');
