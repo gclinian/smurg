@@ -3,6 +3,7 @@
 // high-volume and byte-addressed): terminal feeds register for their session with onOutput().
 import { fromBase64 } from '../api/base64.ts';
 import type {
+  ComputerView,
   Event,
   FilesEvent,
   Grant,
@@ -18,6 +19,7 @@ import type {
   RemovedMachineView,
   Role,
   MailPolicy,
+  OwnPolicy,
   SessionId,
   SessionInfo,
   StatusResult,
@@ -25,7 +27,7 @@ import type {
   Topic,
   WorkspaceId,
 } from '../api/generated/index.ts';
-import { LOCAL_API } from '../api/generated/limits.ts';
+import { API_COMPUTERS, API_SETTINGS } from '../api/generated/limits.ts';
 import { toTransportError, type ConnectionState, type Params, type Transport } from '../api/transport.ts';
 import { createStore, type Store } from './store.ts';
 
@@ -44,11 +46,31 @@ export interface RosterState {
 const EMPTY_ROSTER: RosterState = { version: 0, members: [], removed: [], defaultGrant: null };
 
 /**
- * The daemon runs an older smurg: its `status` has no `api` (smurg 0.8.3) or a lower one than this app's. It has no
+ * The daemon runs an older smurg: its `status` has no `api` (smurg 0.8.3) or one below API_SETTINGS. It has no
  * default grant, no `settings.set` and no "always" for held tasks, so the app shows none of them.
  */
 export function olderDaemon(status: Pick<StatusResult, 'api'> | null): boolean {
-  return status !== null && (status.api ?? 0) < LOCAL_API;
+  return status !== null && (status.api ?? 0) < API_SETTINGS;
+}
+
+/**
+ * The daemon knows the computers of one account (DESIGN.md section 6a): `via`, `computer.*`, the `computers` topic.
+ * Never send any of them to a daemon for which this is false: an older one would run a `via` request itself.
+ */
+export function hasComputers(status: Pick<StatusResult, 'api'> | null): boolean {
+  return status !== null && (status.api ?? 0) >= API_COMPUTERS;
+}
+
+export interface AppModelOptions {
+  /**
+   * The model of this computer's own daemon: it follows the account's other computers (the `computers` topic, when
+   * the daemon has it). Not for the model of another computer viewed through this one.
+   */
+  readonly local?: boolean;
+  /** Where the chosen workspace is remembered (each computer has its own). */
+  readonly workspaceKey?: string;
+  /** The workspace to open first (a workspace of another computer chosen in the picker). */
+  readonly workspace?: WorkspaceId | null;
 }
 
 export interface LoadState {
@@ -68,6 +90,8 @@ export interface DecodedOutput {
 export const APP_TOPICS: readonly Topic[] = ['sessions', 'output', 'roster', 'presence', 'inbox', 'mail', 'tasks', 'files'];
 
 const WORKSPACE_KEY = 'smurg.workspace';
+/** Where the workspace chosen on another computer of the account is remembered. */
+export const remoteWorkspaceKey = (machine: MachineId): string => `${WORKSPACE_KEY}.${machine}`;
 /** When an unreachable machine's session list is asked for again: about two minutes in all. */
 const LIST_RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000, 30_000];
 
@@ -99,9 +123,16 @@ export class AppModel {
   /** Machines whose list is asked for again (it was `unavailable`), with the attempt and the timer. */
   private readonly listRetries = new Map<MachineId, { attempt: number; timer: ReturnType<typeof setTimeout> | null }>();
   private loads = 0;
+  private readonly local: boolean;
+  private readonly workspaceKey: string;
+  /** The `computers` topic was asked for (once: the transport sends it again after a reconnect). */
+  private followsComputers = false;
 
-  constructor(transport: Transport) {
+  constructor(transport: Transport, options: AppModelOptions = {}) {
     this.transport = transport;
+    this.local = options.local ?? false;
+    this.workspaceKey = options.workspaceKey ?? WORKSPACE_KEY;
+    if (options.workspace) this.workspaceId.set(options.workspace);
     this.connection = createStore(transport.connection());
     this.sessions.subscribe(() => {
       const now = this.sessions.get();
@@ -163,7 +194,14 @@ export class AppModel {
       const status = await this.transport.request('status', {});
       if (run !== this.loads) return;
       this.status.set(status);
-      const stored = readStored(WORKSPACE_KEY);
+      if (this.local && !this.followsComputers && hasComputers(status)) {
+        this.followsComputers = true;
+        await this.transport.subscribe(['computers']).catch(() => {
+          this.followsComputers = false;
+        });
+        if (run !== this.loads) return;
+      }
+      const stored = readStored(this.workspaceKey);
       const chosen = status.workspaces.find((w) => w.id === this.workspaceId.get()) ?? status.workspaces.find((w) => w.id === stored) ?? status.workspaces[0] ?? null;
       this.workspaceId.set(chosen?.id ?? null);
       // A damaged workspace refuses every op: nothing to load; the banner says which file and that nothing was deleted.
@@ -210,7 +248,7 @@ export class AppModel {
 
   async selectWorkspace(id: WorkspaceId): Promise<void> {
     if (id === this.workspaceId.get()) return;
-    writeStored(WORKSPACE_KEY, id);
+    writeStored(this.workspaceKey, id);
     this.workspaceId.set(id);
     this.sessions.set({});
     this.presence.set({});
@@ -347,6 +385,11 @@ export class AppModel {
       case 'files':
         for (const listener of [...this.filesListeners]) listener(event.data);
         return;
+      case 'computers': {
+        const { computers, online, error } = event.data;
+        this.status.set((s) => (s ? withComputers(s, computers, online, error ?? null) : s));
+        return;
+      }
       default:
         // `doc` (each open document's DocProvider listens on the transport) and anything newer than this build.
         return;
@@ -431,6 +474,24 @@ export class AppModel {
     this.status.set((s) => (s ? { ...s, auto_register: result.auto_register, approve_messages: result.approve_messages } : s));
   }
 
+  /** Lets another computer of the account use this one (also one that was blocked). */
+  async allowComputer(machine: MachineId): Promise<void> {
+    const { computers } = await this.transport.request('computer.allow', { machine });
+    this.status.set((s) => (s ? { ...s, computers } : s));
+  }
+
+  /** Keeps another computer of the account out of this one; what it has open here closes. */
+  async blockComputer(machine: MachineId): Promise<void> {
+    const { computers } = await this.transport.request('computer.block', { machine });
+    this.status.set((s) => (s ? { ...s, computers } : s));
+  }
+
+  /** What this computer lets the account's other computers do. */
+  async setOwnComputers(policy: OwnPolicy): Promise<void> {
+    const result = await this.transport.request('settings.set', { own_computers: policy });
+    this.status.set((s) => (s ? { ...s, own_computers: result.own_computers } : s));
+  }
+
   async startSession(params: Params<'session.start'>): Promise<SessionInfo> {
     const { session } = await this.transport.request('session.start', { ...this.ws(), ...params });
     this.sessions.set((all) => ({ ...all, [session.machine]: upsert(all[session.machine] ?? [], session, (s) => s.id === session.id) }));
@@ -446,6 +507,11 @@ export class AppModel {
     const account = this.status.get()?.account;
     this.mail.set((all) => upsert(all, { mail, from_member: account?.name ?? '', from_email: account?.email ?? '', from_own: true, read: false, held: false, reply_command: '' }, (m) => m.mail.id === mail.id));
   }
+}
+
+function withComputers(status: StatusResult, computers: ComputerView[], online: boolean, error: string | null): StatusResult {
+  const { computers_error: _old, ...rest } = status;
+  return { ...rest, computers, computers_online: online, ...(error ? { computers_error: error } : {}) };
 }
 
 function upsert<T>(list: readonly T[], item: T, same: (x: T) => boolean): T[] {

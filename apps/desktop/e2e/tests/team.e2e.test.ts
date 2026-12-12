@@ -35,7 +35,7 @@ async function step(run: () => Promise<void>): Promise<void> {
     await run();
   } catch (error) {
     console.error(stack.logs());
-    const pages: [string, Page | null][] = [['A', A], ['B', B], ['C', stack.pageC]];
+    const pages: [string, Page | null][] = [['A', A], ['B', B], ['C', stack.pageC], ...stack.more.map(({ daemon, page }): [string, Page] => [daemon.label.toUpperCase(), page])];
     for (const [label, page] of pages) {
       if (!page) continue;
       const text = await page.locator('body').innerText().catch(() => '(no page)');
@@ -78,6 +78,22 @@ async function typeInTerminal(page: Page, p: Locator, line: string): Promise<voi
   await page.keyboard.press('Enter');
 }
 
+/**
+ * The sidebar's head shows this workspace: its name, or, once the account has another computer, the picker of
+ * computers and workspaces with it chosen.
+ */
+const workspaceShown = (page: Page, name: string, what: string, timeoutMs = 30_000): Promise<void> =>
+  until(
+    what,
+    async () => {
+      const plain = page.locator('.sidebar-head .ws-name', { hasText: name });
+      if ((await plain.count()) > 0) return true;
+      const picker = page.locator('.sidebar-head select.computer-picker');
+      if ((await picker.count()) === 0) return false;
+      return (await picker.evaluate((s: HTMLSelectElement) => s.selectedOptions[0]?.textContent ?? '')) === name;
+    },
+    timeoutMs,
+  );
 const machineRow = (page: Page, machine: string): Locator => page.locator('li.tree-machine', { has: page.locator('.tree-machine-name', { hasText: new RegExp(`^${machine}$`) }) });
 const sessionButton = (page: Page, machine: string, name: string | RegExp): Locator =>
   machineRow(page, machine).locator('button.tree-session', { has: page.locator('.tree-session-name', { hasText: name }) });
@@ -300,7 +316,7 @@ describe('the desktop interface against two real daemons', () => {
     step(async () => {
       const file = join(stack.projectA, 'src', 'app.ts');
       await view(B, 'Code');
-      await B.getByLabel('Computer').selectOption({ label: `${aName} (${ANN.name})` });
+      await B.getByLabel('Computer', { exact: true }).selectOption({ label: `${aName} (${ANN.name})` });
       await visible(B.locator('.file-row', { hasText: 'README.md' }), 'A’s files on B');
       // The peer rule: .env is not shown to teammates.
       expect(await B.locator('.file-row', { hasText: /^\.env$/ }).count()).toBe(0);
@@ -405,7 +421,7 @@ describe('the desktop interface against two real daemons', () => {
       await gone(card, 'the machine join answered');
 
       // C's next attempt gets the roster; every page shows Bo's second computer, online.
-      await visible(C.locator('.ws-name', { hasText: 'demo' }), 'C in the workspace', 40_000);
+      await workspaceShown(C, 'demo', 'C in the workspace', 40_000);
       for (const page of [A, B, C]) await visible(machineRow(page, 'bo-laptop').locator('.online-on'), 'bo-laptop online in the tree', 30_000);
       await closeDrawer(A);
       // The join took no use of the invite.
@@ -420,7 +436,7 @@ describe('the desktop interface against two real daemons', () => {
       const settings = join(stack.projectA, '.claude', 'settings.json');
       writeFileSync(settings, '{ "hooks": {} }\n');
       await view(B, 'Code');
-      await B.getByLabel('Computer').selectOption({ label: `${aName} (${ANN.name})` });
+      await B.getByLabel('Computer', { exact: true }).selectOption({ label: `${aName} (${ANN.name})` });
       await B.getByRole('button', { name: 'Refresh the files' }).click();
       const dir = B.locator('.file-row', { hasText: /^\.claude$/ });
       await visible(dir, 'the .claude folder on B');
@@ -513,10 +529,69 @@ describe('the desktop interface against two real daemons', () => {
       await gone(banner, 'the banner dismissed');
     }));
 
+  it('the computers of one account: Bo’s computer without a workspace opens bo-box’s workspace, starts a session there and types into it; blocked on bo-box, its window says the link is lost', () =>
+    step(async () => {
+      // The computers of one account are named by their daemons (here all after the same host name): told apart
+      // by their fingerprints, the start of the machine id.
+      const fingerprintOf = (id: string): string => (id.slice(0, 16).match(/.{4}/g) ?? []).join('-');
+      const bStatus = await stack.b.json<{ machine_name: string; machine_id: string }>(['status']);
+      const bName = bStatus.machine_name;
+      const bPrint = fingerprintOf(bStatus.machine_id);
+      const fourth = await stack.startComputer('d', BO);
+      const D = fourth.page;
+      const dId = (await fourth.daemon.json<{ machine_id: string }>(['status'])).machine_id;
+      // D is in no workspace: its welcome page lists Bo's other computers, bo-box with its workspace.
+      await visible(D.getByRole('heading', { name: 'Welcome to smurg' }), 'the welcome page on D');
+      const card = D.locator('.onboard-card', { has: D.getByRole('heading', { name: 'Your other computers' }) });
+      await visible(card, 'the card of Bo’s other computers on D');
+      const bCard = card.locator('li.computer-card', { hasText: bPrint });
+      const open = bCard.getByRole('button', { name: /^Open demo on / });
+      await visible(open, 'bo-box’s demo with Open', 60_000);
+      await open.click();
+      // The window shows bo-box now, and says so.
+      await visible(D.locator('.viewed-computer', { hasText: `On ${bName}` }), 'D’s top bar says where it is');
+      await visible(D.locator('.viewed-computer', { hasText: bPrint }), 'with bo-box’s fingerprint (another computer has its name)');
+      await workspaceShown(D, 'demo', 'bo-box’s workspace chosen in D’s picker');
+      await visible(machineRow(D, B_NAME), 'bo-box’s tree on D');
+
+      // A session there, started from D's window, and a prompt typed into it.
+      await D.locator('.sidebar-new').click();
+      const dialog = D.locator('dialog');
+      await dialog.getByLabel('Name').fill('from-d');
+      await dialog.getByRole('button', { name: 'Start' }).click();
+      const paneD = pane(D, `${B_NAME}/from-d`);
+      await termShows(paneD, 'fake-claude ready', 'D');
+      await typeInTerminal(D, paneD, 'run: echo typed-on-d-77');
+      await termShows(paneD, '$ echo typed-on-d-77', 'D');
+
+      // It runs on bo-box: bo-box's own daemon lists it, and bo-box's own window shows what D typed.
+      const listed = await stack.b.json<{ sessions: { name: string; machine: string }[] }>(['session', 'list']);
+      expect(listed.sessions.some((s) => s.name === 'from-d')).toBe(true);
+      await view(B, 'Terminals');
+      const onB = sessionButton(B, B_NAME, 'from-d');
+      await visible(onB, 'the session in bo-box’s own tree');
+      await onB.click();
+      await termShows(pane(B, `${B_NAME}/from-d`), '$ echo typed-on-d-77', 'bo-box’s window shows what D typed');
+
+      // Bo blocks D on bo-box (Settings, Your computers): D's window says the link is lost and why.
+      await view(B, 'Settings');
+      await settingsTab(B, 'Your computers');
+      const row = B.locator('li.computer-row', { hasText: fingerprintOf(dId) });
+      await visible(row, 'D in bo-box’s list of computers');
+      await row.getByRole('button', { name: /^Block / }).click();
+      await B.locator('dialog').getByRole('button', { name: 'Block' }).click();
+      await visible(row.locator('.badge', { hasText: 'Blocked here' }), 'D blocked on bo-box');
+      const lost = D.locator('.banner', { hasText: new RegExp(`^The connection to ${bName} · ${bPrint} was lost`) });
+      await visible(lost, 'D’s banner says the link is lost', 30_000);
+      await visible(lost.filter({ hasText: 'blocked this computer' }), 'the banner says why, in bo-box’s words');
+      await visible(lost.getByRole('button', { name: 'Back to this computer' }), 'the way back in the banner');
+      await view(B, 'Terminals');
+    }));
+
   // Last on purpose: it looks back at every scenario above (terminals, the shared editor, the dialogs).
   it('hardening: every page ran with Object.prototype frozen, and no page raised a script error', () =>
     step(async () => {
-      const pages: [string, Page | null][] = [['A', A], ['B', B], ['C', stack.pageC]];
+      const pages: [string, Page | null][] = [['A', A], ['B', B], ['C', stack.pageC], ...stack.more.map(({ daemon, page }): [string, Page] => [daemon.label.toUpperCase(), page])];
       for (const [label, page] of pages) {
         if (!page) continue;
         const state = await page.evaluate(() => {

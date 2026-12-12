@@ -2,6 +2,10 @@
 
 import type { AgentsParams } from "./AgentsParams";
 import type { AgentsResult } from "./AgentsResult";
+import type { ComputerAllowParams } from "./ComputerAllowParams";
+import type { ComputerBlockParams } from "./ComputerBlockParams";
+import type { ComputerLeaveParams } from "./ComputerLeaveParams";
+import type { ComputersResult } from "./ComputersResult";
 import type { DocAwarenessParams } from "./DocAwarenessParams";
 import type { DocCloseParams } from "./DocCloseParams";
 import type { DocOpenParams } from "./DocOpenParams";
@@ -120,6 +124,9 @@ export interface OpTypes {
   "grant.set": { params: GrantSetParams; result: GrantSetResult; auth: "owner" };
   "grant.default": { params: GrantDefaultParams; result: GrantDefaultResult; auth: "owner" };
   "settings.set": { params: SettingsSetParams; result: SettingsResult; auth: "owner" };
+  "computer.allow": { params: ComputerAllowParams; result: ComputersResult; auth: "owner" };
+  "computer.block": { params: ComputerBlockParams; result: ComputersResult; auth: "owner" };
+  "computer.leave": { params: ComputerLeaveParams; result: Empty; auth: "owner" };
   "inbox.list": { params: InboxListParams; result: InboxListResult; auth: "owner" };
   "inbox.answer": { params: InboxAnswerParams; result: Empty; auth: "owner" };
   "inbox.show": { params: InboxShowParams; result: InboxShowResult; auth: "owner" };

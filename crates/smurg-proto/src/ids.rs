@@ -65,6 +65,17 @@ impl WorkspaceId {
     pub fn as_bytes(&self) -> &[u8; 16] {
         &self.0
     }
+
+    /// The id of the room of one account's own computers (section 6a): the first 16 bytes of
+    /// BLAKE2s-256 of `"smurg-own-room/1"` and the account's user id. It names no workspace: the relay
+    /// keeps these rooms apart from the workspaces' rooms, and the id only stands for the room in the
+    /// admission proof and in the Noise prologue of the channels between those computers.
+    pub fn own_room(user: &UserId) -> Self {
+        let h = blake2s(&[b"smurg-own-room/1", user.as_str().as_bytes()]);
+        let mut a = [0u8; 16];
+        a.copy_from_slice(&h[..16]);
+        WorkspaceId(a)
+    }
 }
 
 impl fmt::Display for WorkspaceId {

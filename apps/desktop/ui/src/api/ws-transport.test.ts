@@ -107,6 +107,27 @@ describe('WsTransport', () => {
     expect(ids[2]).toBe('retry-7');
   });
 
+  it('puts `via` in the envelope for another computer and routes the lines that come back with it', async () => {
+    const server = await startServer();
+    const machine = '0123456789abcdef0123456789abcdef';
+    server.answer = (req) => [
+      JSON.stringify({ via: machine, event: 'sessions', data: { workspace: 'ws_x', machine, sessions: [] } }),
+      JSON.stringify({ id: req['id'], ok: true, result: { machine_id: machine }, via: machine }),
+    ];
+    const transport = connect(server);
+    await until(transport, 'connected');
+    const here: string[] = [];
+    const there: string[] = [];
+    transport.onEvent((e) => here.push(e.event));
+    transport.onViaEvent(machine, (e) => there.push(e.event));
+    const result = await transport.request('status', {}, { via: machine });
+    expect(result).toEqual({ machine_id: machine });
+    expect(server.received[0]?.['via']).toBe(machine);
+    expect(Object.keys(server.received[0] ?? {}).sort()).toEqual(['auth', 'id', 'op', 'params', 'via']);
+    expect(there).toEqual(['sessions']);
+    expect(here).toEqual([]);
+  });
+
   it('rejects with the daemon’s error code', async () => {
     const server = await startServer();
     server.answer = (req) => [JSON.stringify({ id: req['id'], ok: false, error: { code: 'forbidden', message: 'typing needs the agent role' } })];

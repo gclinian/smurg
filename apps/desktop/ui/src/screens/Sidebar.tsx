@@ -9,10 +9,11 @@ import { useT, type Key } from '../i18n/i18n.ts';
 import { useStore } from '../state/store.ts';
 import { openSession } from '../state/ui.ts';
 import { Icon } from '../ui/icons.tsx';
-import { Badge, IconButton, OnlineGlyph, Select, StatusGlyph, cx } from '../ui/kit.tsx';
+import { Badge, IconButton, OnlineGlyph, StatusGlyph, cx } from '../ui/kit.tsx';
+import { ComputerPicker } from '../app/Computers.tsx';
 
 export function Sidebar() {
-  const { model, ui } = useApp();
+  const { model, ui, machine } = useApp();
   const t = useT();
   const status = useStore(model.status);
   const workspaceId = useStore(model.workspaceId);
@@ -32,19 +33,7 @@ export function Sidebar() {
   return (
     <nav className="sidebar" aria-label={t('sidebar.label')}>
       <div className="sidebar-head">
-        {workspaces.length > 1 ? (
-          <Select aria-label={t('sidebar.workspace')} value={workspaceId ?? ''} onChange={(e) => void model.selectWorkspace(e.target.value)}>
-            {workspaces.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.damaged ? t('workspace.damagedOption', { name: w.name }) : w.name}
-              </option>
-            ))}
-          </Select>
-        ) : (
-          <span className="ws-name" title={workspace?.folder}>
-            {workspace?.name ?? t('sidebar.noWorkspace')}
-          </span>
-        )}
+        <ComputerPicker />
         {workspace && (
           <span className="ws-relay" title={workspace.online ? t('sidebar.relayOnlineHint') : t('sidebar.relayOfflineHint')}>
             <OnlineGlyph online={workspace.online} />
@@ -70,6 +59,7 @@ export function Sidebar() {
         <footer className="sidebar-foot">
           <Icon name="laptop" size={14} />
           <span className="sidebar-foot-name">{thisMachineName(members, status.machine_name)}</span>
+          {machine !== null && <span className="sidebar-foot-other">{t('computers.footOther')}</span>}
           <span className="sidebar-foot-account">{status.account ? status.account.name : t('sidebar.notLoggedIn')}</span>
         </footer>
       )}
@@ -97,7 +87,7 @@ function MemberNode({ member, thisMachine, members }: { member: MemberView; this
 }
 
 function MachineNode({ machine, thisMachine, members }: { machine: MachineView; thisMachine: string | null; members: readonly MemberView[] }) {
-  const { model, ui } = useApp();
+  const { model, ui, machine: viewed } = useApp();
   const t = useT();
   const sessions = useStore(model.sessions, (all) => all[machine.machine_id]);
   const error = useStore(model.sessionErrors, (all) => all[machine.machine_id]);
@@ -109,7 +99,8 @@ function MachineNode({ machine, thisMachine, members }: { machine: MachineView; 
       <div className="tree-machine-row">
         <OnlineGlyph online={machine.online} />
         <span className="tree-machine-name">{machine.name}</span>
-        {machine.this_machine && <span className="muted">{t('sidebar.thisMachine')}</span>}
+        {/* "This computer" is the one the app runs on: not the other computer of the account the window shows. */}
+        {machine.this_machine && viewed === null && <span className="muted">{t('sidebar.thisMachine')}</span>}
         {mayStart && (
           <IconButton
             icon="plus"

@@ -358,8 +358,15 @@ impl Supervisor {
     }
 
     /// One request over the current connection. `id` is the webview's own id when it retries a request (mail and
-    /// task ids derive from it); otherwise the shell makes a new one.
-    pub async fn request(&self, op: &str, params: Value, id: Option<Value>) -> Result<Value, ErrorBody> {
+    /// task ids derive from it); otherwise the shell makes a new one. `via` is another computer of the owner's
+    /// account that is to run the request.
+    pub async fn request(
+        &self,
+        op: &str,
+        params: Value,
+        id: Option<Value>,
+        via: Option<&str>,
+    ) -> Result<Value, ErrorBody> {
         let connection = lock(&self.current).clone();
         let Some(connection) = connection.filter(|c| c.is_open()) else {
             return Err(ErrorBody::new(
@@ -368,7 +375,7 @@ impl Supervisor {
             ));
         };
         let id = id.unwrap_or_else(|| self.ids.next());
-        connection.request(id, op, params).await
+        connection.request(id, op, params, via).await
     }
 
     /// Runs forever: connect, serve, reconnect. `on_state` gets every state change, `sink` every event line.
@@ -496,7 +503,7 @@ impl Supervisor {
         // Prove the token before telling the webview it is connected.
         match tokio::time::timeout(
             Duration::from_secs(5),
-            connection.request(self.ids.next(), "status", Value::Null),
+            connection.request(self.ids.next(), "status", Value::Null, None),
         )
         .await
         {
@@ -651,7 +658,9 @@ mod tests {
         let (stx, mut srx) = mpsc::unbounded_channel();
         let sup = Supervisor::new();
         assert_eq!(
-            sup.request("status", json!({}), None).await.map_err(|e| e.code),
+            sup.request("status", json!({}), None, None)
+                .await
+                .map_err(|e| e.code),
             Err("daemon_not_running".into())
         );
         tokio::spawn(sup.clone().run(
@@ -673,12 +682,17 @@ mod tests {
         assert!(seen.contains(&ConnectionState::StartingDaemon), "{seen:?}");
         assert_eq!(starts.load(Ordering::SeqCst), 1);
         assert_eq!(
-            sup.request("members", json!({}), None).await,
+            sup.request("members", json!({}), None, None).await,
             Ok(json!({"echo": "members", "token": "tok"}))
         );
         assert_eq!(
-            sup.request("subscribe", json!({"topics": ["sessions"]}), Some(json!("ui-7")))
-                .await,
+            sup.request(
+                "subscribe",
+                json!({"topics": ["sessions"]}),
+                Some(json!("ui-7")),
+                None
+            )
+            .await,
             Ok(json!({"echo": "subscribe", "token": "tok"}))
         );
         let event = tokio::time::timeout(Duration::from_secs(5), erx.recv())
@@ -719,7 +733,7 @@ mod tests {
         };
         while next().await != ConnectionState::Connected {}
         assert_eq!(
-            sup.request("status", json!({}), None).await,
+            sup.request("status", json!({}), None, None).await,
             Ok(json!({"echo": "status", "token": "one"}))
         );
 
@@ -728,7 +742,9 @@ mod tests {
         std::fs::remove_file(&socket).unwrap();
         while !matches!(next().await, ConnectionState::Disconnected { .. }) {}
         assert_eq!(
-            sup.request("status", json!({}), None).await.map_err(|e| e.code),
+            sup.request("status", json!({}), None, None)
+                .await
+                .map_err(|e| e.code),
             Err("daemon_not_running".into())
         );
 
@@ -738,7 +754,7 @@ mod tests {
         tokio::spawn(fake_daemon(UnixListener::bind(&socket).unwrap(), "two", stop));
         while next().await != ConnectionState::Connected {}
         assert_eq!(
-            sup.request("status", json!({}), None).await,
+            sup.request("status", json!({}), None, None).await,
             Ok(json!({"echo": "status", "token": "two"}))
         );
     }

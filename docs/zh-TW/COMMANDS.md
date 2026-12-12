@@ -8,7 +8,7 @@
 |---|---|
 | `smurg setup [--wait [<SECS>]] [--workspace <ID>] [--name <NAME>]` | 在這台電腦上設定 smurg：在背景啟動 daemon、安裝 plugin、開始登入、讓這個 Claude Code 成為 agent，並說明還剩什麼（每個步驟一行、`ready: yes\|no`、一行 `Next:`）。每做完一步就再執行一次；`--wait` 會等登入或加入完成（不給值是 90 秒，最多 110 秒）。`Next:` 那一行是對執行它的人說的：在 Claude Code 裡是對 agent 說（「tell your user: …」），在人自己的終端機裡是對那個人說（這時 agent 和 wake 兩步會寫 `skip … not inside Claude Code`）。daemon 在跑卻 20 秒內沒有回應時，會寫出它的 pid 和記錄的最後幾行；`Next:` 說怎麼停掉它 |
 | `smurg daemon [--background] [--ui-bridge <PORT>]` | 在前景跑 daemon；`--background` 讓它脫離終端機在背景跑，記錄寫在 `run/daemon.log`（daemon 在跑卻 20 秒內沒有回應時會報錯並指出它）；`--ui-bridge` 另外在 127.0.0.1 上用 WebSocket 提供本機 API（開發和測試用） |
-| `smurg status` | daemon 的狀態：這台機器、帳號、進行中的登入或加入、預設授權和工作區 |
+| `smurg status` | daemon 的狀態：這台機器、帳號、進行中的登入或加入、預設授權、工作區，以及你帳號的其他電腦 |
 | `smurg stop` | 停掉 daemon（它的 session 會結束） |
 | `smurg login [--relay <RELAY>] [--no-wait \| --wait <SECS>] [--dev-name <N> --dev-email <E>]` | 登入 relay（在瀏覽器頁面確認代碼），或用 `--dev-name`、`--dev-email` 登入開發用 relay。`--no-wait` 印出網址和代碼就回來；確認之後由 daemon 完成登入。`--wait <SECS>` 最多等這麼久（1 到 110 秒）讓進行中的登入完成 |
 | `smurg logout` | 忘掉 relay 帳號 |
@@ -25,7 +25,10 @@
 | `smurg grant <MEMBER> [--role viewer\|editor\|agent] [--mail ask\|allow]` | 設定一位成員在這台機器上能做什麼（沒給的欄位保持目前的值）。只設一個欄位也會給這位成員一份自己的授權，另一個欄位用目前的值；之後他不再照預設（`--reset` 讓他回到預設）。mail 的設定同時管 mail 和任務 |
 | `smurg grant <MEMBER> --reset` | 拿掉這位成員自己的授權：他重新照這台機器的預設 |
 | `smurg grant --default [--role viewer\|editor] [--mail ask\|allow]` | 設定這台機器給沒有自己授權的成員的預設，所有工作區都適用（沒改過就是 `viewer` 加 mail `allow`；不能是 `agent`）。`smurg grant --default --mail ask` 會讓他們的 mail 和任務先在你的收件匣等著。沒給 `--role` 和 `--mail` 就印出目前的預設 |
-| `smurg settings [--auto-register on\|off] [--approve-messages on\|off]` | 這台機器的設定：預設授權、在工作區資料夾裡打開的 Claude Code 會不會自己成為 agent，以及 plugin 會不會讓 agent 自己的 `send`、`reply`、`task start`、`task done` 不經 Claude Code 詢問就執行（預設開啟；`off` 讓詢問回來） |
+| `smurg settings [--auto-register on\|off] [--approve-messages on\|off] [--own-computers allow\|ask\|off]` | 這台機器的設定：預設授權、在工作區資料夾裡打開的 Claude Code 會不會自己成為 agent、plugin 會不會讓 agent 自己的 `send`、`reply`、`task start`、`task done` 不經 Claude Code 詢問就執行（預設開啟；`off` 讓詢問回來），以及登入同一個帳號的其他電腦哪些可以使用這一台：`allow`（預設：沒被你封鎖的每一台）、`ask`（新的電腦要等 `smurg computers allow`）、`off`（都不行） |
+| `smurg computers` | 用你的帳號登入 smurg 的其他電腦：每一台是否在線上、能不能使用這台電腦、讓不讓這台電腦使用它、它的工作區和機器 id。能使用這台電腦的那一台，可以在這裡做你用 app 能做的事：啟動和關閉 session、在裡面打字、讀寫檔案、改設定。它們靠 relay 的登入找到彼此，不需要任何工作區 |
+| `smurg computers allow <COMPUTER>` | 讓你帳號的一台電腦（名稱或機器 id）使用這一台。`--own-computers` 是 `ask` 時需要，也用來解除封鎖。先把它的 id 和那台電腦上 `smurg status` 印出來的比對一下 |
+| `smurg computers block <COMPUTER>` | 不論設定為何，都不讓你帳號的某台電腦使用這一台；它在這裡開著的東西會立刻關閉 |
 | `smurg inbox` | 收件匣：被擋下的 mail 和任務、寄給你的 mail、需要你處理的 session（太長的內文和任務說明會截短） |
 | `smurg inbox show <ITEM>` | 完整顯示一個項目 |
 | `smurg inbox answer <ITEM> allow\|always\|deny\|dismiss` | 回覆收件匣裡的一個項目：`allow`、`always`、`deny`（被擋下的 mail 和任務、機器加入）或 `dismiss` |

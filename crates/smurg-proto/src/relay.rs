@@ -380,6 +380,29 @@ pub mod paths {
     pub const JOIN_PREFIX: &str = "/join/";
     /// `GET`: prefix of the room socket (`/ws/<workspace id>?key=<machine public key>`).
     pub const WS_PREFIX: &str = "/ws/";
+    /// `GET` (bearer): the room socket of the caller's own computers (`/ws/own?key=<machine public
+    /// key>`, section 6a). `own` is no workspace id, so a relay without these rooms answers `404`.
+    pub const OWN_ROOM: &str = "/ws/own";
+    /// `POST` (bearer): get an identity token for the room of the caller's own computers.
+    pub const OWN_IDENTITY: &str = "/api/identity/own";
+}
+
+/// The path and query of the room socket of an account's own computers: `/ws/own?key=<the machine's
+/// X25519 public key, base64url>` (plus `&token=…` for the dev relay). The relay puts the socket into
+/// the room of the bearer's account and of no other; the admission proof is the one of a workspace's
+/// room, with [`WorkspaceId::own_room`] in the place of the workspace id.
+pub fn own_ws_path(machine_key: &[u8; 32], token: Option<&str>) -> String {
+    let key = b64::url_encode(machine_key);
+    match token {
+        Some(t) => format!("{}?key={key}&token={t}", paths::OWN_ROOM),
+        None => format!("{}?key={key}", paths::OWN_ROOM),
+    }
+}
+
+/// The audience of an identity token for the room of an account's own computers: `smurg:own:<user
+/// id>`. No workspace's audience ([`identity_audience`]) can be equal to it.
+pub fn own_audience(user: &UserId) -> String {
+    format!("smurg:own:{user}")
 }
 
 /// The room socket path and query: `/ws/<workspace_id>?key=<the machine's X25519 public key,
@@ -472,7 +495,15 @@ pub struct IdentityRequest {
     pub machine_id: MachineId,
 }
 
-/// Response of `POST /api/identity`.
+/// Body of `POST /api/identity/own`: the token's `sub` is the caller's account, its audience
+/// [`own_audience`] of that account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnIdentityRequest {
+    /// The caller's machine (the token's `mk`).
+    pub machine_id: MachineId,
+}
+
+/// Response of `POST /api/identity` and of `POST /api/identity/own`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentityResponse {
     /// The identity token (an EdDSA JWT with [`IdentityClaims`]).

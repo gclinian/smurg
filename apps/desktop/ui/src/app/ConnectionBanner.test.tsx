@@ -16,7 +16,8 @@ describe('the workspace banner', () => {
     expect(banner.textContent).toContain('The workspace old-prototype cannot be used');
     expect(banner.textContent).toContain('roster.bin: the signature does not verify');
     expect(banner.textContent).toContain('Nothing was deleted.');
-    expect(mock.log.some((l) => l.op === 'members' || l.op === 'subscribe')).toBe(false);
+    // Only the account's computers are followed (they belong to no workspace).
+    expect(mock.log.some((l) => l.op === 'members' || (l.op === 'subscribe' && JSON.stringify(l.params) !== '{"topics":["computers"]}'))).toBe(false);
     expect(services.model.load.get().state).toBe('ready');
   });
 

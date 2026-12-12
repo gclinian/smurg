@@ -25,8 +25,8 @@ use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::routing::any;
 use futures_util::{SinkExt, StreamExt};
 use smurg_proto::SigningKey;
-use smurg_proto::ids::WorkspaceId;
-use smurg_proto::relay::{BYE_GOING_AWAY, Jwks, MAX_FRAME_BYTES};
+use smurg_proto::ids::{UserId, WorkspaceId};
+use smurg_proto::relay::{BYE_GOING_AWAY, BYE_UNAUTHORIZED, Jwks, MAX_FRAME_BYTES, RelayMsg};
 use smurg_relay_core::http::MAX_BODY_BYTES;
 use smurg_relay_core::memory::MemoryStorage;
 use smurg_relay_core::platform::{Random, SystemClock};
@@ -90,7 +90,7 @@ impl std::fmt::Debug for DevRelayConfig {
 #[derive(Debug)]
 pub struct RelayHandle {
     /// `http://127.0.0.1:<port>` (no trailing slash): the issuer and the base of every route; the
-    /// room socket is at `ws://…/ws/<id>`.
+    /// room socket is at `ws://…/ws/<id>`, the room of an account's own computers at `ws://…/ws/own`.
     pub url: String,
     /// The bound address.
     pub addr: SocketAddr,
@@ -180,9 +180,27 @@ impl RoomState {
     }
 }
 
+/// The key of a room. An own room is keyed by its account, so it can never be the entry of a
+/// workspace's room, even when a workspace is claimed under the id derived from that account.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum RoomKey {
+    Workspace(WorkspaceId),
+    Own(UserId),
+}
+
+impl RoomKey {
+    fn of(admission: &Admission) -> RoomKey {
+        if admission.own {
+            RoomKey::Own(admission.owner_user.clone())
+        } else {
+            RoomKey::Workspace(admission.workspace)
+        }
+    }
+}
+
 struct AppState {
     relay: Relay<MemoryStorage, NoOidc>,
-    rooms: Mutex<HashMap<WorkspaceId, RoomState>>,
+    rooms: Mutex<HashMap<RoomKey, RoomState>>,
     next_conn: AtomicU64,
 }
 
@@ -380,7 +398,7 @@ async fn prove_key(
 
 async fn run_socket(state: Shared, admission: Admission, socket: WebSocket) {
     let conn = state.next_conn.fetch_add(1, Ordering::Relaxed);
-    let ws = admission.workspace;
+    let ws = RoomKey::of(&admission);
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::channel::<Out>(SEND_QUEUE);
 
@@ -414,19 +432,35 @@ async fn run_socket(state: Shared, admission: Admission, socket: WebSocket) {
         let Ok(mut rooms) = state.rooms.lock() else {
             return;
         };
-        let rs = rooms.entry(ws).or_insert_with(|| RoomState {
+        let rs = rooms.entry(ws.clone()).or_insert_with(|| RoomState {
             room: Room::new(admission.owner_user.clone()),
             senders: HashMap::new(),
         });
-        rs.senders.insert(conn, tx);
-        let c = rs
-            .room
-            .connect(conn, admission.account.user.clone(), admission.machine);
-        rs.run(c.effects);
-        if c.accepted.is_none() {
-            rs.senders.remove(&conn);
+        // Only the account of an own room enters it. The admission gives this already; checked again
+        // here so that a change of the routing cannot put two accounts into one own room.
+        if admission.own && !(admission.fits_own_room() && rs.room.owner_user() == &admission.account.user) {
+            let reason = "not this account's room";
+            let bye = RelayMsg::Bye {
+                code: BYE_UNAUTHORIZED,
+                reason: reason.into(),
+            };
+            let _ = tx.try_send(Out::Frame(Frame::Text(bye.to_json().unwrap_or_default())));
+            let _ = tx.try_send(Out::Close(BYE_UNAUTHORIZED, reason.into()));
+            if rs.room.is_empty() {
+                rooms.remove(&ws);
+            }
+            false
+        } else {
+            rs.senders.insert(conn, tx);
+            let c = rs
+                .room
+                .connect(conn, admission.account.user.clone(), admission.machine);
+            rs.run(c.effects);
+            if c.accepted.is_none() {
+                rs.senders.remove(&conn);
+            }
+            c.accepted.is_some()
         }
-        c.accepted.is_some()
     };
 
     if accepted {

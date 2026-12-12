@@ -233,6 +233,10 @@ impl StatePaths {
     pub fn credentials(&self) -> PathBuf {
         self.root.join("credentials.json")
     }
+    /// `computers.json`: the other computers of the account that this one has met.
+    pub fn computers(&self) -> PathBuf {
+        self.root.join("computers.json")
+    }
     /// `plugin/`: the plugin directory of the sessions smurg starts (`claude --plugin-dir`).
     pub fn plugin(&self) -> PathBuf {
         self.root.join("plugin")

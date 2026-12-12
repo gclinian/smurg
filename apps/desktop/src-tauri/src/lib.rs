@@ -3,8 +3,9 @@
 //! - finds the state directory and keeps one connection to the daemon's socket, starting `smurg daemon` when
 //!   none answers (in the environment of the person's login shell, [`login_env`]) and reconnecting with backoff
 //!   ([`supervisor`]);
-//! - `request {op, params, id?}`: the shell adds the id (unless the webview retries with its own) and the owner
-//!   auth, writes one line, and resolves with the result or rejects with `{code, message}` ([`bridge`]);
+//! - `request {op, params, id?, via?}`: the shell adds the id (unless the webview retries with its own) and the
+//!   owner auth, writes one line, and resolves with the result or rejects with `{code, message}` ([`bridge`]);
+//!   `via`, a machine id checked by the shell, hands the request to another computer of the owner's account;
 //! - forwards every event line to the webview as `smurg:event`, and every connection change as
 //!   `smurg:connection`;
 //! - hands `smurg://` links (invites) to the webview as `smurg:deep-link` (and `take_pending_link` for a link
@@ -42,17 +43,18 @@ struct Shell {
     pending_link: Mutex<Option<String>>,
 }
 
-/// One local API request with the owner's auth.
+/// One local API request with the owner's auth; `via` names another computer of the account that runs it.
 #[tauri::command]
 async fn request(
     shell: tauri::State<'_, Shell>,
     op: String,
     params: Option<Value>,
     id: Option<Value>,
+    via: Option<String>,
 ) -> Result<Value, ErrorBody> {
     shell
         .supervisor
-        .request(&op, params.unwrap_or(Value::Null), id)
+        .request(&op, params.unwrap_or(Value::Null), id, via.as_deref())
         .await
 }
 

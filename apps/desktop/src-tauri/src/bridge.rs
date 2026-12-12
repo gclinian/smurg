@@ -16,7 +16,9 @@ use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{Mutex, Notify, oneshot};
 
-use crate::protocol::{ErrorBody, ServerLine, encode_request, id_key, parse_server_line, valid_op};
+use crate::protocol::{
+    ErrorBody, ServerLine, encode_request, id_key, parse_server_line, valid_machine_id, valid_op,
+};
 
 /// Where event lines go (`{event, data}` values).
 pub type EventSink = Arc<dyn Fn(Value) + Send + Sync>;
@@ -127,10 +129,25 @@ impl Connection {
     }
 
     /// Sends one request and waits for its response. No timeout of its own: `login.wait` and `mail.check
-    /// --wait` legitimately block; a closed socket ends every wait.
-    pub async fn request(&self, id: Value, op: &str, params: Value) -> Result<Value, ErrorBody> {
+    /// --wait` legitimately block; a closed socket ends every wait. `via` hands the request to another
+    /// computer of the owner's account; its response comes back with the same id.
+    pub async fn request(
+        &self,
+        id: Value,
+        op: &str,
+        params: Value,
+        via: Option<&str>,
+    ) -> Result<Value, ErrorBody> {
         if !valid_op(op) {
             return Err(ErrorBody::new("bad_request", format!("not an op name: {op:?}")));
+        }
+        if let Some(machine) = via
+            && !valid_machine_id(machine)
+        {
+            return Err(ErrorBody::new(
+                "bad_request",
+                format!("not a machine id: {machine:?}"),
+            ));
         }
         let key = id_key(&id)
             .ok_or_else(|| ErrorBody::new("bad_request", "a request id is a number or a string"))?;
@@ -151,7 +168,7 @@ impl Connection {
             }
             pending.insert(key.clone(), tx);
         }
-        let line = encode_request(&id, op, params, &self.token);
+        let line = encode_request(&id, op, params, &self.token, via);
         let written = {
             let mut writer = self.writer.lock().await;
             match writer.write_all(line.as_bytes()).await {
@@ -259,9 +276,9 @@ mod tests {
         let (sink, mut events) = collecting_sink();
         let conn = Connection::connect(&path, "secret".into(), sink).await.unwrap();
         let ids = IdSource::new();
-        let (ra, rb) = tokio::join!(conn.request(ids.next(), "status", Value::Null), async {
+        let (ra, rb) = tokio::join!(conn.request(ids.next(), "status", Value::Null, None), async {
             tokio::time::sleep(Duration::from_millis(10)).await;
-            conn.request(ids.next(), "session.list", json!({"machine": "m1"}))
+            conn.request(ids.next(), "session.list", json!({"machine": "m1"}), None)
                 .await
         });
         assert_eq!(ra, Ok(json!({"version": "0.8.0"})));
@@ -294,10 +311,10 @@ mod tests {
         let conn = Connection::connect(&path, "t".into(), sink).await.unwrap();
         let ids = IdSource::new();
         assert_eq!(
-            conn.request(ids.next(), "session.input", json!({})).await,
+            conn.request(ids.next(), "session.input", json!({}), None).await,
             Err(ErrorBody::new("forbidden", "no grant"))
         );
-        let waiting = conn.request(ids.next(), "login.wait", json!({}));
+        let waiting = conn.request(ids.next(), "login.wait", json!({}), None);
         let result = tokio::time::timeout(Duration::from_secs(5), waiting)
             .await
             .unwrap();
@@ -307,7 +324,7 @@ mod tests {
             .unwrap();
         assert!(!conn.is_open());
         assert_eq!(
-            conn.request(ids.next(), "status", json!({}))
+            conn.request(ids.next(), "status", json!({}), None)
                 .await
                 .map_err(|e| e.code),
             Err("unavailable".to_owned())
@@ -322,15 +339,62 @@ mod tests {
         let accept = tokio::spawn(async move { listener.accept().await.map(|_| ()) });
         let (sink, _events) = collecting_sink();
         let conn = Connection::connect(&path, "t".into(), sink).await.unwrap();
-        let res = conn.request(json!(1), "status\n{\"x\":1}", json!({})).await;
+        let res = conn.request(json!(1), "status\n{\"x\":1}", json!({}), None).await;
         assert_eq!(res.map_err(|e| e.code), Err("bad_request".to_owned()));
         assert_eq!(
-            conn.request(json!(null), "status", json!({}))
+            conn.request(json!(null), "status", json!({}), None)
                 .await
                 .map_err(|e| e.code),
             Err("bad_request".into())
         );
+        for bad in ["", "ABC", "0123456789abcdef0123456789abcdef\n{\"op\":\"stop\"}"] {
+            assert_eq!(
+                conn.request(json!(2), "status", json!({}), Some(bad))
+                    .await
+                    .map_err(|e| e.code),
+                Err("bad_request".into()),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(conn.waiting(), 0);
         accept.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_request_with_via_gets_the_response_that_carries_via() {
+        let (_dir, path) = temp_socket("via");
+        let listener = UnixListener::bind(&path).unwrap();
+        let machine = "0123456789abcdef0123456789abcdef";
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut lines = BufReader::new(read).lines();
+            let a: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(a["via"], machine);
+            assert_eq!(a["auth"], json!({"owner": "t"}));
+            // The other computer's event first, then its response: both carry `via`.
+            let event = json!({"via": machine, "event": "sessions", "data": {"sessions": []}});
+            let reply = json!({"id": a["id"], "ok": true, "result": {"machine_id": machine}, "via": machine});
+            write
+                .write_all(format!("{event}\n{reply}\n").as_bytes())
+                .await
+                .unwrap();
+            let _ = lines.next_line().await;
+        });
+        let (sink, mut events) = collecting_sink();
+        let conn = Connection::connect(&path, "t".into(), sink).await.unwrap();
+        let ids = IdSource::new();
+        assert_eq!(
+            conn.request(ids.next(), "status", Value::Null, Some(machine))
+                .await,
+            Ok(json!({"machine_id": machine}))
+        );
+        assert_eq!(
+            events.recv().await,
+            Some(json!({"via": machine, "event": "sessions", "data": {"sessions": []}}))
+        );
+        drop(conn);
+        server.abort();
     }
 
     #[test]

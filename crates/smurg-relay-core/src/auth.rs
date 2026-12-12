@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use smurg_proto::ids::{MachineId, UserId, WorkspaceId};
 use smurg_proto::relay::{
     CLOCK_LEEWAY_SECS, IDENTITY_TOKEN_TTL_SECS, IdentityClaims, Jwk, Jwks, SESSION_AUDIENCE,
-    SESSION_TOKEN_TTL_SECS, SessionClaims, identity_audience, jwt_sign, jwt_verify,
+    SESSION_TOKEN_TTL_SECS, SessionClaims, identity_audience, jwt_sign, jwt_verify, own_audience,
 };
 use smurg_proto::{Error as ProtoError, SigningKey, VerifyingKey};
 use std::fmt;
@@ -263,12 +263,33 @@ pub fn issue_identity(
     machine: &MachineId,
     now_secs: u64,
 ) -> Result<String, ProtoError> {
+    sign_identity(config, account, identity_audience(workspace), machine, now_secs)
+}
+
+/// Signs an identity token for `account` on `machine` in the room of the account's own computers
+/// (audience [`own_audience`] of the account), valid for [`IDENTITY_TOKEN_TTL_SECS`].
+pub fn issue_own_identity(
+    config: &RelayConfig,
+    account: &Account,
+    machine: &MachineId,
+    now_secs: u64,
+) -> Result<String, ProtoError> {
+    sign_identity(config, account, own_audience(&account.user), machine, now_secs)
+}
+
+fn sign_identity(
+    config: &RelayConfig,
+    account: &Account,
+    aud: String,
+    machine: &MachineId,
+    now_secs: u64,
+) -> Result<String, ProtoError> {
     let claims = IdentityClaims {
         iss: config.issuer.clone(),
         sub: account.user.clone(),
         name: account.name.clone(),
         email: account.email.clone(),
-        aud: identity_audience(workspace),
+        aud,
         mk: *machine,
         exp: now_secs + IDENTITY_TOKEN_TTL_SECS,
     };

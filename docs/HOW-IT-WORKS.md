@@ -279,10 +279,33 @@ or `.kube` (the exact rules are in the [security model](SECURITY-MODEL.md)). In
 the app, code mode shows another machine's files; from a terminal, `smurg files list` and `smurg files read`
 (`--machine <name>`) do the same. A peer has at most 16 documents open on one machine.
 
+## Your other computers
+
+Every computer where you logged in to smurg with the same account can use the others, with no workspace in
+common. The app on your laptop then shows the workspaces of your server and works there as it works here: it
+lists and starts sessions, shows their terminals and takes what you type, opens files and worktrees, and shows
+that computer's inbox, members and settings. The server needs only the command (`smurg setup`, then the login);
+it needs no screen.
+
+How: while logged in, each daemon sits in a room at the relay that belongs to your account alone. Two of your
+computers make an encrypted channel through it and show each other a token of the relay that says "this key is a
+computer of this account". After that the app on one computer sends its requests to the daemon of the other,
+which runs them as if its own app had asked. `smurg computers` lists the computers, whether each is online, and
+whether each lets the other in.
+
+By default a computer lets in every computer of your account. `smurg settings --own-computers ask` makes a new
+one wait until you allow it (`smurg computers allow <name>`), `off` lets none in, and `smurg computers block
+<name>` keeps one out. What the default means for your security is said in
+[the security model](SECURITY-MODEL.md#your-other-computers).
+
+What does not go this way: a Claude Code you started yourself (a registered session) has no terminal that smurg
+can show, on any computer, so the app lists it and sends it mail and tasks but cannot show it. Stopping a daemon
+and logging it in or out are done on that computer itself.
+
 ## The relay
 
 The relay connects machines. A machine logs in (Google in production, a dev login on a development relay), joins
-the workspace's room, and sends bytes addressed to another machine. Everything between two machines is inside an
+the workspace's room (and the room of its account's own computers), and sends bytes addressed to another machine. Everything between two machines is inside an
 encrypted Noise channel; the relay sees who connects, sizes and timing, never content. Before a machine enters a
 room it proves to the relay that it holds the key of its machine id, so no one can take another machine's place.
 The relay does not know the roster, so anyone with an account there who knows a workspace id can still see who is

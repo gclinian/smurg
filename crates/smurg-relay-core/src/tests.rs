@@ -10,8 +10,10 @@ use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use smurg_proto::SigningKey;
-use smurg_proto::ids::{MachineId, WorkspaceId};
-use smurg_proto::relay::{IdentityClaims, Jwks, identity_audience, jwt_verify_jwks, x25519_public_key};
+use smurg_proto::ids::{MachineId, UserId, WorkspaceId};
+use smurg_proto::relay::{
+    IdentityClaims, Jwks, identity_audience, jwt_verify_jwks, own_audience, x25519_public_key,
+};
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -507,6 +509,152 @@ fn room_admission() {
     assert_eq!(t.send(bearer(Request::new("GET", &path), &tok)).status, 426);
 }
 
+#[test]
+fn own_room_admission() {
+    let mut t = T::new(true, false);
+    let tok = t.dev_token("ann@example.com");
+    let ann = UserId::new("dev:ann@example.com").unwrap();
+    let key = x25519_public_key(&[4; 32]);
+    let m = MachineId::from_noise_key(&key);
+    let path = format!("/ws/own?key={}", BASE64_URL_SAFE_NO_PAD.encode(key));
+    let admit = |t: &T, req: Request| block_on(t.relay.admit(&req));
+    // no claim anywhere: admitted, in the room derived from the account
+    let a = admit(&t, bearer(Request::new("GET", &path), &tok)).unwrap();
+    assert!(a.own);
+    assert_eq!(a.workspace, WorkspaceId::own_room(&ann));
+    assert_eq!((a.machine, a.machine_key), (m, key));
+    assert_eq!((&a.account.user, &a.owner_user), (&ann, &ann));
+    assert!(a.fits_own_room());
+    // the claim record of the derived id is never looked up: claiming it changes nothing
+    let bob = t.dev_token("bob@example.com");
+    let r = t.send(bearer(
+        Request::new("POST", "/api/workspaces").json(&json!({"workspace_id": a.workspace})),
+        &bob,
+    ));
+    assert_eq!(r.status, 200);
+    let again = admit(&t, bearer(Request::new("GET", &path), &tok)).unwrap();
+    assert_eq!((again.own, &again.owner_user), (true, &ann));
+    // and the workspace room of that id stays a workspace room, claimed by bob
+    let wpath = format!("/ws/{}?key={}", a.workspace, BASE64_URL_SAFE_NO_PAD.encode(key));
+    let w = admit(&t, bearer(Request::new("GET", &wpath), &tok)).unwrap();
+    assert!(!w.own);
+    assert_eq!(w.owner_user.as_str(), "dev:bob@example.com");
+    // another account gets its own room
+    let b = admit(&t, bearer(Request::new("GET", &path), &bob)).unwrap();
+    assert_eq!(b.workspace, WorkspaceId::own_room(&b.account.user));
+    assert_ne!(b.workspace, a.workspace);
+    // a mixed-up admission does not fit an own room
+    let mut wrong = a.clone();
+    wrong.owner_user = b.account.user.clone();
+    assert!(!wrong.fits_own_room());
+    let mut wrong = a.clone();
+    wrong.workspace = b.workspace;
+    assert!(!wrong.fits_own_room());
+    // bearer checks as for a workspace room
+    assert_eq!(admit(&t, Request::new("GET", &path)).unwrap_err().status, 401);
+    assert_eq!(
+        admit(&t, bearer(Request::new("GET", &path), "x.y.z"))
+            .unwrap_err()
+            .status,
+        401
+    );
+    let qpath = format!("{path}&token={tok}");
+    assert_eq!(admit(&t, Request::new("GET", &qpath)).unwrap_err().status, 401);
+    let mut cfg = t.relay.config().clone();
+    cfg.query_token = true;
+    let storage = t.relay.storage().clone();
+    t.relay = Relay::new(
+        cfg,
+        storage,
+        t.oidc.clone(),
+        Box::new(FakeClock(t.clock.clone())),
+        Box::new(Counter(AtomicU64::new(9))),
+    );
+    assert!(admit(&t, Request::new("GET", &qpath)).unwrap().own);
+    // the key as for a workspace room
+    assert_eq!(
+        admit(&t, bearer(Request::new("GET", "/ws/own?key=zz"), &tok))
+            .unwrap_err()
+            .status,
+        400
+    );
+    let old = admit(
+        &t,
+        bearer(Request::new("GET", &format!("/ws/own?machine={m}")), &tok),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (old.status, T::json(&old)["error"].clone()),
+        (400, json!("protocol_mismatch"))
+    );
+    // only the exact path: everything else that is no workspace id is still 404
+    for bad in ["/ws/ownx", "/ws/own/", "/ws/own/x", "/ws/OWN", "/ws/", "/ws/nope"] {
+        let r = admit(
+            &t,
+            bearer(
+                Request::new(
+                    "GET",
+                    &format!("{bad}?key={}", BASE64_URL_SAFE_NO_PAD.encode(key)),
+                ),
+                &tok,
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (r.status, T::json(&r)["error"].clone()),
+            (404, json!("invalid_id")),
+            "{bad}"
+        );
+    }
+    // the route itself through handle(): 426 when admitted, 405 for another method
+    assert_eq!(t.send(bearer(Request::new("GET", &path), &tok)).status, 426);
+    assert_eq!(t.send(bearer(Request::new("POST", &path), &tok)).status, 405);
+}
+
+#[test]
+fn own_identity_token() {
+    let t = T::new(true, false);
+    let ann = t.dev_token("ann@example.com");
+    let req = json!({"machine_id": MachineId::from_bytes([9; 16])});
+    // a bearer is required; the body must be right
+    assert_eq!(
+        t.send(Request::new("POST", "/api/identity/own").json(&req))
+            .status,
+        401
+    );
+    assert_eq!(
+        t.send(bearer(Request::new("POST", "/api/identity/own").body("{"), &ann))
+            .status,
+        400
+    );
+    assert_eq!(
+        t.send(bearer(Request::new("GET", "/api/identity/own"), &ann))
+            .status,
+        405
+    );
+    // no claim is needed
+    let r = t.send(bearer(Request::new("POST", "/api/identity/own").json(&req), &ann));
+    assert_eq!(r.status, 200, "{}", r.text());
+    let tok = T::json(&r)["identity_token"].as_str().unwrap().to_string();
+    let jwks: Jwks =
+        serde_json::from_slice(&t.send(Request::new("GET", "/.well-known/jwks.json")).body).unwrap();
+    let user = UserId::new("dev:ann@example.com").unwrap();
+    let c: IdentityClaims = jwt_verify_jwks(&tok, &jwks, &own_audience(&user), T0 / 1000).unwrap();
+    assert_eq!(c.sub, user);
+    assert_eq!(c.aud, "smurg:own:dev:ann@example.com");
+    assert_eq!(c.mk, MachineId::from_bytes([9; 16]));
+    assert_eq!(c.iss, ISSUER);
+    assert_eq!((c.name.as_str(), c.email.as_str()), ("N", "ann@example.com"));
+    assert_eq!(c.exp, T0 / 1000 + smurg_proto::relay::IDENTITY_TOKEN_TTL_SECS);
+    // it is no token of a workspace, nor of another account's own room
+    let ws_of_own = WorkspaceId::own_room(&user);
+    assert!(
+        jwt_verify_jwks::<IdentityClaims>(&tok, &jwks, &identity_audience(&ws_of_own), T0 / 1000).is_err()
+    );
+    let bob = UserId::new("dev:bob@example.com").unwrap();
+    assert!(jwt_verify_jwks::<IdentityClaims>(&tok, &jwks, &own_audience(&bob), T0 / 1000).is_err());
+}
+
 fn location_params(r: &Response) -> Vec<(String, String)> {
     let loc = r.header_value("location").unwrap();
     parse_urlencoded(loc.split_once('?').unwrap().1)
@@ -624,7 +772,6 @@ mod admission {
     use crate::admission::{PROOF_TIMEOUT_MS, PendingProof, ProofOutcome, SocketState};
     use crate::room::{Effect, Frame, Room};
     use crate::router::{Admission, account_limits};
-    use smurg_proto::ids::UserId;
     use smurg_proto::relay::{BYE_REPLACED, BYE_UNAUTHORIZED, Bytes32, MachineMsg, RelayMsg, admission_mac};
 
     fn user(s: &str) -> UserId {
@@ -639,6 +786,7 @@ mod admission {
             machine_key: key,
             account: crate::auth::dev_account(who, &format!("{who}@example.com")).unwrap(),
             owner_user: user("dev:owner@example.com"),
+            own: false,
         }
     }
 
@@ -852,6 +1000,105 @@ mod admission {
         assert_eq!(ok, account_limits::ROOM_ATTEMPTS_PER_ACCOUNT_WORKSPACE);
         assert_eq!(admit(&member).unwrap_err().status, 429);
         assert!(admit(&tok).is_ok());
+    }
+
+    #[test]
+    fn own_room_proof_and_limits() {
+        let t = T::new(true, false);
+        let tok = t.dev_token("ann@example.com");
+        let other = t.dev_token("bob@example.com");
+        let secret = [5; 32];
+        let key = x25519_public_key(&secret);
+        let path = format!("/ws/own?key={}", BASE64_URL_SAFE_NO_PAD.encode(key));
+        let admit = |tk: &str| block_on(t.relay.admit(&bearer(Request::new("GET", &path), tk)));
+        // the proof is made over the derived id, as the machine computes it
+        let a = admit(&tok).unwrap();
+        let own_id = WorkspaceId::own_room(&a.account.user);
+        let (p, rk, n) = start(1, &a);
+        assert_eq!(p.workspace, own_id);
+        refused_with_4006(&p.on_text(&prove(&secret, &ws(), &rk, &n), T0));
+        assert_eq!(
+            p.on_text(&prove(&secret, &own_id, &rk, &n), T0),
+            ProofOutcome::Proven {
+                user: a.account.user.clone(),
+                machine: a.machine
+            }
+        );
+        // failed proofs block that account's own room, not another account's
+        for _ in 0..account_limits::FAILED_PROOFS_PER_ACCOUNT_WORKSPACE {
+            block_on(t.relay.note_failed_proof(&a.account.user, &a.workspace)).unwrap();
+        }
+        let r = admit(&tok).unwrap_err();
+        assert_eq!(r.status, 429);
+        assert!(r.header_value("retry-after").is_some());
+        assert!(admit(&other).is_ok());
+        t.advance(crate::device::limits::WINDOW_MS);
+        // attempts: 120 per account and room per window (one used above, before the block)
+        let mut ok = 0;
+        while admit(&tok).is_ok() {
+            ok += 1;
+            assert!(ok <= account_limits::ROOM_ATTEMPTS_PER_ACCOUNT_WORKSPACE);
+        }
+        assert_eq!(ok, account_limits::ROOM_ATTEMPTS_PER_ACCOUNT_WORKSPACE);
+        assert_eq!(admit(&tok).unwrap_err().status, 429);
+        assert!(admit(&other).is_ok());
+    }
+
+    #[test]
+    fn own_identity_tokens_share_the_window() {
+        let t = T::new(true, false);
+        let tok = t.dev_token("ann@example.com");
+        let id = WorkspaceId::from_random_bytes([0x44; 16]);
+        assert_eq!(
+            t.send(bearer(
+                Request::new("POST", "/api/workspaces").json(&json!({"workspace_id": id})),
+                &tok,
+            ))
+            .status,
+            200
+        );
+        let mk = MachineId::from_bytes([1; 16]);
+        let ident = || {
+            t.send(bearer(
+                Request::new("POST", "/api/identity").json(&json!({"workspace_id": id, "machine_id": mk})),
+                &tok,
+            ))
+        };
+        let own = || {
+            t.send(bearer(
+                Request::new("POST", "/api/identity/own").json(&json!({"machine_id": mk})),
+                &tok,
+            ))
+        };
+        let half = account_limits::IDENTITY_TOKENS_PER_ACCOUNT / 2;
+        for _ in 0..half {
+            assert_eq!(ident().status, 200);
+        }
+        for _ in half..account_limits::IDENTITY_TOKENS_PER_ACCOUNT {
+            assert_eq!(own().status, 200);
+        }
+        for r in [own(), ident()] {
+            assert_eq!(r.status, 429);
+            assert!(r.header_value("retry-after").is_some());
+            assert!(
+                T::json(&r)["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("identity tokens")
+            );
+        }
+        // another account is not affected
+        let other = t.dev_token("bob@example.com");
+        assert_eq!(
+            t.send(bearer(
+                Request::new("POST", "/api/identity/own").json(&json!({"machine_id": mk})),
+                &other,
+            ))
+            .status,
+            200
+        );
+        t.advance(crate::device::limits::WINDOW_MS);
+        assert_eq!(own().status, 200);
     }
 
     #[test]

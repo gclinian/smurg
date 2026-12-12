@@ -1,7 +1,8 @@
 // The daemon's `--ui-bridge` WebSocket (DESIGN.md section 12): `ws://127.0.0.1:<port>/?token=<owner token>`, one
 // JSON message per frame (a frame holding several newline-separated messages is read too), exactly the socket's
 // envelope: request `{id, op, params, auth}` with `auth = {owner: <token>}`, response `{id, ok, result | error}`,
-// event `{event, data}`. Reconnects with backoff; requests made while disconnected fail with `unavailable`.
+// event `{event, data}`; `via` on a request for another computer of the account, and on every line that came back
+// from one. Reconnects with backoff; requests made while disconnected fail with `unavailable`.
 import type { OpName, RequestId } from './generated/index.ts';
 import {
   BaseTransport,
@@ -152,7 +153,9 @@ export class WsTransport extends BaseTransport {
     return new Promise<Result<O>>((resolve, reject) => {
       this.pending.set(keyOf(id), { resolve: resolve as (value: unknown) => void, reject });
       try {
-        socket.send(JSON.stringify({ id, op, params, auth: { owner: this.options.token } }));
+        const envelope: Record<string, unknown> = { id, op, params, auth: { owner: this.options.token } };
+        if (options?.via !== undefined) envelope['via'] = options.via;
+        socket.send(JSON.stringify(envelope));
       } catch (error) {
         this.pending.delete(keyOf(id));
         reject(new TransportError('unavailable', error instanceof Error ? error.message : String(error)));

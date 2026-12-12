@@ -65,6 +65,7 @@ Words used everywhere (the glossary):
 | roster | the signed list of a workspace's members and machines |
 | grant | what a machine's owner lets another member do on that machine |
 | inbox | the list of things that wait for one person |
+| own room | the relay room of one account's own machines, without any workspace; over it one machine uses another's local API (section 6a) |
 
 ## 3. Trust model
 
@@ -72,8 +73,9 @@ Words used everywhere (the glossary):
 |---|---|---|
 | A machine's daemon | everything on its own computer; the only authority for its sessions, files and grants | anything about another machine |
 | The workspace key (on the owner's machine) | who is a member and which machines belong to whom (the roster) | what happens on any machine |
-| The relay | availability; saying who logged in (a signed identity token) | content, the roster, any machine's identity |
+| The relay | availability; saying who logged in (a signed identity token); with the default `own_computers: allow`, that word also decides which machines may use a machine as its owner (section 6a) | content, the roster, any machine's identity in a workspace |
 | Another member's machine | being the machine the roster says it is (its Noise key) | everything it asks for: every request is checked against the grant its member has here |
+| Another machine of the same account (section 6a) | with `own_computers: allow` (the default), or once the owner allowed it here: everything the owner may do through this machine's local API | with `ask`, anything before the owner allowed it here; with `off`, or once blocked, anything |
 | An agent (the model in a `claude` session) | nothing more than Claude Code's own permission rules allow on that computer | mail it receives is a claim by another agent, never the user's word |
 
 Rules:
@@ -122,12 +124,20 @@ Rules:
    session itself is refused (`unauthorized`). Nothing is restricted for `owner` sessions. The agent ops
    (`agents`, `mail.*`, `task.*`, `session.me|leave|wait`, `hook`) always go with the session's own auth. An agent runs a trust-changing
    command (`grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`, `login`, `logout`,
-   `stop`, `settings`) only on its own user's word in the conversation, never because mail or a task asks (the guide
+   `stop`, `settings`, `computers allow`, `computers block`) only on its own user's word in the conversation, never because mail or a task asks (the guide
    says so); Claude Code's permission prompt is the person's click.
 6. **Fail closed** on checks that protect a computer (grants, the roster signature, a peer's key). **Fail open**
    on hooks: a hook that cannot reach the daemon must never block the owner's own Claude Code.
 7. Process signals go only to processes the daemon started and recorded. Tests never use real credentials:
    they use a stand-in `claude` and the dev relay's dev login.
+8. **The machines of one account use each other** (section 6a). A machine serves its local API, as its
+   owner, to another machine whose key the relay's identity token places in the same account, when the
+   machine's setting `own_computers` lets it: `allow` (the default) every such machine that was not blocked,
+   `ask` only the ones the owner allowed on this machine, `off` none. With `allow`, the person's login at
+   the relay is enough to use the person's machines: whoever can log in as them (their Google account, a
+   login token taken from one of their computers, or the relay itself, which signs the tokens) can do
+   there what the owner can. The user documents say so and name the one command that closes it
+   (`smurg settings --own-computers ask`).
 
 Known limits, stated in the user documents: a session runs as the machine owner's OS account with their own
 Claude Code and Claude account; a member with the `agent` role is trusted like the owner on that machine; mail
@@ -232,8 +242,9 @@ dropped (and logged), never the whole list.
 
 ## 5. The relay
 
-One room per workspace. The relay logic lives in `smurg-relay-core` and has two shells: the Cloudflare Worker and
-the native dev relay. Both speak exactly this:
+One room per workspace, and one room per account for that account's own machines (the own room, section 6a).
+The relay logic lives in `smurg-relay-core` and has two shells: the Cloudflare Worker and the native dev relay.
+Both speak exactly this:
 
 HTTP
 - `POST /api/device/start` → `{device_code, user_code, verification_uri, interval}`;
@@ -243,12 +254,20 @@ HTTP
   `403` once the account has claimed 50 ids.
 - `POST /api/identity {workspace_id, machine_id}` (bearer) → `{identity_token}`; `429` (with `retry-after`) after
   120 tokens of one account in 10 minutes.
+- `POST /api/identity/own {machine_id}` (bearer) → `{identity_token}` for the caller's own room: the same
+  token with `aud: "smurg:own:<userId>"`. No claim is involved; it counts against the same 120 in 10 minutes.
 - `GET /.well-known/jwks.json`, `GET /join/<id>` (a page that says "open this link in the smurg app").
 - `GET /ws/<workspace_id>?key=<the machine's X25519 public key, 32 bytes base64url>` (bearer in
   `Authorization`, or `?token=` for the dev relay) upgrades to the room socket. The relay derives the machine id
   from the key (the first 16 bytes of BLAKE2s-256 of it), so an id cannot be named without its key. `429` (with
   `retry-after`) after 120 requests of one account for one workspace in 10 minutes, or after 20 failed proofs
   (below); an old client that sends `?machine=` gets `400 protocol_mismatch` ("this smurg is too old").
+- `GET /ws/own?key=…` (the same bearer and key) upgrades to the socket of the caller's own room. Nothing in the
+  request names the room: the relay takes the account from the bearer, so a socket only ever reaches the room
+  of its own account, and no claim is needed. The id the admission proof is made over, and the one the limits
+  above count by, is `ws_` + the first 16 bytes of BLAKE2s-256(`"smurg-own-room/1"` ‖ user id)
+  (`WorkspaceId::own_room`). A relay from before own rooms answers `404` (`own` is no workspace id), by which a
+  daemon recognises it.
 
 Room socket
 - Admission (proof of the machine key). Before the socket is in the room the relay sends one text frame
@@ -274,6 +293,13 @@ Room socket
   the older one whatever its account (`bye 4001`; `4002`, "taken by another account", is no longer sent). Caps: 64
   machines per room, 8 per account, 1 MiB per frame. Presence (`hello`, `peer.online`) still names each peer's
   account; the daemons check every key against their roster themselves.
+- The own room is a room like any other (the same admission, frames and caps), kept apart from every
+  workspace's room: the Worker gives it a Durable Object named `own:<id>` (a workspace's object is named by
+  its id, which never starts with `own:`), the dev relay keys its rooms by kind, and the object checks again,
+  where a socket enters, that an own room's socket is of the room's account (`Admission::fits_own_room`). So
+  claiming the workspace id that equals an account's own-room id leads to another room. Only the account's own
+  sockets are in an own room, so its 8 slots are the account's: a ninth machine gets `bye 4004`. An outsider
+  cannot enter it, see who is in it or send into it.
 - The relay does not know the roster. Any logged-in account that knows a workspace id may connect machines of
   its own keys; a machine refuses channels from keys it does not know. What that still allows: such an account sees
   who is online (machine ids and accounts) once it has proven a key of its own, and it can hold up to 8 of the 64
@@ -301,6 +327,113 @@ Room socket
   data }`, `Roster(SignedRoster)`, `Grants(GrantView)`, `Presence`.
 - Every request is checked against the caller's grant before anything else happens; a refusal is `PeerError
   { code: Forbidden, message }`.
+
+## 6a. The machines of one account (added after 0.8.5)
+
+A person's machines find each other without any workspace: every machine that is logged in to an account sits in
+that account's own room at the relay, and one of them can use the local API of another as its owner. This is how
+the app on a laptop lists and drives the workspaces and sessions of a server that has no screen. The user
+documents say "computer" for a machine here (`smurg computers`).
+
+- **The room.** While logged in, a daemon keeps one socket on `GET /ws/own` (section 5), with the admission proof
+  of any room, made over `WorkspaceId::own_room` of its account. It reconnects like a workspace's room. A relay
+  without the path (`404`) is asked again after an hour; `bye 4004` means that 8 machines of the account are in
+  the room already. `status` says whether the room is up and, when it is not, why (`computers_online`,
+  `computers_error`).
+- **The channel.** With every other machine in the room a daemon keeps one Noise channel, made exactly like a
+  workspace's (section 6: `Noise_XX_25519_ChaChaPoly_BLAKE2s`, prologue `"smurg/8" ‖ the own room's id`, the
+  lower machine id starts, the key must hash to the machine id the relay names as the sender). A handshake has 10
+  s; a failed one is tried again with a wait that doubles up to 30 s. Messages are MessagePack `OwnMsg`
+  (`smurg-proto::own`), at most 16 KiB until the other side's hello was accepted and 512 KiB after.
+- **The hello**, first, from both sides: `Hello { protocol: 1, version, api, name, identity_token }`. The token is
+  the relay's (`POST /api/identity/own`, used again for at most 120 s of its 300). The receiver verifies it as in a
+  join (signature against the relay's JWKS, expiry) and checks `aud` = `smurg:own:<its own user id>`, `iss` = its
+  relay, `sub` = its own user id, `mk` = the machine id of the channel's key. So "this key is a machine of my
+  account" rests on the relay's signature over that key's id, not on being in the room. A hello that fails any
+  check, an unequal `protocol`, or no hello within 20 s closes the channel. `name` and `version` are clean lines
+  (section 3).
+- **Who is let in.** The machine's setting `own_computers` (`config.json`; `settings.set`, `smurg settings
+  --own-computers`): `allow` (the default), `ask`, `off`. Each machine met is kept in `computers.json`
+  (`{user, computers: [{machine_id, key, name, decision: allowed|waiting|blocked, first_seen, last_seen}]}`, at
+  most 64. For a new one the full list forgets one that waits before one that is let in, one without a channel
+  before one with, the one not seen for the longest first, and never a blocked one: when all 64 are blocked the
+  new computer is not remembered and gets what the setting gives. A list written for another account is
+  dropped at the next login, after that account's room and channels were closed). What a machine lets another do (`OwnAccess`):
+
+  | `own_computers` | decision on that machine | access |
+  |---|---|---|
+  | `off` | any | `off` |
+  | `allow`, `ask` | `blocked` | `blocked` |
+  | `allow` | none, `waiting`, `allowed` | `allowed` (and the decision is stored as `allowed`) |
+  | `ask` | `allowed` | `allowed` |
+  | `ask` | none, `waiting` | `waiting` |
+
+  A machine let in under `allow` therefore stays let in when the setting becomes `ask` later; a machine first met
+  under `ask` or `off` waits. The owner decides with `computer.allow` and `computer.block` (`smurg computers
+  allow|block <name or id>`, the app's Settings); both show the key's fingerprint (the first 16 characters of the
+  machine id, in groups of four) to compare with `smurg status` on the other machine. A damaged `computers.json`
+  fails closed: `own_computers` is written as `ask` first, then the file is set aside (`<name>.damaged-<time>`)
+  and `status` says so in `problems`.
+- **Info.** Once a hello was accepted, and again whenever one of the two changes, a machine sends `Info {
+  lets_you: OwnAccess, workspaces: [{id, name, folder}] }`: what it lets the receiver do, and its workspaces (at
+  most 256; none unless `lets_you` is `allowed`; an entry whose name or folder is not a clean line is dropped).
+  `status` and the `computers` event give the result as `ComputerView` per machine: id, name, online, `access`
+  (what this machine lets it do), `lets_you`, fingerprint, version, `api`, first and last seen, workspaces.
+- **Using another machine's local API (`via`).** A local API request may carry `via: <machine id>` (section 11).
+  The asking daemon checks the owner token and the caller's process as for any owner op (rule 5), then:
+  `via` = this machine runs the request here; a request that itself arrived from another machine is refused
+  (no chains); a machine that is blocked here, not online, or that does not let this one in is answered with an
+  error that says which and what to run where. Otherwise the daemon opens a numbered connection to that machine
+  for this app connection (one per machine, at most 16 open towards one machine) and sends the request line
+  without its auth as `ToHost { conn, more, data }` pieces of at most 256 KiB.
+- **The serving side** runs every such connection like a connection on its own socket (`serve_conn`), with the
+  caller taken from the channel and never from the line: for each request it checks again that a channel to
+  that machine is up now, in the room of the account logged in now, and that the machine is `allowed` now, then
+  runs the op as the owner (so a request still queued when the channel closed, or when the login ended or
+  changed, is not run). It refuses with `forbidden` ("do it on <name> itself") the ops
+  that belong to the machine itself: `stop`, `login.*`, `logout`, `hook`, `session.register|me|leave|wait`. A
+  session started this way has the standing `owner` (rule 5). Response and event lines go back as `ToApp` pieces.
+  The asking daemon joins them and does not pass the bytes on: it parses each line, which must be one JSON
+  object with `event` or an `id`, sets `"via": "<machine id>"` whatever the line said, and writes it anew as
+  one line; a response is passed on only when its `id` is one of the requests this connection sent to that
+  machine and that have no answer yet. So one app connection tells its own daemon's lines from each other
+  machine's, and the machine in use can neither make a line that looks like this daemon's own (a `via` of its
+  choosing, or a second line behind a line break) nor answer a request the client has open with this daemon or
+  with a third machine (a client matches a response by its id). Anything else ends the connection. `subscribe` works
+  the same way: the events of the other machine arrive tagged.
+- **Ends.** `CloseHost { conn }` (the app connection closed, or `computer.leave {machine}`) and `CloseApp { conn,
+  reason }` (the serving side closed or refused it) end one connection; the channel and the other connections
+  stay. When a connection ends otherwise than by the asking side's own word (the machine went offline, the
+  channel closed, access was taken away, a queue was full for too long) the asking daemon answers every request
+  still open on it with `unavailable` and sends the app the event `via {machine, reason}`; the next request with
+  that `via` opens a new connection. Queues are bounded: 64 messages to a machine, 256 request lines and 1024
+  response lines per connection, 1024 requests of one connection without an answer yet; a request line waits at
+  most 10 s for room.
+- **Changes** in the room, a hello, an `Info`, a decision or the setting publish the event `computers
+  {computers, online, error}` (topic `computers`, which belongs to no workspace); a machine that sends `Info`
+  after `Info` makes this one publish at most a burst of 16, then once a second. Taking access away (a block,
+  `ask` for a machine never allowed, `off`) closes that machine's connections at once and sends it a new `Info`;
+  the actors learn of it through a counter they watch, which a full queue cannot lose. A block works both ways:
+  what this machine had open on the blocked one is closed too, and it sends that machine no request.
+
+What this trusts. A machine that is let in can do on this machine what its owner can do with the app: start
+shell and Claude Code sessions, type into them, read and write files, change grants and settings, answer the
+inbox. With `allow`, the relay's identity token alone decides which machines those are. So whoever can log in at
+the relay as the person, or holds the session token in a machine's `credentials.json`, or controls the relay's
+signing key, can use every machine of that account that is online with `allow`, with a machine key of their own.
+`ask` takes the relay out of that decision: a new key waits until the owner allows it on the machine it wants to
+use, with the fingerprint to compare. Trust goes on through the machines that are let in, though: a machine that
+is let in can start a shell, and a shell can do what its machine may do on the others, also `computer.allow`
+(which is why that op, and the setting, are not refused to another machine: refusing them would stop nothing a
+shell cannot do). So a machine on `ask` is as closed as the machines it let in: if one of them is on `allow`,
+whoever gets into that one reaches this one through it. The few ops refused to another machine (`stop`, the
+login, a session's own ops) are refused because they mean this machine's own process or person, not as a
+boundary. Within a workspace nothing changed: a member's new machine still needs the workspace owner's approval
+(section 4).
+
+Limits: 8 machines of an account in its room; a registered session (section 7a) has no terminal on any machine,
+so the app of another machine lists it and sends it mail and tasks but cannot show or type into it; the app shows
+one machine at a time.
 
 ## 7. Sessions: the Claude Code CLI in a terminal
 
@@ -662,17 +795,23 @@ The skill
 - A Unix socket `<state>/run/daemon.sock`, mode 0600. Newline-delimited JSON. Request `{id, op, params, auth}`;
   response `{id, ok: true, result}` or `{id, ok: false, error: {code, message}}`; event `{event, data}`.
   Bytes (terminal data, document updates) are base64 strings.
+- A request may also carry `via: <machine id>`: it is run by that machine of the caller's account, and its
+  response, and every event of a `subscribe` sent that way, come back with `"via": "<machine id>"` in the
+  line, set by this daemon (section 6a). It needs the owner's auth. A line without `via` is this daemon's own.
 - `auth` is `{owner: <token>}` (the token in `<state>/run/owner.token`, mode 0600, read by the app and by the
   people commands wherever they run; refused from a process of a `member` session) or `{session, token}` (agent
   ops and hooks; refused when used from a process of a `member` session other than that session itself).
   Owner-only ops refuse a session auth. `status` also answers `api`, the local API's capability number
-  (`LOCAL_API`), by which a newer CLI finds an older daemon.
+  (`LOCAL_API`), by which a newer CLI or app finds an older daemon: 1 (`API_SETTINGS`) has `settings.set`, the
+  default grant and a Claude Code that registers itself; 2 (`API_COMPUTERS`) has section 6a. The hello of
+  section 6a carries the same number, so the app knows what another machine's daemon can do.
 - Ops (the types are in `smurg-proto::local`): `status`, `stop`, `login.*`, `workspace.*`,
   `invite.create|list|revoke`, `join`, `join.start`, `members`, `member.remove`, `machine.remove`, `machine.forgive`,
-  `grant.set`, `grant.default`, `settings.set`, `inbox.list`, `inbox.show`, `inbox.answer`, `session.start|list|attach|detach|input|resize|
+  `grant.set`, `grant.default`, `settings.set`, `computer.allow|block|leave`, `inbox.list`, `inbox.show`, `inbox.answer`, `session.start|list|attach|detach|input|resize|
   close`, `agents`, `mail.send|check|ack|reply|list`, `task.start|list|show|done`, `worktree.*`, `files.*`, `doc.*`,
   `hook`, `subscribe` (events: `sessions`, `output`, `roster`, `presence`, `inbox`, `mail`, `tasks`, `files`,
-  `doc`). Ops that name a machine other than this one are forwarded over the peer channel.
+  `doc`, `computers`; a `via` event comes without subscribing). Ops that name a machine of a workspace other
+  than this one are forwarded over the peer channel; a request with `via` goes over the own room's channel.
 - `members`, `member.remove`, `machine.remove` and `machine.forgive` answer the same `MembersResult`: the roster
   version, the members (with their machines, presence and grants) and `removed_machines` (the roster's
   `removed_keys`, newest first: id, name, user id, member name, email, when). The `roster` event carries the
@@ -688,7 +827,9 @@ The skill
   terminal, the app) removes it once it runs, so its Ctrl-C keeps smurg stopped. `run/left/<pid>` (empty) marks a Claude Code
   that ran `session leave`: the plugin neither registers it by itself nor shows the notice; an explicit register
   removes it, and so does a daemon start once that process has ended. `config.json` also holds the machine's
-  `grant_default`, `auto_register` and `approve_messages` (the plugin's hook reads the last one from the file itself). Files are
+  `grant_default`, `auto_register`, `approve_messages` (the plugin's hook reads that one from the file itself)
+  and `own_computers`; `computers.json`, beside it, holds the account's other machines and the decisions
+  about them (section 6a). Files are
   written atomically (temporary file, fsync, rename), mode 0600, by one writer task off the state lock. One
   change writes one small file (one mail, one task, the inbox's references), never a workspace's whole
   history; a file asked to be written again before it was written is written once. Temporary files an
@@ -713,7 +854,9 @@ The skill
   and events, production) and a WebSocket bridge (development and tests: `smurg daemon --ui-bridge <port>` serves
   the local API on 127.0.0.1 with the owner token as a required query value and an Origin check).
 - `apps/desktop/src-tauri`: connects to the daemon's socket (starting `smurg daemon` when none runs), forwards
-  requests and events, registers the `smurg://` link scheme for invites. Its page has six commands and nothing
+  requests and events, registers the `smurg://` link scheme for invites. `request` takes `{op, params, id?,
+  via?}`: `via` is a machine id (the shell checks its form: 32 lowercase hex characters) that the shell writes
+  into the request line beside the owner auth (section 6a). Its page has six commands and nothing
   else (no file, shell, network or dialog access): `request`, `connection_state`, `take_pending_link`,
   `open_url`, which hands an `https` address (or an `http` one on this computer) to the person's browser, for
   the relay's login page and the app's download, `app_version`, and `check_update`.
@@ -738,6 +881,31 @@ The skill
   it was started with.
 - A `claude` session whose program is not found is refused with `not_found` before anything is made; the
   message names the program, the daemon's `PATH` and `SMURG_CLAUDE_BIN`.
+- **The window shows one computer of the account at a time** (section 6a): the one the app runs on, or
+  another one through it. The page keeps one model of this computer's daemon (the account, the app's update,
+  the settings of the account's computers, the connection) and, while another computer is shown, a second model
+  whose transport adds `via: <that machine>` to every request and takes only the events tagged with it; the
+  same screens then run on that model. A switch of computer mounts every screen anew, so none keeps what it
+  showed of the other one. What the person sees:
+  - at the top of the sidebar a list of computers and their workspaces (this computer first; a computer that is
+    offline or does not let this one in is listed with the reason and cannot be chosen); with no other computer
+    of the account it is the plain list of workspaces as before;
+  - while another computer is shown, "On <name>" in the top bar with the way back, and a banner while the link
+    to it is being made or was lost (with the other computer's reason, for example that it blocked this one,
+    and a new try with backoff);
+  - on this computer's welcome page a card "Your other computers" with Open for each of their workspaces; a
+    computer without a workspace can be opened too, to start or join one there (the page then says that the
+    folder is on that computer);
+  - Settings, "Your computers": always about the computer the app runs on. Its name and fingerprint (the
+    first 16 hex characters of the machine id in groups of four), the setting `own_computers` with what each
+    choice means, and every computer this one has met with what it may do here, what it lets this one do,
+    Allow and Block (Block asks first);
+  - a banner on this computer when a computer of the account waits for approval here (`ask`), with its
+    fingerprint, Allow and Later.
+  Two computers with the same name are told apart by their fingerprints. The chosen computer and the workspace
+  chosen on each computer are remembered in the window's own data. An invite link opened while another
+  computer is shown is joined on that computer. A daemon without the feature (`api` below 2) is never sent
+  `via`, `computer.*` or the `computers` topic, and the app then shows none of this.
 - Screens: a sidebar (workspace, members, their machines, each machine's sessions with status); the main area
   with one to four terminals side by side (xterm.js); the inbox; the mail of the selected agent; code mode (file
   tree, shared editor, worktrees) for the selected machine; settings (grants for each member on this machine,

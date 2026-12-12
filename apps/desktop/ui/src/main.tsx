@@ -5,13 +5,14 @@ import { createRoot } from 'react-dom/client';
 import { createTransport } from './api/create-transport.ts';
 import { inTauri } from './api/tauri-transport.ts';
 import { App } from './app/App.tsx';
-import { AppProvider, type AppServices } from './app/context.tsx';
+import { ViewsProvider } from './app/context.tsx';
+import type { HostTransport } from './api/transport.ts';
 import { copyText } from './screens/settings/Settings.tsx';
 import { setLocaleChoice, localeChoice, t } from './i18n/i18n.ts';
+import { ComputerViews } from './state/computers.ts';
 import { AppModel } from './state/model.ts';
 import { notify } from './state/notices.ts';
 import { watchSystemTheme } from './state/prefs.ts';
-import { createUiStore } from './state/ui.ts';
 import './styles/tokens.css';
 import './styles/base.css';
 import './styles/components.css';
@@ -33,22 +34,22 @@ if (!choice.transport) {
     </StrictMode>,
   );
 } else {
-  const model = new AppModel(choice.transport);
-  model.start();
-  const services: AppServices = {
-    model,
-    ui: createUiStore(),
-    // No opener is exposed to the Tauri webview (tight capabilities): a link from a terminal is copied instead.
-    openLink: (url) => {
-      if (inTauri()) void copyText(url).then((ok) => notify(ok ? t('common.linkCopied', { url }) : t('common.copyFailed'), ok ? 'info' : 'error'));
-      else window.open(url, '_blank', 'noopener,noreferrer');
-    },
+  // This computer's own daemon; the window may show another computer of the account through it (state/computers.ts).
+  const local = new AppModel(choice.transport, { local: true });
+  local.start();
+  const host = 'onViaEvent' in choice.transport ? (choice.transport as HostTransport) : null;
+  const views = new ComputerViews(local, host);
+  views.restore();
+  // No opener is exposed to the Tauri webview (tight capabilities): a link from a terminal is copied instead.
+  const openLink = (url: string): void => {
+    if (inTauri()) void copyText(url).then((ok) => notify(ok ? t('common.linkCopied', { url }) : t('common.copyFailed'), ok ? 'info' : 'error'));
+    else window.open(url, '_blank', 'noopener,noreferrer');
   };
   root.render(
     <StrictMode>
-      <AppProvider services={services}>
+      <ViewsProvider views={views} openLink={openLink}>
         <App />
-      </AppProvider>
+      </ViewsProvider>
     </StrictMode>,
   );
 }

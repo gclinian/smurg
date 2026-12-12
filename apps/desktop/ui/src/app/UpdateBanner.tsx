@@ -26,7 +26,7 @@ import { useApp } from './context.tsx';
 
 /** Learns the app's version, then checks about 10 s later and every 24 h while the automatic check is on. */
 export function useUpdateCheck(): void {
-  const { model } = useApp();
+  const { local: model } = useApp();
   const version = useStore(appVersion);
   const auto = useStore(autoUpdateCheck);
   useEffect(() => {
@@ -112,7 +112,8 @@ export async function sessionsThatWouldEnd(transport: Transport, status: StatusR
  * sessions it started; the app then starts the daemon again with the smurg it carries.
  */
 export function DaemonBanner() {
-  const { model } = useApp();
+  // Always this computer's daemon: another computer of the account refuses `stop` from here.
+  const { local: model } = useApp();
   const t = useT();
   const version = useStore(appVersion);
   const connected = useStore(model.connection, (c) => c.state === 'connected');

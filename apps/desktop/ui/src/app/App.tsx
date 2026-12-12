@@ -20,6 +20,7 @@ import { examplePath } from '../ui/format.ts';
 import { Icon, type IconName } from '../ui/icons.tsx';
 import { Button, Field, IconButton, TextInput, cx, useInterval } from '../ui/kit.tsx';
 import { useApp } from './context.tsx';
+import { LinkBanner, OtherComputersCard, ViewedComputer, WaitingComputerBanner } from './Computers.tsx';
 import { DaemonBanner, UpdateBanner, useUpdateCheck } from './UpdateBanner.tsx';
 import { returnKeyboard } from '../terminal/keyboard.ts';
 import { SELECTABLE_CONTENT, suppressNativeMenu } from './context-menu.ts';
@@ -83,6 +84,7 @@ export function App() {
         <ConnectionBanner />
         <UpdateBanner />
         <DaemonBanner />
+        <WaitingComputerBanner />
       </div>
       {onboarding ? (
         view === 'settings' ? (
@@ -165,6 +167,7 @@ function TopBar() {
           </button>
         ))}
       </nav>
+      <ViewedComputer />
       <span className="topbar-gap" />
       <div className="drawer-toggles" role="group" aria-label={t('app.drawers')}>
         {drawers.map((d) => (
@@ -206,7 +209,7 @@ function useNoWorkspace(): boolean {
  * the relay (the sidebar's Online/Offline), and it is there before any login.
  */
 function ConnectionPill() {
-  const { model } = useApp();
+  const { local: model } = useApp();
   const t = useT();
   const c = useStore(model.connection);
   const text =
@@ -229,13 +232,19 @@ function ConnectionPill() {
   );
 }
 
+/**
+ * The connection to this computer's daemon first (`local`); while it is up, the link to the computer shown when that
+ * is another one (LinkBanner), then the shown workspace's damage, problems or failed load.
+ */
 export function ConnectionBanner() {
-  const { model } = useApp();
+  const { local, model, machine } = useApp();
   const t = useT();
-  const c = useStore(model.connection);
+  const c = useStore(local.connection);
+  const linked = useStore(model.connection, (s) => s.state === 'connected');
   const load = useStore(model.load);
   const workspace = useStore(model.status, (s) => s?.workspaces.find((w) => w.id === model.workspaceId.get()) ?? null);
   const [seenProblems, setSeenProblems] = useState<string | null>(null);
+  if (c.state === 'connected' && machine !== null && !linked) return <LinkBanner />;
   if (c.state === 'connected') {
     if (load.state !== 'error' && workspace?.damaged) {
       return (
@@ -313,9 +322,12 @@ function Notices() {
 }
 
 function Onboarding() {
-  const { model } = useApp();
+  const { local, model, machine } = useApp();
   const t = useT();
-  const account = useStore(model.status, (s) => s?.account ?? null);
+  const account = useStore(local.status, (s) => s?.account ?? null);
+  // Another computer of the account without a workspace: the same cards, said to be about that computer.
+  const shownName = useStore(model.status, (s) => s?.machine_name ?? '');
+  const remote = machine !== null;
   const [folder, setFolder] = useState('');
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -329,8 +341,9 @@ function Onboarding() {
   };
   return (
     <div className="onboard">
-      <h1>{t('onboard.title')}</h1>
-      <p className="section-lead">{t('onboard.lead')}</p>
+      <h1>{remote ? t('onboard.titleOn', { name: shownName }) : t('onboard.title')}</h1>
+      <p className="section-lead">{remote ? t('onboard.leadOn', { name: shownName }) : t('onboard.lead')}</p>
+      {!remote && <OtherComputersCard />}
       {!account && (
         <div className="onboard-card">
           <AccountSection />
@@ -339,9 +352,9 @@ function Onboarding() {
       <div className="onboard-grid">
         <div className="onboard-card">
           <h3 className="section-title">{t('onboard.createTitle')}</h3>
-          <p className="section-lead">{t('onboard.createLead')}</p>
+          <p className="section-lead">{remote ? t('onboard.createLeadOn', { name: shownName }) : t('onboard.createLead')}</p>
           <form className="form" onSubmit={create}>
-            <Field label={t('onboard.folder')} hint={t('onboard.folderHint', { example: examplePath() })}>
+            <Field label={t('onboard.folder')} hint={remote ? t('onboard.folderHintOn', { name: shownName }) : t('onboard.folderHint', { example: examplePath() })}>
               {(id, d) => <TextInput id={id} aria-describedby={d} value={folder} onChange={(e) => setFolder(e.target.value)} />}
             </Field>
             <Field label={t('onboard.name')} hint={t('onboard.nameHint')}>

@@ -324,7 +324,8 @@ impl Daemon {
 
     /// `settings.set`: changes the given settings (in `config.json`) and answers them all.
     pub(crate) fn settings_set(&self, p: SettingsSetParams) -> ApiResult<SettingsResult> {
-        let s = if p.auto_register.is_some() || p.approve_messages.is_some() {
+        let before = self.settings();
+        let s = if p.auto_register.is_some() || p.approve_messages.is_some() || p.own_computers.is_some() {
             self.write_config(|cfg| {
                 if let Some(on) = p.auto_register {
                     cfg.auto_register = Some(on);
@@ -332,14 +333,23 @@ impl Daemon {
                 if let Some(on) = p.approve_messages {
                     cfg.approve_messages = Some(on);
                 }
+                if let Some(policy) = p.own_computers {
+                    cfg.own_computers = Some(policy);
+                }
             })?
         } else {
-            self.settings()
+            before
         };
+        if s.own_computers != before.own_computers {
+            // Every channel says what its computer may do now, and closes what it may no longer use.
+            self.own_changed();
+            self.computers_changed();
+        }
         Ok(SettingsResult {
             default_grant: s.grant_default,
             auto_register: s.auto_register,
             approve_messages: s.approve_messages,
+            own_computers: s.own_computers,
         })
     }
 

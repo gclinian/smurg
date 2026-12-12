@@ -31,6 +31,8 @@ pub(crate) struct Conn {
     pub attached: HashMap<SessionId, JoinHandle<()>>,
     /// Where the connection comes from.
     pub peer: crate::server::Peer,
+    /// The connections this one has on other computers of the account ([`Request::via`]), by computer.
+    pub links: HashMap<MachineId, crate::own::ViaLink>,
     /// The last process check: the live `member` sessions it was made against (sorted) and the one
     /// the connecting process belongs to, if any. The decision is made per request from it.
     peer_check: Option<PeerCheck>,
@@ -49,6 +51,7 @@ impl Conn {
             subs: Vec::new(),
             attached: HashMap::new(),
             peer,
+            links: HashMap::new(),
             peer_check: None,
         }
     }
@@ -61,6 +64,9 @@ impl Drop for Conn {
         }
         for h in self.attached.values() {
             h.abort();
+        }
+        for l in self.links.values() {
+            l.close();
         }
     }
 }
@@ -131,8 +137,9 @@ impl Daemon {
     }
 }
 
-fn event_ws(ev: &Event) -> WorkspaceId {
-    match ev {
+/// The workspace of an event; none for the events that belong to no workspace.
+fn event_ws(ev: &Event) -> Option<WorkspaceId> {
+    Some(match ev {
         Event::Sessions(e) => e.workspace,
         Event::Output(e) => e.workspace,
         Event::Roster(e) => e.workspace,
@@ -142,7 +149,8 @@ fn event_ws(ev: &Event) -> WorkspaceId {
         Event::Tasks(e) => e.workspace,
         Event::Files(e) => e.workspace,
         Event::Doc(e) => e.workspace,
-    }
+        Event::Computers(_) | Event::Via(_) => return None,
+    })
 }
 
 impl Daemon {
@@ -171,20 +179,80 @@ impl Daemon {
         }
     }
 
+    /// The caller of a request that another computer of the owner's account sent over the channel
+    /// between them (section 6a). It runs as the owner's, without a token: the channel is the proof.
+    /// Checked for every request, so a computer that is no longer let in is refused at once.
+    fn own_caller(&self, from: &MachineId, auth: &Auth, op: &Op) -> ApiResult<Caller> {
+        if !matches!(auth, Auth::Owner { .. }) {
+            return Err(ApiError::new(
+                ErrorCode::Unauthorized,
+                "a request from another computer runs as the owner's: a session's auth was given",
+            ));
+        }
+        let me = self.machine_name();
+        // Only over a channel that is up now, in the room of the account logged in now: a request that
+        // was still queued when the channel closed, or when the login ended or changed, is not run.
+        if !self.own_channel_is_up(from) {
+            return Err(ApiError::unavailable(format!(
+                "the channel between {me} and this computer closed"
+            )));
+        }
+        match self.own_access(from) {
+            smurg_proto::own::OwnAccess::Allowed => {}
+            other => {
+                return Err(ApiError::forbidden(match other {
+                    smurg_proto::own::OwnAccess::Blocked => format!("{me} has blocked this computer"),
+                    smurg_proto::own::OwnAccess::Off => format!("{me} lets no other computer in"),
+                    _ => format!("{me} waits for its owner's word before it lets this computer in"),
+                }));
+            }
+        }
+        if crate::own::remote_refuses(op) {
+            return Err(ApiError::forbidden(format!(
+                "`{}` is not done for another computer: do it on {me} itself",
+                op.name()
+            )));
+        }
+        Ok(Caller::Owner)
+    }
+
+    /// The owner's auth of a request with [`Request::via`], checked on this computer before the
+    /// request is handed on: the owner token, and the process check of [`Daemon::check_process`].
+    pub(crate) async fn authorize_owner(&self, conn: &mut Conn, auth: &Auth, op: &Op) -> ApiResult<()> {
+        let Auth::Owner { owner } = auth else {
+            return Err(ApiError::new(
+                ErrorCode::OwnerOnly,
+                "a request for another computer of the account needs the owner token: a session's auth was given",
+            ));
+        };
+        if !util::secret_eq(owner, self.owner_token()) {
+            return Err(ApiError::new(ErrorCode::Unauthorized, "wrong owner token"));
+        }
+        self.check_process(conn, auth, op).await
+    }
+
     /// Handles one request. Returns the response line, or `None` when the op answers by itself later
     /// (a waiting `mail.check`) or has already queued its answer (attach, subscribe, stop).
     pub(crate) async fn dispatch(self: &Arc<Self>, conn: &mut Conn, req: Request) -> Option<String> {
-        let Request { id, op, auth } = req;
-        if let Auth::Session { session, .. } = &auth {
-            self.wait_pending(session).await;
-        }
-        let caller = match self.authenticate(&auth, &op) {
-            Ok(c) => c,
-            Err(e) => return Some(respond(id, Err(e))),
+        let Request { id, op, auth, via: _ } = req;
+        let caller = if let crate::server::Peer::Own(from) = conn.peer {
+            match self.own_caller(&from, &auth, &op) {
+                Ok(c) => c,
+                Err(e) => return Some(respond(id, Err(e))),
+            }
+        } else {
+            if let Auth::Session { session, .. } = &auth {
+                self.wait_pending(session).await;
+            }
+            let caller = match self.authenticate(&auth, &op) {
+                Ok(c) => c,
+                Err(e) => return Some(respond(id, Err(e))),
+            };
+            if let Err(e) = self.check_process(conn, &auth, &op).await {
+                return Some(respond(id, Err(e)));
+            }
+            caller
         };
-        if let Err(e) = self.check_process(conn, &auth, &op).await {
-            return Some(respond(id, Err(e)));
-        }
         // A registered session has no terminal whose output shows that it lives: its `smurg` commands
         // and hooks do. A command (not a hook) means that it is in a turn. `session.me` does not: the
         // plugin's `hook wait` asks it between turns.
@@ -578,10 +646,14 @@ impl Daemon {
                 match rx.recv().await {
                     Ok(ev) => {
                         // Output goes to the connections that attached the session.
-                        if ev.topic() == Topic::Output || !topics.contains(&ev.topic()) {
+                        let Some(topic) = ev.topic() else { continue };
+                        if topic == Topic::Output || !topics.contains(&topic) {
                             continue;
                         }
-                        if ws.is_some_and(|w| w != event_ws(&ev)) {
+                        // An event of no workspace (the account's computers) passes every filter.
+                        if let (Some(w), Some(of)) = (ws, event_ws(&ev))
+                            && w != of
+                        {
                             continue;
                         }
                         let Ok(line) = ev.to_line() else { continue };
@@ -666,6 +738,14 @@ impl Daemon {
             }
             Op::GrantDefault(p) => ok(&self.grant_default(p)?),
             Op::SettingsSet(p) => ok(&self.settings_set(p)?),
+            Op::ComputerAllow(p) => ok(&self.computer_decide(&p.machine, crate::state::Decision::Allowed)?),
+            Op::ComputerBlock(p) => ok(&self.computer_decide(&p.machine, crate::state::Decision::Blocked)?),
+            Op::ComputerLeave(p) => {
+                if let Some(l) = conn.links.remove(&p.machine) {
+                    l.close();
+                }
+                empty()
+            }
             Op::InboxList(p) => {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 ok(&self.inbox_list(ws)?)
@@ -971,6 +1051,8 @@ impl Daemon {
                     .to_string(),
             );
         }
+        problems.extend(self.own_problem());
+        let (computers_online, computers_error) = self.own_room_state();
         let log = self.paths().daemon_log();
         StatusResult {
             version: env!("CARGO_PKG_VERSION").to_string(),
@@ -989,6 +1071,10 @@ impl Daemon {
             joins: self.joins_pending(),
             problems,
             log: log.exists().then(|| log.to_string_lossy().into_owned()),
+            own_computers: settings.own_computers,
+            computers: self.computers_view(),
+            computers_online,
+            computers_error,
         }
     }
 
@@ -1154,6 +1240,8 @@ impl Daemon {
         let info = ws.info(false);
         self.state().workspaces.insert(id, ws);
         self.forget_ended_joins();
+        // The account's other computers list this computer's workspaces.
+        self.own_changed();
         Ok(WorkspaceResult { workspace: info })
     }
 }

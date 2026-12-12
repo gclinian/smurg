@@ -5265,3 +5265,1050 @@ async fn login_starts_at_once_give_one_code() {
     drop(a);
     r.shutdown().await;
 }
+
+// ---------------------------------------------------------------------------------------------------
+// The computers of one account (section 6a)
+
+use smurg_proto::ErrorCode;
+use smurg_proto::own::{OWN_PROTOCOL, OwnAccess, OwnHello, OwnMsg};
+
+impl Node {
+    async fn computers(&self) -> Vec<ComputerView> {
+        self.api(StatusParams {}).await.unwrap().computers
+    }
+
+    /// Waits until this computer's view of the computer `other` satisfies `pred`.
+    async fn wait_computer(
+        &self,
+        other: MachineId,
+        what: &str,
+        pred: impl Fn(&ComputerView) -> bool,
+    ) -> ComputerView {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let list = self.computers().await;
+            if let Some(c) = list.iter().find(|c| c.machine_id == other && pred(c)) {
+                return c.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{}: {what}; it sees {list:?}",
+                self.name
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Waits until this computer may use `other`: the channel is up and `other` lets it in.
+    async fn wait_may_use(&self, other: &Node) -> ComputerView {
+        self.wait_computer(other.d.machine_id(), "may use the other computer", |c| {
+            c.online && c.lets_you == Some(OwnAccess::Allowed)
+        })
+        .await
+    }
+
+    async fn own_computers(&self, policy: OwnPolicy) {
+        let r = self
+            .api(SettingsSetParams {
+                auto_register: None,
+                approve_messages: None,
+                own_computers: Some(policy),
+            })
+            .await
+            .unwrap();
+        assert_eq!(r.own_computers, policy);
+    }
+}
+
+impl Client {
+    /// A request for another computer of the account ([`Request::via`]).
+    async fn send_via<P: LocalOp>(&mut self, via: MachineId, p: P, auth: Auth) -> RequestId {
+        let id = RequestId::Num(self.next);
+        self.next += 1;
+        let mut req = Request::new(id.clone(), p, auth);
+        req.via = Some(via);
+        self.w.write_all(req.to_line().unwrap().as_bytes()).await.unwrap();
+        id
+    }
+
+    async fn call_via<P: LocalOp>(
+        &mut self,
+        via: MachineId,
+        p: P,
+        auth: Auth,
+    ) -> Result<P::Result, ErrorBody> {
+        let id = self.send_via(via, p, auth).await;
+        self.response(&id).await.into_result()
+    }
+
+    /// The `via` event for `machine`: its reason.
+    async fn via_ended(&mut self, machine: MachineId) -> String {
+        self.event(30, |e| match e {
+            Event::Via(v) if v.machine == machine => Some(v.reason.clone()),
+            _ => None,
+        })
+        .await
+    }
+}
+
+/// `smurg computers`, `smurg computers allow` and `block`, and `smurg settings --own-computers`, as a
+/// person runs them: what they print and what they change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_computers_commands_as_a_person_runs_them() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let b = node("b-box").await;
+    let fake_home = b.home.parent().unwrap().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let cli = |args: Vec<&str>| {
+        let (home, fake_home) = (b.home.clone(), fake_home.clone());
+        let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+        async move {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            smurg_at(&home, &fake_home, &args, &[]).await
+        }
+    };
+    let ok = |o: std::process::Output| {
+        assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+        text(&o)
+    };
+
+    // Before any login: the setting, and why no computer is listed.
+    let out = ok(cli(vec!["computers"]).await);
+    assert!(out.contains("own computers: allow"), "{out}");
+    assert!(out.contains("not logged in"), "{out}");
+    assert!(
+        out.contains("no other computer of your account has been met"),
+        "{out}"
+    );
+    let out = ok(cli(vec!["settings", "--own-computers", "ask"]).await);
+    assert!(out.contains("own computers: ask"), "{out}");
+    let o = cli(vec!["computers", "allow", "a-box"]).await;
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(
+        text(&o).contains("error: not_found: this computer has not met"),
+        "{}",
+        text(&o)
+    );
+
+    a.login(&r, "Alice").await;
+    b.login(&r, "Alice").await;
+    a.create().await;
+    let (am, bm) = (a.d.machine_id(), b.d.machine_id());
+    b.wait_computer(am, "b lists a as waiting", |c| {
+        c.online && c.access == OwnAccess::Waiting && c.lets_you == Some(OwnAccess::Allowed)
+    })
+    .await;
+
+    // The list names the computer, says that it waits, and says what to compare and run.
+    let out = ok(cli(vec!["computers"]).await);
+    let row = out.lines().find(|l| l.starts_with("a-box")).expect(&out);
+    assert!(
+        row.contains("waits for you") && row.contains(&am.to_string()),
+        "{out}"
+    );
+    assert!(out.contains("smurg computers allow a-box"), "{out}");
+    let out = ok(cli(vec!["status"]).await);
+    assert!(out.contains("own computers: ask; 1 met, 1 online"), "{out}");
+
+    // Allowed by name: A is told, and sees B's side as open.
+    let out = ok(cli(vec!["computers", "allow", "a-box"]).await);
+    assert!(out.contains("a-box may now use this computer"), "{out}");
+    a.wait_may_use(&b).await;
+    let v: serde_json::Value =
+        serde_json::from_slice(&cli(vec!["--json", "computers"]).await.stdout).unwrap();
+    assert_eq!(v["own_computers"], "ask", "{v}");
+    assert_eq!(v["online"], true, "{v}");
+    assert_eq!(v["computers"][0]["name"], "a-box", "{v}");
+    assert_eq!(v["computers"][0]["access"], "allowed", "{v}");
+    assert_eq!(v["computers"][0]["workspaces"][0]["name"], "team", "{v}");
+
+    // Blocked by id.
+    let out = ok(cli(vec!["computers", "block", &am.to_string()]).await);
+    assert!(out.contains("a-box is blocked"), "{out}");
+    a.wait_computer(bm, "b says blocked", |c| c.lets_you == Some(OwnAccess::Blocked))
+        .await;
+    let out = ok(cli(vec!["computers"]).await);
+    let row = out.lines().find(|l| l.starts_with("a-box")).expect(&out);
+    assert!(row.contains("blocked"), "{out}");
+
+    // Off: an allowed computer is still kept out, and the answer says so.
+    ok(cli(vec!["settings", "--own-computers", "off"]).await);
+    let out = ok(cli(vec!["computers", "allow", "a-box"]).await);
+    assert!(out.contains("a-box is allowed, but the setting is off"), "{out}");
+    a.wait_computer(bm, "b is off", |c| c.lets_you == Some(OwnAccess::Off))
+        .await;
+    let o = cli(vec!["settings", "--own-computers", "sometimes"]).await;
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    r.shutdown().await;
+}
+
+/// Two computers logged in to one account find each other without an invite. One sees the other's
+/// workspaces and uses its local API through its own daemon: status, a session started there, its
+/// terminal and its events. A computer of another account is not part of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_computer_uses_another_of_its_account() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let b = node("b-box").await;
+    let c = node("c-box").await;
+    let alice = a.login(&r, "Alice").await;
+    assert_eq!(b.login(&r, "Alice").await.user_id, alice.user_id);
+    c.login(&r, "Bob").await;
+    let ws = b.create().await;
+    let (am, bm, cm) = (a.d.machine_id(), b.d.machine_id(), c.d.machine_id());
+
+    // They meet, and each lets the other in (the default). A sees B's workspace; B sees that A has none.
+    let seen = a
+        .wait_computer(bm, "a sees b's workspace", |c| {
+            c.online && c.lets_you == Some(OwnAccess::Allowed) && !c.workspaces.is_empty()
+        })
+        .await;
+    assert_eq!((seen.name.as_str(), seen.access), ("b-box", OwnAccess::Allowed));
+    assert_eq!(seen.api, Some(LOCAL_API));
+    assert_eq!(seen.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+    assert_eq!(seen.workspaces.len(), 1);
+    assert_eq!(
+        (seen.workspaces[0].id, seen.workspaces[0].name.as_str()),
+        (ws, "team")
+    );
+    // The folder as the daemon keeps it: resolved (on macOS `/tmp` is a link to `/private/tmp`).
+    assert_eq!(
+        seen.workspaces[0].folder,
+        std::fs::canonicalize(&b.proj).unwrap().to_string_lossy()
+    );
+    assert_eq!(seen.fingerprint.replace('-', ""), bm.to_string()[..16]);
+    let back = b.wait_may_use(&a).await;
+    assert!(back.workspaces.is_empty());
+    let st = a.api(StatusParams {}).await.unwrap();
+    assert!(st.computers_online && st.computers_error.is_none());
+    assert_eq!(st.own_computers, OwnPolicy::Allow);
+    // Bob's computer belongs to another account: nobody here sees it, and it sees nobody.
+    assert!(a.computers().await.iter().all(|x| x.machine_id != cm));
+    assert!(b.computers().await.iter().all(|x| x.machine_id != cm));
+    assert!(c.computers().await.is_empty());
+    // No workspace was shared for this: A is in none, and B's roster has only B.
+    assert!(a.d.workspace_ids().is_empty());
+    let members = b.api(MembersParams::default()).await.unwrap().members;
+    assert_eq!(members.iter().map(|m| m.machines.len()).sum::<usize>(), 1);
+
+    // A asks B's local API through its own daemon.
+    let mut v = a.conn().await;
+    let st = v.call_via(bm, StatusParams {}, a.owner()).await.unwrap();
+    assert_eq!((st.machine_id, st.machine_name.as_str()), (bm, "b-box"));
+    assert_eq!(st.workspaces.len(), 1);
+    // Every line from B is marked with B.
+    {
+        let mut raw = UnixStream::connect(a.home.join("run/daemon.sock")).await.unwrap();
+        let mut req = Request::new(RequestId::Str("x1".into()), StatusParams {}, a.owner());
+        req.via = Some(bm);
+        raw.write_all(req.to_line().unwrap().as_bytes()).await.unwrap();
+        let mut line = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            BufReader::new(&mut raw).read_line(&mut line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let j: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(j["via"], bm.to_string(), "{line}");
+        assert_eq!((&j["id"], &j["ok"]), (&"x1".into(), &true.into()), "{line}");
+        assert_eq!(j["result"]["machine_id"], bm.to_string(), "{line}");
+    }
+
+    // A session on B, started from A; nothing is made on A.
+    let s = v
+        .call_via(
+            bm,
+            SessionStartParams {
+                workspace: None,
+                machine: None,
+                kind: SessionKind::Claude,
+                name: Some("w1".into()),
+                worktree: None,
+                title: None,
+                prompt: None,
+                cols: Some(200),
+                rows: Some(50),
+            },
+            a.owner(),
+        )
+        .await
+        .unwrap()
+        .session;
+    assert_eq!(s.machine, bm);
+    b.wait_output(&s.id, "fake-claude ready").await;
+    assert!(a.d.workspace_ids().is_empty());
+
+    // Its events and its terminal come to A's connection, and A types into it.
+    v.call_via(
+        bm,
+        SubscribeParams {
+            workspace: Some(ws),
+            topics: vec![Topic::Sessions],
+        },
+        a.owner(),
+    )
+    .await
+    .unwrap();
+    let id = v
+        .send_via(
+            bm,
+            SessionAttachParams {
+                workspace: Some(ws),
+                machine: None,
+                session: s.id,
+                have_offset: None,
+            },
+            a.owner(),
+        )
+        .await;
+    let res: SessionAttachResult = v.response(&id).await.into_result().unwrap();
+    let AttachView::Snapshot { screen, .. } = res.data else {
+        panic!("expected a snapshot");
+    };
+    assert!(String::from_utf8_lossy(screen.as_slice()).contains("ready"));
+    v.call_via(
+        bm,
+        SessionInputParams {
+            workspace: Some(ws),
+            machine: None,
+            session: s.id,
+            data: Base64Bytes::new(b"run: echo typed-on-a-$((2*21))\r".to_vec()),
+        },
+        a.owner(),
+    )
+    .await
+    .unwrap();
+    let mut seen = String::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !seen.contains("typed-on-a-42") {
+        assert!(Instant::now() < deadline, "no output from b: {seen}");
+        if let Some(ServerMessage::Event(Event::Output(o))) = v.try_next_msg(30).await {
+            assert_eq!((o.machine, o.session), (bm, s.id));
+            seen.push_str(&String::from_utf8_lossy(o.data.as_slice()));
+        }
+    }
+    b.wait_output(&s.id, "typed-on-a-42").await;
+
+    // A leaves: what it had open on B ends without a `via` event, and nothing more comes from B.
+    v.call(ComputerLeaveParams { machine: bm }, a.owner())
+        .await
+        .unwrap();
+    b.input(&s.id, "run: echo after-a-left\r").await;
+    b.wait_output(&s.id, "after-a-left").await;
+    assert!(v.try_next_msg(1).await.is_none(), "b still sends to a");
+    assert!(v.events.iter().all(|e| !matches!(e, Event::Via(_))));
+
+    // What only B itself may do is refused, and says where to do it.
+    let e = v.call_via(bm, StopParams {}, a.owner()).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden);
+    assert!(e.message.contains("on b-box itself"), "{}", e.message);
+    let e = v.call_via(bm, LogoutParams {}, a.owner()).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden);
+    assert!(b.api(StatusParams {}).await.unwrap().account.is_some());
+
+    // A request for this computer itself runs here.
+    let st = v.call_via(am, StatusParams {}, a.owner()).await.unwrap();
+    assert_eq!(st.machine_id, am);
+    // Another account's computer cannot be asked; nor can anyone without the owner token of A.
+    let e = v.call_via(cm, StatusParams {}, a.owner()).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unavailable);
+    let e = v
+        .call_via(bm, StatusParams {}, Auth::Owner { owner: "nope".into() })
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unauthorized);
+    let e = v
+        .call_via(
+            bm,
+            AgentsParams::default(),
+            Auth::Session {
+                session: s.id,
+                token: "nope".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::OwnerOnly);
+
+    // A workspace made later shows up on the other computer by itself.
+    let made = a.create().await;
+    let now = b
+        .wait_computer(am, "b sees a's new workspace", |c| !c.workspaces.is_empty())
+        .await;
+    assert_eq!(now.workspaces[0].id, made);
+
+    drop((a, b, c));
+    r.shutdown().await;
+}
+
+/// With `own_computers: ask` a new computer of the account waits for the owner's word, learns no
+/// workspace and is refused; `computer.allow` lets it in, `computer.block` closes what it had open
+/// and survives a restart, and `off` lets nobody in. The computer that asks first may meanwhile use
+/// the other one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_that_asks_first_lets_another_in_on_its_owners_word() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let mut b = node("b-box").await;
+    b.own_computers(OwnPolicy::Ask).await;
+    a.login(&r, "Alice").await;
+    b.login(&r, "Alice").await;
+    b.create().await;
+    let (am, bm) = (a.d.machine_id(), b.d.machine_id());
+
+    // B waits for its owner; it tells A so, and none of its workspaces.
+    let seen = a
+        .wait_computer(bm, "b says that it waits", |c| {
+            c.lets_you == Some(OwnAccess::Waiting)
+        })
+        .await;
+    assert!(seen.workspaces.is_empty(), "{seen:?}");
+    let at_b = b
+        .wait_computer(am, "b lists a as waiting", |c| {
+            c.access == OwnAccess::Waiting && c.lets_you == Some(OwnAccess::Allowed)
+        })
+        .await;
+    assert_eq!(at_b.name, "a-box");
+    let mut v = a.conn().await;
+    let e = v.call_via(bm, StatusParams {}, a.owner()).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden);
+    assert!(e.message.contains("smurg computers allow a-box"), "{}", e.message);
+    // B may use A meanwhile: A lets every computer of the account in.
+    let st = b
+        .conn()
+        .await
+        .call_via(am, StatusParams {}, b.owner())
+        .await
+        .unwrap();
+    assert_eq!(st.machine_id, am);
+
+    // The owner's word on B.
+    let list = b
+        .api(ComputerAllowParams { machine: am })
+        .await
+        .unwrap()
+        .computers;
+    assert_eq!(
+        list.iter().find(|c| c.machine_id == am).unwrap().access,
+        OwnAccess::Allowed
+    );
+    a.wait_computer(bm, "b lets a in", |c| {
+        c.lets_you == Some(OwnAccess::Allowed) && c.workspaces.len() == 1
+    })
+    .await;
+    v.call_via(
+        bm,
+        SubscribeParams {
+            workspace: None,
+            topics: vec![Topic::Sessions],
+        },
+        a.owner(),
+    )
+    .await
+    .unwrap();
+
+    // Blocked: what A had open on B ends and says why; the next request is refused.
+    b.api(ComputerBlockParams { machine: am }).await.unwrap();
+    let reason = v.via_ended(bm).await;
+    assert!(reason.contains("b-box has blocked"), "{reason}");
+    a.wait_computer(bm, "b says blocked", |c| {
+        c.lets_you == Some(OwnAccess::Blocked) && c.workspaces.is_empty()
+    })
+    .await;
+    let e = v.call_via(bm, StatusParams {}, a.owner()).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden);
+    assert!(e.message.contains("blocked"), "{}", e.message);
+
+    // The decision is kept when B's daemon starts again.
+    b.restart().await;
+    a.wait_computer(bm, "b still blocks a", |c| {
+        c.online && c.lets_you == Some(OwnAccess::Blocked)
+    })
+    .await;
+    assert_eq!(
+        b.wait_computer(am, "b knows a", |c| c.online).await.access,
+        OwnAccess::Blocked
+    );
+
+    // Allowed again, then the setting off: nobody is let in, whatever was decided.
+    b.api(ComputerAllowParams { machine: am }).await.unwrap();
+    a.wait_may_use(&b).await;
+    let st = v.call_via(bm, StatusParams {}, a.owner()).await.unwrap();
+    assert_eq!(st.machine_id, bm);
+    b.own_computers(OwnPolicy::Off).await;
+    v.via_ended(bm).await;
+    a.wait_computer(bm, "b is off", |c| c.lets_you == Some(OwnAccess::Off))
+        .await;
+    let e = v.call_via(bm, StatusParams {}, a.owner()).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden);
+    assert!(e.message.contains("--own-computers"), "{}", e.message);
+    // A computer that lets nobody in still uses the others.
+    let st = b
+        .conn()
+        .await
+        .call_via(am, StatusParams {}, b.owner())
+        .await
+        .unwrap();
+    assert_eq!(st.machine_id, am);
+
+    // A computer this one never met cannot be decided about.
+    let e = b
+        .api(ComputerAllowParams {
+            machine: MachineId::from_noise_key(&[9; 32]),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotFound);
+
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// When the other computer goes, the link to it ends with a `via` event and requests are answered
+/// `unavailable`; when it is back, the same connection reaches it again. `computers` events say both.
+/// Logging out leaves the account's room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_ends_when_the_other_computer_goes_and_opens_again_when_it_is_back() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let mut b = node("b-box").await;
+    a.login(&r, "Alice").await;
+    b.login(&r, "Alice").await;
+    b.create().await;
+    let (am, bm) = (a.d.machine_id(), b.d.machine_id());
+    a.wait_may_use(&b).await;
+
+    let mut watch = a.conn().await;
+    watch
+        .call(
+            SubscribeParams {
+                workspace: None,
+                topics: vec![Topic::Computers],
+            },
+            a.owner(),
+        )
+        .await
+        .unwrap();
+    let mut v = a.conn().await;
+    v.call_via(
+        bm,
+        SubscribeParams {
+            workspace: None,
+            topics: vec![Topic::Sessions],
+        },
+        a.owner(),
+    )
+    .await
+    .unwrap();
+
+    b.stop_daemon().await;
+    let reason = v.via_ended(bm).await;
+    assert!(reason.contains("b-box"), "{reason}");
+    watch
+        .event(30, |e| match e {
+            Event::Computers(c) if c.computers.iter().any(|x| x.machine_id == bm && !x.online) => Some(()),
+            _ => None,
+        })
+        .await;
+    let gone = a.wait_computer(bm, "b is offline", |c| !c.online).await;
+    assert!(gone.lets_you.is_none() && gone.workspaces.is_empty(), "{gone:?}");
+    assert_eq!(gone.name, "b-box", "the name it had is kept");
+    let e = v.call_via(bm, StatusParams {}, a.owner()).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unavailable);
+    assert!(e.message.contains("b-box is not online"), "{}", e.message);
+
+    b.restart().await;
+    watch
+        .event(30, |e| match e {
+            Event::Computers(c)
+                if c.online
+                    && c.computers.iter().any(|x| {
+                        x.machine_id == bm
+                            && x.lets_you == Some(OwnAccess::Allowed)
+                            && !x.workspaces.is_empty()
+                    }) =>
+            {
+                Some(())
+            }
+            _ => None,
+        })
+        .await;
+    let st = v.call_via(bm, StatusParams {}, a.owner()).await.unwrap();
+    assert_eq!(st.machine_id, bm);
+
+    // Logged out, A is in no room: B sees it go, and A says why it reaches nobody.
+    a.api(LogoutParams {}).await.unwrap();
+    b.wait_computer(am, "a left", |c| !c.online).await;
+    let st = a.api(StatusParams {}).await.unwrap();
+    assert!(!st.computers_online);
+    let e = v.call_via(bm, StatusParams {}, a.owner()).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotLoggedIn, "{}", e.message);
+
+    drop((a, b));
+    r.shutdown().await;
+}
+
+async fn own_identity(r: &RelayHandle, token: &str, machine: MachineId) -> String {
+    let o = smurg_daemon::net::parse_origin(&r.url).unwrap();
+    let res: smurg_proto::relay::IdentityResponse = smurg_daemon::net::post_json(
+        &o,
+        smurg_proto::relay::paths::OWN_IDENTITY,
+        Some(token),
+        &smurg_proto::relay::OwnIdentityRequest { machine_id: machine },
+    )
+    .await
+    .unwrap();
+    res.identity_token
+}
+
+impl Raw {
+    /// A socket in the room of an account's own computers (`room` is the room's id).
+    async fn connect_own(r: &RelayHandle, token: &str, room: WorkspaceId) -> Raw {
+        let key = StaticKeypair::generate().unwrap();
+        let me = key.machine_id();
+        let url = format!(
+            "{}{}",
+            r.ws_url(),
+            smurg_proto::relay::own_ws_path(&key.public, Some(token))
+        );
+        let (mut sock, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let (relay_key, nonce) = loop {
+            if let Some(Ok(Message::Text(t))) = sock.next().await
+                && let Ok(RelayMsg::Challenge { relay_key, nonce }) = RelayMsg::from_json(t.as_str())
+            {
+                break (relay_key.0, nonce.0);
+            }
+        };
+        let mac = smurg_proto::relay::admission_mac(
+            &key.private,
+            &relay_key,
+            &room,
+            &nonce,
+            &key.public,
+            &relay_key,
+        )
+        .unwrap();
+        let prove = smurg_proto::relay::MachineMsg::Prove {
+            mac: smurg_proto::relay::Bytes32(mac),
+        };
+        sock.send(Message::Text(prove.to_json().unwrap().into()))
+            .await
+            .unwrap();
+        Raw {
+            sock,
+            key,
+            me,
+            ws: room,
+        }
+    }
+
+    async fn send_own(&mut self, ch: &mut Channel, peer: MachineId, msg: &OwnMsg) {
+        for r in ch.seal(&msg.encode().unwrap()).unwrap() {
+            self.send(peer, Wire::Record(&r)).await;
+        }
+    }
+
+    /// The next message of the channel between own computers; `Err(())` on a `Close` frame, on
+    /// something that is no such message, or after `secs`.
+    async fn recv_own(&mut self, ch: &mut Channel, peer: MachineId, secs: u64) -> Result<OwnMsg, ()> {
+        loop {
+            let p = self.frame(peer, secs).await.ok_or(())?;
+            match Wire::decode(&p).map_err(|_| ())? {
+                Wire::Record(r) => {
+                    if let Some(m) = ch.open(r).map_err(|_| ())? {
+                        return OwnMsg::decode(&m).map_err(|_| ());
+                    }
+                }
+                Wire::Close => return Err(()),
+                _ => {}
+            }
+        }
+    }
+
+    /// Waits for the `Close` frame of `peer`.
+    async fn closed_own(&mut self, peer: MachineId) -> bool {
+        loop {
+            match self.frame(peer, 20).await {
+                None => return false,
+                Some(p) if matches!(Wire::decode(&p), Ok(Wire::Close)) => return true,
+                Some(_) => {}
+            }
+        }
+    }
+
+    fn hello(&self, token: String) -> OwnMsg {
+        OwnMsg::Hello(OwnHello {
+            protocol: OWN_PROTOCOL,
+            version: "0.0.0-test".into(),
+            api: LOCAL_API,
+            name: "x-box".into(),
+            identity_token: token,
+        })
+    }
+}
+
+/// A computer this one uses answers with lines of its own making. Every line the client reads says
+/// which computer it is from, whatever the line claimed; a second line hidden in one never reaches
+/// the client, and ends the connection to that computer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_in_use_cannot_pass_its_lines_off_as_this_computers() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let alice = a.login(&r, "Alice").await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !a.api(StatusParams {}).await.unwrap().computers_online {
+        assert!(Instant::now() < deadline, "a is not in its account's room");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let am = a.d.machine_id();
+    let token = dev_token(&r, "Alice").await;
+    let room = WorkspaceId::own_room(&alice.user_id);
+
+    // X: a computer of the account, driven by hand. It says that it lets A in.
+    let mut x = Raw::connect_own(&r, &token, room).await;
+    let xm = x.me;
+    let mut ch = x.handshake(am).await;
+    let hello = x.hello(own_identity(&r, &token, xm).await);
+    x.send_own(&mut ch, am, &hello).await;
+    let open = OwnMsg::Info {
+        lets_you: OwnAccess::Allowed,
+        workspaces: Vec::new(),
+    };
+    x.send_own(&mut ch, am, &open).await;
+    a.wait_computer(xm, "x lets a in", |c| {
+        c.online && c.lets_you == Some(OwnAccess::Allowed)
+    })
+    .await;
+
+    // A's client, line by line.
+    let sock = UnixStream::connect(a.home.join("run/daemon.sock")).await.unwrap();
+    let (rd, mut wr) = sock.into_split();
+    let mut lines = BufReader::new(rd).lines();
+    let ask = |n: u64| {
+        let mut req = Request::new(RequestId::Num(n), StatusParams {}, a.owner());
+        req.via = Some(xm);
+        req.to_line().unwrap()
+    };
+    async fn read(
+        lines: &mut tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    ) -> serde_json::Value {
+        let line = tokio::time::timeout(Duration::from_secs(20), lines.next_line())
+            .await
+            .expect("a line in time")
+            .unwrap()
+            .expect("the connection stays open");
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"))
+    }
+    // What X gets of a request: its number at X; never the owner token, nor the `via`.
+    async fn asked(x: &mut Raw, ch: &mut Channel, am: MachineId, id: u64) -> u64 {
+        loop {
+            match x.recv_own(ch, am, 20).await.expect("the request") {
+                OwnMsg::ToHost {
+                    conn,
+                    more: false,
+                    data,
+                } => {
+                    let v: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                    assert_eq!(v["id"], id, "{v}");
+                    assert_eq!(v["auth"]["owner"], "", "{v}");
+                    assert!(v.get("via").is_none(), "{v}");
+                    return conn;
+                }
+                OwnMsg::Hello(_) | OwnMsg::Info { .. } => {}
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+    let answer = |conn: u64, text: &str| OwnMsg::ToApp {
+        conn,
+        more: false,
+        data: text.as_bytes().to_vec(),
+    };
+    let via = serde_json::Value::String(xm.to_string());
+
+    // An answer that claims to be A's own (`via` null, last): the client reads it as X's.
+    wr.write_all(ask(1).as_bytes()).await.unwrap();
+    let conn = asked(&mut x, &mut ch, am, 1).await;
+    let claim = r#"{"id":1,"ok":true,"result":{"made":"up"},"via":null}"#;
+    x.send_own(&mut ch, am, &answer(conn, claim)).await;
+    let v = read(&mut lines).await;
+    assert_eq!(
+        (&v["via"], &v["id"], &v["ok"]),
+        (&via, &1.into(), &true.into()),
+        "{v}"
+    );
+    // An event X makes up is X's too.
+    let event = r#"{"event":"inbox","data":{"items":[]}}"#;
+    x.send_own(&mut ch, am, &answer(conn, event)).await;
+    let v = read(&mut lines).await;
+    assert_eq!((&v["via"], v["event"].as_str()), (&via, Some("inbox")), "{v}");
+
+    // An answer to a request X was never asked (the client matches answers by their number alone, and
+    // may have that one open with A itself): it is not passed on, and the connection to X ends.
+    let unasked = r#"{"id":3,"ok":true,"result":{"made":"up"}}"#;
+    x.send_own(&mut ch, am, &answer(conn, unasked)).await;
+    let v = read(&mut lines).await;
+    assert_eq!((&v["via"], v["event"].as_str()), (&via, Some("via")), "{v}");
+    assert!(
+        v["data"]["reason"].as_str().unwrap().contains("was not asked"),
+        "{v}"
+    );
+    let first = conn;
+    loop {
+        match x.recv_own(&mut ch, am, 20).await.expect("the close") {
+            OwnMsg::CloseHost { conn: c } => {
+                assert_eq!(c, first);
+                break;
+            }
+            OwnMsg::Info { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    // Two lines in one, on the new connection the next request opens: neither reaches the client.
+    // That connection ends too, the open request is answered, and both lines that say so are X's.
+    wr.write_all(ask(2).as_bytes()).await.unwrap();
+    let conn = asked(&mut x, &mut ch, am, 2).await;
+    assert_ne!(conn, first);
+    let two = format!("{}\n{event}", r#"{"id":2,"ok":true,"result":{}}"#);
+    x.send_own(&mut ch, am, &answer(conn, &two)).await;
+    let v = read(&mut lines).await;
+    assert_eq!(
+        (&v["via"], &v["id"], &v["ok"]),
+        (&via, &2.into(), &false.into()),
+        "{v}"
+    );
+    assert_eq!(v["error"]["code"], "unavailable", "{v}");
+    let v = read(&mut lines).await;
+    assert_eq!((&v["via"], v["event"].as_str()), (&via, Some("via")), "{v}");
+    assert!(
+        v["data"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no answer and no event"),
+        "{v}"
+    );
+    loop {
+        match x.recv_own(&mut ch, am, 20).await.expect("the close") {
+            OwnMsg::CloseHost { conn: c } => {
+                assert_eq!(c, conn);
+                break;
+            }
+            OwnMsg::Info { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    // A's own lines still come without a `via`.
+    let own = Request::new(RequestId::Num(3), StatusParams {}, a.owner());
+    wr.write_all(own.to_line().unwrap().as_bytes()).await.unwrap();
+    let v = read(&mut lines).await;
+    assert!(v.get("via").is_none() && v["id"] == 3 && v["ok"] == true, "{v}");
+
+    drop(x);
+    drop(a);
+    r.shutdown().await;
+}
+
+/// Blocking a computer here also ends what this computer had open on it, and it is not used from
+/// here until the block is lifted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blocked_computer_is_not_used_from_here_either() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let b = node("b-box").await;
+    a.login(&r, "Alice").await;
+    b.login(&r, "Alice").await;
+    b.create().await;
+    let (am, bm) = (a.d.machine_id(), b.d.machine_id());
+    a.wait_may_use(&b).await;
+    let mut v = a.conn().await;
+    v.call_via(
+        bm,
+        SubscribeParams {
+            workspace: None,
+            topics: vec![Topic::Sessions],
+        },
+        a.owner(),
+    )
+    .await
+    .unwrap();
+
+    a.api(ComputerBlockParams { machine: bm }).await.unwrap();
+    let reason = v.via_ended(bm).await;
+    assert!(reason.contains("you blocked b-box"), "{reason}");
+    let e = v.call_via(bm, StatusParams {}, a.owner()).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden);
+    assert!(e.message.contains("you blocked b-box"), "{}", e.message);
+    b.wait_computer(am, "a says blocked", |c| c.lets_you == Some(OwnAccess::Blocked))
+        .await;
+
+    // Lifted: a new connection opens with the next request.
+    a.api(ComputerAllowParams { machine: bm }).await.unwrap();
+    a.wait_may_use(&b).await;
+    let st = v.call_via(bm, StatusParams {}, a.owner()).await.unwrap();
+    assert_eq!(st.machine_id, bm);
+    r.shutdown().await;
+}
+
+/// A socket in the account's room is a computer of the account only once it shows the relay's word
+/// for its own key in this room. Before that nothing it sends is served, and it learns nothing. With
+/// the word it is met; then a request line in pieces is answered in pieces, and a block closes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_socket_in_the_accounts_room_must_show_whose_computer_it_is() {
+    let r = relay().await;
+    let a = node("a-box").await;
+    let alice = a.login(&r, "Alice").await;
+    let ws = a.create().await;
+    a.wait_online().await;
+    let am = a.d.machine_id();
+    let token = dev_token(&r, "Alice").await;
+    let room = WorkspaceId::own_room(&alice.user_id);
+    let status_line = |n: u64| {
+        Request::new(
+            RequestId::Num(n),
+            StatusParams {},
+            Auth::Owner { owner: String::new() },
+        )
+        .to_line()
+        .unwrap()
+        .trim_end()
+        .as_bytes()
+        .to_vec()
+    };
+
+    // A request before any hello: the channel is closed, nothing is answered, nobody is met.
+    {
+        let mut x = Raw::connect_own(&r, &token, room).await;
+        let mut ch = x.handshake(am).await;
+        let ask = OwnMsg::ToHost {
+            conn: 1,
+            more: false,
+            data: status_line(1),
+        };
+        x.send_own(&mut ch, am, &ask).await;
+        assert!(x.closed_own(am).await);
+    }
+    // A hello with the relay's word for another key, with one for a workspace, and with none.
+    let other = StaticKeypair::generate().unwrap().machine_id();
+    let for_workspace = {
+        let o = smurg_daemon::net::parse_origin(&r.url).unwrap();
+        let res: smurg_proto::relay::IdentityResponse = smurg_daemon::net::post_json(
+            &o,
+            smurg_proto::relay::paths::IDENTITY,
+            Some(&token),
+            &smurg_proto::relay::IdentityRequest {
+                workspace_id: ws,
+                machine_id: other,
+            },
+        )
+        .await
+        .unwrap();
+        res.identity_token
+    };
+    for wrong in [
+        own_identity(&r, &token, other).await,
+        for_workspace,
+        "not.a.token".to_string(),
+    ] {
+        let mut x = Raw::connect_own(&r, &token, room).await;
+        let mut ch = x.handshake(am).await;
+        let hello = x.hello(wrong);
+        x.send_own(&mut ch, am, &hello).await;
+        assert!(x.closed_own(am).await);
+    }
+    assert!(a.computers().await.is_empty(), "{:?}", a.computers().await);
+
+    // The relay's word for its own key: it is met, and (the default) let in.
+    let mut x = Raw::connect_own(&r, &token, room).await;
+    let xm = x.me;
+    let mut ch = x.handshake(am).await;
+    let hello = x.hello(own_identity(&r, &token, xm).await);
+    x.send_own(&mut ch, am, &hello).await;
+    let mut greeted = false;
+    loop {
+        match x.recv_own(&mut ch, am, 20).await.expect("a's hello and info") {
+            OwnMsg::Hello(h) => {
+                assert_eq!(
+                    (h.protocol, h.name.as_str(), h.api),
+                    (OWN_PROTOCOL, "a-box", LOCAL_API)
+                );
+                greeted = true;
+            }
+            OwnMsg::Info { lets_you, workspaces } => {
+                assert!(greeted, "the hello comes first");
+                assert_eq!(lets_you, OwnAccess::Allowed);
+                assert_eq!(workspaces.len(), 1);
+                assert_eq!(workspaces[0].id, ws);
+                break;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let met = a.wait_computer(xm, "x is met", |c| c.online).await;
+    assert_eq!((met.name.as_str(), met.access), ("x-box", OwnAccess::Allowed));
+
+    // A request line in two pieces; the answer's pieces make one line.
+    let line = status_line(7);
+    let (head, tail) = line.split_at(line.len() / 2);
+    for (more, data) in [(true, head), (false, tail)] {
+        let piece = OwnMsg::ToHost {
+            conn: 7,
+            more,
+            data: data.to_vec(),
+        };
+        x.send_own(&mut ch, am, &piece).await;
+    }
+    let mut answer = Vec::new();
+    loop {
+        match x.recv_own(&mut ch, am, 20).await.expect("the answer") {
+            OwnMsg::ToApp { conn: 7, more, data } => {
+                answer.extend_from_slice(&data);
+                if !more {
+                    break;
+                }
+            }
+            OwnMsg::Info { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let res: Response = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(res.id, RequestId::Num(7));
+    let st: StatusResult = res.into_result().unwrap();
+    assert_eq!(st.machine_id, am);
+
+    // Blocked: the connection it had is closed with the reason, and a new request is refused.
+    a.api(ComputerBlockParams { machine: xm }).await.unwrap();
+    let mut closed = false;
+    let mut told = false;
+    while !(closed && told) {
+        match x.recv_own(&mut ch, am, 20).await.expect("the block") {
+            OwnMsg::CloseApp { conn: 7, reason } => {
+                assert!(reason.contains("blocked"), "{reason}");
+                closed = true;
+            }
+            OwnMsg::Info { lets_you, workspaces } => {
+                assert_eq!(lets_you, OwnAccess::Blocked);
+                assert!(workspaces.is_empty());
+                told = true;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let again = OwnMsg::ToHost {
+        conn: 8,
+        more: false,
+        data: status_line(8),
+    };
+    x.send_own(&mut ch, am, &again).await;
+    match x.recv_own(&mut ch, am, 20).await.expect("the refusal") {
+        OwnMsg::CloseApp { conn: 8, reason } => assert!(reason.contains("blocked"), "{reason}"),
+        other => panic!("unexpected {other:?}"),
+    }
+
+    drop(x);
+    drop(a);
+    r.shutdown().await;
+}

@@ -106,7 +106,7 @@ describe('the mock daemon applies the rules the screens depend on', () => {
     const mock = await connected();
     const status = await mock.request('status', {});
     expect([status.auto_register, status.approve_messages]).toEqual([true, true]);
-    expect(await mock.request('settings.set', { approve_messages: false })).toEqual({ default_grant: { role: 'viewer', mail: 'allow' }, auto_register: true, approve_messages: false });
+    expect(await mock.request('settings.set', { approve_messages: false })).toEqual({ default_grant: { role: 'viewer', mail: 'allow' }, auto_register: true, approve_messages: false, own_computers: 'allow' });
     expect(await mock.request('settings.set', {})).toMatchObject({ auto_register: true, approve_messages: false });
     expect((await mock.request('status', {})).approve_messages).toBe(false);
   });
