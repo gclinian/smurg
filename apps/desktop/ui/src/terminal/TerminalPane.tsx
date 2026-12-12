@@ -3,10 +3,13 @@
 // resizes the PTY only for sessions on this machine, and for every other one renders at the PTY size the machine
 // announces (SessionInfo.cols/rows, kept current by `sessions` events) and scales the terminal to fit. When the
 // other machine goes offline the pane says so, stays read-only, and attaches again when it is back.
+// A registered session (`external`: a Claude Code started in its person's own terminal) has no terminal: on the
+// computer it runs on the pane shows its conversation instead (TranscriptPane), elsewhere a line that says why not.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { textToBase64 } from '../api/base64.ts';
 import { addressOf, canType, findMachine } from '../api/adapters.ts';
 import type { SessionInfo } from '../api/generated/index.ts';
+import { API_TRANSCRIPT } from '../api/generated/limits.ts';
 import { toTransportError } from '../api/transport.ts';
 import { useApp } from '../app/context.tsx';
 import { TERMINAL_SELECTION_ATTR } from '../app/context-menu.ts';
@@ -21,6 +24,7 @@ import { confirmAction } from '../ui/confirm.tsx';
 import { Badge, Button, IconButton, StatusGlyph, cx } from '../ui/kit.tsx';
 import { keyboardHome, mayTakeKeyboard } from './keyboard.ts';
 import { TerminalFeed } from './terminal-feed.ts';
+import { TranscriptPane } from './TranscriptPane.tsx';
 import { SCROLLBAR_GUTTER, contentBox, fitScale, naturalSize, planLocalSize, sameSize, type TerminalSize } from './terminal-fit.ts';
 import { applyTerminalTheme, createViewerTerminal, type ViewerTerminal } from './xterm.ts';
 
@@ -56,6 +60,7 @@ export function TerminalPane({
   const thisMachine = useStore(model.status, (s) => s?.machine_id ?? null);
   const connected = useStore(model.connection, (c) => c.state === 'connected');
   const local = pane.machine === thisMachine;
+  const readsTranscripts = useStore(model.status, (s) => (s?.api ?? 0) >= API_TRANSCRIPT);
   const owner = findMachine(members, pane.machine);
   const machineOnline = local || (owner?.machine.online ?? false);
   // An offline machine lists nothing: show the session as it was last seen.
@@ -77,6 +82,10 @@ export function TerminalPane({
   kindRef.current = session?.kind ?? kindRef.current;
   const [scale, setScale] = useState(1);
   const [problem, setProblem] = useState<string | null>(null);
+  /** A Claude Code its person started and registered: there is no terminal of it to show. */
+  const own = session?.external === true;
+  /** Its conversation is shown instead of a terminal (it runs on the computer this view shows, whose smurg reads it). */
+  const conversation = own && local && readsTranscripts;
 
   useEffect(() => {
     const viewer = viewerRef.current;
@@ -92,7 +101,7 @@ export function TerminalPane({
     const host = hostRef.current;
     const outer = outerRef.current;
     const scaler = scalerRef.current;
-    if (!host || !outer || !scaler) return;
+    if (conversation || !host || !outer || !scaler) return;
     let disposed = false;
     const viewer = createViewerTerminal(host, { theme, onLink: openLink, readOnly: !writableRef.current });
     viewerRef.current = viewer;
@@ -235,7 +244,7 @@ export function TerminalPane({
       viewerRef.current = null;
     };
     // The terminal is made once per session; theme and writability are applied by the effects above.
-  }, [pane.machine, pane.session, local]);
+  }, [pane.machine, pane.session, local, conversation]);
 
   // Another machine's PTY was resized there (the `sessions` event): render at its size, the scale follows.
   const remoteCols = !local ? (session?.cols ?? 0) : 0;
@@ -279,8 +288,6 @@ export function TerminalPane({
 
   const name = session ? addressOf(members, session) : pane.session;
   const exited = session?.status === 'exited';
-  /** A Claude Code its person started and registered: there is no terminal of it to show. */
-  const own = session?.external === true;
   return (
     <section
       className={cx('pane', focused && count > 1 && 'pane-focused')}
@@ -340,33 +347,55 @@ export function TerminalPane({
           <IconButton icon="close" label={t('terminal.closePane')} onClick={onClose} />
         </span>
       </header>
-      <div className="pane-body" ref={outerRef} onClick={focusTerminal}>
-        <div className="term-scaler" ref={scalerRef} style={{ transform: scale === 1 ? undefined : `scale(${scale})` }}>
-          <div className="term-host" ref={hostRef} />
+      {conversation && session ? (
+        <div className="pane-body pane-body-transcript">
+          <TranscriptPane session={session} name={name} connected={connected} visible={visible} focused={focused} keyboardRequest={keyboardRequest} />
+          {!connected && <div className="pane-overlay pane-overlay-top">{t('terminal.reconnecting')}</div>}
         </div>
-        {!connected && <div className="pane-overlay">{t('terminal.reconnecting')}</div>}
-        {own && connected && !exited && (
-          <div className="pane-overlay" role="status">
-            {t('terminal.ownTerminal', { member: owner?.member.name ?? '' })}
+      ) : (
+        <div className="pane-body" ref={outerRef} onClick={focusTerminal}>
+          <div className="term-scaler" ref={scalerRef} style={{ transform: scale === 1 ? undefined : `scale(${scale})` }}>
+            <div className="term-host" ref={hostRef} />
           </div>
-        )}
-        {problem && !own && connected && machineOnline && !exited && (
-          <div className="pane-overlay pane-overlay-error" role="status">
-            {t('terminal.attachFailed', { message: problem })}
-          </div>
-        )}
-      </div>
-      <PaneFoot
-        session={session}
-        writable={writable}
-        local={local}
-        ownerName={owner?.member.name ?? ''}
-        machineName={owner?.machine.name ?? ''}
-        machineOnline={machineOnline}
-        restarted={lostWithMachine && exited && machineOnline}
-      />
+          {!connected && <div className="pane-overlay">{t('terminal.reconnecting')}</div>}
+          {own && connected && !exited && (
+            <div className="pane-overlay" role="status">
+              {ownTerminalNote(t, { local, readsTranscripts, mine: owner?.member.you === true, member: owner?.member.name ?? '', machine: owner?.machine.name ?? pane.machine.slice(0, 8) })}
+            </div>
+          )}
+          {problem && !own && connected && machineOnline && !exited && (
+            <div className="pane-overlay pane-overlay-error" role="status">
+              {t('terminal.attachFailed', { message: problem })}
+            </div>
+          )}
+        </div>
+      )}
+      {!(conversation && session) && (
+        <PaneFoot
+          session={session}
+          writable={writable}
+          local={local}
+          ownerName={owner?.member.name ?? ''}
+          machineName={owner?.machine.name ?? ''}
+          machineOnline={machineOnline}
+          restarted={lostWithMachine && exited && machineOnline}
+        />
+      )}
     </section>
   );
+}
+
+/**
+ * Why a registered session shows no conversation here, and what to do: on this computer, an older smurg (update
+ * it); on another computer of the same person, open that computer; a teammate's, only that it has no terminal.
+ */
+function ownTerminalNote(
+  t: ReturnType<typeof useT>,
+  where: { local: boolean; readsTranscripts: boolean; mine: boolean; member: string; machine: string },
+): string {
+  if (!where.local && where.mine) return t('terminal.ownOtherComputer', { machine: where.machine });
+  const base = t('terminal.ownTerminal', { member: where.member });
+  return where.local && !where.readsTranscripts ? `${base} ${t('terminal.ownUpdate')}` : base;
 }
 
 function PaneFoot(props: { session: SessionInfo | null; writable: boolean; local: boolean; ownerName: string; machineName: string; machineOnline: boolean; restarted: boolean }) {

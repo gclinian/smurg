@@ -6,6 +6,7 @@
 // simulated teammates edit with the roles this machine's owner gave them (mock-teammate.ts).
 import { fromBase64, toBase64, utf8 } from '../base64.ts';
 import type {
+  AppPrompt,
   ComputerView,
   Event,
   FileEntry,
@@ -24,11 +25,15 @@ import type {
   RemovedMachineView,
   Role,
   SessionInfo,
+  SessionTranscriptResult,
   Task,
   Topic,
+  TranscriptCursor,
+  TranscriptItem,
   WorkspaceInfo,
   WorktreeInfo,
 } from '../generated/index.ts';
+import { API_TRANSCRIPT, PROMPT_MAX_BYTES } from '../generated/limits.ts';
 import { BaseTransport, TransportError, type Params, type RequestOptions, type Result, type Unlisten, type UpdateInfo } from '../transport.ts';
 import { DocHost } from './doc-host.ts';
 import * as fx from './fixtures.ts';
@@ -76,6 +81,8 @@ export interface MockOptions {
   readonly older?: boolean;
   /** The daemon runs smurg 0.8.4 or 0.8.5 (`api` 1): no computers of one account, `via` ignored. */
   readonly api1?: boolean;
+  /** The daemon runs smurg 0.8.6 (`api` 2): no conversation of a registered session, no prompts for it. */
+  readonly api2?: boolean;
   /**
    * This mock is another computer of the account (served to an outer mock's requests with `via`): a world of its
    * own with this machine id and name, these workspaces (none by default), only its owner in the roster and no
@@ -96,6 +103,27 @@ interface MockComputer {
 }
 
 const TAIL_KEEP = 256 * 1024;
+/** The most items one `session.transcript` answer carries (the daemon's TRANSCRIPT_ITEMS_MAX). */
+const TRANSCRIPT_PAGE = 200;
+/** How much of a conversation an answer without `after` reads (its end). */
+const TRANSCRIPT_TAIL = 500;
+/** How many prompts may wait for one session, and how many are kept (as the daemon). */
+const PROMPTS_WAITING_MAX = 8;
+const PROMPTS_KEEP = 20;
+/** dev:mock: a prompt is handed over this long after it was written, and answered. */
+const PROMPT_HANDOVER_MS = 2000;
+
+/** A registered session's conversation file and the prompts written for it from the app. */
+interface MockConversation {
+  /** Changes when the Claude Code starts another conversation (`/clear`). */
+  id: string;
+  /** null: smurg does not know the file yet (no hook since it registered). */
+  lines: TranscriptItem[] | null;
+  prompts: AppPrompt[];
+  nextPrompt: number;
+  /** A hook of it waits for a wake. */
+  listens: boolean;
+}
 const enc = (text: string): Uint8Array => utf8(text.replace(/\n/g, '\r\n'));
 
 const WORKING_LINES = [
@@ -163,6 +191,8 @@ export class MockTransport extends BaseTransport {
   computersError: string | null = null;
   /** The account's other computers this one has met, by machine id, in the order they were met. */
   readonly computers = new Map<MachineId, MockComputer>();
+  /** The registered sessions' conversations, by session id (`session.transcript`, `session.prompt`). */
+  readonly conversations = new Map<string, MockConversation>();
 
   constructor(options: MockOptions = {}) {
     super();
@@ -201,6 +231,7 @@ export class MockTransport extends BaseTransport {
       this.grantsDamaged = false;
     }
     for (const list of Object.values(this.sessions)) for (const s of list) this.terminals.set(s.id, this.newTerminal(s));
+    if (this.sessions[this.self]?.some((s) => s.id === fx.OWN_SESSION)) this.conversations.set(fx.OWN_SESSION, { id: 'c_1', lines: fx.ownConversation(), prompts: [], nextPrompt: 1, listens: true });
     if (options.live && !options.computer && !options.empty) this.addDemoComputers();
     queueMicrotask(() => this.setConnection({ state: 'connected' }));
     if (options.live) {
@@ -735,7 +766,7 @@ export class MockTransport extends BaseTransport {
         const base = { version: this.daemonVersion, protocol: 8, machine_id: this.self, machine_name: this.selfName, account: this.account, workspaces: this.workspaces, pid: 4242, default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, problems: this.machineProblems() };
         // smurg 0.8.4 and 0.8.5 have no computers of one account (the fields' defaults are read then).
         if (this.options.api1) return { ...base, api: 1, own_computers: 'allow', computers_online: false };
-        return { ...base, api: 2, own_computers: this.ownComputers, computers: this.computerViews(), computers_online: this.computersOnline, ...(this.computersError ? { computers_error: this.computersError } : {}) };
+        return { ...base, api: this.options.api2 ? 2 : API_TRANSCRIPT, own_computers: this.ownComputers, computers: this.computerViews(), computers_online: this.computersOnline, ...(this.computersError ? { computers_error: this.computersError } : {}) };
       }
       case 'workspace.list':
         return { workspaces: this.workspaces };
@@ -962,6 +993,10 @@ export class MockTransport extends BaseTransport {
         this.setStatus(s, 'exited');
         return {};
       }
+      case 'session.transcript':
+      case 'session.prompt':
+      case 'session.prompt.drop':
+        return this.conversationOp(op, params);
       case 'agents':
         return { agents: [] };
       case 'mail.list': {
@@ -1094,6 +1129,77 @@ export class MockTransport extends BaseTransport {
       default:
         throw new TransportError('unknown_op', `the mock daemon does not implement ${op}`);
     }
+  }
+
+  /** The conversation of a registered session on this machine (made empty for one a test added). */
+  conversationOf(sessionId: string): MockConversation {
+    const s = this.findSession(sessionId);
+    if (!s.external) throw new TransportError('bad_request', `${s.name} is not a registered session`);
+    if (s.machine !== this.self) throw new TransportError('forbidden', 'only the computer a session runs on reads its conversation');
+    let c = this.conversations.get(s.id);
+    if (!c) {
+      c = { id: 'c_1', lines: [], prompts: [], nextPrompt: 1, listens: true };
+      this.conversations.set(s.id, c);
+    }
+    return c;
+  }
+
+  /** Hands every waiting prompt of a session to it, and it answers each (dev:mock does it after PROMPT_HANDOVER_MS). */
+  deliverPrompts(sessionId: string): void {
+    const c = this.conversations.get(sessionId);
+    if (!c) return;
+    const now = Date.now();
+    for (const p of c.prompts) {
+      if (p.delivered_ms != null) continue;
+      p.delivered_ms = now;
+      c.lines?.push({ kind: 'assistant', text: `(mock) On it: ${p.text.split('\n')[0]?.slice(0, 80) ?? ''}`, time: new Date(now).toISOString() });
+      c.lines?.push({ kind: 'tool_use', tool: 'Bash', text: 'pnpm test cart -- --run', time: new Date(now + 1).toISOString() });
+      c.lines?.push({ kind: 'tool_result', text: '✓ 12 tests passed', time: new Date(now + 2).toISOString() });
+      c.lines?.push({ kind: 'assistant', text: '(mock) Done.', time: new Date(now + 3).toISOString() });
+    }
+  }
+
+  private conversationOp(op: OpName, params: Record<string, unknown>): unknown {
+    if (this.options.older || this.options.api1 || this.options.api2) throw new TransportError('unknown_op', `unknown op ${op}`);
+    const sessionId = String(params['session']);
+    const c = this.conversationOf(sessionId);
+    const prompts = (): AppPrompt[] => c.prompts.map((p) => ({ ...p }));
+    if (op === 'session.prompt') {
+      const text = String(params['text'] ?? '');
+      if (text.trim() === '') throw new TransportError('bad_request', 'the prompt is empty');
+      if (utf8(text).length > PROMPT_MAX_BYTES) throw new TransportError('too_large', `a prompt is at most ${PROMPT_MAX_BYTES} bytes`);
+      if (c.prompts.filter((p) => p.delivered_ms == null).length >= PROMPTS_WAITING_MAX) {
+        throw new TransportError('conflict', `${PROMPTS_WAITING_MAX} prompts wait for this Claude Code already; take one back or wait until it took them`);
+      }
+      c.prompts.push({ id: c.nextPrompt++, text, at_ms: Date.now() });
+      while (c.prompts.length > PROMPTS_KEEP) c.prompts.shift();
+      if (this.options.live) setTimeout(() => this.deliverPrompts(sessionId), PROMPT_HANDOVER_MS);
+      return { prompts: prompts(), listens: c.listens };
+    }
+    if (op === 'session.prompt.drop') {
+      const id = Number(params['id']);
+      const p = c.prompts.find((x) => x.id === id);
+      if (!p) throw new TransportError('not_found', `no prompt ${id}`);
+      if (p.delivered_ms != null) throw new TransportError('conflict', 'that prompt was handed over already');
+      c.prompts = c.prompts.filter((x) => x !== p);
+      return { prompts: prompts(), listens: c.listens };
+    }
+    const result: SessionTranscriptResult = { items: [], prompts: prompts(), listens: c.listens };
+    if (c.lines === null) return result;
+    const lines = c.lines;
+    const after = params['after'] as TranscriptCursor | null | undefined;
+    let from: number;
+    if (after && after.conversation === c.id && after.offset <= lines.length) from = after.offset;
+    else {
+      from = Math.max(0, lines.length - TRANSCRIPT_TAIL);
+      result.reset = true;
+      if (from > 0) result.earlier = true;
+    }
+    const to = Math.min(lines.length, from + TRANSCRIPT_PAGE);
+    result.items = lines.slice(from, to).map((item) => ({ ...item }));
+    result.cursor = { conversation: c.id, offset: to };
+    if (to < lines.length) result.more = true;
+    return result;
   }
 
   private answer(itemId: string, answer: string): unknown {

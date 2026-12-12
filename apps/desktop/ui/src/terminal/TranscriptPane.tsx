@@ -1,0 +1,357 @@
+// A registered session (a Claude Code its person started in a terminal of their own) in a pane, on the computer it
+// runs on: what it says and does, read from its conversation file (`session.transcript`, followed by
+// TranscriptFollower), the prompts written from the app among them, and a field that hands it the next prompt
+// (`session.prompt`; one that still waits can be taken back with `session.prompt.drop`). Nothing is typed into its
+// terminal: permission questions, menus and slash commands are answered there.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import type { AppPrompt, SessionInfo } from '../api/generated/index.ts';
+import { PROMPT_MAX_BYTES } from '../api/generated/limits.ts';
+import { explainError } from '../api/refusals.ts';
+import { useApp } from '../app/context.tsx';
+import { isAppShortcut } from '../app/shortcuts.ts';
+import { useT, type Key } from '../i18n/i18n.ts';
+import { notify } from '../state/notices.ts';
+import { useStore } from '../state/store.ts';
+import { formatBytes, formatTime } from '../ui/format.ts';
+import { Button, cx } from '../ui/kit.tsx';
+import { PANE_KEYBOARD_ATTR, keyboardHome, mayTakeKeyboard } from './keyboard.ts';
+import { TranscriptFollower, emptyTranscript, feedRows, isSendKey, promptWaits, utf8Bytes, type TranscriptEntry, type TranscriptState } from './transcript.ts';
+
+/** How near the end (px) the reader counts as "at the bottom": the feed follows new lines then. */
+const BOTTOM_SLACK = 24;
+/** The prompt field grows up to this many lines. */
+const COMPOSER_LINES = 6;
+
+export function TranscriptPane({
+  session,
+  name,
+  connected,
+  visible,
+  focused,
+  keyboardRequest,
+}: {
+  session: SessionInfo;
+  /** The session's address, for the labels. */
+  name: string;
+  connected: boolean;
+  visible: boolean;
+  focused: boolean;
+  keyboardRequest: number;
+}) {
+  const { model } = useApp();
+  const t = useT();
+  const [state, setState] = useState<TranscriptState>(emptyTranscript);
+  const [problem, setProblem] = useState<string | null>(null);
+  const followerRef = useRef<TranscriptFollower | null>(null);
+  const activeRef = useRef({ visible, connected });
+  activeRef.current = { visible, connected };
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+
+  // One follower per session: answers that come after the session changed or the pane went are never applied.
+  useEffect(() => {
+    const follower = new TranscriptFollower({
+      ask: (after) => model.transport.request('session.transcript', { session: session.id, ...(after ? { after } : {}) }),
+      onState: setState,
+      onProblem: setProblem,
+      describe: explainError,
+    });
+    followerRef.current = follower;
+    setState(emptyTranscript);
+    setProblem(null);
+    follower.setActive(activeRef.current.visible, activeRef.current.connected);
+    follower.start();
+    return () => {
+      follower.dispose();
+      if (followerRef.current === follower) followerRef.current = null;
+    };
+  }, [model, session.id]);
+
+  useEffect(() => {
+    followerRef.current?.setActive(visible, connected);
+  }, [visible, connected]);
+
+  // The status changed (it ended a turn, took a prompt, waits in its terminal): read at once.
+  const status = session.status;
+  const firstStatus = useRef(true);
+  useEffect(() => {
+    if (firstStatus.current) {
+      firstStatus.current = false;
+      return;
+    }
+    followerRef.current?.poke();
+  }, [status]);
+
+  // The focused pane's prompt field has the keyboard, by the rule terminals follow (keyboard.ts).
+  const home = useStore(keyboardHome);
+  useEffect(() => {
+    if (!focused || !visible) return;
+    const frame = requestAnimationFrame(() => {
+      if (mayTakeKeyboard(document)) composerRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focused, visible, keyboardRequest, home]);
+
+  const send = async (text: string): Promise<boolean> => {
+    try {
+      const result = await model.transport.request('session.prompt', { session: session.id, text });
+      followerRef.current?.setPrompts(result.prompts, result.listens === true);
+      followerRef.current?.poke();
+      return true;
+    } catch (error) {
+      notify(t('transcript.sendFailed', { message: explainError(error) }), 'error');
+      return false;
+    }
+  };
+
+  const takeBack = (prompt: AppPrompt): void => {
+    model.transport
+      .request('session.prompt.drop', { session: session.id, id: prompt.id })
+      .then((result) => followerRef.current?.setPrompts(result.prompts, result.listens === true))
+      .catch((error: unknown) => notify(t('transcript.takeBackFailed', { message: explainError(error) }), 'error'))
+      .finally(() => followerRef.current?.poke());
+  };
+
+  const exited = status === 'exited';
+  const waiting = state.prompts.some(promptWaits);
+  const offReason: Key | null = exited ? 'transcript.offEnded' : !connected ? 'transcript.offDisconnected' : null;
+  const waitNote: Key | null = !waiting || exited ? null : status === 'working' ? 'transcript.waitsTurn' : status === 'waiting' ? 'transcript.waitsAnswer' : status === 'idle' && !state.listens ? 'transcript.waitsNoHook' : null;
+
+  return (
+    <div className="tr">
+      <Feed state={state} name={name} onTakeBack={takeBack} canTakeBack={connected && !exited} />
+      <div className="tr-foot">
+        {problem && (
+          <p className="tr-note tr-note-problem" role="status">
+            {t('transcript.readFailed', { message: problem })}
+          </p>
+        )}
+        {waitNote && (
+          <p className="tr-note tr-note-attn" role="status">
+            {t(waitNote)}
+          </p>
+        )}
+        <Composer inputRef={composerRef} label={t('transcript.composerLabel', { name })} offReason={offReason ? t(offReason) : null} onSend={send} />
+        <p className="tr-note tr-about">{t('transcript.about')}</p>
+      </div>
+    </div>
+  );
+}
+
+function Feed({ state, name, onTakeBack, canTakeBack }: { state: TranscriptState; name: string; onTakeBack: (prompt: AppPrompt) => void; canTakeBack: boolean }) {
+  const t = useT();
+  const rows = useMemo(() => feedRows(state.entries, state.prompts), [state.entries, state.prompts]);
+  const ref = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  /** The first row in view and how far below the top of the view it starts, while the reader scrolled up. */
+  const anchor = useRef<{ key: string; delta: number } | null>(null);
+
+  const onScroll = (): void => {
+    const el = ref.current;
+    if (!el) return;
+    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK;
+    anchor.current = null;
+    if (atBottom.current) return;
+    for (const row of el.querySelectorAll<HTMLElement>('[data-row]')) {
+      if (row.offsetTop + row.offsetHeight > el.scrollTop) {
+        anchor.current = { key: row.dataset['row'] ?? '', delta: row.offsetTop - el.scrollTop };
+        break;
+      }
+    }
+  };
+
+  // At the bottom: follow what comes. Scrolled up: keep the row that was in view where it was (older rows may have
+  // been dropped above it).
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (atBottom.current) {
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    const keep = anchor.current;
+    if (!keep) return;
+    const row = [...el.querySelectorAll<HTMLElement>('[data-row]')].find((r) => r.dataset['row'] === keep.key);
+    if (row) el.scrollTop = row.offsetTop - keep.delta;
+  }, [rows]);
+
+  let empty: string | null = null;
+  if (!state.loaded) empty = t('transcript.loading');
+  else if (state.cursor === null && rows.length === 0) empty = t('transcript.unknownFile');
+  else if (rows.length === 0) empty = t('transcript.nothingYet');
+
+  return (
+    <div className="tr-feed" ref={ref} onScroll={onScroll} role="log" aria-label={t('transcript.feedLabel', { name })} tabIndex={-1}>
+      {state.earlier && <p className="tr-note tr-earlier">{t('transcript.earlier')}</p>}
+      {empty && <p className="tr-note tr-empty">{empty}</p>}
+      {state.loaded && state.cursor === null && rows.length > 0 && <p className="tr-note">{t('transcript.unknownFile')}</p>}
+      {rows.map((row) =>
+        row.type === 'item' ? (
+          <ItemRow key={row.key} rowKey={row.key} entry={row.entry} />
+        ) : (
+          <PromptRow key={row.key} rowKey={row.key} prompt={row.prompt} onTakeBack={onTakeBack} canTakeBack={canTakeBack} />
+        ),
+      )}
+    </div>
+  );
+}
+
+function timeTitle(time: string | null | undefined): string | undefined {
+  if (!time) return undefined;
+  const ms = Date.parse(time);
+  return Number.isFinite(ms) ? formatTime(ms) : undefined;
+}
+
+function Cut() {
+  const t = useT();
+  return (
+    <span className="tr-cut" title={t('transcript.cutHint')}>
+      {t('transcript.cut')}
+    </span>
+  );
+}
+
+function ItemRow({ entry, rowKey }: { entry: TranscriptEntry; rowKey: string }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const { item } = entry;
+  const title = timeTitle(item.time);
+  if (item.kind === 'user' || item.kind === 'assistant') {
+    return (
+      <div className={cx('tr-row', 'tr-msg', `tr-${item.kind}`)} data-row={rowKey} title={title}>
+        <span className="tr-label">{item.kind === 'user' ? t('transcript.user') : t('transcript.assistant')}</span>
+        <p className="tr-text transcript-text">
+          {item.text}
+          {item.cut && <Cut />}
+        </p>
+      </div>
+    );
+  }
+  if (item.kind === 'tool_use') {
+    return (
+      <div className="tr-row tr-tool" data-row={rowKey} title={title}>
+        <button type="button" className={cx('tr-tool-line', open && 'tr-open')} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          <span className="tr-tool-name">{item.tool ?? '?'}</span>
+          <code className="tr-tool-text">{item.text}</code>
+        </button>
+        {item.cut && open && <Cut />}
+      </div>
+    );
+  }
+  return (
+    <details className={cx('tr-row', 'tr-result', item.error && 'tr-result-error')} data-row={rowKey} title={title}>
+      <summary>{item.error ? t('transcript.resultError') : t('transcript.result')}</summary>
+      <pre className="tr-result-text">
+        {item.text}
+        {item.cut && <Cut />}
+      </pre>
+    </details>
+  );
+}
+
+function PromptRow({ prompt, rowKey, onTakeBack, canTakeBack }: { prompt: AppPrompt; rowKey: string; onTakeBack: (prompt: AppPrompt) => void; canTakeBack: boolean }) {
+  const t = useT();
+  const waits = promptWaits(prompt);
+  return (
+    <div className={cx('tr-row', 'tr-app', waits && 'tr-app-waits')} data-row={rowKey} title={formatTime(prompt.at_ms)}>
+      <span className="tr-label">{t('transcript.fromApp')}</span>
+      <p className="tr-text transcript-text">{prompt.text}</p>
+      <span className="tr-app-state">
+        {waits ? (
+          <>
+            <span>{t('transcript.promptWaits')}</span>
+            <Button variant="ghost" size="sm" disabled={!canTakeBack} onClick={() => onTakeBack(prompt)}>
+              {t('transcript.takeBack')}
+            </Button>
+          </>
+        ) : (
+          <span>{t('transcript.promptDelivered', { time: formatTime(prompt.delivered_ms as number) })}</span>
+        )}
+      </span>
+    </div>
+  );
+}
+
+/** The field for the next prompt: Enter sends, Shift+Enter makes a new line, nothing is sent while an input method composes. */
+export function Composer({
+  inputRef,
+  label,
+  offReason,
+  onSend,
+}: {
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
+  label: string;
+  /** Why nothing can be sent now; null when it can. */
+  offReason: string | null;
+  /** Resolves true when the prompt was taken (the field is cleared then). */
+  onSend: (text: string) => Promise<boolean>;
+}) {
+  const t = useT();
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
+  const ownRef = useRef<HTMLTextAreaElement>(null);
+  const ref = inputRef ?? ownRef;
+  const size = useMemo(() => utf8Bytes(text), [text]);
+  const tooLong = size > PROMPT_MAX_BYTES;
+  const blank = text.trim() === '';
+  const canSend = offReason === null && !sending && !blank && !tooLong;
+
+  // The field grows with its text, up to COMPOSER_LINES lines.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const style = getComputedStyle(el);
+    const px = (value: string): number => parseFloat(value) || 0;
+    const border = px(style.borderTopWidth) + px(style.borderBottomWidth);
+    const max = (px(style.lineHeight) || 19) * COMPOSER_LINES + px(style.paddingTop) + px(style.paddingBottom) + border;
+    if (el.scrollHeight > 0) el.style.height = `${Math.min(el.scrollHeight + border, max)}px`;
+  }, [text, ref]);
+
+  const submit = (): void => {
+    if (!canSend) return;
+    const sent = text;
+    setSending(true);
+    void onSend(sent).then((ok) => {
+      setSending(false);
+      if (ok) setText((now) => (now === sent ? '' : now));
+    });
+  };
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
+    // The app's shortcuts reach the window (App.tsx) untouched.
+    if (isAppShortcut(event.nativeEvent)) return;
+    const native = event.nativeEvent;
+    if (!isSendKey({ key: event.key, shiftKey: event.shiftKey, altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, isComposing: native.isComposing, keyCode: native.keyCode || event.keyCode })) return;
+    event.preventDefault();
+    submit();
+  };
+
+  return (
+    <div className="tr-composer">
+      <div className="tr-composer-row">
+        <textarea
+          ref={ref}
+          className="input textarea tr-input"
+          rows={1}
+          aria-label={label}
+          placeholder={t('transcript.placeholder')}
+          value={text}
+          disabled={offReason !== null}
+          aria-invalid={tooLong || undefined}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={onKeyDown}
+          {...{ [PANE_KEYBOARD_ATTR]: '' }}
+        />
+        <Button variant="primary" size="sm" icon="reply" disabled={!canSend} onClick={submit} aria-label={t('transcript.send')} title={t('transcript.send')}>
+          {t('transcript.send')}
+        </Button>
+      </div>
+      {offReason && <p className="tr-note">{offReason}</p>}
+      {tooLong && (
+        <p className="tr-note tr-note-problem" role="alert">
+          {t('transcript.tooLong', { size: formatBytes(size), max: formatBytes(PROMPT_MAX_BYTES) })}
+        </p>
+      )}
+    </div>
+  );
+}
