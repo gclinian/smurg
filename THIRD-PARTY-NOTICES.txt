@@ -1,4 +1,4 @@
-smurg 0.8.6: third-party notices
+smurg 0.8.7: third-party notices
 
 The third-party components built into distributed smurg binaries, with their licenses: the Rust crates of the
 `smurg` executable (smurg-cli), the relay Worker (smurg-relay-worker) and the desktop app (apps/desktop/src-tauri),

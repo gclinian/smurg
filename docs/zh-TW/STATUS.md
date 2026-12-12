@@ -1,17 +1,31 @@
 # 目前狀態：驗證過和沒驗證過的部分
 
-這裡說的是 0.8.6 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
+這裡說的是 0.8.7 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
 版本。那次測試找到 18 個問題；0.8.2 修了其中 15 個，以及後來兩輪視窗測試找到的問題（[CHANGELOG.md](../../CHANGELOG.md)，
 英文）。如果你裝的是 0.8.0 或 0.8.1，請換成新版：0.8.1 的 app 裡，需要確認的按鈕按了沒反應（結束 session、撤銷邀請、
 移除成員）。
 
 驗證過
 
-- Rust workspace（`cargo test --workspace`）：406 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
+- Rust workspace（`cargo test --workspace`）：414 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
   smoke test）。其中 34 個是網站（smurg.ai：下載連結、頁面產生器和指令的安裝腳本）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
+- 0.8.7 新增的部分：app 會顯示你自己啟動的 Claude Code（註冊的 session）的對話，並接受寫給它的提示（見
+  [DESIGN.md](../design/v0.8.0/DESIGN.md) 第 7a 節）。2026-12-12 在這個 pull request 的分支上跑一次 `pnpm check`：
+  414 個 Rust 測試通過、0 個失敗、1 個略過；介面的單元測試 271 個（32 個檔案；之後又加了 1 個，共 272 個）和 Tauri shell
+  的 40 個也都通過。Rust 測試裡有：對話紀錄檔的讀取（先讀結尾，之後從游標接著讀；還沒寫完的一行留給下一次；其他種類的行，
+  包含非常長的，會跳過；太長的文字會截斷）；以及用一個替身行程代表 Claude Code、搭配真正的 `smurg hook` 指令：擁有者讀取
+  對話並寫入提示，session 工作中時提示在 `Stop` 的回答裡交給它，閒置時透過等待中的 hook 交給它，每個只交一次，有未讀郵件時
+  附上郵件那一行，舊版的 hook 則經由郵件那一行，等待中的提示可以收回，用 session 的身分或對 smurg 啟動的 session 會被拒絕
+  （`the_owner_reads_and_prompts_a_registered_session`）。兩個 daemon 加一個 relay：同一個帳號的一台電腦讀取另一台上
+  註冊 session 的對話並寫提示給它（`one_computer_uses_another_of_its_account`）。14 個端對端情境通過
+  （`pnpm check:e2e`）；「同一個帳號的電腦」那個情境現在也會在這個人另一台電腦的視窗裡顯示那段對話、在那裡寫一個提示，並
+  看到它被交出去。用真正的 Claude Code 2.1.345 和 2.1.346 在 Linux 上（Haiku 5.5 和 Opus 5.5，在 tmux 裡，分支的建置，
+  獨立的狀態資料夾）：在工作區資料夾裡開啟的 Claude Code 自己註冊了；透過本機 API 寫入的提示在它閒置時把它叫醒，它照著做了
+  （寫了一個檔案）；它工作時寫入的提示在那一輪結束時被接手；`session.transcript` 回答了輸入的提示、回覆、工具呼叫和結果，
+  沒有 hook 自己的文字。窗格在 headless Chrome 裡對著模擬的 daemon 看過，淺色和深色主題都看了。沒試過的部分列在下面。
 - 0.8.6 新增的部分：同一個帳號的電腦。每一台登入同一個帳號的電腦，都透過 relay 上屬於這個帳號的房間找到彼此，
   其中一台可以以擁有者的身分使用另一台（`smurg computers`、`smurg settings --own-computers`、app 裡的電腦清單；見
   [DESIGN.md](../design/v0.8.0/DESIGN.md) 第 6a 節）。全部只在 Linux 上跑過，用的是 Claude Code 的替身程式和開發用 relay 的
@@ -157,6 +171,11 @@
   螢幕上對著真的 daemon 執行；用真的 Claude Code 跑任務在新 session 裡的第一個提示；以及在 Mac 上用真的 Claude Code 確
   認：為別的成員的任務啟動的 session，把 session 變數拿掉之後（`env -u SMURG_SESSION -u SMURG_SESSION_TOKEN smurg
   grant …`）執行 `smurg grant` 會拿到 `owner_only`，這能證明 macOS 上沿著父行程往上找是有效的。
+- 註冊 session 的對話和提示（0.8.7）的部分：app 自己的視窗（窗格是在 headless Chrome 裡透過 UI bridge、以及對著模擬的
+  daemon 跑的）；macOS；兩台真的電腦透過共用的 relay；在 app 裡寫提示給真正的 Claude Code（真正的那個是透過本機 API 收到
+  提示的，app 寫的提示交給的是替身）；真正的 Claude Code 顯示權限詢問時送來的提示；實際使用下好幾 MB 的對話紀錄檔，以及
+  2.1.345 和 2.1.346 以外版本的 Claude Code 寫的紀錄檔（它的格式沒有保證）；以及更新之後還留著舊版等待 hook 的真正
+  Claude Code（有一個測試用替身守住這一點）。
 - 同一個帳號的電腦（0.8.6）的部分：兩台電腦透過共用的 relay（發行之前，Worker 的新路徑只在 wrangler 的本機 runtime
   裡跑過）；兩台真的電腦；macOS（只有 CI 的 macOS 工作跑過 Rust 測試）；新的畫面在 app 自己的
   視窗裡（它們是在無頭 Chrome 裡透過 UI bridge、以及對著模擬的 daemon 跑的）；app 裡同一個帳號有不只一台其他電腦的

@@ -125,7 +125,7 @@ Every command: [docs/COMMANDS.md](docs/COMMANDS.md). What agents can do, with ex
 
 ## Status
 
-**Version 0.8.6.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
+**Version 0.8.7.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
 compatible. The shared relay `https://relay.smurg.ai` (login with Google) is running; you can also deploy a relay
 of your own and name it with `smurg login --relay <origin>`. smurg runs on Linux and macOS only.
 
@@ -180,7 +180,7 @@ apps/
 The daemon starts each session in a pseudo-terminal and gives it a plugin directory with the smurg skill and
 Claude Code hooks. The hooks tell the daemon the session's status. A Claude Code you started yourself joins with
 `smurg setup` or by itself in a workspace folder; the daemon has no terminal of it, and the same plugin's hooks tell its status and wake
-it for mail. Machines talk to each other over Noise channels carried by the relay. The app and the `smurg`
+it for mail, and let the app show its conversation and hand it your prompts. Machines talk to each other over Noise channels carried by the relay. The app and the `smurg`
 command talk to the daemon over a Unix socket. The design is in
 [docs/design/v0.8.0/DESIGN.md](docs/design/v0.8.0/DESIGN.md).
 

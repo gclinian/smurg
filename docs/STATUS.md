@@ -1,19 +1,40 @@
 # Status: what was and was not verified
 
-For version 0.8.6 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
+For version 0.8.7 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
 whose desktop window somebody used. That test found 18 problems; 0.8.2 fixes 15 of them, and what two more rounds
 in the window found ([CHANGELOG.md](../CHANGELOG.md)). If you have 0.8.0 or 0.8.1, replace it: in 0.8.1 the app's
 buttons that ask for a confirmation do nothing (ending a session, revoking an invite, removing someone).
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 406 tests pass, none fail, and one is ignored (the relay smoke
+- The Rust workspace (`cargo test --workspace`): 414 tests pass, none fail, and one is ignored (the relay smoke
   test against a relay that is already running). 34 of them are of the site (smurg.ai: its download links, its
   generator and the installer of the command). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
+- What 0.8.7 adds: the app shows the conversation of a Claude Code its person started (a registered session)
+  and takes prompts for it ([DESIGN.md](design/v0.8.0/DESIGN.md), section 7a). In one run of `pnpm check` on the
+  branch of its pull request on 2026-12-12, 414 Rust tests pass, none fail and one is ignored; 271 unit tests of
+  the interface (32 files; 272 after one more was added) and 40 of the Tauri shell pass. Among the Rust tests:
+  the reader of the conversation file (the end first, then from a cursor; a line still being written is left for
+  the next read; other kinds of lines, very long ones included, are passed over; long texts are cut); and, with
+  a stand-in process for the Claude Code and the real `smurg hook` commands, the owner reads the conversation and
+  writes prompts that are handed over in the answer to `Stop` while the session works, through the waiting hook
+  while it is idle, once each, with the mail line when mail is unread, through an older hook by way of the mail
+  line, taken back while they wait, and refused for a session's auth and for a session that smurg started
+  (`the_owner_reads_and_prompts_a_registered_session`). With two daemons and a relay, one computer of an account
+  reads the conversation of a registered session on another and writes it a prompt
+  (`one_computer_uses_another_of_its_account`). The 14 end-to-end scenarios pass (`pnpm check:e2e`); the one about
+  the computers of one account now also shows that conversation in the window of the person's other computer,
+  writes a prompt there and sees it handed over. With the real Claude Code 2.1.345 and 2.1.346 on Linux (Haiku
+  5.5 and Opus 5.5, in tmux, a branch build, a state folder of its own): a Claude Code opened in a workspace
+  folder registered itself; a prompt written through the local API woke it while it was idle and it did what
+  was asked (it wrote a file); a prompt written while it worked was taken up when its turn ended; and
+  `session.transcript` answered the typed prompts, the answers, the tool calls and the results, without the
+  hooks' own text. The pane was looked at in headless Chrome against the mock daemon, in the light and the dark
+  theme. What was not tried is listed below.
 - What 0.8.6 adds: the computers of one account. Every computer logged in to an
   account finds the others through a room of that account at the relay, and one uses another as its owner
   (`smurg computers`, `smurg settings --own-computers`, the app's list of computers;
@@ -212,6 +233,13 @@ Not verified
   and, on a Mac with the real Claude Code, that a session started for another member's task gets `owner_only` for
   `smurg grant` with its session variables unset (`env -u SMURG_SESSION -u SMURG_SESSION_TOKEN smurg grant …`),
   which is what shows that the walk up a process's parents works on macOS.
+- Of a registered session's conversation and prompts (0.8.7): the app's own window (the pane ran in headless
+  Chrome over the UI bridge and against the mock daemon); macOS; two real computers through the shared relay;
+  a prompt written in the app for the real Claude Code (the real one got its prompts through the local API, the
+  app's prompts went to a stand-in); a prompt while the real Claude Code shows a permission question; a
+  conversation file of many megabytes from real use, and one of another Claude Code version than 2.1.345 and
+  2.1.346 (its form is not promised); and a Claude Code that kept its older waiting hook across an update, with
+  the real Claude Code (a test holds it with a stand-in).
 - Of the computers of one account (0.8.6): two computers through the shared relay (before the release the
   Worker's new paths ran under wrangler's local runtime only); two real computers; macOS (CI's
   macOS job runs the Rust tests, nothing else did); the new screens in the app's own window (they ran in headless

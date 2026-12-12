@@ -118,7 +118,7 @@ cd ~/code/project && claude         # 照平常的方式啟動；第一次設定
 
 ## 目前狀態
 
-**0.8.6 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
+**0.8.7 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
 relay `https://relay.smurg.ai`（用 Google 登入）已經在運作；你也可以自己部署一個 relay，再用
 `smurg login --relay <origin>` 指定。smurg 只能在 Linux 和 macOS 上跑。
 
@@ -165,7 +165,7 @@ apps/
 
 daemon 把每個 session 開在一個虛擬終端機（PTY）裡，並給它一個 plugin 目錄，裡面有 smurg 的 skill 和 Claude Code
 的 hook。hook 會把 session 的狀態告訴 daemon。你自己啟動的 Claude Code 用 `smurg setup` 加入，或在工作區資料夾裡自己加入；daemon
-沒有它的終端機，同一個 plugin 的 hook 會回報它的狀態，並在有 mail 時叫醒它。機器之間透過 relay 轉送的 Noise 通道
+沒有它的終端機，同一個 plugin 的 hook 會回報它的狀態、在有 mail 時叫醒它，也讓 app 能顯示它的對話並把你的提示交給它。機器之間透過 relay 轉送的 Noise 通道
 溝通。app 和 `smurg` 指令則透過 Unix socket 跟 daemon 溝通。設計文件在
 [docs/design/v0.8.0/DESIGN.md](docs/design/v0.8.0/DESIGN.md)（英文）。
 
