@@ -42,7 +42,8 @@ use crate::error::{FilesError, Result};
 use crate::guard::Located;
 use crate::textdiff;
 use crate::tree::{
-    Access, FileTree, Fingerprint, blocking, fingerprint, read_located, require, stat_located, write_located,
+    Access, FileTree, Fingerprint, blocking, fingerprint, read_located, require, stat_located, unchanged,
+    write_located,
 };
 use smurg_proto::peer::MAX_FILE_BYTES;
 use smurg_proto::types::{Capability, FileRef, Role};
@@ -877,7 +878,7 @@ async fn maintain<C: ClientKey>(shared: &Arc<Shared<C>>) {
             .map(|(loc, fp)| {
                 let r = match stat_located(&loc) {
                     Ok(None) => Disk::Gone,
-                    Ok(Some(st)) if fingerprint(&st) == fp => Disk::Same,
+                    Ok(Some(st)) if unchanged(&st, &fp) => Disk::Same,
                     Ok(Some(_)) => Disk::Changed(load(&loc)),
                     Err(e) if e.code == smurg_proto::ErrorCode::NotFound => Disk::Gone,
                     Err(e) => Disk::Changed(Err(e)),

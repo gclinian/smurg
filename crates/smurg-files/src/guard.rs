@@ -7,26 +7,27 @@
 //!    then `canonicalize` of the deepest existing ancestor, which must stay under the canonical root and
 //!    must not pass through a `.git` component. A symbolic link inside the folder that points inside the
 //!    folder is followed; one that points outside, or dangles, is refused (`forbidden`).
-//! 2. **Use** (`Located::dir_fd`, `Located::parent_fd`): every file call starts from a file
-//!    descriptor of the root (whose device and inode are checked against the ones seen when the root was
-//!    added) and walks the canonical components one by one with `openat(O_NOFOLLOW | O_DIRECTORY)`, so a
-//!    link swapped in after the check fails with `ELOOP`/`ENOTDIR` instead of being followed. The final
-//!    component is then opened or changed relative to its parent's descriptor, again with `O_NOFOLLOW`,
-//!    and re-checked with `fstat` (regular file, same inode as the `statat` before).
+//! 2. **Use** (`Located::dir`, `Located::parent_dir`): every file call starts from a handle of the
+//!    root (whose identity is checked against the one seen when the root was added) and walks the
+//!    canonical components one by one without following a link (Unix: `openat(O_NOFOLLOW |
+//!    O_DIRECTORY)`; Windows: `FILE_FLAG_OPEN_REPARSE_POINT` and every folder on the way kept open
+//!    without `FILE_SHARE_DELETE`, see `sys`), so a link swapped in after the check is refused instead
+//!    of being followed. The final component is then opened or changed relative to its parent folder,
+//!    again without following a link, and re-checked on the open handle (regular file, same identity
+//!    as the stat before).
+//!
+//! On Windows a request's names follow Windows' rules too (no `:` for alternate data streams, no
+//! device names, no dot or space at the end), and an existing final name that the folder does not
+//! list under that name (a short 8.3 alias such as `ENV~1` for `.env`) is refused.
 //!
 //! Everything fails closed: any error during resolution or use refuses the operation.
 
-// `stat` field types differ between platforms (Linux, macOS): the casts are needed elsewhere.
-#![allow(clippy::unnecessary_cast)]
-
 use crate::error::{FilesError, Result};
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawMode};
+use crate::sys::{self, Dir, FileId, Meta};
 use smurg_proto::types::FileRef;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 /// The longest relative path accepted, in bytes.
@@ -39,21 +40,27 @@ pub const MAX_NAME_BYTES: usize = 255;
 struct Root {
     /// Canonical, absolute.
     path: PathBuf,
-    dev: u64,
-    ino: u64,
+    /// The folder's identity when it was added.
+    id: FileId,
 }
 
 impl Root {
     fn new(path: &Path) -> Result<Root> {
         let canon = std::fs::canonicalize(path).map_err(|e| FilesError::io("<root>", e))?;
-        let st = rustix::fs::stat(&canon).map_err(|e| FilesError::errno("<root>", e))?;
-        if FileType::from_raw_mode(st.st_mode as RawMode) != FileType::Directory {
-            return Err(FilesError::bad("a root must be a directory"));
+        let st = sys::stat(&canon).map_err(|e| FilesError::io("<root>", e))?;
+        match st.kind {
+            sys::Kind::Dir => {}
+            // Only on Windows: a reparse point that does not redirect (a cloud placeholder).
+            sys::Kind::Link => {
+                return Err(FilesError::bad(
+                    "a root must be a directory, not a reparse point (such as a cloud placeholder)",
+                ));
+            }
+            _ => return Err(FilesError::bad("a root must be a directory")),
         }
         Ok(Root {
             path: canon,
-            dev: st.st_dev as u64,
-            ino: st.st_ino as u64,
+            id: st.id,
         })
     }
 }
@@ -145,12 +152,13 @@ impl Roots {
         };
         let mut rel = resolve_existing(root, dir_part, last.is_some())?;
         if let Some(last) = last {
+            #[cfg(windows)]
+            refuse_alias(root, &rel, last)?;
             rel.push(OsString::from(last));
         }
         Ok(Located {
             root: root.path.clone(),
-            dev: root.dev,
-            ino: root.ino,
+            id: root.id,
             comps: rel,
         })
     }
@@ -178,8 +186,35 @@ pub(crate) fn check_rel_path(path: &str) -> Result<()> {
         if is_git_name(OsStr::new(c)) {
             return Err(FilesError::forbidden("the .git folder is not served"));
         }
+        sys::check_name(c).map_err(FilesError::bad)?;
     }
     Ok(())
+}
+
+/// Windows: refuses a final name taken literally (delete, rename, create) that exists but is not how
+/// the folder lists it: a short 8.3 alias (`ENV~1` for `.env`, `CLAUDE~1.MD` for `CLAUDE.md`). Every
+/// other existing component was replaced by its long name when it was canonicalized.
+#[cfg(windows)]
+fn refuse_alias(root: &Root, rel: &[OsString], last: &str) -> Result<()> {
+    let mut parent = root.path.clone();
+    parent.extend(rel);
+    match sys::is_listed_name(&parent, last) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(FilesError::bad(format!(
+            "{last:?} is a short (8.3) name or another alias: use the name the folder lists"
+        ))),
+        Err(e) => Err(FilesError::io(last, e)),
+    }
+}
+
+/// The part of a name before an alternate data stream on Windows (`.env:x`, `.git::$INDEX_ALLOCATION`
+/// name `.env` and `.git` there); the whole name elsewhere, where `:` is an ordinary character.
+fn without_stream(s: &str) -> &str {
+    if cfg!(windows) {
+        s.split(':').next().unwrap_or(s)
+    } else {
+        s
+    }
 }
 
 /// True for `.git` and names a case-insensitive or normalizing file system may treat as `.git`:
@@ -187,7 +222,7 @@ pub(crate) fn check_rel_path(path: &str) -> Result<()> {
 /// short name `git~1`.
 pub fn is_git_name(name: &OsStr) -> bool {
     let s = name.to_string_lossy();
-    let cleaned: String = s
+    let cleaned: String = without_stream(&s)
         .chars()
         .filter(|c| {
             !matches!(c,
@@ -201,9 +236,10 @@ pub fn is_git_name(name: &OsStr) -> bool {
 /// A name as a case-insensitive or normalizing file system (or a person reading it) may see it:
 /// without the Unicode characters HFS+ ignores and other invisible format characters (soft hyphen,
 /// word joiner, bidi isolates), in ASCII lower case. Callers trim trailing dots and spaces (NTFS).
+/// On Windows an alternate data stream's part (`:x`) is cut off first.
 fn folded(name: &OsStr) -> String {
     let s = name.to_string_lossy();
-    let cleaned: String = s
+    let cleaned: String = without_stream(&s)
         .chars()
         .filter(|c| {
             !matches!(c,
@@ -397,10 +433,7 @@ fn resolve_existing(root: &Root, dir_part: &[&str], must_exist: bool) -> Result<
         p.extend(&dir_part[..existing]);
         match std::fs::canonicalize(&p) {
             Ok(c) => break c,
-            Err(e)
-                if e.kind() == io::ErrorKind::NotFound
-                    || e.raw_os_error() == Some(rustix::io::Errno::NOTDIR.raw_os_error()) =>
-            {
+            Err(e) if e.kind() == io::ErrorKind::NotFound || sys::is_not_dir(&e) => {
                 // ENOTDIR also means "this prefix is not a folder": treat it as missing so the
                 // operation reports `not_found` (or the parent check below refuses it).
                 if existing == 0 {
@@ -449,8 +482,7 @@ fn resolve_existing(root: &Root, dir_part: &[&str], must_exist: bool) -> Result<
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Located {
     root: PathBuf,
-    dev: u64,
-    ino: u64,
+    id: FileId,
     comps: Vec<OsString>,
 }
 
@@ -493,7 +525,7 @@ impl Located {
 
     /// A located child of this place (the name is checked).
     pub(crate) fn child(&self, name: &OsStr) -> Result<Located> {
-        if name.as_bytes().contains(&b'/') || name == ".." || name == "." || is_git_name(name) {
+        if sys::has_separator(name) || name == ".." || name == "." || is_git_name(name) {
             return Err(FilesError::forbidden("bad name"));
         }
         let mut l = self.clone();
@@ -501,53 +533,42 @@ impl Located {
         Ok(l)
     }
 
-    /// A descriptor of the root, checked to be the folder seen when it was added.
-    pub(crate) fn root_fd(&self) -> Result<OwnedFd> {
-        let fd = rustix::fs::open(
-            &self.root,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|e| FilesError::errno("<root>", e))?;
-        let st = rustix::fs::fstat(&fd).map_err(|e| FilesError::errno("<root>", e))?;
-        if st.st_dev as u64 != self.dev || st.st_ino as u64 != self.ino {
+    /// A handle of the root, checked to be the folder seen when it was added.
+    pub(crate) fn root_dir(&self) -> Result<Dir> {
+        let dir = sys::open_root(&self.root).map_err(|e| FilesError::io("<root>", e))?;
+        let st = dir.meta().map_err(|e| FilesError::io("<root>", e))?;
+        if st.id != self.id {
             return Err(FilesError::forbidden("the folder was replaced; add it again"));
         }
-        Ok(fd)
+        Ok(dir)
     }
 
-    /// Walks `comps` from the root with `O_NOFOLLOW | O_DIRECTORY` on every step.
-    fn walk(&self, comps: &[OsString]) -> Result<OwnedFd> {
-        let mut fd = self.root_fd()?;
+    /// Walks `comps` from the root without following a link on any step.
+    fn walk(&self, comps: &[OsString]) -> Result<Dir> {
+        let mut dir = self.root_dir()?;
         for (i, c) in comps.iter().enumerate() {
-            fd = rustix::fs::openat(
-                &fd,
-                c.as_os_str(),
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(|e| {
+            dir = dir.open_dir(c.as_os_str()).map_err(|e| {
                 let what = rel_of(&comps[..=i]);
-                match e {
-                    // A link (ELOOP) or a non-folder (ENOTDIR, also what O_NOFOLLOW|O_DIRECTORY gives
-                    // for a link on some systems) where a folder was resolved: the tree changed under us.
-                    rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR => {
-                        FilesError::forbidden(format!("{what:?} is not a folder any more"))
-                    }
-                    e => FilesError::errno(&what, e),
+                // A link (ELOOP; on Windows any reparse point) or a non-folder (ENOTDIR, also what
+                // O_NOFOLLOW|O_DIRECTORY gives for a link on some systems) where a folder was
+                // resolved: the tree changed under us.
+                if sys::is_link_error(&e) || sys::is_not_dir(&e) {
+                    FilesError::forbidden(format!("{what:?} is not a folder any more"))
+                } else {
+                    FilesError::io(&what, e)
                 }
             })?;
         }
-        Ok(fd)
+        Ok(dir)
     }
 
-    /// A descriptor of this place as a folder.
-    pub(crate) fn dir_fd(&self) -> Result<OwnedFd> {
+    /// A handle of this place as a folder.
+    pub(crate) fn dir(&self) -> Result<Dir> {
         self.walk(&self.comps)
     }
 
-    /// A descriptor of the parent folder and the final name. The root has no parent (`bad_request`).
-    pub(crate) fn parent_fd(&self) -> Result<(OwnedFd, &OsStr)> {
+    /// A handle of the parent folder and the final name. The root has no parent (`bad_request`).
+    pub(crate) fn parent_dir(&self) -> Result<(Dir, &OsStr)> {
         let Some((last, parent)) = self.comps.split_last() else {
             return Err(FilesError::bad("not allowed on the folder itself"));
         };
@@ -563,23 +584,8 @@ fn rel_of(comps: &[OsString]) -> String {
         .join("/")
 }
 
-/// `statat` without following a final link; `Ok(None)` when it does not exist.
-pub(crate) fn lstat_at(dir: &OwnedFd, name: &OsStr) -> Result<Option<rustix::fs::Stat>> {
-    match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(st) => Ok(Some(st)),
-        Err(rustix::io::Errno::NOENT) => Ok(None),
-        Err(e) => Err(FilesError::errno(&name.to_string_lossy(), e)),
-    }
-}
-
-/// The file type of a `Stat`.
-pub(crate) fn file_type(st: &rustix::fs::Stat) -> FileType {
-    FileType::from_raw_mode(st.st_mode as RawMode)
-}
-
-/// Last change of a `Stat` in ms since the epoch.
-pub(crate) fn mtime_ms(st: &rustix::fs::Stat) -> u64 {
-    let s = st.st_mtime as i64;
-    let ns = st.st_mtime_nsec as i64;
-    (s.saturating_mul(1000).saturating_add(ns / 1_000_000)).max(0) as u64
+/// The metadata of `name` in `dir` without following a final link; `Ok(None)` when it does not exist.
+pub(crate) fn lstat_at(dir: &Dir, name: &OsStr) -> Result<Option<Meta>> {
+    dir.stat_at(name)
+        .map_err(|e| FilesError::io(&name.to_string_lossy(), e))
 }

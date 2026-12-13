@@ -1,7 +1,10 @@
 //! What another machine may not touch: tool configuration (read-only below the `agent` role) and the
 //! secret list (never served). Review finding V2 and the secret hardening.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)] // test helpers panic on failure
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+// test helpers panic on failure
+// The tree helpers serve the tests with symbolic links, which run on Unix only.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use smurg_files::{
     Access, Docs, DocsConfig, FileTree, IgnoreOptions, Roots, is_secret_name, is_secret_path,
     is_tool_config_name, is_tool_config_path,
@@ -171,6 +174,7 @@ fn the_secret_list() {
 /// V2: a peer with the `editor` role wrote `.claude/settings.json` (a SessionStart hook), `CLAUDE.md`,
 /// `.envrc` and `.mcp.json`. Now every change is refused, at any depth and through links; reading
 /// stays allowed; the owner and an `agent` member may change them; ordinary files stay editable.
+#[cfg(unix)] // symbolic links or other Unix-only files
 #[tokio::test]
 async fn editor_cannot_change_tool_configuration() {
     let (_t, root, tree) = setup();
@@ -289,6 +293,7 @@ async fn editor_cannot_change_tool_configuration() {
 
 /// The shared editor: a tool configuration file opens read-only for an editor peer (the named path
 /// and through a link); its updates are refused and the file is unchanged.
+#[cfg(unix)] // symbolic links or other Unix-only files
 #[tokio::test]
 async fn editor_documents_of_tool_configuration_are_read_only() {
     use yrs::updates::decoder::Decode;
@@ -353,6 +358,7 @@ async fn editor_documents_of_tool_configuration_are_read_only() {
 }
 
 /// The new secret names are hidden from listings and refused for reads, also through a link.
+#[cfg(unix)] // symbolic links or other Unix-only files
 #[tokio::test]
 async fn new_secret_names_are_kept_from_peers() {
     let (_t, root, tree) = setup();

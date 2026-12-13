@@ -3,16 +3,24 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // test helpers panic on failure
 use smurg_files::{FileTree, IgnoreOptions, Roots};
 use smurg_proto::ErrorCode;
-use smurg_proto::types::{FileKind, FileRef, Role};
+#[cfg(unix)]
+use smurg_proto::types::FileKind;
+use smurg_proto::types::{FileRef, Role};
+#[cfg(unix)]
 use std::ffi::OsStr;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
 const OWNER: Role = Role::Agent;
 
 struct Env {
     _t: tempfile::TempDir,
+    #[cfg_attr(not(unix), allow(dead_code))] // only the Unix-only tests make files in it
     root: PathBuf,
     out: PathBuf,
     tree: FileTree,
@@ -44,6 +52,7 @@ fn f(p: &str) -> FileRef {
     }
 }
 
+#[cfg(unix)]
 fn names(entries: &[smurg_proto::types::FileEntry]) -> Vec<&str> {
     entries.iter().map(|e| e.path.as_str()).collect()
 }
@@ -83,6 +92,7 @@ async fn dot_dot_and_absolute_paths_are_refused() {
     outside_intact(&e);
 }
 
+#[cfg(unix)] // symbolic links or other Unix-only files
 #[tokio::test]
 async fn git_folder_and_look_alikes_are_refused_and_hidden() {
     let e = env();
@@ -119,6 +129,7 @@ async fn git_folder_and_look_alikes_are_refused_and_hidden() {
     assert_eq!(names(&list), ["src"]);
 }
 
+#[cfg(unix)] // symbolic links or other Unix-only files
 #[tokio::test]
 async fn links_to_the_outside_are_refused_everywhere() {
     let e = env();
@@ -170,6 +181,7 @@ async fn links_to_the_outside_are_refused_everywhere() {
     outside_intact(&e);
 }
 
+#[cfg(unix)] // symbolic links or other Unix-only files
 #[tokio::test]
 async fn dangling_links_are_refused() {
     let e = env();
@@ -184,6 +196,7 @@ async fn dangling_links_are_refused() {
     assert_eq!(names(&e.tree.list(OWNER, f(""), false).await.unwrap()), ["src"]);
 }
 
+#[cfg(unix)] // symbolic links or other Unix-only files
 #[tokio::test]
 async fn links_inside_the_folder_work() {
     let e = env();
@@ -241,6 +254,7 @@ async fn long_names_and_paths_are_refused() {
     e.tree.write(OWNER, f(&ok), b"x".to_vec(), None).await.unwrap();
 }
 
+#[cfg(unix)] // symbolic links or other Unix-only files
 #[tokio::test]
 async fn names_that_are_not_utf8_are_hidden() {
     let e = env();
@@ -260,6 +274,7 @@ async fn names_that_are_not_utf8_are_hidden() {
     assert_eq!(names(&list), ["src", "src/main.rs"]);
 }
 
+#[cfg(unix)] // symbolic links or other Unix-only files
 #[tokio::test]
 async fn special_files_are_refused_and_hidden() {
     let e = env();
@@ -297,6 +312,7 @@ async fn special_files_are_refused_and_hidden() {
     );
 }
 
+#[cfg(unix)] // symbolic links or other Unix-only files
 #[tokio::test]
 async fn worktrees_are_separate_roots() {
     let t = tempfile::tempdir().unwrap();
@@ -338,6 +354,7 @@ async fn worktrees_are_separate_roots() {
     assert!(p.starts_with(std::fs::canonicalize(&wt).unwrap()));
 }
 
+#[cfg(unix)] // symbolic links or other Unix-only files
 #[test]
 fn resolve_stays_inside() {
     let e = env();

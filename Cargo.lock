@@ -1929,6 +1929,7 @@ dependencies = [
  "smurg-proto",
  "tempfile",
  "tokio",
+ "winapi-util",
  "yrs",
 ]
 
