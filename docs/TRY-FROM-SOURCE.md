@@ -24,9 +24,10 @@ Unix socket path is limited to about 100 bytes.
    SMURG_HOME=/tmp/sm-ann smurg daemon
    ```
 
-   Sessions of kind `claude` run the `claude` on your `PATH`, with your own Claude Code login. To try smurg
-   without it, start the daemon with `SMURG_CLAUDE_BIN=$PWD/target/debug/smurg-test-claude` (the test stand-in;
-   it never talks to a model).
+   An agent session started without `--kind` runs the first of `claude`, `codex` and `agy` found on your `PATH`,
+   with your own login of that program. To try smurg without one, start the daemon with
+   `SMURG_CLAUDE_BIN=$PWD/target/debug/smurg-test-claude` (the test stand-in for Claude Code; it never talks to a
+   model).
 
 4. Log in, create a workspace and make an invite (terminal 3):
 

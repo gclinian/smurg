@@ -6,9 +6,9 @@
 
 | 指令 | 用途 |
 |---|---|
-| `smurg setup [--wait [<SECS>]] [--workspace <ID>] [--name <NAME>]` | 在這台電腦上設定 smurg：在背景啟動 daemon、安裝 plugin、開始登入、讓這個 Claude Code 成為 agent，並說明還剩什麼（每個步驟一行、`ready: yes\|no`、一行 `Next:`）。每做完一步就再執行一次；`--wait` 會等登入或加入完成（不給值是 90 秒，最多 110 秒）。`Next:` 那一行是對執行它的人說的：在 Claude Code 裡是對 agent 說（「tell your user: …」），在人自己的終端機裡是對那個人說（這時 agent 和 wake 兩步會寫 `skip … not inside Claude Code`）。daemon 在跑卻 20 秒內沒有回應時，會寫出它的 pid 和記錄的最後幾行；`Next:` 說怎麼停掉它 |
+| `smurg setup [--wait [<SECS>]] [--workspace <ID>] [--name <NAME>]` | 在這台電腦上設定 smurg：在背景啟動 daemon、在每個找得到指令的 agent（Claude Code、Codex、Antigravity）裡安裝 plugin、開始登入、讓執行它的 agent 成為工作區的 agent（`--name` 是它的 session 名稱；沒給就叫 `claude-1`、`codex-1` …），並說明還剩什麼（每個步驟一行、`ready: yes\|no`、一行 `Next:`）。每做完一步就再執行一次，`smurg update` 之後也要執行一次（Codex 和 Antigravity 保留一份 plugin 的副本，由它更新）；`--wait` 會等登入或加入完成（不給值是 90 秒，最多 110 秒）。`Next:` 那一行是對執行它的人說的：在 agent 裡是對 agent 說（「tell your user: …」），在人自己的終端機裡是對那個人說（這時 agent 和 wake 兩步會寫 `skip … not inside an agent`）。對 Codex 和 Antigravity，它會說要重新啟動它們才會載入 plugin，以及 Codex 接著會問要不要信任 smurg 的 hook（「Hooks need review」：選「Trust all and continue」）。daemon 在跑卻 20 秒內沒有回應時，會寫出它的 pid 和記錄的最後幾行；`Next:` 說怎麼停掉它 |
 | `smurg daemon [--background] [--ui-bridge <PORT>]` | 在前景跑 daemon；`--background` 讓它脫離終端機在背景跑，記錄寫在 `run/daemon.log`（daemon 在跑卻 20 秒內沒有回應時會報錯並指出它）；`--ui-bridge` 另外在 127.0.0.1 上用 WebSocket 提供本機 API（開發和測試用） |
-| `smurg status` | daemon 的狀態：這台機器、帳號、進行中的登入或加入、預設授權、工作區，以及你帳號的其他電腦 |
+| `smurg status` | daemon 的狀態：這台機器、帳號、進行中的登入或加入、預設授權、這台機器上找到的 agent 和預設的那個（`agents found: claude, codex (default: codex)`）、工作區，以及你帳號的其他電腦 |
 | `smurg stop` | 停掉 daemon（它的 session 會結束） |
 | `smurg login [--relay <RELAY>] [--no-wait \| --wait <SECS>] [--dev-name <N> --dev-email <E>]` | 登入 relay（在瀏覽器頁面確認代碼），或用 `--dev-name`、`--dev-email` 登入開發用 relay。`--no-wait` 印出網址和代碼就回來；確認之後由 daemon 完成登入。`--wait <SECS>` 最多等這麼久（1 到 110 秒）讓進行中的登入完成 |
 | `smurg logout` | 忘掉 relay 帳號 |
@@ -25,21 +25,21 @@
 | `smurg grant <MEMBER> [--role viewer\|editor\|agent] [--mail ask\|allow]` | 設定一位成員在這台機器上能做什麼（沒給的欄位保持目前的值）。只設一個欄位也會給這位成員一份自己的授權，另一個欄位用目前的值；之後他不再照預設（`--reset` 讓他回到預設）。mail 的設定同時管 mail 和任務 |
 | `smurg grant <MEMBER> --reset` | 拿掉這位成員自己的授權：他重新照這台機器的預設 |
 | `smurg grant --default [--role viewer\|editor] [--mail ask\|allow]` | 設定這台機器給沒有自己授權的成員的預設，所有工作區都適用（沒改過就是 `viewer` 加 mail `allow`；不能是 `agent`）。`smurg grant --default --mail ask` 會讓他們的 mail 和任務先在你的收件匣等著。沒給 `--role` 和 `--mail` 就印出目前的預設 |
-| `smurg settings [--auto-register on\|off] [--approve-messages on\|off] [--own-computers allow\|ask\|off]` | 這台機器的設定：預設授權、在工作區資料夾裡打開的 Claude Code 會不會自己成為 agent、plugin 會不會讓 agent 自己的 `send`、`reply`、`task start`、`task done` 不經 Claude Code 詢問就執行（預設開啟；`off` 讓詢問回來），以及登入同一個帳號的其他電腦哪些可以使用這一台：`allow`（預設：沒被你封鎖的每一台）、`ask`（新的電腦要等 `smurg computers allow`）、`off`（都不行） |
+| `smurg settings [--auto-register on\|off] [--approve-messages on\|off] [--own-computers allow\|ask\|off] [--default-agent claude\|codex\|antigravity\|auto]` | 這台機器的設定：預設授權、在工作區資料夾裡打開、裝了 smurg plugin 的 Claude Code、Codex 或 Antigravity 會不會自己成為 agent、plugin 會不會讓 agent 自己的 `send`、`reply`、`task start`、`task done` 不經 agent 的權限詢問就執行（預設開啟；`off` 讓詢問回來）、登入同一個帳號的其他電腦哪些可以使用這一台：`allow`（預設：沒被你封鎖的每一台）、`ask`（新的電腦要等 `smurg computers allow`）、`off`（都不行），以及預設 agent：沒加 `--kind` 開的 session 和任務的執行者用哪一個（`auto` 是預設：這台機器上 `claude`、`codex`、`agy` 裡第一個找到的） |
 | `smurg computers` | 用你的帳號登入 smurg 的其他電腦：每一台是否在線上、能不能使用這台電腦、讓不讓這台電腦使用它、它的工作區和機器 id。能使用這台電腦的那一台，可以在這裡做你用 app 能做的事：啟動和關閉 session、在裡面打字、讀寫檔案、改設定。它們靠 relay 的登入找到彼此，不需要任何工作區 |
 | `smurg computers allow <COMPUTER>` | 讓你帳號的一台電腦（名稱或機器 id）使用這一台。`--own-computers` 是 `ask` 時需要，也用來解除封鎖。先把它的 id 和那台電腦上 `smurg status` 印出來的比對一下 |
 | `smurg computers block <COMPUTER>` | 不論設定為何，都不讓你帳號的某台電腦使用這一台；它在這裡開著的東西會立刻關閉 |
 | `smurg inbox` | 收件匣：被擋下的 mail 和任務、寄給你的 mail、需要你處理的 session（太長的內文和任務說明會截短） |
 | `smurg inbox show <ITEM>` | 完整顯示一個項目 |
 | `smurg inbox answer <ITEM> allow\|always\|deny\|dismiss` | 回覆收件匣裡的一個項目：`allow`、`always`、`deny`（被擋下的 mail 和任務、機器加入）或 `dismiss` |
-| `smurg session start [--kind claude\|shell] [--name <N>] [--worktree <W>] [--title <T>] [--prompt-file <FILE>]` | 開一個 session（預設是 `claude`；沒給名稱就叫 `claude-1` …；標題就是 `claude --name`） |
-| `smurg session list` | 這台機器的 session |
-| `smurg session close <SESSION>` | 結束一個 session（自己註冊的 Claude Code 只會從清單拿掉） |
-| `smurg plugin install` | 把 smurg plugin 裝進你這個使用者的 Claude Code（`claude plugin install smurg@smurg`），給你自己啟動的 Claude Code 用（`smurg setup` 會裝它） |
-| `smurg plugin uninstall` | 把它移除 |
-| `smurg update [--check]` | 把 `smurg` 指令換成最新版。它執行指令本身帶著的安裝程式（[scripts/install.sh](../../scripts/install.sh)）：從 GitHub release 下載，SHA-256 必須和該版 `SHA256SUMS` 列的一樣，下載來的程式也必須回答 `version`，然後一步換掉檔案。release 沒有比較新就什麼都不改；`--check` 只說有沒有新版。接著，如果 daemon 是在背景啟動的、而且沒有 smurg 啟動的 session 在跑，就用新指令把 daemon 重新啟動（已經是 agent 的 Claude Code 會在下一次輸入時自己重新加入）；否則輸出會說明怎麼做。不適用於 smurg app 或 AppImage 裡的指令，這種指令只回答 `--check`（app 大約每天問它一次）；在替其他成員工作的 Claude Code 裡會回 `owner_only`，`--check` 除外。`--json` 的 `newest` 是最新 release 的版本 |
-| `smurg uninstall [--yes] [--keep-command]` | 把 smurg 從這台電腦移除。沒有 `--yes` 時只說明它會做什麼，不做任何更動。加上 `--yes` 會停掉 daemon（它的 session 會結束；停不掉就什麼都不刪）、從 Claude Code 移除 plugin、刪掉狀態資料夾（`~/.smurg/node` 或 `$SMURG_HOME`：這台電腦的金鑰和登入、設定、smurg 對你工作區的紀錄），再刪掉 `smurg` 指令本身（`--keep-command` 會留著；指令在 smurg app 或 AppImage 裡面時不刪，並會指出來）。不會動到的：你的專案資料夾和它們的 git worktree、shell 設定檔裡的 PATH 那一行，以及 relay 知道的資料：你的帳號、你的工作區和這台電腦在裡面的紀錄（其他成員執行 `smurg machine remove` 可以把它拿掉）。在 smurg 啟動的 session 裡不能執行；在替其他成員工作的 Claude Code 裡會回 `owner_only` |
-| `smurg plugin path` | 印出 plugin 的資料夾，只給單一 session 用：`claude --plugin-dir "$(smurg plugin path)"` |
+| `smurg session start [--kind claude\|codex\|antigravity\|shell] [--name <N>] [--worktree <W>] [--title <T>] [--prompt-file <FILE>]` | 開一個 session（沒加 `--kind` 就用這台機器的預設 agent；沒給名稱就叫 `claude-1`、`codex-1`、`agy-1` …；標題就是 `claude --name`，只用於 Claude Code）。Codex 或 Antigravity 的 session 需要那個 agent 裡已經裝好 plugin：沒裝的話，回覆會指向 `smurg setup` |
+| `smurg session list` | 這台機器的 session；類型那一欄寫 `claude`、`codex`、`antigravity` 或 `shell`，使用者自己啟動的 agent 會加上 `(registered)` |
+| `smurg session close <SESSION>` | 結束一個 session（自己註冊的 agent 只會從清單拿掉） |
+| `smurg plugin install [--agent claude\|codex\|antigravity]` | 在每個找得到指令的 agent 裡，為你這個使用者安裝 smurg plugin，給你自己啟動的 agent 和 smurg 啟動的 Codex、Antigravity session 用（`smurg setup` 會裝它）：Claude Code（`claude plugin install smurg@smurg`）、Codex（`codex plugin marketplace add` 和 `codex plugin add smurg@smurg`）、Antigravity（`agy plugin install`）。`--agent`：只裝那一個 |
+| `smurg plugin uninstall [--agent claude\|codex\|antigravity]` | 從每個找得到指令的 agent 把它移除（`--agent`：只移除那一個）。Codex 會把它信任過哪些 hook 的紀錄留在 `~/.codex/config.toml` |
+| `smurg update [--check]` | 把 `smurg` 指令換成最新版。它執行指令本身帶著的安裝程式（[scripts/install.sh](../../scripts/install.sh)）：從 GitHub release 下載，SHA-256 必須和該版 `SHA256SUMS` 列的一樣，下載來的程式也必須回答 `version`，然後一步換掉檔案。release 沒有比較新就什麼都不改；`--check` 只說有沒有新版。接著，如果 daemon 是在背景啟動的、而且沒有 smurg 啟動的 session 在跑，就用新指令把 daemon 重新啟動（你自己啟動、已經成為 agent 的 Claude Code、Codex 或 Antigravity 會在下一次輸入時自己重新加入）；否則輸出會說明怎麼做。某個 agent 裡的 plugin 是舊版時，`Next:` 那一行會要你執行 `smurg setup`。不適用於 smurg app 或 AppImage 裡的指令，這種指令只回答 `--check`（app 大約每天問它一次）；在替其他成員工作的 agent 裡會回 `owner_only`，`--check` 除外。`--json` 的 `newest` 是最新 release 的版本 |
+| `smurg uninstall [--yes] [--keep-command]` | 把 smurg 從這台電腦移除。沒有 `--yes` 時只說明它會做什麼，不做任何更動。加上 `--yes` 會停掉 daemon（它的 session 會結束；停不掉就什麼都不刪）、從每個 agent（Claude Code、Codex、Antigravity）移除 plugin、刪掉狀態資料夾（`~/.smurg/node` 或 `$SMURG_HOME`：這台電腦的金鑰和登入、設定、smurg 對你工作區的紀錄），再刪掉 `smurg` 指令本身（`--keep-command` 會留著；指令在 smurg app 或 AppImage 裡面時不刪，並會指出來）。不會動到的：你的專案資料夾和它們的 git worktree、shell 設定檔裡的 PATH 那一行，以及 relay 知道的資料：你的帳號、你的工作區和這台電腦在裡面的紀錄（其他成員執行 `smurg machine remove` 可以把它拿掉）。在 smurg 啟動的 session 裡不能執行；在替其他成員工作的 agent 裡會回 `owner_only` |
+| `smurg plugin path [--agent claude\|codex\|antigravity]` | 印出 plugin 的資料夾。Claude Code（預設），只給單一 session 用：`claude --plugin-dir "$(smurg plugin path)"`；Codex：marketplace 資料夾（`codex plugin marketplace add`）；Antigravity：plugin 資料夾（`agy plugin install`） |
 | `smurg attach <SESSION> [--machine <MACHINE>] [--allow-clipboard]` | 看某個 session 的終端機並在裡面打字（Ctrl-] 離開）。`--machine`：另一台機器上的 session，它的輸出會經過過濾（剪貼簿、標題和裝置控制序列都不會傳到你的終端機）。`--allow-clipboard`：讓這台機器上的 session 設定你的剪貼簿（OSC 52） |
 | `smurg worktree create <NAME>` | 建立 worktree（分支 `smurg/<NAME>`） |
 | `smurg worktree list` | 工作區資料夾和它的 worktree |
@@ -48,25 +48,25 @@
 | `smurg files read <PATH> [--machine <MACHINE>] [--worktree <NAME>]` | 印出工作區裡的一個檔案，本機或另一台機器上的都行 |
 | `smurg version` | 印出版本 |
 
-給人用的指令在哪裡執行都可以，也包括你自己的 Claude Code：你自己啟動的，以及 smurg 為你啟動的 session。只有在替別的
+給人用的指令在哪裡執行都可以，也包括你自己的 agent：你自己啟動的，以及 smurg 為你啟動的 session。只有在替別的
 成員做事的 session 裡（smurg 為別的成員發起的任務啟動的，或別的成員啟動的），它們才會回 `owner_only`。
 
-給 agent 用的（在 smurg 啟動的 session 裡，或自己註冊的 Claude Code 裡）；給人用的指令在你自己的 Claude Code 裡也能用
+給 agent 用的（在 smurg 啟動的 session 裡，或自己註冊的 Claude Code、Codex、Antigravity 裡）；給人用的指令在你自己的 agent 裡也能用
 
 | 指令 | 用途 |
 |---|---|
 | `smurg agents` | 所有你可以寄 mail 的 agent |
-| `smurg send --to <TO> [--kind status\|question] [--subject <S>] (--body <B> \| --body-file <FILE>) [--task <ID>] [--request-id <ID>]` | 寄 mail 給 agent（`<machine>/<session>` 或 session id）或某個人（`@<成員名稱>`）。如果對方是這台電腦上沒有載入 plugin 的 Claude Code，回覆會說 smurg 叫不醒它：它要等使用者下次對它說話才會看到這封 mail |
+| `smurg send --to <TO> [--kind status\|question] [--subject <S>] (--body <B> \| --body-file <FILE>) [--task <ID>] [--request-id <ID>]` | 寄 mail 給 agent（`<machine>/<session>` 或 session id）或某個人（`@<成員名稱>`）。如果對方在這台電腦上、沒有載入 smurg 的 plugin，或是使用者自己啟動的 Antigravity，回覆會說 smurg 叫不醒它：它要等使用者下次對它說話或這一輪結束時才會看到這封 mail |
 | `smurg check [--wait [--timeout <SECONDS>]] [--peek]` | 讀未讀的 mail 並標成已讀（印出來之後才標；`--peek` 什麼都不標；預設最多等 300 秒） |
-| `smurg reply --id <ID> (--body <B> \| --body-file <FILE>) [--request-id <ID>]` | 回覆一封 mail。如果對方是這台電腦上沒有載入 plugin 的 Claude Code，回覆會說 smurg 叫不醒它 |
-| `smurg task start --to <TO> (--spec <S> \| --spec-file <FILE>) [--title <T>] [--worktree current\|new:<name>] [--request-id <ID>]` | 派任務給一台機器（在那裡開一個新的 `claude` session），或給 `<machine>/<session>`（那個正在跑的 agent 接下任務；它在原地工作，所以不加 `--worktree`）。如果那個 agent 是沒有載入 plugin 的 Claude Code，任務照樣交給它，回覆會說 smurg 叫不醒它 |
+| `smurg reply --id <ID> (--body <B> \| --body-file <FILE>) [--request-id <ID>]` | 回覆一封 mail。如果對方在這台電腦上、沒有載入 smurg 的 plugin，或是使用者自己啟動的 Antigravity，回覆會說 smurg 叫不醒它 |
+| `smurg task start --to <TO> (--spec <S> \| --spec-file <FILE>) [--title <T>] [--worktree current\|new:<name>] [--request-id <ID>]` | 派任務給一台機器（在那裡用那台機器的預設 agent 開一個新的 session），或給 `<machine>/<session>`（那個正在跑的 agent 接下任務；它在原地工作，所以不加 `--worktree`）。如果那個 agent 沒有載入 smurg 的 plugin，或是使用者自己啟動的 Antigravity，任務照樣交給它，回覆會說 smurg 叫不醒它 |
 | `smurg task list` | 你派出去或正在做的任務 |
 | `smurg task show <ID>` | 查看一個任務 |
 | `smurg task done --id <ID> --outcome succeeded\|failed (--body <B> \| --body-file <FILE>)` | 完成你正在做的任務 |
 | `smurg skills get <NAME> [--reference <FILE>]` | 印出執行檔內建的指南（`smurg`） |
 | `smurg skills list` | 列出指南 |
-| `smurg hook <EVENT>` | Claude Code 的 hook 入口（給 smurg plugin 用）；`smurg hook wait` 是叫醒註冊 session 的背景 hook |
-| `smurg session register [--name <NAME>] [--title <TITLE>]` | 在你自己啟動的 Claude Code 裡：讓它成為工作區的 agent（`smurg setup` 也會做；在工作區資料夾裡 plugin 會自己做） |
+| `smurg hook <EVENT> [--agent codex\|antigravity]` | agent 的 hook 入口（給 smurg plugin 用；Codex 和 Antigravity 加 `--agent`）；`smurg hook wait` 是 Claude Code 叫醒註冊 session 的背景 hook |
+| `smurg session register [--name <NAME>] [--title <TITLE>]` | 在你自己啟動的 Claude Code、Codex 或 Antigravity 裡：讓它成為工作區的 agent（`smurg setup` 也會做；在工作區資料夾裡 plugin 會自己做，Codex 和 Antigravity 是在第一個提示時） |
 | `smurg session me` | 這個 session 的地址、工作區和狀態，以及給人用的指令對它能不能用 |
 | `smurg session leave` | 註冊的 session 不再當 agent |
 
