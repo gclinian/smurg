@@ -7,7 +7,10 @@
 #        linux-arm64  ubuntu-24.04-arm   smurg, .deb, .AppImage
 #        darwin-arm64 macos-15           smurg, .dmg
 #        darwin-x64   macos-15-intel     smurg, .dmg
+#        windows-x64  windows-2025       smurg.exe only (no desktop app for Windows yet)
 #      and checks each build where it was made: the executable says the version, the package contains `smurg`;
+#      on Windows, smurg.exe is an x86-64 program that needs no Visual C++ runtime, and the .zip unpacks with
+#      PowerShell's Expand-Archive;
 #   3. creates the GitHub release vX.Y.Z as a draft with those files, SHA256SUMS, THIRD-PARTY-NOTICES.txt and the
 #      notes (the CHANGELOG section, how to install, the checksums), checks the list of uploaded files, then
 #      publishes it. A version with a pre-release part (0.9.0-rc.1) is published as a pre-release.
@@ -109,7 +112,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
-      # Every target reports; the release job needs all four anyway.
+      # Every target reports; the release job needs all of them anyway.
       fail-fast: false
       matrix:
         include:
@@ -195,9 +198,46 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # Windows: only the command, so none of the desktop app's steps (Node, pnpm, Tauri). The C runtime is linked into
+  # smurg.exe (+crt-static, for this target only), so it runs without the Visual C++ redistributable.
+  build-windows:
+    name: windows-x64
+    needs: prepare
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install || rustup show
+          rustup target add x86_64-pc-windows-msvc
+          rustc -vV
+          cargo --version
+
+      - name: The command, smurg.exe, with the C runtime linked in
+        env:
+          # With --target named, these flags reach only what is built for that target, not build scripts.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked -p smurg-cli --target x86_64-pc-windows-msvc
+
+      - name: Collect and check the file of this target
+        run: scripts/release-collect-windows.sh "$VERSION" release-files
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: smurg-${{ needs.prepare.outputs.version }}-windows-x64
+          path: release-files/
+          if-no-files-found: error
+          retention-days: 30
+
   release:
     name: GitHub release
-    needs: [prepare, build]
+    needs: [prepare, build, build-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

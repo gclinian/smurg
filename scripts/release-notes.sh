@@ -38,7 +38,8 @@ $section
 
 ## Install
 
-smurg runs on Linux and macOS (no Windows). You also need Claude Code (\`claude\`) and git.
+smurg runs on Linux and macOS, and its command also on Windows (no desktop app there yet). You also need Claude
+Code (\`claude\`) and git.
 
 **The desktop app** carries the \`smurg\` executable; nothing else is needed.
 
@@ -71,6 +72,18 @@ curl -fsSLO $base/smurg-$version-linux-x64.tar.gz
 tar -xzf smurg-$version-linux-x64.tar.gz
 install -m 755 smurg-$version-linux-x64/smurg ~/.local/bin/smurg
 \`\`\`
+
+**Windows: only the \`smurg\` command.** It is new: 0.9.1 is the first release with a Windows file. The desktop
+app has no Windows build yet. In PowerShell, one line puts the newest \`smurg.exe\` in
+\`%USERPROFILE%\\.local\\bin\` and on your \`PATH\`, after checking it against \`SHA256SUMS\`:
+
+\`\`\`powershell
+irm https://smurg.ai/install.ps1 | iex
+\`\`\`
+
+(For this version exactly, run \`\$env:SMURG_VERSION = '$version'\` first.) Or unpack
+[smurg-$version-windows-x64.zip]($base/smurg-$version-windows-x64.zip) yourself (x64; it needs no Visual C++
+runtime) and put \`smurg.exe\` on your \`PATH\`.
 
 Computers meet through a relay. The default is the shared relay \`https://relay.smurg.ai\` (login with Google),
 which a maintainer deploys by hand. You can also use a relay of your own (\`smurg login --relay <origin>\`) or

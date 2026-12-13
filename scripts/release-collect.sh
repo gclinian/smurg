@@ -12,6 +12,7 @@
 # Checks (each failure names itself and exits 1): the executable is built for this target and says the version;
 # the Linux .tar.gz's executable is static;
 # each package really contains `smurg`, and that copy says the version too; exactly one package of each kind exists.
+# Windows (windows-x64, the command only) has its own script: scripts/release-collect-windows.sh.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
