@@ -21,7 +21,7 @@
   }
 
   function show(system) {
-    var groups = ['get', 'get-note', 'cli-cmd', 'cli-note'].map(function (id) {
+    var groups = ['get', 'get-note'].map(function (id) {
       return document.getElementById(id);
     });
     for (var g = 0; g < groups.length; g++) {
@@ -32,8 +32,7 @@
       for (var i = 0; i < options.length; i++) {
         if (options[i].getAttribute('data-for') === system) has = true;
       }
-      // A system with nothing of its own in a group keeps the plain one (a phone has a note and no button;
-      // only Windows has an install line of its own).
+      // A system with nothing of its own in a group keeps the plain one (a phone has a note and no button).
       var want = has ? system : 'any';
       for (var j = 0; j < options.length; j++) {
         options[j].hidden = options[j].getAttribute('data-for') !== want;

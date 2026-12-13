@@ -33,14 +33,11 @@
     </div>
     <div class="cli" id="cli">
       <p class="cli-label">{{cli.label}}</p>
-      <div id="cli-cmd">
-        <div class="cmd cmd-big" data-for="any"><pre><code>curl -fsSL https://smurg.ai/install.sh | sh</code></pre></div>
-        <div class="cmd cmd-big cmd-ps" data-for="windows" hidden><pre><code>irm https://smurg.ai/install.ps1 | iex</code></pre></div>
-      </div>
-      <div id="cli-note">
-        <p class="cli-note" data-for="any">{{cli.note}}</p>
-        <p class="cli-note" data-for="windows" hidden>{{cli.note.windows}}</p>
-      </div>
+      <p class="cli-os">{{cli.unix}}</p>
+      <div class="cmd cmd-big"><pre><code>curl -fsSL https://smurg.ai/install.sh | sh</code></pre></div>
+      <p class="cli-os">{{cli.windows}}</p>
+      <div class="cmd cmd-big cmd-ps"><pre><code>irm https://smurg.ai/install.ps1 | iex</code></pre></div>
+      <p class="cli-note">{{cli.note}}</p>
     </div>
   </div>
 </section>

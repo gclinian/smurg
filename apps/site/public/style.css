@@ -341,8 +341,18 @@ html:lang(zh-Hant) .cli-label {
   letter-spacing: 0;
 }
 
+/* which computers a line is for: above each of the two lines */
+
+.cli-os {
+  margin-top: 16px;
+  color: var(--text-2);
+  font-size: 14.5px;
+  font-weight: 650;
+  text-align: left;
+}
+
 .cmd.cmd-big {
-  margin-top: 14px;
+  margin-top: 6px;
   padding: 12px 12px 12px 22px;
   border: 2px solid var(--amber);
   border-radius: 12px;
