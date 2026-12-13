@@ -51,8 +51,8 @@ impl FilesError {
     }
 
     /// Maps an I/O error on `what` (a relative path, for the message) to a code. Unknown errors are
-    /// `internal`; a symbolic link met where none may be (`ELOOP`, `ENOTDIR` from `O_NOFOLLOW`) is
-    /// `forbidden`.
+    /// `internal`; a symbolic link met where none may be (`ELOOP` from `O_NOFOLLOW`; on Windows a
+    /// reparse point) is `forbidden`; see `sys::os_error_code` for the other system-specific codes.
     pub(crate) fn io(what: &str, e: io::Error) -> Self {
         use io::ErrorKind as K;
         let code = match e.kind() {
@@ -63,17 +63,9 @@ impl FilesError {
             K::InvalidFilename => ErrorCode::BadRequest,
             K::NotADirectory | K::IsADirectory => ErrorCode::BadRequest,
             K::CrossesDevices => ErrorCode::BadRequest,
-            _ => match e.raw_os_error() {
-                Some(n) if n == rustix::io::Errno::LOOP.raw_os_error() => ErrorCode::Forbidden,
-                Some(n) if n == rustix::io::Errno::NAMETOOLONG.raw_os_error() => ErrorCode::BadRequest,
-                _ => ErrorCode::Internal,
-            },
+            _ => crate::sys::os_error_code(&e).unwrap_or(ErrorCode::Internal),
         };
         FilesError::new(code, format!("{what:?}: {}", short_io(&e)))
-    }
-
-    pub(crate) fn errno(what: &str, e: rustix::io::Errno) -> Self {
-        Self::io(what, io::Error::from(e))
     }
 }
 

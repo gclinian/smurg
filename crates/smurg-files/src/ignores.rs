@@ -4,17 +4,16 @@
 //! shallower one; inside a folder the last matching line wins (the `ignore` crate's rule); a path
 //! under an ignored folder is ignored (git's rule: a folder that is ignored is not entered).
 //!
-//! The ignore files are read through the path guard's descriptor walk, so a `.gitignore` that is a
+//! The ignore files are read through the path guard's folder walk, so a `.gitignore` that is a
 //! link is not followed.
 
-use crate::guard::{Located, file_type, lstat_at};
+use crate::guard::{Located, lstat_at};
+use crate::sys::{self, Dir, Kind};
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use rustix::fs::{FileType, Mode, OFlags};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::Read;
-use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -56,21 +55,14 @@ impl Chain {
     }
 }
 
-/// Reads a small regular file relative to a folder descriptor, without following a link.
-fn read_small(dir: &OwnedFd, name: &str) -> Option<String> {
+/// Reads a small regular file relative to a folder handle, without following a link.
+fn read_small(dir: &Dir, name: &str) -> Option<String> {
     let st = lstat_at(dir, OsStr::new(name)).ok()??;
-    if file_type(&st) != FileType::RegularFile || st.st_size as u64 > MAX_IGNORE_FILE {
+    if st.kind != Kind::File || st.size > MAX_IGNORE_FILE {
         return None;
     }
-    let fd = rustix::fs::openat(
-        dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    let mut f = std::fs::File::from(fd);
-    if !f.metadata().ok()?.is_file() {
+    let mut f = dir.open_file(OsStr::new(name)).ok()?;
+    if sys::fstat(&f).ok()?.kind != Kind::File {
         return None;
     }
     let mut s = String::new();
@@ -93,19 +85,9 @@ fn root_matchers(root: &Located, opts: IgnoreOptions) -> Vec<Arc<Gitignore>> {
     let mut v = Vec::new();
     // `.git/info/exclude` when `.git` is a folder (a linked worktree's `.git` is a file; its exclude
     // file lives in the main repository and is not read).
-    if let Ok(fd) = root.root_fd()
-        && let Ok(git) = rustix::fs::openat(
-            &fd,
-            ".git",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        && let Ok(info) = rustix::fs::openat(
-            &git,
-            "info",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
+    if let Ok(fd) = root.root_dir()
+        && let Ok(git) = fd.open_dir(OsStr::new(".git"))
+        && let Ok(info) = git.open_dir(OsStr::new("info"))
         && let Some(text) = read_small(&info, "exclude")
         && let Some(m) = build(root.root(), &text)
     {
@@ -120,8 +102,8 @@ fn root_matchers(root: &Located, opts: IgnoreOptions) -> Vec<Arc<Gitignore>> {
     v
 }
 
-/// The `.gitignore` matcher of one folder (given its descriptor).
-fn dir_matcher(dir_fd: &OwnedFd, dir_abs: &Path) -> Option<Arc<Gitignore>> {
+/// The `.gitignore` matcher of one folder (given its handle).
+fn dir_matcher(dir_fd: &Dir, dir_abs: &Path) -> Option<Arc<Gitignore>> {
     let text = read_small(dir_fd, ".gitignore")?;
     build(dir_abs, &text)
 }
@@ -133,7 +115,7 @@ pub(crate) fn chain_for(dir: &Located, opts: IgnoreOptions) -> (Chain, bool) {
     let mut ignored = false;
     let comps = dir.components().to_vec();
     let base = root_matchers(dir, opts);
-    let Ok(mut fd) = dir.root_fd() else {
+    let Ok(mut fd) = dir.root_dir() else {
         return (Chain::default(), false);
     };
     let mut abs = dir.root().to_path_buf();
@@ -147,12 +129,7 @@ pub(crate) fn chain_for(dir: &Located, opts: IgnoreOptions) -> (Chain, bool) {
             ignored = true;
         }
         abs = child;
-        match rustix::fs::openat(
-            &fd,
-            c.as_os_str(),
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) {
+        match fd.open_dir(c.as_os_str()) {
             Ok(next) => fd = next,
             Err(_) => break,
         }
@@ -209,7 +186,7 @@ impl IgnoreCache {
         let comps = loc.components();
         let mut levels: Vec<Arc<Gitignore>> = Vec::new();
         let mut abs = root.clone();
-        let mut fd = loc.root_fd().ok();
+        let mut fd = loc.root_dir().ok();
         for (i, c) in comps.iter().enumerate() {
             // The matcher of the folder `abs`.
             let m = match self.dirs.get(&abs) {
@@ -229,15 +206,7 @@ impl IgnoreCache {
                 return true;
             }
             if !last {
-                fd = fd.and_then(|fd| {
-                    rustix::fs::openat(
-                        &fd,
-                        c.as_os_str(),
-                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                        Mode::empty(),
-                    )
-                    .ok()
-                });
+                fd = fd.and_then(|fd| fd.open_dir(c.as_os_str()).ok());
             }
             abs = child;
         }

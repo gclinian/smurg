@@ -38,18 +38,19 @@
 //! Build files and package scripts (`Makefile`, `package.json` scripts, `build.rs`, tests) are **not**
 //! covered and cannot be: an `editor` changes what the owner will build and run.
 //!
-//! Unix only (it relies on `openat` with `O_NOFOLLOW`).
+//! Unix and Windows. The operating system calls are in the private module `sys`: on Unix `openat`
+//! with `O_NOFOLLOW` relative to folder descriptors; on Windows folder handles that keep the path
+//! from changing and `FILE_FLAG_OPEN_REPARSE_POINT`, with Windows' own name rules (alternate data
+//! streams, device names, short 8.3 names) on top. `sys` says where Windows is weaker.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-
-#[cfg(not(unix))]
-compile_error!("smurg-files needs a Unix system (openat, O_NOFOLLOW)");
 
 pub mod docs;
 pub mod error;
 pub mod guard;
 mod ignores;
+mod sys;
 mod textdiff;
 pub mod tree;
 pub mod watch;

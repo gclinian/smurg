@@ -5,6 +5,7 @@ use smurg_files::{FileTree, FileWatcher, FilesChanged, IgnoreOptions, Roots, Wat
 use smurg_proto::ErrorCode;
 use smurg_proto::peer::MAX_FILE_BYTES;
 use smurg_proto::types::{FileKind, FileRef, Role};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -139,6 +140,7 @@ async fn read_reports_size_binary_and_modified() {
     );
 }
 
+#[cfg(unix)] // symbolic links or other Unix-only files
 #[tokio::test]
 async fn write_is_atomic_keeps_mode_and_detects_conflicts() {
     let (_t, root, tree) = setup();
@@ -390,6 +392,7 @@ async fn watcher_bounds_its_pending_set() {
 
 /// The secret rule for other machines: `.env` files and the `.ssh`, `.aws`, `.gnupg`, `.smurg` folders
 /// are refused (and hidden from listings) with `Access::peer`; the owner sees and reads everything.
+#[cfg(unix)] // symbolic links or other Unix-only files
 #[tokio::test]
 async fn secret_files_are_kept_from_peers() {
     use smurg_files::{Access, is_secret_path};
