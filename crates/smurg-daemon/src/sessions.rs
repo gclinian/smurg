@@ -744,6 +744,18 @@ impl Daemon {
             });
         }
 
+        // The process of a session smurg started is that session, never a second one (a conversation of
+        // Codex's shared background server could be taken for it, section 7b).
+        if self
+            .all_sessions()
+            .iter()
+            .any(|s| !s.pty.is_detached() && !s.pty.has_exited() && s.pty.pid() == Some(p.claude_pid))
+        {
+            return Err(ApiError::conflict(format!(
+                "the process {} is a session smurg started: it is an agent already",
+                p.claude_pid
+            )));
+        }
         let (pty, exit_rx) = Pty::detached(p.claude_pid);
         if !pty.detached_process_lives() {
             return Err(ApiError::bad(format!(

@@ -305,6 +305,13 @@ fn queue_note(d: &Arc<Daemon>, s: &Arc<Session>) {
 /// [`Daemon::agent_command_env`], in a process group of its own that is killed after
 /// [`QUEUE_TIMEOUT`]. True when it exits with 0 in time.
 async fn codex_queue(d: &Daemon, thread: &str, note: &str) -> bool {
+    // A thread id is letters, digits and `-`, and no option.
+    if thread.is_empty()
+        || thread.starts_with('-')
+        || !thread.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return false;
+    }
     let mut c = tokio::process::Command::new(&d.cfg.codex_bin);
     c.arg("queue")
         .arg("--thread")

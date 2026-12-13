@@ -842,12 +842,16 @@ pub struct StatusResult {
     pub approve_messages: bool,
     /// The agents whose command this machine's daemon finds (section 7b), in the order of
     /// [`AgentKind::ALL`]. Absent, as from a daemon with `api` below 4: only Claude Code is run there.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::types::agents_known")]
     pub agents: Vec<AgentKind>,
     /// The agent a session starts with when none is asked for (a task's worker, `smurg session start`
     /// without `--kind`), as the owner set it (`smurg settings --default-agent`); `None`: the first
     /// of `agents`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::types::agent_if_known"
+    )]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub default_agent: Option<AgentKind>,
     /// The device-code login in progress, while its code can still be confirmed.

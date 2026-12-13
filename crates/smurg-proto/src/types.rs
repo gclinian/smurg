@@ -164,6 +164,36 @@ pub enum AgentKind {
     Antigravity,
 }
 
+/// An agent's name as another smurg wrote it: one this version knows, or anything else.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum NamedAgent {
+    Known(AgentKind),
+    Other(serde::de::IgnoredAny),
+}
+
+/// Reads an optional agent that another smurg wrote (a session in a list, a machine's default): an
+/// agent this version does not know reads as none, so a later smurg that knows more agents does not
+/// make its whole answer unreadable. (A request to start or register one is read strictly.)
+pub fn agent_if_known<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AgentKind>, D::Error> {
+    Ok(match Option::<NamedAgent>::deserialize(d)? {
+        Some(NamedAgent::Known(a)) => Some(a),
+        _ => None,
+    })
+}
+
+/// Reads a list of agents that another smurg wrote, without those this version does not know
+/// ([`agent_if_known`]).
+pub fn agents_known<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<AgentKind>, D::Error> {
+    Ok(Vec::<NamedAgent>::deserialize(d)?
+        .into_iter()
+        .filter_map(|a| match a {
+            NamedAgent::Known(a) => Some(a),
+            NamedAgent::Other(_) => None,
+        })
+        .collect())
+}
+
 impl AgentKind {
     /// Every agent, in the order a machine's default agent is looked for.
     pub const ALL: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Codex, AgentKind::Antigravity];
@@ -282,8 +312,13 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "is_false")]
     pub external: bool,
     /// Which agent runs in a session of kind `claude` (section 7b). Left out for Claude Code (and by
-    /// smurg before 0.9), so an older reader sees no change.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// smurg before 0.9), so an older reader sees no change. An agent this version does not know reads
+    /// as left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "agent_if_known"
+    )]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub agent: Option<AgentKind>,
 }
@@ -1398,6 +1433,13 @@ mod tests {
         let b = rmp_serde::to_vec_named(&s).unwrap();
         let back: SessionInfo = rmp_serde::from_slice(&b).unwrap();
         assert_eq!(back, s);
+        // An agent a later smurg knows and this one does not: the session is read, as an agent session.
+        let mut later = v.clone();
+        later["agent"] = "an-agent-of-later".into();
+        let back: SessionInfo = serde_json::from_value(later.clone()).unwrap();
+        assert_eq!((back.kind, back.agent), (SessionKind::Claude, None));
+        let back: SessionInfo = rmp_serde::from_slice(&rmp_serde::to_vec_named(&later).unwrap()).unwrap();
+        assert_eq!((back.kind, back.agent), (SessionKind::Claude, None));
         let mut old = v;
         old.as_object_mut().unwrap().remove("agent");
         let back: SessionInfo = serde_json::from_value(old).unwrap();

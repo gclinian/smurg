@@ -63,6 +63,7 @@ rows: number,
 external?: boolean, 
 /**
  * Which agent runs in a session of kind `claude` (section 7b). Left out for Claude Code (and by
- * smurg before 0.9), so an older reader sees no change.
+ * smurg before 0.9), so an older reader sees no change. An agent this version does not know reads
+ * as left out.
  */
 agent?: AgentKind, };

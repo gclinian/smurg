@@ -1649,15 +1649,24 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 // The daemon's default agent.
                 None => (SessionKind::Claude, None),
                 Some(KindArg::Shell) => (SessionKind::Shell, None),
-                Some(KindArg::Claude) => (SessionKind::Claude, None),
+                Some(KindArg::Claude) => (SessionKind::Claude, Some(AgentKind::Claude)),
                 Some(KindArg::Codex) => (SessionKind::Claude, Some(AgentKind::Codex)),
                 Some(KindArg::Antigravity) => (SessionKind::Claude, Some(AgentKind::Antigravity)),
             };
             let mut c = Client::connect()?;
-            if agent.is_some() {
-                // An older daemon would start a Claude Code.
-                c.require_api(API_AGENTS)?;
-            }
+            let agent = match agent {
+                // Asked for by name, so that the machine's default agent is not started in its place.
+                // An older daemon does not know the field and starts a Claude Code anyway.
+                Some(AgentKind::Claude) => {
+                    agent.filter(|_| c.daemon_api().is_ok_and(|api| api >= API_AGENTS))
+                }
+                Some(_) => {
+                    // An older daemon would start a Claude Code.
+                    c.require_api(API_AGENTS)?;
+                    agent
+                }
+                None => None,
+            };
             let r = c.call(SessionStartParams {
                 workspace: ws,
                 machine: None,

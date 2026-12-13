@@ -7581,6 +7581,18 @@ async fn a_registered_codex_is_woken_by_codex_queue() {
         serde_json::json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
             "decision": {"behavior": "allow"}}})
     );
+    // A question the hook answered is no question to the person: the session works, it does not wait.
+    e.wait_status(&s.id, SessionStatus::Working).await;
+    // Not in another folder than the hook's (a relative --body-file would be another file there), and
+    // no other command: those are the person's to answer, and the session waits.
+    let elsewhere = serde_json::json!({"session_id": thread, "hook_event_name": "PermissionRequest",
+        "cwd": e.proj.to_string_lossy(), "tool_name": "Bash",
+        "tool_input": {"command": format!("{SMURG} check --peek"), "workdir": "/"}});
+    assert_eq!(
+        x.hook(&e, "PermissionRequest", elsewhere).await,
+        serde_json::json!({})
+    );
+    e.wait_status(&s.id, SessionStatus::Waiting).await;
     assert_eq!(x.hook(&e, "Stop", input("Stop")).await, serde_json::json!({}));
     e.wait_status(&s.id, SessionStatus::Idle).await;
 
@@ -7785,6 +7797,13 @@ async fn a_registered_antigravity_waits_for_its_stop() {
         serde_json::json!({"toolCall": {"name": "run_command", "args": {"CommandLine": "rm -rf /"}}}),
     );
     assert_eq!(g.hook(&e, "PreToolUse", other).await, serde_json::json!({}));
+    // Nor smurg's own command when the call names another folder to run it in.
+    let elsewhere = input(
+        "PreToolUse",
+        serde_json::json!({"toolCall": {"name": "run_command",
+            "args": {"CommandLine": format!("{SMURG} check --peek"), "Cwd": "/"}}}),
+    );
+    assert_eq!(g.hook(&e, "PreToolUse", elsewhere).await, serde_json::json!({}));
 
     let stop = || input("Stop", serde_json::json!({"continuationActive": false}));
     assert_eq!(g.hook(&e, "Stop", stop()).await, serde_json::json!({}));
@@ -7980,6 +7999,10 @@ async fn sessions_of_other_agents_start_with_their_command() {
     let o = e.cli(&["session", "start"]).await;
     assert!(o.status.success(), "{}", err_of(&o));
     assert_eq!(e.live("codex-2").unwrap().agent, Some(AgentKind::Codex));
+    // Claude Code asked for by name is Claude Code, whatever the default is.
+    let o = e.cli(&["session", "start", "--kind", "claude"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    assert_eq!(e.live("claude-2").unwrap().agent, None);
     let o = e.cli(&["status"]).await;
     assert!(
         out_of(&o).contains("agents found: claude, codex, antigravity (default: codex)"),

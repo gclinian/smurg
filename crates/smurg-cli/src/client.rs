@@ -186,7 +186,7 @@ pub fn agent_process(agent: AgentKind, start: u32, cwd: Option<&Path>) -> Option
 /// of them, and a conversation without a terminal in its folder (Codex's app, an editor) is not
 /// registered. (Section 7b.)
 pub fn terminal_of(agent: AgentKind, pid: u32, cwd: Option<&Path>) -> Option<u32> {
-    if agent != AgentKind::Codex || !is_codex_server(&process_args(pid)) {
+    if agent != AgentKind::Codex || !is_codex_server_process(pid) {
         return Some(pid);
     }
     let cwd = match cwd {
@@ -196,6 +196,32 @@ pub fn terminal_of(agent: AgentKind, pid: u32, cwd: Option<&Path>) -> Option<u32
     let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
     let found = codex_terminals(&cwd);
     pick_terminal(&found, |pid| read_link(&format!("{pid}.json")).is_some())
+}
+
+/// True when the process `pid` is Codex's shared background server.
+pub fn is_codex_server_process(pid: u32) -> bool {
+    is_codex_server(&process_args(pid))
+}
+
+/// The process an Antigravity hook belongs to when no parent is named `agy`: the parent of the shell
+/// that runs the hook (`parent`), or `parent` itself when it is no shell. The shell lives only as long
+/// as the hook, so it is never the agent.
+pub fn above_shell(parent: u32) -> Option<u32> {
+    let pid = match process_info(parent) {
+        Some((above, name))
+            if matches!(
+                name.rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_start_matches('-'),
+                "sh" | "bash" | "zsh" | "dash"
+            ) =>
+        {
+            above
+        }
+        _ => parent,
+    };
+    Some(pid).filter(|p| *p > 1)
 }
 
 /// The subcommands of `codex` that are not a Codex in a terminal.
@@ -208,17 +234,41 @@ const CODEX_NOT_TERMINAL: [&str; 6] = [
     "exec",
 ];
 
-/// True for the arguments of Codex's shared background server.
-fn is_codex_server(args: &[String]) -> bool {
-    args.iter().skip(1).any(|a| a == "app-server")
+/// The subcommand of a `codex` command line: the first argument after the program (the first
+/// argument named `codex`, which a script's interpreter comes before) that is no option, when no
+/// `--` comes before it. Only that place is looked at: on macOS the arguments are cut at white
+/// space, so the words of a prompt are arguments too. (An option's value can be taken for it; then a
+/// subcommand is not seen and the process counts as a Codex in a terminal.)
+fn codex_subcommand(args: &[String]) -> Option<&str> {
+    let program = args
+        .iter()
+        .position(|a| names_command(a, AgentKind::Codex.command()))
+        .unwrap_or(0);
+    for a in args.iter().skip(program + 1) {
+        if a == "--" {
+            return None;
+        }
+        if !a.starts_with('-') {
+            return Some(a.as_str());
+        }
+    }
+    None
 }
 
-/// True for the arguments of a Codex in a terminal: none of them is a subcommand that is something else.
+/// True for the arguments of Codex's shared background server.
+fn is_codex_server(args: &[String]) -> bool {
+    codex_subcommand(args) == Some("app-server")
+}
+
+/// True for the arguments of a Codex in a terminal that can show a conversation of the shared
+/// server: its subcommand is none of those that are something else, and it was not started with
+/// `--no-daemon` (such a Codex runs its own conversations only; every Codex smurg starts is one).
 fn is_codex_terminal(args: &[String]) -> bool {
-    !args
-        .iter()
-        .skip(1)
-        .any(|a| CODEX_NOT_TERMINAL.contains(&a.as_str()))
+    !codex_subcommand(args).is_some_and(|c| CODEX_NOT_TERMINAL.contains(&c))
+        && !args
+            .iter()
+            .take_while(|a| a.as_str() != "--")
+            .any(|a| a == "--no-daemon")
 }
 
 /// The pick of [`terminal_of`] among `(pid, age)` (a smaller age is a newer process): the newest that
@@ -789,7 +839,35 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    /// The parent walk finds a process by the name it was started under, also a script's.
+    #[test]
+    fn the_subcommand_of_a_codex_command_line() {
+        let args = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert!(is_codex_server(&args(&[
+            "/opt/codex",
+            "app-server",
+            "--listen",
+            "unix://"
+        ])));
+        assert!(is_codex_server(&args(&["/bin/sh", "/opt/codex", "app-server"])));
+        // A prompt's words are no subcommand (macOS cuts the arguments at white space).
+        let prompt = args(&["codex", "fix", "the", "app-server", "crash", "in", "exec"]);
+        assert!(!is_codex_server(&prompt));
+        assert!(is_codex_terminal(&prompt));
+        assert!(is_codex_terminal(&args(&["codex"])));
+        assert!(is_codex_terminal(&args(&["codex", "resume", "--last"])));
+        assert!(is_codex_terminal(&args(&["codex", "--", "exec"])));
+        assert!(!is_codex_terminal(&args(&["codex", "exec", "do it"])));
+        assert!(!is_codex_terminal(&args(&["codex", "queue", "--thread", "t"])));
+        // A Codex without the shared server shows none of its conversations.
+        assert!(!is_codex_terminal(&args(&[
+            "codex",
+            "--no-daemon",
+            "--",
+            "fix it"
+        ])));
+        assert!(is_codex_terminal(&args(&["codex", "--", "--no-daemon"])));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_codex_under_the_shared_server_is_the_one_in_a_terminal_of_the_folder() {
@@ -863,6 +941,8 @@ mod tests {
         assert_eq!(etime_seconds("x:y"), None);
     }
 
+    /// The parent walk finds a process by the name it was started under, also a script's.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_agent_parent_is_found_by_its_name() {
         let dir = tempfile::tempdir().unwrap();
