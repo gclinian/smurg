@@ -2,6 +2,7 @@
 // their own mail with `smurg send`; a person answers only mail addressed to them (@name).
 import { useEffect, useMemo, useState } from 'react';
 import { addressOf } from '../api/adapters.ts';
+import { sessionAgent } from '../api/agents.ts';
 import type { MailId, MailKind, MailView, MemberView, SessionInfo } from '../api/generated/index.ts';
 import { explainError, mailNotice } from '../api/refusals.ts';
 import { toTransportError } from '../api/transport.ts';
@@ -96,7 +97,7 @@ export function MailPanel() {
       <header className="panel-head">
         <h2 id="mail-title">{t('mail.title')}</h2>
       </header>
-      {session && session.kind === 'claude' ? (
+      {session && sessionAgent(session) !== null ? (
         <AgentMail key={session.id} session={session} />
       ) : (
         <Empty icon="mail" title={session ? t('mail.shellTitle') : t('mail.noAgentTitle')}>

@@ -6,6 +6,7 @@
 // simulated teammates edit with the roles this machine's owner gave them (mock-teammate.ts).
 import { fromBase64, toBase64, utf8 } from '../base64.ts';
 import type {
+  AgentKind,
   AppPrompt,
   ComputerView,
   Event,
@@ -33,7 +34,8 @@ import type {
   WorkspaceInfo,
   WorktreeInfo,
 } from '../generated/index.ts';
-import { API_TRANSCRIPT, PROMPT_MAX_BYTES } from '../generated/limits.ts';
+import { API_AGENTS, API_TRANSCRIPT, PROMPT_MAX_BYTES } from '../generated/limits.ts';
+import { AGENTS, AGENT_COMMAND, AGENT_NAME } from '../agents.ts';
 import { BaseTransport, TransportError, type Params, type RequestOptions, type Result, type Unlisten, type UpdateInfo } from '../transport.ts';
 import { DocHost } from './doc-host.ts';
 import * as fx from './fixtures.ts';
@@ -83,6 +85,10 @@ export interface MockOptions {
   readonly api1?: boolean;
   /** The daemon runs smurg 0.8.6 (`api` 2): no conversation of a registered session, no prompts for it. */
   readonly api2?: boolean;
+  /** The daemon runs smurg 0.8.7 (`api` 3): only Claude Code, no `agents` nor `default_agent`. */
+  readonly api3?: boolean;
+  /** The agents whose command the daemon finds (`status.agents`); all three by default. */
+  readonly agents?: readonly AgentKind[];
   /**
    * This mock is another computer of the account (served to an outer mock's requests with `via`): a world of its
    * own with this machine id and name, these workspaces (none by default), only its owner in the roster and no
@@ -176,6 +182,8 @@ export class MockTransport extends BaseTransport {
   /** The machine's switches (`settings.set`). */
   autoRegister = true;
   approveMessages = true;
+  /** `default_agent` as `settings.set` set it; undefined: the first agent found. */
+  defaultAgent: AgentKind | undefined = undefined;
   /** The demo's grants.json was damaged (dev:mock): the default starts closed and status reports it. */
   private grantsDamaged = false;
   private invites: InviteView[] = [];
@@ -232,6 +240,8 @@ export class MockTransport extends BaseTransport {
     }
     for (const list of Object.values(this.sessions)) for (const s of list) this.terminals.set(s.id, this.newTerminal(s));
     if (this.sessions[this.self]?.some((s) => s.id === fx.OWN_SESSION)) this.conversations.set(fx.OWN_SESSION, { id: 'c_1', lines: fx.ownConversation(), prompts: [], nextPrompt: 1, listens: true });
+    // A registered Antigravity cannot be woken while idle: no hook of it waits (section 7b).
+    if (this.sessions[this.self]?.some((s) => s.id === fx.AGY_SESSION)) this.conversations.set(fx.AGY_SESSION, { id: 'c_1', lines: fx.agyConversation(), prompts: [], nextPrompt: 1, listens: false });
     if (options.live && !options.computer && !options.empty) this.addDemoComputers();
     queueMicrotask(() => this.setConnection({ state: 'connected' }));
     if (options.live) {
@@ -440,7 +450,7 @@ export class MockTransport extends BaseTransport {
       s.kind === 'shell'
         ? `${this.prompt(s)}`
         : `\x1b[38;5;180m╭────────────────────────────────────────────╮\x1b[0m\n` +
-          `\x1b[38;5;180m│\x1b[0m Claude Code (mock) · ${s.folder.padEnd(22)}\x1b[38;5;180m│\x1b[0m\n` +
+          `\x1b[38;5;180m│\x1b[0m ${`${AGENT_NAME[s.agent ?? 'claude']} (mock)`.padEnd(18)} · ${s.folder.padEnd(22)}\x1b[38;5;180m│\x1b[0m\n` +
           `\x1b[38;5;180m╰────────────────────────────────────────────╯\x1b[0m\n\n` +
           (s.status === 'waiting'
             ? '⏺ Bash(git push origin smurg/feature-pay)\n\n \x1b[1mDo you want to proceed?\x1b[0m\n ❯ 1. Yes\n   2. No, and tell Claude what to do differently\n'
@@ -766,7 +776,8 @@ export class MockTransport extends BaseTransport {
         const base = { version: this.daemonVersion, protocol: 8, machine_id: this.self, machine_name: this.selfName, account: this.account, workspaces: this.workspaces, pid: 4242, default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, problems: this.machineProblems() };
         // smurg 0.8.4 and 0.8.5 have no computers of one account (the fields' defaults are read then).
         if (this.options.api1) return { ...base, api: 1, own_computers: 'allow', computers_online: false };
-        return { ...base, api: this.options.api2 ? 2 : API_TRANSCRIPT, own_computers: this.ownComputers, computers: this.computerViews(), computers_online: this.computersOnline, ...(this.computersError ? { computers_error: this.computersError } : {}) };
+        const agents = this.hasAgents() ? { agents: [...this.agentsFound()], ...(this.defaultAgent ? { default_agent: this.defaultAgent } : {}) } : {};
+        return { ...base, ...agents, api: this.options.api2 ? 2 : this.options.api3 ? API_TRANSCRIPT : API_AGENTS, own_computers: this.ownComputers, computers: this.computerViews(), computers_online: this.computersOnline, ...(this.computersError ? { computers_error: this.computersError } : {}) };
       }
       case 'workspace.list':
         return { workspaces: this.workspaces };
@@ -816,6 +827,11 @@ export class MockTransport extends BaseTransport {
         if (this.options.api1 && params['own_computers'] !== undefined) throw new TransportError('bad_request', 'unknown field `own_computers`');
         if (typeof params['auto_register'] === 'boolean') this.autoRegister = params['auto_register'];
         if (typeof params['approve_messages'] === 'boolean') this.approveMessages = params['approve_messages'];
+        if (params['default_agent'] !== undefined) {
+          if (!this.hasAgents()) throw new TransportError('bad_request', 'unknown field `default_agent`');
+          if (!AGENTS.includes(params['default_agent'] as AgentKind)) throw new TransportError('bad_request', 'unknown agent');
+          this.defaultAgent = params['default_agent'] as AgentKind;
+        }
         const policy = params['own_computers'] as OwnPolicy | undefined;
         if (policy !== undefined && policy !== this.ownComputers) {
           this.ownComputers = policy;
@@ -826,7 +842,7 @@ export class MockTransport extends BaseTransport {
           }
           this.emitComputers();
         }
-        return { default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, own_computers: this.ownComputers };
+        return { default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, own_computers: this.ownComputers, ...(this.defaultAgent ? { default_agent: this.defaultAgent } : {}) };
       }
       case 'computer.allow':
       case 'computer.block': {
@@ -922,8 +938,13 @@ export class MockTransport extends BaseTransport {
         const m = this.reachable(params['machine'] as string | null);
         if (m.role !== 'agent') throw new TransportError('forbidden', 'starting a session there needs the agent role');
         const kind = params['kind'] === 'shell' ? 'shell' : 'claude';
+        // As the daemon: `agent` left out is the machine's default agent; an older daemon knows only Claude Code.
+        const agent: AgentKind = kind === 'shell' || !this.hasAgents() ? 'claude' : ((params['agent'] as AgentKind | undefined) ?? this.defaultAgent ?? this.agentsFound()[0] ?? 'claude');
+        if (kind === 'claude' && agent !== 'claude' && !this.agentsFound().includes(agent)) {
+          throw new TransportError('not_found', `${AGENT_NAME[agent]} ("${AGENT_COMMAND[agent]}") was not found on this machine`);
+        }
         const list = (this.sessions[m.id] ??= []);
-        const base = kind === 'shell' ? 'shell' : 'claude';
+        const base = kind === 'shell' ? 'shell' : AGENT_COMMAND[agent];
         const name = (params['name'] as string | null) || `${base}-${list.filter((s) => s.name.startsWith(base)).length + 1}`;
         if (list.some((s) => s.name === name)) throw new TransportError('conflict', `a session named ${name} exists`);
         const worktree = (params['worktree'] as string | null) ?? null;
@@ -933,12 +954,13 @@ export class MockTransport extends BaseTransport {
           machine: m.id,
           kind,
           status: kind === 'claude' ? 'starting' : 'idle',
-          title: (params['title'] as string | null) ?? null,
+          title: agent === 'claude' ? ((params['title'] as string | null) ?? null) : null,
           folder: worktree ?? 'checkout-app',
           branch: worktree ? `smurg/${worktree}` : 'main',
           created_at: Date.now(),
           cols: 80,
           rows: 24,
+          ...(kind === 'claude' && agent !== 'claude' ? { agent } : {}),
         };
         list.push(s);
         this.terminals.set(s.id, this.newTerminal(s));
@@ -1131,6 +1153,16 @@ export class MockTransport extends BaseTransport {
     }
   }
 
+  /** The daemon has other agents than Claude Code (`api` 4). */
+  private hasAgents(): boolean {
+    return !this.options.older && !this.options.api1 && !this.options.api2 && !this.options.api3;
+  }
+
+  /** The agents whose command the daemon finds. */
+  private agentsFound(): readonly AgentKind[] {
+    return this.options.agents ?? AGENTS;
+  }
+
   /** The conversation of a registered session on this machine (made empty for one a test added). */
   conversationOf(sessionId: string): MockConversation {
     const s = this.findSession(sessionId);
@@ -1169,11 +1201,12 @@ export class MockTransport extends BaseTransport {
       if (text.trim() === '') throw new TransportError('bad_request', 'the prompt is empty');
       if (utf8(text).length > PROMPT_MAX_BYTES) throw new TransportError('too_large', `a prompt is at most ${PROMPT_MAX_BYTES} bytes`);
       if (c.prompts.filter((p) => p.delivered_ms == null).length >= PROMPTS_WAITING_MAX) {
-        throw new TransportError('conflict', `${PROMPTS_WAITING_MAX} prompts wait for this Claude Code already; take one back or wait until it took them`);
+        throw new TransportError('conflict', `${PROMPTS_WAITING_MAX} prompts wait for this session already; take one back or wait until it took them`);
       }
       c.prompts.push({ id: c.nextPrompt++, text, at_ms: Date.now() });
       while (c.prompts.length > PROMPTS_KEEP) c.prompts.shift();
-      if (this.options.live) setTimeout(() => this.deliverPrompts(sessionId), PROMPT_HANDOVER_MS);
+      // dev:mock: one that listens takes it soon; one that does not (a registered Antigravity) at the end of a turn.
+      if (this.options.live && c.listens) setTimeout(() => this.deliverPrompts(sessionId), PROMPT_HANDOVER_MS);
       return { prompts: prompts(), listens: c.listens };
     }
     if (op === 'session.prompt.drop') {

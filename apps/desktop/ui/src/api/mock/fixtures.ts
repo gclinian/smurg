@@ -137,6 +137,8 @@ const session = (id: string, machine: MachineId, name: string, rest: Partial<Ses
 
 /** The demo's registered session on this machine (see `ownConversation`). */
 export const OWN_SESSION = 's_1a00000000000004';
+/** The demo's registered Antigravity on this machine (see `agyConversation`): it cannot be woken while idle. */
+export const AGY_SESSION = 's_1a00000000000006';
 
 const iso = (minutesAgo: number): string => new Date(min(minutesAgo)).toISOString();
 
@@ -165,6 +167,16 @@ export function ownConversation(): TranscriptItem[] {
   ];
 }
 
+/** What the registered Antigravity said and did so far. */
+export function agyConversation(): TranscriptItem[] {
+  return [
+    { kind: 'user', text: 'Draft the release notes for the refund flow from the merged pull requests.', time: iso(9) },
+    { kind: 'tool_use', tool: 'run_command', text: 'git log --oneline main~12..main', time: iso(9) },
+    { kind: 'tool_result', text: 'a1b2c3d Refunds: partial refunds\nd4e5f6a Refunds: email the receipt\n0a1b2c3 Cart: JPY without decimals', time: iso(9) },
+    { kind: 'assistant', text: 'Drafted docs/release-notes.md with three entries. Tell me if the receipt email should be mentioned first.', time: iso(8) },
+  ];
+}
+
 export function sessions(): Record<MachineId, SessionInfo[]> {
   return {
     [M.ianLaptop]: [
@@ -179,6 +191,9 @@ export function sessions(): Record<MachineId, SessionInfo[]> {
       session('s_1a00000000000003', M.ianLaptop, 'shell-1', { kind: 'shell', created_at: min(30) }),
       // A Claude Code Ian started in a terminal of his own; it registered itself (no terminal in smurg).
       session(OWN_SESSION, M.ianLaptop, 'flaky-test', { external: true, title: 'Fix the flaky cart test', created_at: min(18), cols: 0, rows: 0 }),
+      // A Codex smurg started, and an Antigravity Ian started himself (registered: no terminal in smurg).
+      session('s_1a00000000000005', M.ianLaptop, 'codex-1', { agent: 'codex', title: 'Speed up the product search', created_at: min(12) }),
+      session(AGY_SESSION, M.ianLaptop, 'release-notes', { agent: 'antigravity', external: true, created_at: min(10), cols: 0, rows: 0 }),
     ],
     [M.mei]: [
       session('s_2b00000000000001', M.mei, 'checkout', { status: 'working', title: 'Currency tests', created_at: min(25) }),

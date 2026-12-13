@@ -98,7 +98,7 @@ describe('the inbox', () => {
     renderApp(<InboxPanel />);
     const task = screen.getByRole('article', { name: 'Task from Ravi waiting for your allow' });
     expect(task.textContent).toContain('Ravi asks your agent api to do a task. Allowing it gives the task to that agent.');
-    expect(task.textContent).not.toContain('starts a new Claude Code session');
+    expect(task.textContent).not.toContain('starts a new agent session');
     // The agent works where it is: no folder is named.
     expect(task.textContent).not.toContain('Runs in');
   });

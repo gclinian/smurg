@@ -3,11 +3,12 @@
 // resizes the PTY only for sessions on this machine, and for every other one renders at the PTY size the machine
 // announces (SessionInfo.cols/rows, kept current by `sessions` events) and scales the terminal to fit. When the
 // other machine goes offline the pane says so, stays read-only, and attaches again when it is back.
-// A registered session (`external`: a Claude Code started in its person's own terminal) has no terminal: on the
+// A registered session (`external`: an agent started in its person's own terminal) has no terminal: on the
 // computer it runs on the pane shows its conversation instead (TranscriptPane), elsewhere a line that says why not.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { textToBase64 } from '../api/base64.ts';
 import { addressOf, canType, findMachine } from '../api/adapters.ts';
+import { AGENT_NAME, sessionAgent } from '../api/agents.ts';
 import type { SessionInfo } from '../api/generated/index.ts';
 import { API_TRANSCRIPT } from '../api/generated/limits.ts';
 import { toTransportError } from '../api/transport.ts';
@@ -82,7 +83,7 @@ export function TerminalPane({
   kindRef.current = session?.kind ?? kindRef.current;
   const [scale, setScale] = useState(1);
   const [problem, setProblem] = useState<string | null>(null);
-  /** A Claude Code its person started and registered: there is no terminal of it to show. */
+  /** An agent its person started and registered: there is no terminal of it to show. */
   const own = session?.external === true;
   /** Its conversation is shown instead of a terminal (it runs on the computer this view shows, whose smurg reads it). */
   const conversation = own && local && readsTranscripts;
@@ -287,6 +288,7 @@ export function TerminalPane({
   };
 
   const name = session ? addressOf(members, session) : pane.session;
+  const agent = session ? sessionAgent(session) : null;
   const exited = session?.status === 'exited';
   return (
     <section
@@ -318,6 +320,7 @@ export function TerminalPane({
           </span>
         )}
         {session?.kind === 'shell' && <Badge>{t('session.kindShell')}</Badge>}
+        {agent && agent !== 'claude' && <Badge>{AGENT_NAME[agent]}</Badge>}
         {own && <Badge>{t('session.kindOwn')}</Badge>}
         {!writable && session && !own && !exited && machineOnline && (
           <span className="pane-readonly" title={t('terminal.readOnlyHint', { member: owner?.member.name ?? '' })}>
@@ -360,7 +363,7 @@ export function TerminalPane({
           {!connected && <div className="pane-overlay">{t('terminal.reconnecting')}</div>}
           {own && connected && !exited && (
             <div className="pane-overlay" role="status">
-              {ownTerminalNote(t, { local, readsTranscripts, mine: owner?.member.you === true, member: owner?.member.name ?? '', machine: owner?.machine.name ?? pane.machine.slice(0, 8) })}
+              {ownTerminalNote(t, { agent: AGENT_NAME[agent ?? 'claude'], local, readsTranscripts, mine: owner?.member.you === true, member: owner?.member.name ?? '', machine: owner?.machine.name ?? pane.machine.slice(0, 8) })}
             </div>
           )}
           {problem && !own && connected && machineOnline && !exited && (
@@ -391,10 +394,10 @@ export function TerminalPane({
  */
 function ownTerminalNote(
   t: ReturnType<typeof useT>,
-  where: { local: boolean; readsTranscripts: boolean; mine: boolean; member: string; machine: string },
+  where: { agent: string; local: boolean; readsTranscripts: boolean; mine: boolean; member: string; machine: string },
 ): string {
-  if (!where.local && where.mine) return t('terminal.ownOtherComputer', { machine: where.machine });
-  const base = t('terminal.ownTerminal', { member: where.member });
+  if (!where.local && where.mine) return t('terminal.ownOtherComputer', { agent: where.agent, machine: where.machine });
+  const base = t('terminal.ownTerminal', { agent: where.agent, member: where.member });
   return where.local && !where.readsTranscripts ? `${base} ${t('terminal.ownUpdate')}` : base;
 }
 
@@ -410,7 +413,7 @@ function PaneFoot(props: { session: SessionInfo | null; writable: boolean; local
         <Icon name="lock" size={12} /> {t('terminal.machineOffline', { machine: machineName })}
       </p>
     );
-  if (local && session.status === 'starting') return <p className="pane-foot pane-foot-attn">{t('terminal.trustHint')}</p>;
+  if (local && session.status === 'starting') return <p className="pane-foot pane-foot-attn">{t('terminal.trustHint', { agent: AGENT_NAME[sessionAgent(session) ?? 'claude'] })}</p>;
   if (session.external) return null;
   if (!writable)
     return (

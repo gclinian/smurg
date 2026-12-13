@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MachineId, SessionInfo } from '../api/generated/index.ts';
 import { PROMPT_MAX_BYTES } from '../api/generated/limits.ts';
-import { M, OWN_SESSION } from '../api/mock/fixtures.ts';
+import { AGY_SESSION, M, OWN_SESSION } from '../api/mock/fixtures.ts';
 import { MockTransport } from '../api/mock/mock-transport.ts';
 import { notices } from '../state/notices.ts';
 import { withApp } from '../testing/render.tsx';
@@ -138,6 +138,35 @@ describe('a registered session on this computer', () => {
     expect(await screen.findByText(/it gets your prompt when its turn ends/)).toBeTruthy();
     act(() => mock.setStatus(own(mock), 'waiting'));
     expect(await screen.findByText(/waits for an answer in its own terminal first/)).toBeTruthy();
+  });
+
+  it('a registered Antigravity: names its agent, and says that it takes a prompt only when its next turn ends', async () => {
+    const user = userEvent.setup();
+    const mock = new MockTransport();
+    const agy = mock.sessions[M.ianLaptop]?.find((s) => s.id === AGY_SESSION) as SessionInfo;
+    await openPane(mock, M.ianLaptop, AGY_SESSION);
+    const feed = screen.getByRole('log', { name: /Conversation of ian-laptop\/release-notes/ });
+    await within(feed).findByText(/Drafted docs\/release-notes.md/);
+    expect(within(feed).getAllByText('Antigravity').length).toBeGreaterThan(0);
+    expect(screen.getByText(/^What this Antigravity says and does/)).toBeTruthy();
+    await user.type(field(), 'mention the receipt email first{Enter}');
+    // No hook of it waits (`listens` false), as for any registered Antigravity: that is not a missing plugin.
+    expect(await screen.findByText(/Antigravity cannot be woken while it is idle: it gets your prompt when its next turn ends/)).toBeTruthy();
+    expect(screen.queryByText(/No smurg hook/)).toBeNull();
+    act(() => mock.setStatus(agy, 'working'));
+    expect(await screen.findByText(/it gets your prompt when its turn ends/)).toBeTruthy();
+    expect(screen.queryByText(/cannot be woken/)).toBeNull();
+  });
+
+  it('a registered Codex whose hook does not listen: the note names Codex', async () => {
+    const mock = new MockTransport();
+    const codex = { ...own(mock), id: 's_1a0000000000000c', name: 'own-codex', agent: 'codex' as const };
+    mock.sessions[M.ianLaptop]?.push(codex);
+    const c = mock.conversationOf(codex.id);
+    c.prompts.push({ id: c.nextPrompt++, text: 'later', at_ms: Date.now() });
+    c.listens = false;
+    await openPane(mock, M.ianLaptop, codex.id);
+    expect(await screen.findByText(/No smurg hook of this Codex is waiting/)).toBeTruthy();
   });
 
   it('cannot send to one that has ended', async () => {
