@@ -4609,12 +4609,19 @@ async fn a_claude_code_registers_by_itself() {
     let home = e.home.clone();
     let link = |c: &OwnClaude| home.join(format!("run/external/{}.json", c.pid()));
     let mut waiting = c.waiter(&e);
-    wait_for("the plugin to register it", 10, || link(&c).exists()).await;
-    let s =
-        e.d.local_sessions(&e.ws)
+    // The link file is on disk a moment before the daemon lists the session.
+    let d = e.d.clone();
+    let ws = e.ws;
+    let registered = move || {
+        d.local_sessions(&ws)
             .into_iter()
             .find(|s| s.status != SessionStatus::Exited)
-            .unwrap();
+    };
+    wait_for("the plugin to register it", 10, || {
+        link(&c).exists() && registered().is_some()
+    })
+    .await;
+    let s = registered().unwrap();
     assert!(s.external);
     assert_eq!(s.status, SessionStatus::Idle);
     let me = c.cli(&e, &["--json", "session", "me"]).await;
@@ -4730,13 +4737,17 @@ async fn a_claude_code_registers_by_itself() {
     // same names, the one the plugin registered and one registered by hand outside the workspace.
     let c3 = OwnClaude::start();
     let w3 = c3.waiter(&e);
-    wait_for("the plugin to register it", 10, || link(&c3).exists()).await;
-    let name3 =
-        e.d.local_sessions(&e.ws)
+    let d = e.d.clone();
+    let third = move || {
+        d.local_sessions(&ws)
             .into_iter()
             .find(|s| s.status != SessionStatus::Exited && s.external && s.name != "by-hand")
-            .unwrap()
-            .name;
+    };
+    wait_for("the plugin to register it", 10, || {
+        link(&c3).exists() && third().is_some()
+    })
+    .await;
+    let name3 = third().unwrap().name;
     let w4 = c4.waiter_in(&e, &outside);
     e.hook_waits(&e.live(&name3).unwrap().id).await;
     e.hook_waits(&e.live("by-hand").unwrap().id).await;
@@ -6341,8 +6352,9 @@ fn the_plugin_starts_the_daemon_again() {
     );
     assert!(!running());
     let _w1 = hook_wait(&c1, &[]);
+    // The link file is on disk a moment before the daemon lists the session.
     wait_until("the daemon and the register", 30, &|| {
-        running() && link(&c1).exists()
+        running() && link(&c1).exists() && names().contains("claude (registered)")
     });
     let (pid, _) = read_marker(&home).unwrap();
     assert!(!proc_gone(pid));

@@ -930,7 +930,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("codex");
-        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        // The stand-in waits on its input, which the shell reads itself: a `sleep` would be a child
+        // that is a copy of the script, with its name and its folder, until it runs `sleep`, and
+        // would be counted as one more Codex in that moment.
+        std::fs::write(&script, "#!/bin/sh\nread _\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let folder = smurg_daemon::os::canonicalize(dir.path()).unwrap().join("work");
         let other = smurg_daemon::os::canonicalize(dir.path()).unwrap().join("other");
@@ -940,6 +943,8 @@ mod tests {
             std::process::Command::new(&script)
                 .args(args)
                 .current_dir(cwd)
+                // Open for as long as the test holds the child: the script ends with it.
+                .stdin(std::process::Stdio::piped())
                 .spawn()
                 .unwrap()
         };
