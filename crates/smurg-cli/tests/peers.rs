@@ -1222,7 +1222,11 @@ async fn the_machines_of_one_person_are_told_apart_from_a_teammates() {
             .all(|i| !matches!(i.item, InboxItemKind::HeldMail { .. })),
         "mail between one person's machines is not held"
     );
-    a2.wait_output(&a2s.id, "pong-own").await;
+    // The reply as mail on her second computer ("pong-own" alone is in the asker's own prompt): the
+    // daemon has typed its wake and the turn that read it is over, so a prompt typed later in this
+    // test does not run into the wake.
+    a2.wait_output(&a2s.id, "| pong-own").await;
+    a2.wait_status(&a2s.id, SessionStatus::Idle).await;
     let view = a
         .mail()
         .await
