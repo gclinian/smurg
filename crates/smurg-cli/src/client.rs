@@ -1027,7 +1027,10 @@ mod tests {
         for _ in 0..50 {
             let kids =
                 std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
-            if let Some(k) = kids.split_whitespace().next().and_then(|k| k.parse::<u32>().ok()) {
+            // The child is a copy of the script (and has its name) until it runs `sleep`.
+            if let Some(k) = kids.split_whitespace().next().and_then(|k| k.parse::<u32>().ok())
+                && std::fs::read_to_string(format!("/proc/{k}/comm")).is_ok_and(|c| c.trim() == "sleep")
+            {
                 found = Some(k);
                 break;
             }

@@ -260,8 +260,20 @@ impl Node {
     }
 
     async fn wait_output(&self, id: &smurg_proto::ids::SessionId, text: &str) {
-        let what = format!("{text:?} in the output of {} {id}", self.name);
-        wait_for(&what, 40, || self.output(id).contains(text)).await;
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while !self.output(id).contains(text) {
+            if Instant::now() >= deadline {
+                // What the session did show says where it stopped.
+                let out = self.output(id);
+                let from = out.char_indices().rev().nth(1999).map(|(i, _)| i).unwrap_or(0);
+                panic!(
+                    "timed out waiting for {text:?} in the output of {} {id}; the output ends:\n{}",
+                    self.name,
+                    &out[from..]
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     async fn inbox(&self) -> Vec<InboxItem> {
