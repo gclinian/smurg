@@ -5,7 +5,8 @@
 //! `status`, subscribes, and stops it.
 //!
 //! CI runs it on Linux and Windows after building smurg (.github/workflows/ci.yml, job "Tauri shell").
-//! Without the variable the test says so and passes: a plain `cargo test` of the shell builds no smurg.
+//! Without the variable the test says so and passes: a plain `cargo test` of the shell builds no smurg. CI also
+//! sets `SMURG_DESKTOP_REQUIRE_REAL_DAEMON=1`, which makes a missing variable fail the test.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -38,6 +39,11 @@ async fn next_state(rx: &mut tokio::sync::mpsc::UnboundedReceiver<ConnectionStat
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_shell_starts_the_real_daemon_and_talks_to_it() {
     let Some(smurg) = std::env::var_os("SMURG_DESKTOP_TEST_SMURG").filter(|v| !v.is_empty()) else {
+        // CI sets SMURG_DESKTOP_REQUIRE_REAL_DAEMON, so that a lost variable cannot pass there unseen.
+        assert!(
+            std::env::var_os("SMURG_DESKTOP_REQUIRE_REAL_DAEMON").is_none(),
+            "SMURG_DESKTOP_TEST_SMURG is not set, and this run requires the test against the real daemon"
+        );
         eprintln!("SMURG_DESKTOP_TEST_SMURG is not set: the shell is not tried against a real daemon");
         return;
     };

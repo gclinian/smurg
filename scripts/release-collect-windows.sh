@@ -122,7 +122,7 @@ echo "release-collect-windows: $app_exe: $checked"
 
 # What the installer carries, unpacked by 7-Zip, which reads NSIS installers without running them.
 mkdir "$work/setup"
-setup_w="$(cygpath -w "$setup")"
+setup_w="$(cygpath -aw "$setup")"
 (cd "$work/setup" && "$sevenzip" x -bd -bso0 -y -- "$setup_w") || fail "7-Zip cannot unpack $setup"
 one_file() { # name: the one file of that name in the unpacked installer
   local found

@@ -9,8 +9,11 @@ How to build smurg 0.8.0, run its checks and tests, and the rules for working on
   `smurg-files`, `smurg-daemon`, `smurg-cli`) also build and run their tests on Windows; CI's job
   `Rust (windows-2025)` is what runs those tests on Windows. The tests that type into a terminal, or run shell
   scripts as stand-in programs, run on Unix only (`#![cfg(unix)]`). Everything that names the operating system
-  lives in `smurg_daemon::os` and `smurg_daemon::local` ([DESIGN.md](design/v0.8.0/DESIGN.md), section 11a); keep it there. The desktop app
-  has no Windows build.
+  lives in `smurg_daemon::os` and `smurg_daemon::local` ([DESIGN.md](design/v0.8.0/DESIGN.md), section 11a); keep it there. The
+  desktop app's shell (`apps/desktop/src-tauri`) also builds and runs its tests on Windows (CI's job
+  `Tauri shell (windows-2025)`); what it does differently there is in its `src/os.rs` and `src/local.rs`. The
+  handshake of the Windows local connection is defined once, in `smurg_proto::local_tcp`, for the daemon and the
+  shell.
 - **Rust** as `rust-toolchain.toml` says: the stable channel with `rustfmt`, `clippy` and the target
   `wasm32-unknown-unknown`. rustup installs them on first use in this folder (or run `rustup toolchain install`).
 - **git** (worktrees, and the tests make git repositories).
@@ -85,15 +88,20 @@ pnpm --filter @smurg/desktop-ui build
 pnpm --filter @smurg/desktop-e2e typecheck
 pnpm --filter @smurg/desktop-e2e test                       # = pnpm check:e2e
 (cd apps/desktop/src-tauri && cargo test)                    # the Tauri shell
+# the shell against the real daemon of this checkout (a state folder of its own in the system's temp folder):
+cargo build -p smurg-cli && (cd apps/desktop/src-tauri && SMURG_DESKTOP_TEST_SMURG="$PWD/../../../target/debug/smurg" cargo test --test real_daemon)
 ```
 
 CI (`.github/workflows/ci.yml`) has five jobs: `rust`, the Rust checks on `ubuntu-24.04` and `macos-15`
 (formatting, the WASM check and the TypeScript drift check on Linux only); `rust-windows` (shown as
 `Rust (windows-2025)`), clippy and the tests of `smurg-proto`, `smurg-files`, `smurg-daemon` and `smurg-cli` on
 `windows-2025`; `ui`, the interface checks on
-`ubuntu-24.04` (the root `typecheck` script, the interface's tests and its build); `shell`, the Tauri shell on
-`ubuntu-24.04` (apt installs the WebKitGTK libraries, then `cargo fmt -- --check`, `cargo clippy --all-targets --
--D warnings` and `cargo test` in `apps/desktop/src-tauri`; no window is opened); and `e2e`, the end-to-end tests
+`ubuntu-24.04` (the root `typecheck` script, the interface's tests and its build); `shell` (shown as
+`Tauri shell (<runner>)`), the Tauri shell on `ubuntu-24.04` and `windows-2025` (on Linux apt installs the
+WebKitGTK libraries; then it builds the `smurg` of the checkout and runs `cargo fmt -- --check`,
+`cargo clippy --all-targets -- -D warnings` and `cargo test` in `apps/desktop/src-tauri`, with
+`SMURG_DESKTOP_TEST_SMURG` naming that `smurg` for `tests/real_daemon.rs`, which starts it as the daemon and talks
+to it through the shell; no window is opened); and `e2e`, the end-to-end tests
 on `ubuntu-24.04` with the runner's Google Chrome (it also checks that `THIRD-PARTY-NOTICES.txt` is up to date).
 A release is built by a second workflow, `.github/workflows/release.yml`, from a tag ([RELEASING.md](RELEASING.md)).
 

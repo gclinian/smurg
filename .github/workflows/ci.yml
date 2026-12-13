@@ -206,7 +206,7 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           smurg_bin="$GITHUB_WORKSPACE/target/debug/smurg"
           if [ "$RUNNER_OS" = Windows ]; then smurg_bin="$(cygpath -w "$smurg_bin.exe")"; fi
-          SMURG_DESKTOP_TEST_SMURG="$smurg_bin" cargo test
+          SMURG_DESKTOP_TEST_SMURG="$smurg_bin" SMURG_DESKTOP_REQUIRE_REAL_DAEMON=1 cargo test
 
   e2e:
     name: Desktop interface end to end

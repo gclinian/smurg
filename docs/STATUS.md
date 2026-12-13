@@ -3,7 +3,8 @@
 For version 0.9.2 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
 whose desktop window somebody used. That test found 18 problems; 0.8.2 fixes 15 of them, and what two more rounds
 in the window found ([CHANGELOG.md](../CHANGELOG.md)). If you have 0.8.0 or 0.8.1, replace it: in 0.8.1 the app's
-buttons that ask for a confirmation do nothing (ending a session, revoking an invite, removing someone).
+buttons that ask for a confirmation do nothing (ending a session, revoking an invite, removing someone). If you
+have the app 0.9.0 or 0.9.1, replace it too: it refuses the `smurg` of its own release and starts no daemon.
 
 Verified
 
@@ -14,6 +15,16 @@ Verified
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
+- What 0.9.2 adds: the desktop app for Windows, an installer (NSIS) for the current user that carries
+  `smurg.exe` ([DESIGN.md](design/v0.8.0/DESIGN.md), section 11a, step 3). It was verified only by automated
+  checks on GitHub's `windows-2025` runner. The app's shell builds, passes clippy and passes its tests there (CI's
+  job `Tauri shell (windows-2025)`), among them its end of the local connection against a stand-in daemon on the
+  Windows transport, and `tests/real_daemon.rs`: the shell asks the real `smurg.exe` of the checkout its version,
+  starts it as the daemon the way the app does, connects through the address file, the port and the handshake,
+  asks `status`, subscribes and stops it. The release workflow's dry run builds the installer and checks it:
+  unpacked, it holds an x86-64 program with a window that needs no Visual C++ runtime and the `smurg.exe` that
+  was checked; it installs silently, installs again while a daemon runs from the installed `smurg.exe`, and
+  uninstalls. The app's window was never opened on Windows.
 - What 0.9.1 adds: the `smurg` command for 64-bit Windows 10 and 11 (x86-64), its installer
   (`irm https://smurg.ai/install.ps1 | iex`), and `smurg update` and `smurg uninstall` there
   ([DESIGN.md](design/v0.8.0/DESIGN.md), section 11a). It was verified only by automated tests on GitHub's
@@ -285,16 +296,21 @@ Not verified
   reaching smurg's socket (Codex's Linux sandbox does not start on the test machine); conversation files of
   other versions than Codex 0.174.0 and Antigravity 1.5.30 (their form is not promised); Antigravity's app and IDE
   (only its CLI is supported).
-- Of Windows (0.9.1), by anyone: any real agent (Claude Code, Codex, Antigravity) with smurg on Windows; a
-  session that smurg starts on Windows (the tests that start sessions and type into them run on Unix only); the
-  one-line install from smurg.ai on a real Windows computer (not yet run against a published release); Windows
-  on ARM. No Windows computer was used at all: only CI's runner ran the code.
+- Of Windows (0.9.1 and 0.9.2), by anyone: any real agent (Claude Code, Codex, Antigravity) with smurg on
+  Windows; a session that smurg starts on Windows (the tests that start sessions and type into them run on Unix
+  only); the one-line install from smurg.ai on a real Windows computer (not yet run against a published
+  release); Windows on ARM. Of the app: its window (it was never opened on Windows, not even on CI's runner: the
+  interface is tested in Chrome on Linux), the installer's own pages and SmartScreen's warning (the test runs it
+  silently), the Start menu entry, a `smurg://` link from a browser, the update check against GitHub, the
+  WebView2 bootstrapper on a computer without WebView2, and the app on a real Windows computer. No Windows
+  computer was used at all: only CI's runner ran the code.
 
-Known limits on Windows (0.9.1)
+Known limits on Windows (0.9.2)
 
 Each is refused or said by the command itself.
 
-- There is no desktop app for Windows; only the command.
+- The installer and the app are not signed: SmartScreen warns before the installer runs ("More info", then
+  "Run anyway").
 - `smurg attach` does not run there.
 - smurg's own commands are not approved automatically (the rules are written for a POSIX shell): the agent asks
   its own permission question for each `smurg` command.
@@ -327,5 +343,5 @@ Known limits of Codex and Antigravity (0.9.0)
 - `codex plugin remove` (run by `smurg plugin uninstall` and `smurg uninstall`) leaves Codex's own records of the
   trusted hooks (`[hooks.state…]` entries) in `~/.codex/config.toml`.
 
-Also: the desktop app runs on Linux and macOS only. The command runs on Linux and macOS, and since 0.9.1 on
-Windows, where it is new and tested only by automated tests (above).
+Also: the desktop app and the command run on Linux and macOS, and on Windows (the command since 0.9.1, the app
+since 0.9.2), where they are new and tested only by automated checks (above).
