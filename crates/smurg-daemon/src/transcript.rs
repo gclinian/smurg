@@ -19,7 +19,7 @@
 use serde::Deserialize;
 use smurg_proto::local::{
     SessionTranscriptResult, TRANSCRIPT_ITEMS_MAX, TRANSCRIPT_TEXT_MAX, TranscriptCursor, TranscriptItem,
-    TranscriptKind,
+    TranscriptKind, prompt_note, wake_note,
 };
 use smurg_proto::types::AgentKind;
 use std::collections::VecDeque;
@@ -366,7 +366,7 @@ fn codex_items(line: &[u8]) -> Vec<TranscriptItem> {
                 _ => Vec::new(),
             };
             for t in texts {
-                if kind == TranscriptKind::User && codex_context(&t) {
+                if kind == TranscriptKind::User && (codex_context(&t) || smurg_note(&t)) {
                     continue;
                 }
                 items.said(kind, &t);
@@ -383,7 +383,8 @@ fn codex_items(line: &[u8]) -> Vec<TranscriptItem> {
         }
         Some("custom_tool_call") => {
             let name = s(p, "name").unwrap_or_else(|| "tool".to_string());
-            items.tool_use(&name, &s(p, "input").unwrap_or_default());
+            let input = s(p, "input").unwrap_or_default();
+            items.tool_use(&name, &exec_command_of(&input).unwrap_or(input));
         }
         Some("function_call_output" | "custom_tool_call_output") => {
             let (text, error) = codex_output(p.get("output"));
@@ -394,7 +395,8 @@ fn codex_items(line: &[u8]) -> Vec<TranscriptItem> {
     items.out
 }
 
-/// True for a user message of Codex that is context it put there for the model, not what was typed.
+/// True for a user message of Codex that is context it put there for the model, not what was typed
+/// (`<hook_prompt …>` is what a `Stop` hook said to go on, smurg's note about mail among them).
 fn codex_context(text: &str) -> bool {
     let t = text.trim_start();
     [
@@ -403,10 +405,36 @@ fn codex_context(text: &str) -> bool {
         "<permissions instructions>",
         "<INSTRUCTIONS>",
         "<turn_aborted>",
+        "<hook_prompt",
         "# AGENTS.md instructions",
     ]
     .iter()
     .any(|tag| t.starts_with(tag))
+}
+
+/// True for a prompt that smurg put into a Codex (`codex queue`, section 7b), not its person: the
+/// fixed note about unread mail, or the text that hands over what its owner wrote in the app (the
+/// app shows that prompt by itself).
+fn smurg_note(text: &str) -> bool {
+    let t = text.trim();
+    let wake = wake_note(0);
+    let tail = wake.strip_prefix("You have 0").unwrap_or(&wake);
+    t.starts_with(&prompt_note(&[], 0)) || (t.starts_with("You have ") && t.ends_with(tail))
+}
+
+/// The shell command in the script of Codex's `exec` tool, when the script is one call of
+/// `tools.exec_command({cmd:"…", …})`: the app then shows the command, not the script.
+fn exec_command_of(script: &str) -> Option<String> {
+    let rest = script.split_once("tools.exec_command({")?.1.trim_start();
+    let rest = rest
+        .strip_prefix("cmd:")
+        .or_else(|| rest.strip_prefix("\"cmd\":"))?
+        .trim_start();
+    serde_json::Deserializer::from_str(rest)
+        .into_iter::<String>()
+        .next()?
+        .ok()
+        .filter(|c| !c.trim().is_empty())
 }
 
 /// The command of a shell call's arguments: `command` as a list (`["bash", "-lc", "<script>"]` shows the
@@ -433,15 +461,31 @@ fn command_of(args: &serde_json::Value) -> Option<String> {
 }
 
 /// The text of a Codex tool's output and whether it failed: the text itself, or the `output` of the
-/// JSON it holds (`{"output": …, "metadata": {"exit_code": …}}`), or `content` of an object.
+/// JSON it holds (`{"output": …, "metadata": {"exit_code": …}}` or `{"output": …, "exit_code": …}`),
+/// also when it comes as a list of text parts, or `content` of an object.
 fn codex_output(output: Option<&serde_json::Value>) -> (String, bool) {
     let exit_failed = |v: &serde_json::Value| {
         v.get("metadata")
             .and_then(|m| m.get("exit_code"))
+            .or_else(|| v.get("exit_code"))
             .and_then(|c| c.as_i64())
             .is_some_and(|c| c != 0)
     };
     match output {
+        // Parts of text: a part that is JSON with `output` is the command's own output (the parts
+        // before it only say that the script ran); without one, the parts as they are.
+        Some(serde_json::Value::Array(parts)) => {
+            let texts: Vec<&str> = parts
+                .iter()
+                .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                .collect();
+            let inner = texts.iter().find_map(|t| {
+                let v = serde_json::from_str::<serde_json::Value>(t).ok()?;
+                let out = v.get("output")?.as_str()?.to_string();
+                Some((out, exit_failed(&v)))
+            });
+            inner.unwrap_or_else(|| (texts.join("\n"), false))
+        }
         Some(serde_json::Value::String(text)) => match serde_json::from_str::<serde_json::Value>(text) {
             Ok(v) if v.get("output").and_then(|o| o.as_str()).is_some() => (
                 v.get("output")
@@ -468,11 +512,12 @@ fn codex_output(output: Option<&serde_json::Value>) -> (String, bool) {
 
 /// The items of one line of Antigravity's `transcript.jsonl` (`{step_index, source, type, status,
 /// created_at, content}`): a `USER_INPUT` the person typed (`source` `USER_EXPLICIT`, or none), a
-/// `PLANNER_RESPONSE` (what it answered), and a step of another type when it carries a tool call
-/// (`toolCall`/`tool_call` with `name` and `args`, or a list `toolCalls`) or a tool's result
-/// (`output` or `result`). Only `USER_INPUT` and `PLANNER_RESPONSE` were seen (Antigravity CLI
-/// 1.5.30); the rest is read where it is recognisable and every other line is left out. A step that is
-/// still running is left out. The `content` of a `USER_INPUT` wraps the prompt in more text: only a
+/// `PLANNER_RESPONSE` (what it answered, and its tool calls in `tool_calls`: `name` and `args`), a
+/// `GENERIC` step of the model (a tool's result: `content`, and `exit_code` for a command), and a
+/// step of another type when it carries a tool call (`toolCall`/`tool_call`, or a list `toolCalls`)
+/// or a tool's result (`output` or `result`). `USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC` and
+/// `SYSTEM_MESSAGE` were seen (Antigravity CLI 1.5.30); the rest is read where it is recognisable and
+/// every other line is left out. A step that is still running is left out. The `content` of a `USER_INPUT` wraps the prompt in more text: only a
 /// marked `<USER_REQUEST>` part of it is shown, else all of it.
 fn agy_items(line: &[u8]) -> Vec<TranscriptItem> {
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else {
@@ -505,18 +550,45 @@ fn agy_items(line: &[u8]) -> Vec<TranscriptItem> {
             items.said(TranscriptKind::Assistant, s("content").unwrap_or_default());
             agy_tool_calls(&v, &mut items);
         }
+        // What the system told the model (a `Stop` hook's note among them) is not shown.
+        Some("SYSTEM_MESSAGE") => {}
         Some(_) => {
             agy_tool_calls(&v, &mut items);
-            let result = ["output", "result"]
-                .iter()
-                .find_map(|k| v.get(*k).and_then(|o| o.as_str()));
+            let exit_failed = v
+                .get("exit_code")
+                .and_then(|c| c.as_i64())
+                .is_some_and(|c| c != 0);
+            // A `GENERIC` step of the model is a tool's result: its `content` (the run's times, then
+            // what the tool said).
+            let result = ["output", "result"].iter().find_map(|k| s(k)).or_else(|| {
+                s("content").filter(|_| s("type") == Some("GENERIC") && s("source") == Some("MODEL"))
+            });
             if let Some(text) = result {
-                items.tool_result(text, failed);
+                items.tool_result(&agy_result(text), failed || exit_failed);
             }
         }
         None => {}
     }
     items.out
+}
+
+/// The text of an Antigravity tool result without the lines Antigravity puts before it (`Created At:
+/// …`, `Completed At: …`) and, for a command, with what the command printed alone (`Command exited
+/// with code N.` stays when it printed nothing). Its terminal's `\r` are taken out.
+fn agy_result(text: &str) -> String {
+    let text = text.replace('\r', "");
+    let mut rest = text.as_str();
+    for head in ["Created At:", "Completed At:"] {
+        if let Some(after) = rest.strip_prefix(head) {
+            rest = after.split_once('\n').map_or("", |(_, r)| r);
+        }
+    }
+    match rest.split_once("Command output:\n") {
+        Some((_, out)) if rest.starts_with("Command exited with code") && !out.trim().is_empty() => {
+            out.to_string()
+        }
+        _ => rest.to_string(),
+    }
 }
 
 /// The tool calls an Antigravity step carries, as tool items.
@@ -543,6 +615,22 @@ fn agy_tool_calls(v: &serde_json::Value, items: &mut Items) {
             }
             Some(a) => a.clone(),
             None => serde_json::Value::Null,
+        };
+        // `transcript.jsonl` holds each value of `args` as JSON text (`"\"ls\""`); `transcript_full.jsonl`
+        // holds the value itself.
+        let args = match args {
+            serde_json::Value::Object(o) => serde_json::Value::Object(
+                o.into_iter()
+                    .map(|(k, x)| {
+                        let plain = x
+                            .as_str()
+                            .filter(|t| t.len() >= 2 && t.starts_with('"') && t.ends_with('"'))
+                            .and_then(|t| serde_json::from_str::<String>(t).ok());
+                        (k, plain.map_or(x, serde_json::Value::String))
+                    })
+                    .collect(),
+            ),
+            a => a,
         };
         let input = match &args {
             serde_json::Value::String(t) => t.clone(),
@@ -699,6 +787,7 @@ fn tool_input(input: &serde_json::Value) -> String {
             "CommandLine",
             "AbsolutePath",
             "TargetFile",
+            "Path",
             "Url",
             "Query",
         ] {
@@ -1030,6 +1119,80 @@ mod tests {
         assert!(read(AgentKind::Codex, &c, None).unwrap().items.is_empty());
     }
 
+    /// The shapes Codex CLI 0.174.0 wrote (2026-12-13): the `exec` tool with a script, outputs as
+    /// lists of text parts, and the prompts smurg itself queued.
+    #[test]
+    fn a_codex_rollout_file_with_the_exec_tool_and_smurgs_own_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let item = |payload: serde_json::Value| {
+            serde_json::json!({"timestamp": "2026-12-13T05:00:00.000Z", "type": "response_item", "payload": payload})
+                .to_string()
+        };
+        let user = |text: &str| {
+            item(serde_json::json!({"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": text}]}))
+        };
+        let lines = [
+            user("write the note"),
+            user(&prompt_note(&["make a file".to_string()], 2)),
+            user(&wake_note(3)),
+            // What a `Stop` hook said to go on.
+            user(&format!(
+                "<hook_prompt hook_run_id=\"stop:15:/h/hooks.json\">{}</hook_prompt>",
+                wake_note(1)
+            )),
+            item(
+                serde_json::json!({"type": "custom_tool_call", "name": "exec", "call_id": "c1",
+                "input": "text(await tools.exec_command({cmd:\"printf '%s\\\\n' 'hi' > note.txt\",\"workdir\":\"/w\"}))\n"}),
+            ),
+            item(
+                serde_json::json!({"type": "custom_tool_call_output", "call_id": "c1", "output": [
+                {"type": "input_text", "text": "Script completed\nWall time 0.1 seconds\nOutput:\n"},
+                {"type": "input_text", "text": "{\"chunk_id\":\"f5\",\"exit_code\":1,\"output\":\"no such folder\\n\"}"}]}),
+            ),
+            item(
+                serde_json::json!({"type": "custom_tool_call", "name": "exec", "call_id": "c2",
+                "input": "const a = 1; text(String(a))"}),
+            ),
+            item(
+                serde_json::json!({"type": "custom_tool_call_output", "call_id": "c2",
+                "output": "Script running with cell ID 2\nOutput:\n"}),
+            ),
+            item(
+                serde_json::json!({"type": "function_call_output", "call_id": "c3", "output": [
+                {"type": "input_text", "text": "Script completed\n"},
+                {"type": "input_text", "text": "plain words"}]}),
+            ),
+        ];
+        let p = dir.path().join("rollout-2026-12-13T05-00-00-019b2c3d-bbbb.jsonl");
+        std::fs::write(&p, lines.join("\n") + "\n").unwrap();
+        let r = read(AgentKind::Codex, &p, None).unwrap();
+        let got: Vec<(TranscriptKind, &str, bool)> = r
+            .items
+            .iter()
+            .map(|i| (i.kind, i.text.as_str(), i.error))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (TranscriptKind::User, "write the note", false),
+                (TranscriptKind::ToolUse, "printf '%s\\n' 'hi' > note.txt", false),
+                (TranscriptKind::ToolResult, "no such folder", true),
+                (TranscriptKind::ToolUse, "const a = 1; text(String(a))", false),
+                (
+                    TranscriptKind::ToolResult,
+                    "Script running with cell ID 2\nOutput:",
+                    false
+                ),
+                (
+                    TranscriptKind::ToolResult,
+                    "Script completed\n\nplain words",
+                    false
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn an_antigravity_transcript() {
         let dir = tempfile::tempdir().unwrap();
@@ -1090,6 +1253,42 @@ mod tests {
                 serde_json::json!({"tool_calls": [{"name": "view_file",
                 "arguments": "{\"AbsolutePath\":\"/w/src/main.rs\"}"}, {"no": "name"}]}),
             ),
+            // As Antigravity CLI 1.5.30 writes a command: the call in the answer, its result a step.
+            step(
+                9,
+                "PLANNER_RESPONSE",
+                serde_json::json!({"thinking": "not shown", "tool_calls": [{"name": "run_command",
+                "args": {"CommandLine": "\"smurg agents\"", "WaitMsBeforeAsync": "5000"}}]}),
+            ),
+            step(
+                9,
+                "PLANNER_RESPONSE",
+                serde_json::json!({"tool_calls": [{"name": "read_file",
+                "args": {"Path": "/w/notes.md", "StartLine": 90}}]}),
+            ),
+            step(
+                10,
+                "GENERIC",
+                serde_json::json!({"exit_code": 0, "content": "Created At: 2026-12-13T14:12:30+08:00\n\
+                Completed At: 2026-12-13T14:12:30+08:00\nCommand exited with code 0.\n\nCommand output:\n\
+                ADDRESS  STATUS\r\nhost-a/agy-1  idle\r\n"}),
+            ),
+            step(
+                11,
+                "GENERIC",
+                serde_json::json!({"exit_code": 1, "content": "Created At: x\nCompleted At: y\n\
+                Command exited with code 1.\n\nCommand output:\n"}),
+            ),
+            step(
+                12,
+                "GENERIC",
+                serde_json::json!({"content": "Created At: x\nCompleted At: y\nShowing lines 1-1 of 1\n1: text"}),
+            ),
+            step(
+                13,
+                "SYSTEM_MESSAGE",
+                serde_json::json!({"source": "SYSTEM", "content": "Stop hook blocked termination: a note"}),
+            ),
             "[1, 2]".to_string(),
             "{\"type\": 5}".to_string(),
         ];
@@ -1118,6 +1317,31 @@ mod tests {
                     TranscriptKind::ToolUse,
                     "/w/src/main.rs",
                     Some("view_file"),
+                    false
+                ),
+                (
+                    TranscriptKind::ToolUse,
+                    "smurg agents",
+                    Some("run_command"),
+                    false
+                ),
+                (TranscriptKind::ToolUse, "/w/notes.md", Some("read_file"), false),
+                (
+                    TranscriptKind::ToolResult,
+                    "ADDRESS  STATUS\nhost-a/agy-1  idle",
+                    None,
+                    false
+                ),
+                (
+                    TranscriptKind::ToolResult,
+                    "Command exited with code 1.\n\nCommand output:",
+                    None,
+                    true
+                ),
+                (
+                    TranscriptKind::ToolResult,
+                    "Showing lines 1-1 of 1\n1: text",
+                    None,
                     false
                 ),
             ]
