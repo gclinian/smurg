@@ -333,37 +333,45 @@ impl Daemon {
 
     /// `login.wait`: waits until the login in progress is done (the daemon polls it by itself). With no
     /// login in progress and an account, it answers the account.
-    pub(crate) async fn login_wait(self: &Arc<Self>, p: LoginWaitParams) -> ApiResult<LoginResult> {
+    ///
+    /// Which login it waits for is settled here, before the answer's future runs: the caller runs that
+    /// future on a task of its own, and a `login.cancel` that follows on the same connection must find
+    /// this wait already waiting (it then ends with the cancel's error, not with "no login in progress").
+    pub(crate) fn login_wait(
+        self: &Arc<Self>,
+        p: LoginWaitParams,
+    ) -> impl Future<Output = ApiResult<LoginResult>> + Send + 'static {
         let mut rx = self.net.login_done.0.subscribe();
         let pending = lock(&self.net.login).clone();
-        let Some(pending) = pending else {
-            if let Some(c) = &self.state().credentials {
-                return Ok(LoginResult {
-                    account: c.account.clone(),
-                });
-            }
-            return Err(ApiError::bad("no login in progress: run login.start first"));
-        };
-        let timeout = Duration::from_secs(p.timeout_secs.unwrap_or(DEVICE_CODE_TTL_SECS).min(900));
-        let dc = pending.device_code;
-        let wait = async {
-            loop {
-                if let Some((done, r)) = rx.borrow_and_update().as_ref()
-                    && *done == dc
-                {
-                    return r.clone();
+        let account = self.state().credentials.as_ref().map(|c| c.account.clone());
+        async move {
+            let Some(pending) = pending else {
+                return match account {
+                    Some(account) => Ok(LoginResult { account }),
+                    None => Err(ApiError::bad("no login in progress: run login.start first")),
+                };
+            };
+            let timeout = Duration::from_secs(p.timeout_secs.unwrap_or(DEVICE_CODE_TTL_SECS).min(900));
+            let dc = pending.device_code;
+            let wait = async {
+                loop {
+                    if let Some((done, r)) = rx.borrow_and_update().as_ref()
+                        && *done == dc
+                    {
+                        return r.clone();
+                    }
+                    if rx.changed().await.is_err() {
+                        return Err(ApiError::unavailable("the daemon stops"));
+                    }
                 }
-                if rx.changed().await.is_err() {
-                    return Err(ApiError::unavailable("the daemon stops"));
-                }
+            };
+            match tokio::time::timeout(timeout, wait).await {
+                Ok(r) => r.map(|account| LoginResult { account }),
+                Err(_) => Err(ApiError::new(
+                    ErrorCode::Timeout,
+                    "the login was not completed in time",
+                )),
             }
-        };
-        match tokio::time::timeout(timeout, wait).await {
-            Ok(r) => r.map(|account| LoginResult { account }),
-            Err(_) => Err(ApiError::new(
-                ErrorCode::Timeout,
-                "the login was not completed in time",
-            )),
         }
     }
 

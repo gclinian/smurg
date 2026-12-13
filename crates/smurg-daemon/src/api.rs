@@ -295,10 +295,11 @@ impl Daemon {
             // requests after them on this connection (the app has only one), above all `login.cancel`,
             // must not wait for them.
             Op::LoginWait(p) => {
-                let d = self.clone();
+                // The wait takes its place now, in the order of this connection's requests.
+                let wait = self.login_wait(p);
                 let out = conn.out.clone();
                 tokio::spawn(async move {
-                    let r = d.login_wait(p).await.and_then(|v| ok(&v));
+                    let r = wait.await.and_then(|v| ok(&v));
                     let _ = out.send(respond(id, r)).await;
                 });
                 None
