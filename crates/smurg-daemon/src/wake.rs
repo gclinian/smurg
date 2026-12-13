@@ -323,16 +323,16 @@ async fn codex_queue(d: &Daemon, thread: &str, note: &str) -> bool {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .process_group(0)
         .kill_on_drop(true);
+    crate::os::own_group_async(&mut c);
     let Ok(mut child) = c.spawn() else {
         return false;
     };
     match tokio::time::timeout(QUEUE_TIMEOUT, child.wait()).await {
         Ok(Ok(status)) => status.success(),
         _ => {
-            if let Some(pid) = child.id().and_then(|p| rustix::process::Pid::from_raw(p as i32)) {
-                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+            if let Some(pid) = child.id() {
+                crate::os::signal_group(pid, crate::os::Signal::Kill);
             }
             let _ = child.kill().await;
             false
@@ -360,8 +360,8 @@ pub(crate) async fn codex_start_options(d: &Daemon) -> Vec<String> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .process_group(0)
         .kill_on_drop(true);
+    crate::os::own_group_async(&mut c);
     let help = match tokio::time::timeout(HELP_TIMEOUT, c.output()).await {
         Ok(Ok(o)) => String::from_utf8_lossy(&o.stdout).into_owned(),
         _ => String::new(),

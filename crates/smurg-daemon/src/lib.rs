@@ -13,6 +13,8 @@
 
 pub mod config;
 pub mod error;
+pub mod local;
+pub mod os;
 pub mod persist;
 pub mod pty;
 pub mod state;
@@ -131,16 +133,16 @@ fn already_running(paths: &StatePaths) -> std::io::Error {
 /// Takes `run/daemon.lock` (an exclusive `flock`, held for the daemon's life) before anything in the
 /// state directory is read or written. Only `run/` itself is made when missing.
 fn take_lock(paths: &StatePaths) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
     util::private_dir(&paths.root)?;
     util::private_dir(&paths.run())?;
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(paths.run().join("daemon.lock"))?;
+    let f = os::private_file(
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false),
+    )
+    .open(paths.run().join("daemon.lock"))?;
     // A lock that is held is tried again for a short time before it means "another daemon". The lock
     // belongs to the open file, and a child process holds a copy of every open file from its fork
     // until its exec closes it: a daemon that stopped a moment ago in a process that is just starting
@@ -667,12 +669,8 @@ fn prune_left(paths: &StatePaths) {
         let alive = e
             .file_name()
             .to_str()
-            .and_then(|n| n.parse::<i32>().ok())
-            .and_then(rustix::process::Pid::from_raw)
-            .is_some_and(|p| match rustix::process::test_kill_process(p) {
-                Ok(()) => true,
-                Err(err) => err == rustix::io::Errno::PERM,
-            });
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(os::exists);
         if !alive {
             let _ = std::fs::remove_file(e.path());
         }

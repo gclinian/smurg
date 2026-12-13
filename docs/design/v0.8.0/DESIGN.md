@@ -1028,6 +1028,76 @@ The skill
   grant becomes `viewer` with `mail: ask` (written to `config.json`) until the owner opens it again
   (`smurg grant --default --mail allow`).
 
+## 11a. Windows (in work, after 0.9.0)
+
+The owner asked for Windows on 2026-12-13. It is built in three steps; only the first is in the code so far.
+
+1. **The command and the daemon** build, pass lint and run their tests on Windows (CI job `Rust (windows-2025)`).
+2. The installer, `smurg update`, `smurg uninstall` and the release files for Windows.
+3. The desktop app.
+
+What differs from Unix, and where it lives:
+
+- **One place names the system**: `smurg_daemon::os`. Is a process there, ending a process, ending a "group"
+  (Windows has no process groups that fit: the process and everything started under it, found in the process
+  table, a child counted only when it started no earlier than its parent), private files (nothing to do: the state
+  folder is in the person's profile, whose access list keeps other accounts out), the home folder
+  (`%USERPROFILE%`, never a `HOME` that Git Bash sets, so that every program finds the same state folder), finding a
+  program (`PATHEXT`: `codex` is `codex.exe` or `codex.cmd`), starting a child without a console window, and real
+  paths in their usual spelling (`std::fs::canonicalize` answers `\\?\C:\…` there, which `cmd.exe` and many tools
+  do not take).
+- **The local connection** (`smurg_daemon::local`). The address stays the path `run/daemon.sock`. On Windows it
+  is a private file with a port on `127.0.0.1`, a key of this daemon run and the daemon's process id. Tokio has no
+  Unix sockets on Windows, and a named pipe cannot be made private without `unsafe` code, which the workspace
+  forbids. Each connection starts with a handshake of three lines in which both ends prove the key (BLAKE2s over
+  the key, a label and two fresh random numbers) and neither sends it: the other end is then a process of this
+  account, and a program that took the port of a daemon that is gone gets one random number and no request (so no
+  owner token). The client names its own process id, which the system does not tell for a TCP connection; it is
+  used only for the defence-in-depth check of section 3 rule 5, as on Unix. A client does not try the port when
+  the daemon's process is gone (Windows refuses such a connection only after a second or two, too long for a
+  hook). The transport is built and tested on every system; only Windows uses it.
+- **A daemon in the background** must not hold what its starter was given. Windows hands a new process every
+  inheritable handle of its parent, not only the three it is told to use, and the standard handles a program was
+  started with are inheritable: the daemon would hold the pipe on which a caller reads the output of
+  `smurg setup` (an agent's tool, a script), and that caller would wait for as long as the daemon runs. Before the
+  start, `os::spawn_background` replaces the standard handles of the starting command by copies that no child
+  inherits (through the `filedescriptor` crate, which the terminal code already uses). `tests/smoke.rs` fails when
+  a command's output stays open after the command ended.
+- **The process table** comes from the `sysinfo` crate (Windows only): parents for the peer check and for finding
+  an agent's process, command lines and working folders for the Codex-in-a-terminal lookup of section 7b.
+- **Sessions** use ConPTY through `portable-pty`. Closing a session ends the whole process tree at once (there
+  is no `SIGHUP`, `SIGTERM`).
+- **Files** (`smurg-files`, `src/sys/windows.rs`): the standard library opens no name relative to a folder
+  handle on Windows, so every call names a full path, and the guard keeps a handle of the folder and of every
+  folder above it open without `FILE_SHARE_DELETE` (none of them can then be renamed, moved or deleted). Every
+  open uses `FILE_FLAG_OPEN_REPARSE_POINT`, and any reparse point counts as a link and is refused: a symbolic
+  link, a junction, a mount point, a cloud placeholder (a workspace inside a folder that OneDrive keeps in sync
+  may therefore not work). Stream names (`a:b`), device names (`NUL`, `COM1`), names that end in a dot or a
+  space and short 8.3 names are refused. An empty held folder can still be made a junction in place by a program
+  of the same account; the guard checks its held handles before and after each call and refuses then. What is
+  left, and what Unix does not have: a program of the same account that makes that change and undoes it inside
+  one call. The identity of a file is the volume serial number and the file index (`winapi-util`); there is no
+  change time, so a file written in the last 2 s is read again instead of trusted by its fingerprint.
+- **Hooks of Codex and Antigravity** are one command line that Git Bash, `cmd.exe` or PowerShell may read: the
+  path of `smurg` is written with `/` and stands bare when it holds only plain characters; with a space it is in
+  double quotes (Git Bash and `cmd.exe`; PowerShell does not take a quoted first word).
+
+Not on Windows yet, each said by the command itself where it applies:
+
+- `smurg attach` (the console would have to pass key presses on as the bytes a Unix terminal sends).
+- The automatic approval of smurg's own commands (section 7, E1): its rules are those of a POSIX shell and POSIX
+  paths. Until they are written and tested for PowerShell and `cmd.exe`, the hook approves nothing there and the
+  agent's own permission question applies.
+- An agent whose command is a `.cmd` file is not started by smurg with a prompt as an argument (`cmd.exe` would
+  read the prompt as its own syntax). (Open: type the prompt instead.)
+- `smurg update`, the installer, `smurg uninstall`; the desktop app.
+- The tests that type into a terminal or run shell scripts as stand-in programs run on Unix only
+  (`#![cfg(unix)]`); `crates/smurg-cli/tests/smoke.rs` runs the real executable from start to stop on every
+  system.
+
+Not verified by anyone: every real agent (Claude Code, Codex, Antigravity) on Windows. No Windows computer was
+at hand when this was written; only CI's Windows runner ran the code.
+
 ## 12. The desktop app
 
 - `apps/desktop/ui`: React + Vite + TypeScript. A `Transport` interface with two implementations: Tauri (`invoke`

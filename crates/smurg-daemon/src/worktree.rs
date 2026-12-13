@@ -41,6 +41,7 @@ async fn git(dir: &Path, args: &[&str]) -> ApiResult<Out> {
         .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
+    crate::os::no_window_async(&mut cmd);
     let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
         .await
         .map_err(|_| ApiError::new(smurg_proto::ErrorCode::Timeout, "git took too long"))?
@@ -139,7 +140,7 @@ pub async fn list(folder: &Path) -> ApiResult<Vec<WorktreeInfo>> {
 }
 
 async fn canonical(p: &Path) -> PathBuf {
-    tokio::fs::canonicalize(p)
+    crate::os::canonicalize_async(p)
         .await
         .unwrap_or_else(|_| p.to_path_buf())
 }

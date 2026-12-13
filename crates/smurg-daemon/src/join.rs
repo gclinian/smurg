@@ -1235,11 +1235,7 @@ impl Daemon {
             relay: Some(relay.to_string()),
         };
         let files = WsFiles::new(self.paths(), &ws);
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::create_dir_all(files.dir()).await?;
-            tokio::fs::set_permissions(files.dir(), std::fs::Permissions::from_mode(0o700)).await?;
-        }
+        crate::util::private_dir(files.dir())?;
         let empty: Vec<u8> = b"[]\n".to_vec();
         let writes: Vec<(&str, Vec<u8>)> = vec![
             ("roster.bin", signed.to_bytes()?),
@@ -1423,5 +1419,5 @@ async fn check_folder(folder: &str) -> ApiResult<std::path::PathBuf> {
     if !meta.is_dir() {
         return Err(ApiError::bad(format!("{} is not a folder", f.display())));
     }
-    Ok(tokio::fs::canonicalize(&f).await?)
+    Ok(crate::os::canonicalize_async(&f).await?)
 }

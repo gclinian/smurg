@@ -295,10 +295,11 @@ impl Daemon {
             // requests after them on this connection (the app has only one), above all `login.cancel`,
             // must not wait for them.
             Op::LoginWait(p) => {
-                let d = self.clone();
+                // The wait takes its place now, in the order of this connection's requests.
+                let wait = self.login_wait(p);
                 let out = conn.out.clone();
                 tokio::spawn(async move {
-                    let r = d.login_wait(p).await.and_then(|v| ok(&v));
+                    let r = wait.await.and_then(|v| ok(&v));
                     let _ = out.send(respond(id, r)).await;
                 });
                 None
@@ -368,7 +369,7 @@ impl Daemon {
     /// auth used from a process of a live `member` session other than that session itself
     /// (`unauthorized`). Nothing is restricted while no `member` session runs.
     async fn check_process(&self, conn: &mut Conn, auth: &Auth, op: &Op) -> ApiResult<()> {
-        let crate::server::Peer::Unix(pid) = conn.peer else {
+        let crate::server::Peer::Local(pid) = conn.peer else {
             return Ok(());
         };
         let own = match auth {
@@ -1163,7 +1164,7 @@ impl Daemon {
         if !meta.is_dir() {
             return Err(ApiError::bad(format!("{} is not a folder", folder.display())));
         }
-        let folder = tokio::fs::canonicalize(&folder).await?;
+        let folder = crate::os::canonicalize_async(&folder).await?;
         let name = p
             .name
             .map(|n| n.trim().to_string())
@@ -1233,11 +1234,7 @@ impl Daemon {
             // workspace.json last: a directory without it is skipped at load.
             ("workspace.json", json_bytes(&meta)),
         ];
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::create_dir_all(files.dir()).await?;
-            tokio::fs::set_permissions(files.dir(), std::fs::Permissions::from_mode(0o700)).await?;
-        }
+        crate::util::private_dir(files.dir())?;
         for (n, b) in writes {
             self.persist.write_now(files.file(n), b).await?;
         }

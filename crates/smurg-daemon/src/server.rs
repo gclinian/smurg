@@ -1,5 +1,6 @@
-//! The local API server on the Unix socket `run/daemon.sock` (mode 0600): newline-delimited JSON, one
-//! task per connection, a line size limit. A bad client only ever closes its own connection.
+//! The local API server at `run/daemon.sock` (a Unix socket of mode 0600; on Windows a port on
+//! `127.0.0.1` behind a key, see [`crate::local`]): newline-delimited JSON, one task per connection, a
+//! line size limit. A bad client only ever closes its own connection.
 
 use crate::Daemon;
 use crate::api::{Conn, respond};
@@ -8,31 +9,17 @@ use smurg_proto::ErrorCode;
 use smurg_proto::local::{MAX_LINE_BYTES, Request, RequestId};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::UnixListener;
 use tokio::sync::{mpsc, watch};
 
 /// The most connections served at once.
 const MAX_CONNECTIONS: usize = 256;
 
 /// Binds the socket. Refuses when another daemon answers on it; removes a stale socket file.
-pub(crate) async fn bind(paths: &StatePaths) -> std::io::Result<UnixListener> {
-    use std::os::unix::fs::PermissionsExt;
-    let path = paths.socket();
-    if tokio::fs::try_exists(&path).await.unwrap_or(false) {
-        if tokio::net::UnixStream::connect(&path).await.is_ok() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::AddrInUse,
-                format!("another smurg daemon is running ({})", path.display()),
-            ));
-        }
-        tokio::fs::remove_file(&path).await?;
-    }
-    let l = UnixListener::bind(&path)?;
-    tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).await?;
-    Ok(l)
+pub(crate) async fn bind(paths: &StatePaths) -> std::io::Result<crate::local::Listener> {
+    crate::local::bind(&paths.socket()).await
 }
 
-pub(crate) async fn serve(d: Arc<Daemon>, l: UnixListener) {
+pub(crate) async fn serve(d: Arc<Daemon>, l: crate::local::Listener) {
     let limit = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     let mut stop = d.shutdown_rx();
     loop {
@@ -40,20 +27,21 @@ pub(crate) async fn serve(d: Arc<Daemon>, l: UnixListener) {
             a = l.accept() => a,
             _ = stop.changed() => return,
         };
-        let Ok((stream, _)) = accepted else {
+        let Ok(incoming) = accepted else {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             continue;
         };
         let Ok(permit) = limit.clone().try_acquire_owned() else {
-            drop(stream);
+            drop(incoming);
             continue;
         };
         let d = d.clone();
-        // The connecting process, for the owner-auth check (fails closed: no pid, no owner auth).
-        let pid = stream.peer_cred().ok().and_then(|c| c.pid());
         tokio::spawn(async move {
-            let (r, w) = stream.into_split();
-            serve_lines(d, r, w, Peer::Unix(pid)).await;
+            // The connecting process is for the owner-auth check (fails closed: no pid, no owner
+            // auth). A connection that is not let in is dropped.
+            if let Some((r, w, pid)) = incoming.admit().await {
+                serve_lines(d, r, w, Peer::Local(pid)).await;
+            }
             drop(permit);
         });
     }
@@ -62,8 +50,9 @@ pub(crate) async fn serve(d: Arc<Daemon>, l: UnixListener) {
 /// Where a connection comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Peer {
-    /// The Unix socket, with the connecting process's pid when the system told it.
-    Unix(Option<i32>),
+    /// The local socket, with the connecting process's pid when it is known (Unix: the system tells
+    /// it; Windows: the client names it in the handshake).
+    Local(Option<i32>),
     /// The WebSocket bridge (it checked the owner token in the URL and the Origin).
     Bridge,
     /// Another computer of the owner's account, over the channel between them (section 6a): its

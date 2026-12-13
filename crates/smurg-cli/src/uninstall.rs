@@ -9,7 +9,6 @@ use serde::Serialize;
 use smurg_proto::ErrorCode;
 use smurg_proto::local::*;
 use smurg_proto::types::AgentKind;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -81,7 +80,7 @@ fn judge_state(root: &Path) -> &'static str {
 
 /// Why this command's file is not deleted, if it is not: it belongs to something else.
 pub fn command_kept_because(exe: &Path) -> Option<String> {
-    let real = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let real = smurg_daemon::os::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     let text = real.to_string_lossy();
     if text.contains(".app/Contents/") {
         return Some("it is part of the smurg app: move the app to the Trash".into());
@@ -90,7 +89,7 @@ pub fn command_kept_because(exe: &Path) -> Option<String> {
     // an AppImage hands it to every child.
     if std::env::var_os("APPDIR")
         .filter(|v| !v.is_empty())
-        .and_then(|d| std::fs::canonicalize(d).ok())
+        .and_then(|d| smurg_daemon::os::canonicalize(d).ok())
         .is_some_and(|d| real.starts_with(d))
     {
         return Some("it runs from an AppImage: delete the AppImage file".into());
@@ -119,7 +118,7 @@ pub fn stop_daemon(socket: &Path, pid: Option<u32>, then: &str) -> Result<bool, 
     }
     let until = Instant::now() + STOP_WAIT;
     loop {
-        let open = UnixStream::connect(socket).is_ok();
+        let open = smurg_daemon::local::answers(socket);
         let alive = pid.is_some_and(setup::pid_alive);
         if !open && !alive {
             return Ok(true);

@@ -1,7 +1,7 @@
-# The checks of smurg 0.8.0: the Rust workspace (crates/) on Linux and macOS, the desktop interface
-# (apps/desktop/ui, with the type check of the end-to-end tests) on Linux, and the Tauri shell
-# (apps/desktop/src-tauri, its own Cargo workspace) on Linux. The same commands run locally: `pnpm check:rust`,
-# `pnpm check:ui` and `pnpm check:shell`; `pnpm check` runs all three (docs/DEVELOPMENT.md).
+# The checks of smurg 0.8.0: the Rust workspace (crates/) on Linux and macOS, its command and daemon on Windows,
+# the desktop interface (apps/desktop/ui, with the type check of the end-to-end tests) on Linux, and the Tauri
+# shell (apps/desktop/src-tauri, its own Cargo workspace) on Linux. The same commands run locally:
+# `pnpm check:rust`, `pnpm check:ui` and `pnpm check:shell`; `pnpm check` runs all three (docs/DEVELOPMENT.md).
 #
 # The e2e job runs the interface against four real daemons and a dev relay in the runner's own Google Chrome
 # (apps/desktop/e2e, `pnpm check:e2e`).
@@ -77,6 +77,38 @@ jobs:
         run: |
           cargo test -p smurg-proto --features ts --test export_ts
           git diff --exit-code -- apps/desktop/ui/src/api/generated
+
+  # Windows: the command and the daemon are built, linted and tested there (the app's shell is not yet). The
+  # tests that need a Unix terminal or a POSIX shell are left out by `cfg(unix)`; `crates/smurg-cli/tests/smoke.rs`
+  # runs the real executable from start to stop.
+  rust-windows:
+    name: Rust (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install || rustup show
+          rustup show
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: cargo clippy
+        run: cargo clippy -p smurg-proto -p smurg-files -p smurg-daemon -p smurg-cli --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --no-fail-fast -p smurg-proto -p smurg-files -p smurg-daemon -p smurg-cli
 
   ui:
     name: Desktop interface

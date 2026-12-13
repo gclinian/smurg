@@ -5,8 +5,8 @@
 //! Blocking PTY calls run on dedicated threads (reader, writer, waiter); the async side only sees
 //! channels.
 
+use crate::os::Signal;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
-use rustix::process::{Pid, Signal, kill_process_group};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -299,14 +299,7 @@ impl Pty {
         if !self.detached {
             return true;
         }
-        let Some(pid) = self
-            .pid
-            .and_then(|p| i32::try_from(p).ok())
-            .and_then(Pid::from_raw)
-        else {
-            return false;
-        };
-        rustix::process::test_kill_process(pid).is_ok()
+        self.pid.is_some_and(crate::os::is_mine)
     }
 
     fn commit(&self, data: &[u8]) {
@@ -454,17 +447,17 @@ impl Pty {
             self.end_detached();
             return;
         }
-        if !self.signal(Signal::HUP) {
+        if !self.signal(Signal::Hup) {
             return;
         }
         let me = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            if !me.signal(Signal::TERM) {
+            if !me.signal(Signal::Term) {
                 return;
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
-            me.signal(Signal::KILL);
+            me.signal(Signal::Kill);
         });
     }
 
@@ -472,14 +465,7 @@ impl Pty {
         if self.detached || self.has_exited() {
             return false;
         }
-        let Some(pid) = self
-            .pid
-            .and_then(|p| i32::try_from(p).ok())
-            .and_then(Pid::from_raw)
-        else {
-            return false;
-        };
-        kill_process_group(pid, sig).is_ok()
+        self.pid.is_some_and(|pid| crate::os::signal_group(pid, sig))
     }
 
     /// Stops taking input (after exit).

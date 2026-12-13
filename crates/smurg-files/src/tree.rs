@@ -4,22 +4,17 @@
 //! work runs in `tokio::task::spawn_blocking`; the `*_blocking` functions are the same operations for
 //! callers that are already off the async runtime.
 
-// `stat` field types differ between platforms (Linux, macOS): the casts are needed elsewhere.
-#![allow(clippy::unnecessary_cast)]
-
 use crate::error::{FilesError, Result};
 use crate::guard::{
-    Located, Roots, check_rel_path, check_secret, check_tool_config, file_type, is_git_name,
-    is_secret_components, is_tool_config_path, lstat_at, mtime_ms, tool_config_refusal,
+    Located, Roots, check_rel_path, check_secret, check_tool_config, is_git_name, is_secret_components,
+    is_tool_config_path, lstat_at, tool_config_refusal,
 };
 use crate::ignores::{IgnoreOptions, chain_for};
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use crate::sys::{self, Dir, Kind, Meta};
 use smurg_proto::peer::MAX_FILE_BYTES;
 use smurg_proto::types::{Capability, FileEntry, FileKind, FileRef, Role};
 use std::ffi::OsStr;
-use std::io::{Read, Write};
-use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
+use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -296,7 +291,7 @@ pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + 
 }
 
 fn is_hidden_name(name: &OsStr) -> bool {
-    is_git_name(name) || name.as_bytes().starts_with(TEMP_PREFIX.as_bytes())
+    is_git_name(name) || name.as_encoded_bytes().starts_with(TEMP_PREFIX.as_bytes())
 }
 
 /// One listed child, before ignore filtering.
@@ -309,16 +304,11 @@ struct Child {
     real_dir: bool,
 }
 
-fn read_children(dir: &Located, dfd: &OwnedFd, hide_secrets: bool) -> Result<Vec<Child>> {
+fn read_children(dir: &Located, dfd: &Dir, hide_secrets: bool) -> Result<Vec<Child>> {
     let mut out = Vec::new();
-    let mut d = rustix::fs::Dir::read_from(dfd).map_err(|e| FilesError::errno(&dir.rel_string(), e))?;
-    while let Some(ent) = d.read() {
-        let ent = ent.map_err(|e| FilesError::errno(&dir.rel_string(), e))?;
-        let raw = ent.file_name().to_bytes();
-        if raw == b"." || raw == b".." {
-            continue;
-        }
-        let os = OsStr::from_bytes(raw);
+    let names = dfd.entries().map_err(|e| FilesError::io(&dir.rel_string(), e))?;
+    for (os, listed) in &names {
+        let os = os.as_os_str();
         if is_hidden_name(os)
             || (hide_secrets
                 && is_secret_components(
@@ -330,33 +320,39 @@ fn read_children(dir: &Located, dfd: &OwnedFd, hide_secrets: bool) -> Result<Vec
         {
             continue;
         }
-        // Names that are not UTF-8 cannot be named in a FileRef: not shown.
-        let Ok(name) = std::str::from_utf8(raw) else {
+        // Names that are not UTF-8 (on Windows: not valid UTF-16) cannot be named in a FileRef: not
+        // shown.
+        let Some(name) = os.to_str() else {
             continue;
         };
-        if name.contains('\\') {
-            // Not addressable through the contract's path syntax.
+        if name.contains('\\') || sys::check_name(name).is_err() {
+            // Not addressable through the contract's path syntax (or, on Windows, Windows' name rules).
             continue;
         }
-        let Ok(Some(st)) = lstat_at(dfd, os) else {
-            continue;
+        // The listing's own metadata when the system gives it (Windows), else a stat of the entry.
+        let st = match listed {
+            Some(st) => *st,
+            None => match lstat_at(dfd, os) {
+                Ok(Some(st)) => st,
+                _ => continue,
+            },
         };
-        let child = match file_type(&st) {
-            FileType::RegularFile => Child {
+        let child = match st.kind {
+            Kind::File => Child {
                 name: name.to_string(),
                 kind: FileKind::File,
-                size: st.st_size as u64,
-                modified: mtime_ms(&st),
+                size: st.size,
+                modified: st.mtime_ms,
                 real_dir: false,
             },
-            FileType::Directory => Child {
+            Kind::Dir => Child {
                 name: name.to_string(),
                 kind: FileKind::Dir,
                 size: 0,
-                modified: mtime_ms(&st),
+                modified: st.mtime_ms,
                 real_dir: true,
             },
-            FileType::Symlink => match link_target(dir, os, hide_secrets) {
+            Kind::Link => match link_target(dir, os, hide_secrets) {
                 Some((kind, size, modified)) => Child {
                     name: name.to_string(),
                     kind,
@@ -366,7 +362,7 @@ fn read_children(dir: &Located, dfd: &OwnedFd, hide_secrets: bool) -> Result<Vec
                 },
                 None => continue,
             },
-            _ => continue, // devices, sockets, FIFOs
+            Kind::Other => continue, // devices, sockets, FIFOs
         };
         out.push(child);
     }
@@ -374,7 +370,8 @@ fn read_children(dir: &Located, dfd: &OwnedFd, hide_secrets: bool) -> Result<Vec
 }
 
 /// A link in a listing: shown as what it points to when that stays inside the root, is not in `.git`
-/// and is a regular file or a folder; otherwise hidden.
+/// and is a regular file or a folder; otherwise hidden. (On Windows a reparse point that does not
+/// redirect, such as a cloud placeholder, still is one after `canonicalize`: hidden.)
 fn link_target(dir: &Located, name: &OsStr, hide_secrets: bool) -> Option<(FileKind, u64, u64)> {
     let loc = dir.child(name).ok()?;
     let canon = std::fs::canonicalize(loc.abs_path()).ok()?;
@@ -384,10 +381,10 @@ fn link_target(dir: &Located, name: &OsStr, hide_secrets: bool) -> Option<(FileK
     {
         return None;
     }
-    let st = rustix::fs::stat(&canon).ok()?;
-    match file_type(&st) {
-        FileType::RegularFile => Some((FileKind::File, st.st_size as u64, mtime_ms(&st))),
-        FileType::Directory => Some((FileKind::Dir, 0, mtime_ms(&st))),
+    let st = sys::stat(&canon).ok()?;
+    match st.kind {
+        Kind::File => Some((FileKind::File, st.size, st.mtime_ms)),
+        Kind::Dir => Some((FileKind::Dir, 0, st.mtime_ms)),
         _ => None,
     }
 }
@@ -433,7 +430,7 @@ fn list_into(
     hide_secrets: bool,
     out: &mut Vec<FileEntry>,
 ) -> Result<()> {
-    let dfd = loc.dir_fd()?;
+    let dfd = loc.dir()?;
     let (chain, dir_ignored) = chain_for(loc, ignore);
     if dir_ignored {
         return Ok(());
@@ -467,40 +464,38 @@ fn list_into(
     Ok(())
 }
 
-/// Opens the final component of a located file for reading: it must be a regular file (checked with
-/// `statat` before and `fstat` after an `O_NOFOLLOW | O_NONBLOCK` open, same inode).
-fn open_regular(loc: &Located) -> Result<(std::fs::File, rustix::fs::Stat)> {
+/// Opens the final component of a located file for reading: it must be a regular file (checked on
+/// the entry before and on the open handle after an open that does not follow a link and does not
+/// block, same identity).
+fn open_regular(loc: &Located) -> Result<(std::fs::File, Meta)> {
     let rel = loc.rel_string();
-    let (pfd, name) = loc.parent_fd()?;
+    let (pfd, name) = loc.parent_dir()?;
     let before =
         lstat_at(&pfd, name)?.ok_or_else(|| FilesError::not_found(format!("{rel:?} does not exist")))?;
     check_regular(&rel, &before)?;
-    let fd = rustix::fs::openat(
-        &pfd,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|e| match e {
-        rustix::io::Errno::LOOP => FilesError::forbidden(format!("{rel:?} became a link")),
-        e => FilesError::errno(&rel, e),
+    let f = pfd.open_file(name).map_err(|e| {
+        if sys::is_link_error(&e) {
+            FilesError::forbidden(format!("{rel:?} became a link"))
+        } else {
+            FilesError::io(&rel, e)
+        }
     })?;
-    let after = rustix::fs::fstat(&fd).map_err(|e| FilesError::errno(&rel, e))?;
+    let after = sys::fstat(&f).map_err(|e| FilesError::io(&rel, e))?;
     check_regular(&rel, &after)?;
-    if after.st_ino != before.st_ino || after.st_dev != before.st_dev {
+    if after.id != before.id {
         return Err(FilesError::conflict(format!(
             "{rel:?} changed while it was opened"
         )));
     }
-    Ok((std::fs::File::from(fd), after))
+    Ok((f, after))
 }
 
-fn check_regular(rel: &str, st: &rustix::fs::Stat) -> Result<()> {
-    match file_type(st) {
-        FileType::RegularFile => Ok(()),
-        FileType::Directory => Err(FilesError::bad(format!("{rel:?} is a folder"))),
-        FileType::Symlink => Err(FilesError::forbidden(format!("{rel:?} is a link"))),
-        _ => Err(FilesError::forbidden(format!("{rel:?} is a special file"))),
+fn check_regular(rel: &str, st: &Meta) -> Result<()> {
+    match st.kind {
+        Kind::File => Ok(()),
+        Kind::Dir => Err(FilesError::bad(format!("{rel:?} is a folder"))),
+        Kind::Link => Err(FilesError::forbidden(format!("{rel:?} is a link"))),
+        Kind::Other => Err(FilesError::forbidden(format!("{rel:?} is a special file"))),
     }
 }
 
@@ -512,12 +507,12 @@ pub fn read_blocking(roots: &Roots, file: &FileRef) -> Result<FileData> {
 
 pub(crate) fn read_located(loc: &Located) -> Result<FileData> {
     let (f, st) = open_regular(loc)?;
-    if st.st_size as u64 > MAX_FILE_BYTES as u64 {
+    if st.size > MAX_FILE_BYTES as u64 {
         return Err(FilesError::too_large(format!(
             "files over {MAX_FILE_BYTES} bytes are not served"
         )));
     }
-    let mut data = Vec::with_capacity(st.st_size as usize);
+    let mut data = Vec::with_capacity(st.size as usize);
     f.take(MAX_FILE_BYTES as u64 + 1)
         .read_to_end(&mut data)
         .map_err(|e| FilesError::io(&loc.rel_string(), e))?;
@@ -529,34 +524,29 @@ pub(crate) fn read_located(loc: &Located) -> Result<FileData> {
     let binary = is_binary(&data);
     Ok(FileData {
         data,
-        modified: mtime_ms(&st),
+        modified: st.mtime_ms,
         binary,
     })
 }
 
-/// A file's identity for change detection: (device, inode, size, mtime ns, ctime ns).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Fingerprint {
-    dev: u64,
-    ino: u64,
-    size: u64,
-    mtime: i128,
-    ctime: i128,
+/// A file's identity for change detection (Unix: device, inode, size, mtime ns, ctime ns; Windows: see
+/// `sys`).
+pub(crate) use crate::sys::Fingerprint;
+
+pub(crate) fn fingerprint(st: &Meta) -> Fingerprint {
+    st.fingerprint()
 }
 
-pub(crate) fn fingerprint(st: &rustix::fs::Stat) -> Fingerprint {
-    Fingerprint {
-        dev: st.st_dev as u64,
-        ino: st.st_ino as u64,
-        size: st.st_size as u64,
-        mtime: (st.st_mtime as i128) * 1_000_000_000 + st.st_mtime_nsec as i128,
-        ctime: (st.st_ctime as i128) * 1_000_000_000 + st.st_ctime_nsec as i128,
-    }
+/// True when the file whose metadata is `st` is surely still the one with the fingerprint `fp`. On
+/// Unix: the fingerprints are equal. On Windows also: the file was not written in the last 2 s
+/// ([`Meta::recently_written`]); otherwise the caller reads it and compares the content.
+pub(crate) fn unchanged(st: &Meta, fp: &Fingerprint) -> bool {
+    fingerprint(st) == *fp && !st.recently_written()
 }
 
 /// Stats a located regular file without following a final link; `Ok(None)` when gone.
-pub(crate) fn stat_located(loc: &Located) -> Result<Option<rustix::fs::Stat>> {
-    let (pfd, name) = loc.parent_fd()?;
+pub(crate) fn stat_located(loc: &Located) -> Result<Option<Meta>> {
+    let (pfd, name) = loc.parent_dir()?;
     let st = lstat_at(&pfd, name)?;
     if let Some(st) = &st {
         check_regular(&loc.rel_string(), st)?;
@@ -581,31 +571,26 @@ pub fn write_blocking(roots: &Roots, file: &FileRef, data: &[u8], if_modified: O
     write_located(&loc, data, if_modified).map(|(m, _)| m)
 }
 
-/// Writes atomically; returns the new `modified` and the new file's stat.
-pub(crate) fn write_located(
-    loc: &Located,
-    data: &[u8],
-    if_modified: Option<u64>,
-) -> Result<(u64, rustix::fs::Stat)> {
+/// Writes atomically; returns the new `modified` and the new file's metadata.
+pub(crate) fn write_located(loc: &Located, data: &[u8], if_modified: Option<u64>) -> Result<(u64, Meta)> {
     if data.len() > MAX_FILE_BYTES {
         return Err(FilesError::too_large(format!(
             "files over {MAX_FILE_BYTES} bytes are not written"
         )));
     }
     let rel = loc.rel_string();
-    let (pfd, name) = loc.parent_fd()?;
+    let (pfd, name) = loc.parent_dir()?;
     let existing = lstat_at(&pfd, name)?;
-    let keep_mode = match &existing {
+    let keep = match &existing {
         Some(st) => {
             check_regular(&rel, st)?;
             if let Some(m) = if_modified
-                && mtime_ms(st) != m
+                && st.mtime_ms != m
             {
                 return Err(FilesError::conflict(format!("{rel:?} changed since it was read")));
             }
-            Some(Mode::from_bits_truncate(
-                (st.st_mode as rustix::fs::RawMode) & 0o7777,
-            ))
+            // Unix: the permission bits; Windows: the attributes worth keeping (see `sys`).
+            Some(st.keep)
         }
         None => {
             if if_modified.is_some() {
@@ -617,38 +602,28 @@ pub(crate) fn write_located(
         }
     };
     let tmp = temp_name();
-    let create_mode = if keep_mode.is_some() {
-        Mode::from_bits_truncate(0o600)
-    } else {
-        Mode::from_bits_truncate(0o666) // the umask applies
-    };
-    let fd = rustix::fs::openat(
-        &pfd,
-        tmp.as_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        create_mode,
-    )
-    .map_err(|e| FilesError::errno(&rel, e))?;
-    let result = (|| -> Result<(u64, rustix::fs::Stat)> {
-        if let Some(mode) = keep_mode {
-            rustix::fs::fchmod(&fd, mode).map_err(|e| FilesError::errno(&rel, e))?;
-        }
-        let mut f = std::fs::File::from(fd);
+    let tmp = OsStr::new(&tmp);
+    let f = pfd.create_new(tmp, keep).map_err(|e| FilesError::io(&rel, e))?;
+    let result = (|| -> Result<(u64, Meta)> {
+        let mut f = f;
         f.write_all(data).map_err(|e| FilesError::io(&rel, e))?;
         f.sync_all().map_err(|e| FilesError::io(&rel, e))?;
-        let written = rustix::fs::fstat(&f).map_err(|e| FilesError::errno(&rel, e))?;
-        rustix::fs::renameat(&pfd, tmp.as_str(), &pfd, name).map_err(|e| FilesError::errno(&rel, e))?;
-        // Make the rename durable. Some file systems refuse fsync on a folder: not an error here.
-        let _ = rustix::fs::fsync(&pfd);
-        // The stat after the rename (a rename may change the ctime), when it is still our file.
+        let written = sys::fstat(&f).map_err(|e| FilesError::io(&rel, e))?;
+        // Closed before the rename: Windows renames an open file only when every handle shares
+        // `DELETE`, and there is nothing left to write.
+        drop(f);
+        pfd.rename(tmp, &pfd, name).map_err(|e| FilesError::io(&rel, e))?;
+        // Make the rename durable (Unix; nothing to do on Windows).
+        pfd.sync();
+        // The metadata after the rename (a rename may change the ctime), when it is still our file.
         let st = match lstat_at(&pfd, name)? {
-            Some(st) if st.st_ino == written.st_ino && st.st_dev == written.st_dev => st,
+            Some(st) if st.id == written.id => st,
             _ => written,
         };
-        Ok((mtime_ms(&st), st))
+        Ok((st.mtime_ms, st))
     })();
     if result.is_err() {
-        let _ = rustix::fs::unlinkat(&pfd, tmp.as_str(), AtFlags::empty());
+        let _ = pfd.remove_file(tmp);
     }
     result
 }
@@ -657,25 +632,16 @@ pub(crate) fn write_located(
 pub fn create_blocking(roots: &Roots, file: &FileRef, dir: bool) -> Result<()> {
     let loc = roots.locate(file, false)?;
     let rel = loc.rel_string();
-    let (pfd, name) = loc.parent_fd()?;
-    if dir {
-        rustix::fs::mkdirat(&pfd, name, Mode::from_bits_truncate(0o777)).map_err(|e| match e {
-            rustix::io::Errno::EXIST => FilesError::conflict(format!("{rel:?} exists")),
-            e => FilesError::errno(&rel, e),
-        })
+    let (pfd, name) = loc.parent_dir()?;
+    let made = if dir {
+        pfd.mkdir(name)
     } else {
-        rustix::fs::openat(
-            &pfd,
-            name,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_bits_truncate(0o666),
-        )
-        .map(drop)
-        .map_err(|e| match e {
-            rustix::io::Errno::EXIST => FilesError::conflict(format!("{rel:?} exists")),
-            e => FilesError::errno(&rel, e),
-        })
-    }
+        pfd.create_new(name, None).map(drop)
+    };
+    made.map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => FilesError::conflict(format!("{rel:?} exists")),
+        _ => FilesError::io(&rel, e),
+    })
 }
 
 /// [`FileTree::rename`] without the role check, on the calling thread.
@@ -690,47 +656,34 @@ pub fn rename_blocking(roots: &Roots, from: &FileRef, to: &str) -> Result<()> {
     if a.is_root() || b.is_root() {
         return Err(FilesError::bad("the folder itself cannot be renamed"));
     }
-    let (afd, aname) = a.parent_fd()?;
-    let (bfd, bname) = b.parent_fd()?;
+    let (afd, aname) = a.parent_dir()?;
+    let (bfd, bname) = b.parent_dir()?;
     if lstat_at(&afd, aname)?.is_none() {
         return Err(FilesError::not_found(format!(
             "{:?} does not exist",
             a.rel_string()
         )));
     }
+    // Unix refuses this itself (EINVAL). On Windows the walk to the new parent holds the folder open,
+    // and Windows' answer would be a sharing violation: refuse it here, names compared in any case.
+    #[cfg(windows)]
+    if b.components().len() > a.components().len()
+        && a.components()
+            .iter()
+            .zip(b.components())
+            .all(|(x, y)| x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase())
+    {
+        return Err(FilesError::bad("a folder cannot move into itself"));
+    }
     let rel = a.rel_string();
-    let map = |e: rustix::io::Errno| match e {
-        rustix::io::Errno::EXIST | rustix::io::Errno::NOTEMPTY => {
-            FilesError::conflict(format!("{:?} exists", b.rel_string()))
-        }
-        rustix::io::Errno::INVAL => FilesError::bad("a folder cannot move into itself"),
-        e => FilesError::errno(&rel, e),
-    };
-    rename_noreplace(&afd, aname, &bfd, bname).map_err(map)
-}
-
-#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-fn rename_noreplace(afd: &OwnedFd, a: &OsStr, bfd: &OwnedFd, b: &OsStr) -> rustix::io::Result<()> {
-    match rustix::fs::renameat_with(afd, a, bfd, b, rustix::fs::RenameFlags::NOREPLACE) {
-        // File systems without RENAME_NOREPLACE: check, then rename (a small race remains there).
-        Err(rustix::io::Errno::INVAL) | Err(rustix::io::Errno::NOSYS) | Err(rustix::io::Errno::NOTSUP) => {
-            rename_checked(afd, a, bfd, b)
-        }
-        r => r,
-    }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-fn rename_noreplace(afd: &OwnedFd, a: &OsStr, bfd: &OwnedFd, b: &OsStr) -> rustix::io::Result<()> {
-    rename_checked(afd, a, bfd, b)
-}
-
-fn rename_checked(afd: &OwnedFd, a: &OsStr, bfd: &OwnedFd, b: &OsStr) -> rustix::io::Result<()> {
-    match rustix::fs::statat(bfd, b, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(_) => Err(rustix::io::Errno::EXIST),
-        Err(rustix::io::Errno::NOENT) => rustix::fs::renameat(afd, a, bfd, b),
-        Err(e) => Err(e),
-    }
+    afd.rename_noreplace(aname, &bfd, bname)
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty => {
+                FilesError::conflict(format!("{:?} exists", b.rel_string()))
+            }
+            io::ErrorKind::InvalidInput => FilesError::bad("a folder cannot move into itself"),
+            _ => FilesError::io(&rel, e),
+        })
 }
 
 /// [`FileTree::delete`] without the role check, on the calling thread.
@@ -740,22 +693,17 @@ pub fn delete_blocking(roots: &Roots, file: &FileRef) -> Result<()> {
         return Err(FilesError::bad("the folder itself cannot be deleted"));
     }
     let rel = loc.rel_string();
-    let (pfd, name) = loc.parent_fd()?;
+    let (pfd, name) = loc.parent_dir()?;
     let st = lstat_at(&pfd, name)?.ok_or_else(|| FilesError::not_found(format!("{rel:?} does not exist")))?;
-    let flags = if file_type(&st) == FileType::Directory {
-        AtFlags::REMOVEDIR
-    } else {
-        AtFlags::empty()
-    };
-    rustix::fs::unlinkat(&pfd, name, flags).map_err(|e| match e {
-        rustix::io::Errno::NOTEMPTY | rustix::io::Errno::EXIST => {
+    pfd.remove(name, &st).map_err(|e| match e.kind() {
+        io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::AlreadyExists => {
             FilesError::conflict(format!("{rel:?} is a folder that is not empty"))
         }
-        e => FilesError::errno(&rel, e),
+        _ => FilesError::io(&rel, e),
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod race_tests {
     //! A link swapped in between the check (resolution) and the use (open): the use must refuse.
     #![allow(clippy::unwrap_used)]
@@ -855,5 +803,97 @@ mod race_tests {
         swapper.join().unwrap();
         assert_eq!(std::fs::read(out.join("secret.txt")).unwrap(), b"OUTSIDE");
         assert!(ok > 0, "some reads should succeed");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_race_tests {
+    //! Windows: a junction swapped in between the check (resolution) and the use (open) must be
+    //! refused, and the folders a call walks through cannot be renamed while it runs.
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::os::windows::process::CommandExt;
+
+    fn setup() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        let out = t.path().join("outside");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(root.join("a/secret.txt"), b"inside").unwrap();
+        std::fs::write(out.join("secret.txt"), b"OUTSIDE").unwrap();
+        (t, root, out)
+    }
+
+    fn fref(p: &str) -> FileRef {
+        FileRef {
+            worktree: None,
+            path: p.into(),
+        }
+    }
+
+    /// A junction (no privilege needed); false when `mklink` failed.
+    fn junction(target: &std::path::Path, link: &std::path::Path) -> bool {
+        std::process::Command::new("cmd")
+            .raw_arg(format!(
+                "/C mklink /J \"{}\" \"{}\"",
+                link.display(),
+                target.display()
+            ))
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    #[test]
+    fn middle_folder_swapped_for_a_junction_after_the_check() {
+        let (_t, root, out) = setup();
+        let roots = Roots::new(&root).unwrap();
+        let loc = roots.locate(&fref("a/secret.txt"), true).unwrap();
+        std::fs::rename(root.join("a"), root.join("a_old")).unwrap();
+        if !junction(&out, &root.join("a")) {
+            eprintln!("skipped: could not make a junction");
+            return;
+        }
+        let e = read_located(&loc).unwrap_err();
+        assert_eq!(e.code, smurg_proto::ErrorCode::Forbidden, "{e}");
+        let e = write_located(&loc, b"pwned", None).unwrap_err();
+        assert_eq!(e.code, smurg_proto::ErrorCode::Forbidden, "{e}");
+        assert_eq!(std::fs::read(out.join("secret.txt")).unwrap(), b"OUTSIDE");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+        // A fresh resolution refuses too.
+        assert!(read_blocking(&roots, &fref("a/secret.txt")).is_err());
+    }
+
+    #[test]
+    fn root_replaced_after_it_was_added() {
+        let (t, root, _out) = setup();
+        let roots = Roots::new(&root).unwrap();
+        std::fs::rename(&root, t.path().join("moved")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("f.txt"), b"other").unwrap();
+        let e = read_blocking(&roots, &fref("f.txt")).unwrap_err();
+        assert_eq!(e.code, smurg_proto::ErrorCode::Forbidden, "{e}");
+    }
+
+    /// What the Windows guard rests on: while a call holds the folders of a path, none of them can
+    /// be renamed (so none can be swapped for a junction).
+    #[test]
+    fn folders_on_the_way_cannot_be_renamed_while_walked() {
+        let (t, root, _out) = setup();
+        let roots = Roots::new(&root).unwrap();
+        let loc = roots.locate(&fref("a/secret.txt"), true).unwrap();
+        let (dir, _name) = loc.parent_dir().unwrap();
+        assert!(
+            std::fs::rename(root.join("a"), root.join("a_moved")).is_err(),
+            "a folder the walk holds was renamed"
+        );
+        assert!(
+            std::fs::rename(&root, t.path().join("root_moved")).is_err(),
+            "the root was renamed while the walk holds it"
+        );
+        // Files inside stay usable by other programs.
+        std::fs::write(root.join("a/other.txt"), b"x").unwrap();
+        drop(dir);
+        std::fs::rename(root.join("a"), root.join("a_moved")).unwrap();
     }
 }

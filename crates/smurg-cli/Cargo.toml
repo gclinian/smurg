@@ -22,13 +22,15 @@ doc = false
 clap.workspace = true
 getrandom.workspace = true
 hex.workspace = true
-rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 smurg-daemon = { path = "../smurg-daemon" }
 smurg-files = { path = "../smurg-files" }
 smurg-proto = { path = "../smurg-proto" }
 tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 portable-pty.workspace = true

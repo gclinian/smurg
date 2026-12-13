@@ -116,6 +116,12 @@ fn newest_in(line: &str) -> Option<String> {
 /// `smurg update [--check]`. `--check` replaces nothing, so it also answers for a command that
 /// `smurg update` would not replace (the one inside the desktop app asks it).
 pub fn run(check: bool, json: bool) -> Result<(), CliError> {
+    if cfg!(windows) {
+        return Err(CliError::new(
+            ErrorCode::BadRequest,
+            "`smurg update` does not work on Windows yet. Get the newest version from https://smurg.ai",
+        ));
+    }
     let from = env!("CARGO_PKG_VERSION");
     // Only an update may restart the daemon; a check does not ask it anything.
     let before = if check { None } else { daemon()? };

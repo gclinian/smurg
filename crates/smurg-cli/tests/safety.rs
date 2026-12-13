@@ -2,6 +2,9 @@
 //! (the daemon decides by the session's standing, section 3 rule 5), `--body-file` / `--spec-file`
 //! limited inside a session (V8), and no panic on a closed output (L1).
 
+// These tests type into terminals, start shell scripts as stand-in programs and signal processes: they
+// run on Unix. What runs on every system is in `smoke.rs`.
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;

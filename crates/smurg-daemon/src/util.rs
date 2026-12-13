@@ -30,7 +30,6 @@ pub fn random8() -> std::io::Result<[u8; 8]> {
 /// rename, fsync of the directory. Blocking: call it from `spawn_blocking` (the [`crate::persist`]
 /// actor does).
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     let dir = path
         .parent()
         .ok_or_else(|| std::io::Error::other("a state file has no parent directory"))?;
@@ -41,11 +40,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .ok_or_else(|| std::io::Error::other("a state file has no name"))?;
     let tmp = dir.join(format!(".{name}.{}.tmp", random_hex(6)?));
     let result = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f =
+            crate::os::private_file(std::fs::OpenOptions::new().write(true).create_new(true)).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -63,14 +59,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Creates a directory (and its parents) and sets it to mode 0700.
 pub fn private_dir(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+    crate::os::set_mode(path, 0o700)
 }
 
 /// The host name, made into a valid machine name (`A-Z a-z 0-9 . _ -`, at most 64 bytes).
 pub fn default_machine_name() -> String {
-    let raw = rustix::system::uname().nodename().to_string_lossy().into_owned();
+    let raw = crate::os::host_name();
     let raw = raw.split('.').next().unwrap_or("").to_string();
     sanitize_name(&raw, "machine")
 }
@@ -115,16 +110,20 @@ pub fn os_user_name() -> String {
 /// when they exist): a folder in or above the home folder, where a Claude Code does not register by
 /// itself and from which the plugin approves no file.
 pub fn holds_home(folder: &Path, home: &Path) -> bool {
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let canon = |p: &Path| crate::os::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     canon(home).starts_with(canon(folder))
 }
 
-/// The home folder: `$HOME` when it is set and not empty.
+/// The home folder: `$HOME` when it is set and not empty; on Windows `%USERPROFILE%` (a `HOME` that a
+/// shell such as Git Bash sets is not looked at there, so that every program finds the same folder).
 pub fn home_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME")
+    std::env::var_os(HOME_VAR)
         .filter(|h| !h.is_empty())
         .map(std::path::PathBuf::from)
 }
+
+/// The variable that names the home folder.
+pub const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
 /// Compares two secrets in time independent of where they differ.
 pub fn secret_eq(a: &str, b: &str) -> bool {
@@ -166,14 +165,14 @@ mod tests {
 
     #[test]
     fn atomic_write_mode() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("a/b.json");
         write_atomic(&p, b"{}").unwrap();
         write_atomic(&p, b"{\"x\":1}").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"{\"x\":1}");
-        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        if cfg!(unix) {
+            assert_eq!(crate::os::mode_of(&p), Some(0o600));
+        }
         assert_eq!(std::fs::read_dir(p.parent().unwrap()).unwrap().count(), 1);
     }
 }

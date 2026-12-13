@@ -12,6 +12,13 @@
 //!
 //! Every other call gets no decision, so Claude Code's own rules and prompt apply: `setup`, and every
 //! command that changes who is trusted or what runs. The hook never answers `deny` or `ask`.
+//!
+//! **Not on Windows yet.** The rules below are made for a POSIX shell (bash, zsh) and POSIX paths. On
+//! Windows an agent may run its commands in PowerShell or `cmd.exe`, where a quoted word means
+//! something else (`cmd.exe` knows no single quotes and expands `%NAME%` and `&` inside them), and a
+//! program is found by other rules (`PATHEXT`, the working folder first). Until those rules are
+//! written and tested there, [`decide`] approves nothing on Windows: the agent's own permission
+//! question applies.
 
 use std::path::{Path, PathBuf};
 
@@ -64,7 +71,7 @@ impl Ctx {
             path: std::env::var("PATH").unwrap_or_default(),
             temp_dirs: temp_dirs(std::env::var_os("CLAUDE_CODE_TMPDIR")),
             approve_messages: state.as_deref().is_some_and(approve_messages),
-            state: state.map(|s| std::fs::canonicalize(&s).unwrap_or(s)),
+            state: state.map(|s| smurg_daemon::os::canonicalize(&s).unwrap_or(s)),
             home: smurg_daemon::util::home_dir(),
         })
     }
@@ -173,7 +180,7 @@ fn temp_dirs(claude_code_tmpdir: Option<std::ffi::OsString>) -> Vec<PathBuf> {
         .into_iter()
         .chain(named)
     {
-        if let Ok(d) = std::fs::canonicalize(d)
+        if let Ok(d) = smurg_daemon::os::canonicalize(d)
             && !v.contains(&d)
         {
             v.push(d);
@@ -203,13 +210,15 @@ pub fn approve_messages(state: &Path) -> bool {
 }
 
 fn is_executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    smurg_daemon::os::is_executable(p)
 }
 
 /// True when the hook input `v` is a `Bash` call of one command of this smurg that one of the two
 /// tiers approves.
 pub fn decide(v: &serde_json::Value, ctx: &Ctx) -> bool {
+    if cfg!(windows) {
+        return false;
+    }
     if v.get("tool_name").and_then(|t| t.as_str()) != Some("Bash") {
         return false;
     }
@@ -547,7 +556,9 @@ fn in_git(path: &Path) -> bool {
     path.components().any(|c| smurg_files::is_git_name(c.as_os_str()))
 }
 
+// The rules are those of a POSIX shell and POSIX paths (see the top of this file).
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
@@ -702,7 +713,7 @@ mod tests {
         let mut m = Msg::new();
         m.ctx.exe = exe.clone();
         // The test's own working folder as a temporary folder: `/proc/self/cwd/…` would lead there.
-        let here = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        let here = smurg_daemon::os::canonicalize(std::env::current_dir().unwrap()).unwrap();
         m.ctx.temp_dirs.push(here.clone());
         let in_here = std::fs::read_dir(&here)
             .unwrap()
@@ -756,7 +767,7 @@ mod tests {
     #[test]
     fn real_paths_follow_links_like_canonicalize() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let root = smurg_daemon::os::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join("a/b")).unwrap();
         std::fs::write(root.join("a/b/f"), "x").unwrap();
         std::os::unix::fs::symlink(root.join("a/b"), root.join("abs")).unwrap();
@@ -773,7 +784,12 @@ mod tests {
             "./a/b/f",
         ] {
             let p = root.join(p);
-            assert_eq!(real_path(&p), std::fs::canonicalize(&p).ok(), "{}", p.display());
+            assert_eq!(
+                real_path(&p),
+                smurg_daemon::os::canonicalize(&p).ok(),
+                "{}",
+                p.display()
+            );
         }
         assert_eq!(real_path(&root.join("missing")), None);
         assert_eq!(real_path(&root.join("loop")), None);
@@ -831,7 +847,7 @@ mod tests {
     impl Msg {
         fn new() -> Msg {
             let tmp = tempfile::tempdir().unwrap();
-            let root = std::fs::canonicalize(tmp.path()).unwrap();
+            let root = smurg_daemon::os::canonicalize(tmp.path()).unwrap();
             let bin = root.join("bin");
             let cwd = root.join("work");
             let temp = root.join("temp");
@@ -1160,10 +1176,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ctmp = tmp.path().join("ctmp");
         std::fs::create_dir_all(&ctmp).unwrap();
-        let real = std::fs::canonicalize(&ctmp).unwrap();
+        let real = smurg_daemon::os::canonicalize(&ctmp).unwrap();
         let with = temp_dirs(Some(ctmp.clone().into_os_string()));
         assert!(with.contains(&real), "{with:?}");
-        assert!(with.contains(&std::fs::canonicalize("/tmp").unwrap()));
+        assert!(with.contains(&smurg_daemon::os::canonicalize("/tmp").unwrap()));
         let without = temp_dirs(None);
         assert!(!without.contains(&real), "{without:?}");
         assert_eq!(temp_dirs(Some("".into())), without);

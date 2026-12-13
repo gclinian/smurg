@@ -653,6 +653,7 @@ async fn interop_with_javascript_awareness_and_removal_on_close() {
 }
 
 /// One file opened under two names (a link inside the folder) is one document.
+#[cfg(unix)] // symbolic links or other Unix-only files
 #[tokio::test]
 async fn aliases_share_one_document() {
     let e = env_with(manual(), &[("a.txt", b"x")]);

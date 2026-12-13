@@ -2,6 +2,9 @@
 //! given back on detach and on SIGTERM (L2), and a session of this machine cannot set the clipboard
 //! (OSC 52) unless `--allow-clipboard`.
 
+// These tests type into terminals, start shell scripts as stand-in programs and signal processes: they
+// run on Unix. What runs on every system is in `smoke.rs`.
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};

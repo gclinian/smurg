@@ -79,8 +79,16 @@ pub const MARKETPLACE_NAME: &str = "smurg";
 
 /// `bin/smurg`: a script that runs this smurg. Claude Code puts a loaded plugin's `bin/` on the `PATH`
 /// of its Bash tool, so `smurg check` works where the folder of `smurg` is not on the `PATH`.
+///
+/// On Windows the script is read by the POSIX shell Claude Code runs there (Git Bash), which takes a
+/// path with `/` for the same file; a `\\` is written as `/` so that no shell reads it as an escape.
 pub fn bin_script(smurg_exe: &str) -> String {
-    format!("#!/bin/sh\nexec '{}' \"$@\"\n", smurg_exe.replace('\'', "'\\''"))
+    let exe = if cfg!(windows) {
+        smurg_exe.replace('\\', "/")
+    } else {
+        smurg_exe.to_string()
+    };
+    format!("#!/bin/sh\nexec '{}' \"$@\"\n", exe.replace('\'', "'\\''"))
 }
 
 /// The mode of `bin/smurg`.
@@ -124,11 +132,10 @@ fn plugin_files(dir: &Path, smurg_exe: &str, skill_stub: &str) -> Vec<PluginFile
 
 /// Sets the mode of a written plugin file when it is not the default one.
 fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     if mode == FILE_MODE {
         return Ok(());
     }
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    crate::os::set_mode(path, mode)
 }
 
 /// Writes the marketplace directory for a person's own Claude Code: `.claude-plugin/marketplace.json`
@@ -193,23 +200,54 @@ pub fn sh_quote(s: &str) -> String {
 /// folder that is not the usual one, [`other_home`]) it starts with `env SMURG_HOME=<home, quoted>`:
 /// a hook does not always run in the environment its agent was started in (Codex's shared
 /// background server runs the hooks of every Codex), and it must reach the daemon that installed it.
+///
+/// On Windows the line may be read by Git Bash, by `cmd.exe` or by PowerShell, which agree on little
+/// ([`windows_word`]).
 pub fn hook_command(smurg_exe: &str, event: &str, agent: AgentKind, home: Option<&str>) -> String {
+    hook_command_for(cfg!(windows), smurg_exe, event, agent, home)
+}
+
+/// [`hook_command`] for Windows (`windows`) or for a POSIX system.
+fn hook_command_for(
+    windows: bool,
+    smurg_exe: &str,
+    event: &str,
+    agent: AgentKind,
+    home: Option<&str>,
+) -> String {
+    let word = |s: &str| if windows { windows_word(s) } else { sh_quote(s) };
     let home = home
-        .map(|h| format!("env SMURG_HOME={} ", sh_quote(h)))
+        .map(|h| format!("env SMURG_HOME={} ", word(h)))
         .unwrap_or_default();
     format!(
         "{home}{} hook {event} --agent {}",
-        sh_quote(smurg_exe),
+        word(smurg_exe),
         agent.as_str()
     )
+}
+
+/// A path as one word of a command line that Git Bash, `cmd.exe` and PowerShell all read as that
+/// path, as far as one spelling can: every `\\` becomes `/` (all three find the file, and no shell
+/// reads an escape), and a path of letters, digits and `. _ / : ~ + -` only stands bare. Any other
+/// path (a space in the user's name) is put in double quotes, which Git Bash and `cmd.exe` read as one
+/// word and PowerShell does not accept at the start of a line; a path with a character that still
+/// means something inside double quotes is put in single quotes, for Git Bash alone.
+pub fn windows_word(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let bare = |c: char| c.is_ascii_alphanumeric() || "._/:~+-".contains(c);
+    if !path.is_empty() && path.chars().all(bare) {
+        path
+    } else if path.chars().any(|c| "\"$`%!^".contains(c)) {
+        sh_quote(&path)
+    } else {
+        format!("\"{path}\"")
+    }
 }
 
 /// The state folder as a hook's command names it ([`hook_command`]): `None` for the usual one
 /// (`~/.smurg/node`), which a hook finds by itself.
 pub fn other_home(paths: &StatePaths) -> Option<String> {
-    let usual = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(|h| Path::new(&h).join(".smurg").join("node"));
+    let usual = crate::util::home_dir().map(|h| h.join(".smurg").join("node"));
     (usual.as_deref() != Some(paths.root.as_path())).then(|| paths.root.to_string_lossy().into_owned())
 }
 
@@ -289,6 +327,9 @@ pub fn agy_hooks_json(smurg_exe: &str, home: Option<&str>) -> Value {
 /// `smurg` as a shell word: the path itself when it holds no character a shell treats as syntax,
 /// else quoted.
 fn sh_word(s: &str) -> String {
+    if cfg!(windows) {
+        return windows_word(s);
+    }
     if !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "._/+-@".contains(c))
@@ -445,6 +486,15 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    /// `path` as the command line of a hook names it on this system.
+    fn word(path: &str) -> String {
+        if cfg!(windows) {
+            windows_word(path)
+        } else {
+            sh_quote(path)
+        }
+    }
+
     #[test]
     fn hooks_shape() {
         let v = hooks_json("/opt/smurg/bin/smurg");
@@ -499,7 +549,7 @@ mod tests {
                 ev.to_string(),
                 json!([{ "hooks": [{
                     "type": "command",
-                    "command": format!("'/opt/smurg/bin/smurg' hook {ev} --agent codex"),
+                    "command": format!("{} hook {ev} --agent codex", word("/opt/smurg/bin/smurg")),
                     "timeout": timeout,
                 }] }]),
             );
@@ -515,7 +565,7 @@ mod tests {
         let h = |ev: &str| {
             json!({
                 "type": "command",
-                "command": format!("'/opt/smurg' hook {ev} --agent antigravity"),
+                "command": format!("{} hook {ev} --agent antigravity", word("/opt/smurg")),
                 "timeout": if ev == "SessionStart" { 20 } else { 5 },
             })
         };
@@ -533,6 +583,7 @@ mod tests {
 
     /// The command line of a hook survives a path with a space and a single quote: a POSIX shell
     /// runs that very file with the hook's arguments.
+    #[cfg(unix)]
     #[test]
     fn a_hook_command_line_survives_any_path() {
         use std::os::unix::fs::PermissionsExt;
@@ -587,6 +638,25 @@ mod tests {
             );
         }
         assert_eq!(sh_quote("/a'b c"), "'/a'\\''b c'");
+        // Windows: one spelling for three shells, as far as there is one.
+        assert_eq!(
+            windows_word("C:\\Users\\ada\\.local\\bin\\smurg.exe"),
+            "C:/Users/ada/.local/bin/smurg.exe"
+        );
+        assert_eq!(
+            windows_word("C:\\Users\\Ada L\\smurg.exe"),
+            "\"C:/Users/Ada L/smurg.exe\""
+        );
+        assert_eq!(windows_word("C:\\a%b\\smurg.exe"), "'C:/a%b/smurg.exe'");
+        assert_eq!(windows_word(""), "\"\"");
+        assert_eq!(
+            hook_command_for(true, "C:\\bin\\smurg.exe", "Stop", AgentKind::Codex, None),
+            "C:/bin/smurg.exe hook Stop --agent codex"
+        );
+        assert_eq!(
+            hook_command_for(false, "/bin/smurg", "Stop", AgentKind::Codex, Some("/s t")),
+            "env SMURG_HOME='/s t' '/bin/smurg' hook Stop --agent codex"
+        );
     }
 
     /// The Codex and Antigravity folders: their files, the manifests, and the skill that names this
@@ -629,9 +699,17 @@ mod tests {
             codex_hooks_json("/opt/my smurg/smurg", home)
         );
         let skill = std::fs::read_to_string(paths.codex_plugin().join("skills/smurg/SKILL.md")).unwrap();
+        // A path with a space: single quotes for a POSIX shell, double quotes on Windows.
+        let named = if cfg!(windows) {
+            "\"/opt/my smurg/smurg\""
+        } else {
+            "'/opt/my smurg/smurg'"
+        };
         assert_eq!(
             skill,
-            "---\nname: smurg\ndescription: >-\n  d\n---\n\nThis computer's smurg is `'/opt/my smurg/smurg'`: where the command `smurg` is not found, run that full path in its place.\n\n# smurg\n\nbody\n"
+            format!(
+                "---\nname: smurg\ndescription: >-\n  d\n---\n\nThis computer's smurg is `{named}`: where the command `smurg` is not found, run that full path in its place.\n\n# smurg\n\nbody\n"
+            )
         );
         assert!(!paths.codex_plugin().join("bin").exists());
 
@@ -643,7 +721,7 @@ mod tests {
         );
         assert_eq!(read(agy.join("hooks.json")), agy_hooks_json("/opt/smurg", home));
         assert_eq!(
-            hook_command("/opt/smurg", "Stop", AgentKind::Codex, Some("/s/it's")),
+            hook_command_for(false, "/opt/smurg", "Stop", AgentKind::Codex, Some("/s/it's")),
             "env SMURG_HOME='/s/it'\\''s' '/opt/smurg' hook Stop --agent codex"
         );
         assert!(!agy.join("hooks/hooks.json").exists());
@@ -660,12 +738,9 @@ mod tests {
             agy.join("hooks.json"),
             paths.codex_plugin().join("hooks/hooks.json"),
         ] {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
-                0o600,
-                "{f:?}"
-            );
+            if cfg!(unix) {
+                assert_eq!(crate::os::mode_of(&f), Some(0o600), "{f:?}");
+            }
         }
     }
 
