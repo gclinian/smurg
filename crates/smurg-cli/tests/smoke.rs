@@ -254,6 +254,65 @@ fn a_daemon_two_agents_and_their_mail_from_start_to_stop() {
         "{sessions}"
     );
 
+    // A session that smurg starts, in a terminal of its own (on Windows a ConPTY). Its agent, the
+    // stand-in, runs the command of its first prompt with the session's own environment.
+    let first = root.join("first-prompt.txt");
+    std::fs::write(
+        &first,
+        format!("run: smurg send --to {alpha_is} --body 'from a session smurg started'"),
+    )
+    .unwrap();
+    ok(run.person(&[
+        "session",
+        "start",
+        "--name",
+        "worker",
+        "--prompt-file",
+        first.to_str().unwrap(),
+    ]));
+    let worker_is = format!("{}/worker", alpha_is.rsplit_once('/').unwrap().0);
+    let mail_of_alpha = |want: &str| {
+        let until = Instant::now() + Duration::from_secs(60);
+        let mut seen = String::new();
+        while !seen.contains(want) {
+            assert!(
+                Instant::now() < until,
+                "no mail with {want:?} for alpha; its mail so far: {seen:?}; the sessions: {}",
+                text(&run.person(&["session", "list"]))
+            );
+            std::thread::sleep(Duration::from_millis(300));
+            seen.push_str(&text(&run.agent(alpha.id(), &["check"])));
+        }
+    };
+    mail_of_alpha("from a session smurg started");
+    // Mail wakes it: smurg types a note into its terminal, the stand-in reads the mail and answers.
+    ok(run.agent(
+        alpha.id(),
+        &[
+            "send",
+            "--to",
+            &worker_is,
+            "--kind",
+            "question",
+            "--subject",
+            "are you awake",
+            "--body",
+            "reply: woken by what smurg typed",
+        ],
+    ));
+    mail_of_alpha("woken by what smurg typed");
+    // Closed, it is no live session any more.
+    ok(run.person(&["session", "close", "worker"]));
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let agents = ok(run.agent(alpha.id(), &["agents"]));
+        if !agents.contains("worker") {
+            break;
+        }
+        assert!(Instant::now() < until, "worker is still an agent: {agents}");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
     ok(run.person(&["stop"]));
     let o = run.person(&["status"]);
     assert!(!o.status.success(), "{}", text(&o));

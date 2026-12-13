@@ -1189,7 +1189,13 @@ fn run(cli: Cli) -> Result<(), CliError> {
             Ok(())
         }
         Cmd::Stop => {
-            Client::connect()?.call(StopParams {})?;
+            match Client::connect()?.call(StopParams {}) {
+                Ok(_) => {}
+                // A daemon that ends may close the connection before its answer is out: it took
+                // the request, and it is stopping.
+                Err(e) if e.code == ErrorCode::Unavailable => {}
+                Err(e) => return Err(e),
+            }
             if !json {
                 say!("the daemon is stopping");
             } else {

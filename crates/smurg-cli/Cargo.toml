@@ -32,6 +32,10 @@ tokio.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
+# Only the stand-in agent of the tests (`smurg-test-claude`) uses it: its terminal's mode on Windows.
+[target.'cfg(windows)'.dependencies]
+winapi-util.workspace = true
+
 [dev-dependencies]
 portable-pty.workspace = true
 rmp-serde.workspace = true

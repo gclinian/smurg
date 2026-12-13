@@ -6209,6 +6209,39 @@ impl Drop for Killed {
     }
 }
 
+/// A daemon that ends may close the connection before its answer to `stop` is out (seen on a slow
+/// runner, where `smurg stop` then failed although the daemon stopped). `smurg stop` takes a
+/// connection that closes after its request for the stop it is. A socket that reads the request and
+/// closes stands for that daemon.
+#[test]
+fn stop_succeeds_when_the_daemon_ends_before_its_answer() {
+    let tmp = tempfile::Builder::new().prefix("st").tempdir_in("/tmp").unwrap();
+    let home = tmp.path().join("h");
+    std::fs::create_dir_all(home.join("run")).unwrap();
+    // `stop` is the owner's: the command reads the owner's token from the state folder.
+    std::fs::write(
+        home.join("run").join(smurg_proto::local::OWNER_TOKEN_NAME),
+        "made-up\n",
+    )
+    .unwrap();
+    let ending = std::os::unix::net::UnixListener::bind(home.join("run/daemon.sock")).unwrap();
+    let asked = std::thread::spawn(move || {
+        use std::io::BufRead;
+        let (conn, _) = ending.accept().unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(conn).read_line(&mut line);
+        line
+    });
+    let mut c = std::process::Command::new(SMURG);
+    without_session_env(&mut c);
+    let o = c.arg("stop").env("SMURG_HOME", &home).output().unwrap();
+    let request = asked.join().unwrap();
+    assert!(request.contains("\"stop\""), "{request}");
+    assert!(o.status.success(), "{}", err_of(&o));
+    assert_eq!(out_of(&o).trim(), "the daemon is stopping");
+}
+
 /// The plugin starts a daemon that was started in the background again when it is gone (a restart of
 /// the computer), then registers its Claude Code; not without the marker (`smurg stop` removes it),
 /// not while auto-register is off, not in a run nobody attends and not in a session smurg started. A
