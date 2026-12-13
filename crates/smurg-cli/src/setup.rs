@@ -3,14 +3,14 @@
 //! the state and the one next step each time it runs. Also the background start of the daemon
 //! ([`start_background`], used by `smurg daemon --background`, which the plugin's `hook wait` runs
 //! through [`start_detached`]) and the
-//! plugin's install for a person's own Claude Code ([`install_plugin`]).
+//! plugin's install for the agents a person starts themselves ([`install_agent`]).
 
 use crate::client::{self, CliError, Client};
 use crate::render;
 use serde::Serialize;
 use smurg_proto::ErrorCode;
 use smurg_proto::local::*;
-use smurg_proto::types::InboxItemKind;
+use smurg_proto::types::{AgentKind, InboxItemKind};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 
 /// How long a background start waits for the daemon's socket.
 const START_WAIT: Duration = Duration::from_secs(15);
-/// The longest time one `claude` call of the plugin install may take.
+/// The longest time one call of an agent's command (`claude`, `codex`, `agy`) of the plugin install
+/// may take.
 const CLAUDE_CALL: Duration = Duration::from_secs(20);
 /// The log is moved to `daemon.log.1` when it is larger than this at a background start.
 const LOG_ROTATE: u64 = 4 * 1024 * 1024;
@@ -342,10 +343,12 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
-/// Runs one `claude` command with Claude Code's own variables removed, stdin closed, for at most
-/// [`CLAUDE_CALL`]. Returns whether it succeeded and its output lines (each made safe to print).
-pub fn run_claude(claude: &str, args: &[&str]) -> Result<(bool, Vec<String>), String> {
-    run_claude_for(claude, args, CLAUDE_CALL)
+/// Runs one command of an agent's program (`claude`, `codex`, `agy`): the variables agents set in
+/// the processes they start removed (`CODEX_HOME` and the like stay: they choose the person's own
+/// configuration), stdin closed, in a process group of its own, for at most [`CLAUDE_CALL`]. Returns
+/// whether it succeeded and its output lines (each made safe to print).
+pub fn run_agent(agent: AgentKind, program: &str, args: &[&str]) -> Result<(bool, Vec<String>), String> {
+    run_program_for(agent, program, args, CLAUDE_CALL)
 }
 
 /// After the command ended (or was killed), the longest wait for the rest of its output: a process
@@ -376,13 +379,24 @@ fn spawn_when_not_busy(cmd: &mut Command) -> std::io::Result<std::process::Child
     }
 }
 
-/// [`run_claude`] with its time limit. The command runs in a process group of its own, which is
+/// [`run_agent`] for Claude Code with a time limit of its own.
+#[cfg(test)]
+fn run_claude_for(claude: &str, args: &[&str], limit: Duration) -> Result<(bool, Vec<String>), String> {
+    run_program_for(AgentKind::Claude, claude, args, limit)
+}
+
+/// [`run_agent`] with its time limit. The command runs in a process group of its own, which is
 /// killed at the limit. Its output is read on threads and collected only until the command ended
 /// plus [`OUTPUT_GRACE`], so a process that inherited the pipes never holds the call up.
-fn run_claude_for(claude: &str, args: &[&str], limit: Duration) -> Result<(bool, Vec<String>), String> {
+fn run_program_for(
+    agent: AgentKind,
+    program: &str,
+    args: &[&str],
+    limit: Duration,
+) -> Result<(bool, Vec<String>), String> {
     use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
-    let mut cmd = Command::new(claude);
+    let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -395,8 +409,8 @@ fn run_claude_for(claude: &str, args: &[&str], limit: Duration) -> Result<(bool,
             cmd.env_remove(k);
         }
     }
-    let mut child =
-        spawn_when_not_busy(&mut cmd).map_err(|e| format!("cannot run Claude Code ({claude:?}): {e}"))?;
+    let mut child = spawn_when_not_busy(&mut cmd)
+        .map_err(|e| format!("cannot run {} ({program:?}): {e}", agent.label()))?;
     // The output is read on threads, so a full pipe never blocks the command. Each thread sends its
     // chunks and then `None` at the end of its pipe.
     let (tx, rx) = mpsc::channel::<(usize, Option<Vec<u8>>)>();
@@ -490,7 +504,8 @@ fn run_claude_for(claude: &str, args: &[&str], limit: Duration) -> Result<(bool,
         Some(st) => Ok((st.success(), lines)),
         None => {
             lines.push(format!(
-                "`claude {}` did not end in {} s",
+                "`{} {}` did not end in {} s",
+                agent.command(),
                 args.join(" "),
                 limit.as_secs()
             ));
@@ -499,83 +514,228 @@ fn run_claude_for(claude: &str, args: &[&str], limit: Duration) -> Result<(bool,
     }
 }
 
-/// The `claude` command: `$SMURG_CLAUDE_BIN`, else `claude`.
-pub fn claude_command() -> String {
-    std::env::var("SMURG_CLAUDE_BIN")
+/// An agent's command: `$SMURG_CLAUDE_BIN`, `$SMURG_CODEX_BIN` or `$SMURG_AGY_BIN` when set, else
+/// `claude`, `codex` or `agy`.
+pub fn agent_command(agent: AgentKind) -> String {
+    std::env::var(smurg_daemon::Config::agent_bin_var(agent))
         .ok()
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "claude".to_string())
+        .unwrap_or_else(|| agent.command().to_string())
 }
 
-/// What [`install_plugin`] did.
+/// The file of a command: a path is taken as it is (when it is a file), a name is looked for on
+/// `PATH`.
+pub fn find_command(command: &str) -> Option<PathBuf> {
+    if command.contains('/') {
+        Some(PathBuf::from(command)).filter(|p| p.is_file())
+    } else {
+        which(command)
+    }
+}
+
+/// An agent whose command is found on this computer.
+#[derive(Debug, Clone)]
+pub struct FoundAgent {
+    /// Which agent.
+    pub agent: AgentKind,
+    /// Its command as configured ([`agent_command`]): what is run.
+    pub command: String,
+    /// Where that command is.
+    pub path: PathBuf,
+}
+
+/// The agents whose command is found, in the order of [`AgentKind::ALL`].
+pub fn found_agents() -> Vec<FoundAgent> {
+    AgentKind::ALL
+        .into_iter()
+        .filter_map(|agent| {
+            let command = agent_command(agent);
+            let path = find_command(&command)?;
+            Some(FoundAgent { agent, command, path })
+        })
+        .collect()
+}
+
+/// The text for a step that found no agent at all.
+pub const NO_AGENT: &str = "none of the commands `claude`, `codex`, `agy` was found: the plugin and the sessions smurg starts need one of them";
+
+/// What [`install_agent`] did.
 pub struct Installed {
-    /// `smurg@smurg`.
+    /// `smurg@smurg` (Claude Code, Codex) or `smurg` (Antigravity).
     pub plugin: String,
-    /// The marketplace folder.
+    /// The folder installed from: the marketplace folder (Claude Code, Codex) or the plugin folder
+    /// (Antigravity).
     pub marketplace: PathBuf,
-    /// What `claude` printed.
+    /// What the agent's command printed.
     pub lines: Vec<String>,
 }
 
-/// Installs the plugin for the person's own Claude Code (user scope): writes the marketplace folder,
-/// then `claude plugin marketplace add` and `claude plugin install smurg@smurg --scope user`, each
-/// capped at 20 s. On success writes `plugin.installed` (the version and the marketplace folder).
-/// The error is the last line `claude` printed.
-pub fn install_plugin(claude: &str) -> Result<Installed, CliError> {
+/// The name an agent's plugin commands use for smurg's plugin.
+pub fn plugin_name(agent: AgentKind) -> String {
+    match agent {
+        AgentKind::Antigravity => "smurg".to_string(),
+        _ => format!("smurg@{}", smurg_daemon::plugin::MARKETPLACE_NAME),
+    }
+}
+
+/// The marker file of an agent's install: `plugin.installed` (Claude Code), else
+/// `plugin.installed.<agent>`.
+pub fn marker(paths: &smurg_daemon::StatePaths, agent: AgentKind) -> PathBuf {
+    match agent {
+        AgentKind::Claude => paths.plugin_installed(),
+        _ => paths.agent_plugin_installed(agent),
+    }
+}
+
+/// The commands that install smurg's plugin into an agent from `dir`: first one whose failure is
+/// ignored (an earlier install may point at another state folder, or there is none), then the ones
+/// that must work.
+fn install_commands(agent: AgentKind, dir: &str) -> (Vec<String>, Vec<Vec<String>>) {
+    let s = |v: &[&str]| v.iter().map(|a| (*a).to_string()).collect::<Vec<String>>();
+    let market = smurg_daemon::plugin::MARKETPLACE_NAME;
+    let plugin = plugin_name(agent);
+    match agent {
+        AgentKind::Claude => (
+            s(&["plugin", "marketplace", "remove", market]),
+            vec![
+                s(&["plugin", "marketplace", "add", dir]),
+                s(&["plugin", "install", &plugin, "--scope", "user"]),
+            ],
+        ),
+        AgentKind::Codex => (
+            s(&["plugin", "marketplace", "remove", market]),
+            vec![
+                s(&["plugin", "marketplace", "add", dir]),
+                s(&["plugin", "add", &plugin]),
+            ],
+        ),
+        AgentKind::Antigravity => (
+            s(&["plugin", "uninstall", &plugin]),
+            vec![s(&["plugin", "install", dir])],
+        ),
+    }
+}
+
+/// The arguments as `&str`s.
+fn argv(v: &[String]) -> Vec<&str> {
+    v.iter().map(String::as_str).collect()
+}
+
+/// The commands that remove smurg's plugin from an agent.
+pub fn uninstall_commands(agent: AgentKind) -> Vec<Vec<String>> {
+    let s = |v: &[&str]| v.iter().map(|a| (*a).to_string()).collect::<Vec<String>>();
+    let market = smurg_daemon::plugin::MARKETPLACE_NAME;
+    let plugin = plugin_name(agent);
+    match agent {
+        AgentKind::Claude => vec![
+            s(&["plugin", "uninstall", &plugin]),
+            s(&["plugin", "marketplace", "remove", market]),
+        ],
+        AgentKind::Codex => vec![
+            s(&["plugin", "remove", &plugin]),
+            s(&["plugin", "marketplace", "remove", market]),
+        ],
+        AgentKind::Antigravity => vec![s(&["plugin", "uninstall", &plugin])],
+    }
+}
+
+/// Installs smurg's plugin into an agent with its command `program` (section 7b): writes the folder
+/// it installs from, then runs its install commands ([`install_commands`]), each capped at 20 s. On
+/// success writes the agent's marker ([`marker`]: this smurg's version and the folder). The error is
+/// the last line the command printed.
+pub fn install_agent(agent: AgentKind, program: &str) -> Result<Installed, CliError> {
     let paths = daemon_paths()?;
     let exe = std::env::current_exe()?;
     smurg_daemon::util::private_dir(&paths.root)?;
-    smurg_daemon::plugin::write_marketplace(&paths, &exe.to_string_lossy(), crate::SKILL_STUB)?;
-    let market = paths.marketplace();
-    let market_text = market.to_string_lossy().into_owned();
-    let plugin = format!("smurg@{}", smurg_daemon::plugin::MARKETPLACE_NAME);
+    smurg_daemon::plugin::write_for(&paths, agent, &exe.to_string_lossy(), crate::SKILL_STUB)?;
+    let dir = paths.agent_install_dir(agent);
+    let dir_text = dir.to_string_lossy().into_owned();
+    let (first, must) = install_commands(agent, &dir_text);
     let fail = |lines: &[String], what: &str| {
         CliError::new(
             ErrorCode::Internal,
             lines
                 .last()
                 .cloned()
-                .unwrap_or_else(|| format!("`claude {what}` failed")),
+                .unwrap_or_else(|| format!("`{} {what}` failed", agent.command())),
         )
     };
     let mut all = Vec::new();
-    // A marketplace of that name from an earlier install may point at another state folder.
-    let _ = run_claude(
-        claude,
-        &[
-            "plugin",
-            "marketplace",
-            "remove",
-            smurg_daemon::plugin::MARKETPLACE_NAME,
-        ],
-    );
-    for args in [
-        vec!["plugin", "marketplace", "add", market_text.as_str()],
-        vec!["plugin", "install", plugin.as_str(), "--scope", "user"],
-    ] {
-        let (ok, lines) = run_claude(claude, &args).map_err(|e| CliError::new(ErrorCode::NotFound, e))?;
+    let _ = run_agent(agent, program, &argv(&first));
+    for args in &must {
+        let args = argv(args);
+        let (ok, lines) =
+            run_agent(agent, program, &args).map_err(|e| CliError::new(ErrorCode::NotFound, e))?;
         all.extend(lines.iter().cloned());
         if !ok {
             return Err(fail(&lines, &args.join(" ")));
         }
     }
     smurg_daemon::util::write_atomic(
-        &paths.plugin_installed(),
-        format!("{}\n{}\n", env!("CARGO_PKG_VERSION"), market.display()).as_bytes(),
+        &marker(&paths, agent),
+        format!("{}\n{}\n", env!("CARGO_PKG_VERSION"), dir.display()).as_bytes(),
     )?;
     Ok(Installed {
-        plugin,
-        marketplace: market,
+        plugin: plugin_name(agent),
+        marketplace: dir,
         lines: all,
     })
 }
 
-/// True when `plugin.installed` names this smurg's version.
-fn plugin_marked() -> bool {
-    daemon_paths()
-        .ok()
-        .and_then(|p| std::fs::read_to_string(p.plugin_installed()).ok())
-        .is_some_and(|t| t.lines().next() == Some(env!("CARGO_PKG_VERSION")))
+/// What [`uninstall_agent`] did.
+pub struct Uninstalled {
+    /// Each command's success, in the order of [`uninstall_commands`].
+    pub ok: Vec<bool>,
+    /// What the agent's command printed.
+    pub lines: Vec<String>,
+}
+
+/// Removes smurg's plugin from an agent with its command `program`, and its marker. `Err` when the
+/// command cannot be run at all (the marker is left then).
+pub fn uninstall_agent(agent: AgentKind, program: &str) -> Result<Uninstalled, String> {
+    let mut ok = Vec::new();
+    let mut lines = Vec::new();
+    for args in uninstall_commands(agent) {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (done, out) = run_agent(agent, program, &args)?;
+        ok.push(done);
+        lines.extend(out);
+    }
+    if let Ok(paths) = daemon_paths() {
+        let _ = std::fs::remove_file(marker(&paths, agent));
+    }
+    Ok(Uninstalled { ok, lines })
+}
+
+/// The text of setup's `done plugin` line for an agent. Claude Code reloads plugins on
+/// `/reload-plugins` (said here to a person only: an agent gets it in its `Next:` line); Codex and
+/// Antigravity load a plugin only when they start, and Codex then asks its person once to trust the
+/// new hooks.
+pub fn installed_line(agent: AgentKind, person: bool) -> String {
+    match agent {
+        AgentKind::Claude if person => "installed for Claude Code (user scope) (in each Claude Code that is open, type /reload-plugins, or start a new one)".to_string(),
+        AgentKind::Claude => "installed for Claude Code (user scope)".to_string(),
+        AgentKind::Codex => format!("installed for Codex. A Codex that is open loads it at its next start. {CODEX_TRUST}"),
+        AgentKind::Antigravity => {
+            "installed for Antigravity. An Antigravity that is open loads it at its next start".to_string()
+        }
+    }
+}
+
+/// What Codex asks after smurg's plugin was installed, and the answer.
+pub const CODEX_TRUST: &str = "At that start Codex asks to trust smurg's hooks (\"Hooks need review\"): choose \"Trust all and continue\"";
+
+/// True when the marker of `agent` names this smurg's version: installed by this smurg (Claude Code
+/// reads its plugin in place, the others hold a copy that an update makes old).
+fn plugin_marked(agent: AgentKind) -> bool {
+    let Ok(paths) = daemon_paths() else {
+        return false;
+    };
+    match agent {
+        AgentKind::Claude => std::fs::read_to_string(paths.plugin_installed())
+            .is_ok_and(|t| t.lines().next() == Some(env!("CARGO_PKG_VERSION"))),
+        _ => smurg_daemon::config::agent_plugin_installed(&paths, agent),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -584,7 +744,8 @@ fn plugin_marked() -> bool {
 /// One step of the report.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Step {
-    /// command, claude, daemon, plugin, login, workspace, agent, wake or default.
+    /// command, claude, codex, agy (an agent's command), agents (no agent's command found), daemon,
+    /// plugin, login, workspace, agent, wake or default.
     pub step: &'static str,
     /// ok, done, wait, todo, note, warn, skip or fail.
     pub state: &'static str,
@@ -611,6 +772,23 @@ pub struct Step {
     /// The daemon's log.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// The agent a line of the steps `claude`, `codex`, `agy` and `plugin` is about: `claude`,
+    /// `codex` or `antigravity`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<&'static str>,
+}
+
+/// A step about one agent ([`Step::agent`]).
+fn agent_step(
+    step_name: &'static str,
+    agent: AgentKind,
+    state: &'static str,
+    detail: impl Into<String>,
+) -> Step {
+    Step {
+        agent: Some(agent.as_str()),
+        ..step(step_name, state, detail)
+    }
 }
 
 fn step(step: &'static str, state: &'static str, detail: impl Into<String>) -> Step {
@@ -697,6 +875,8 @@ struct Later {
     status: Option<StatusResult>,
     /// The step being checked (the one that failed when the checks ended with an error).
     at: &'static str,
+    /// The agent that runs setup, when known.
+    agent: Option<AgentKind>,
 }
 
 impl Later {
@@ -763,33 +943,26 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
             "command",
             "warn",
             format!(
-                "{abs} is not on PATH here: use the full path (the plugin adds `smurg` to Claude Code's PATH once it is loaded)"
+                "{abs} is not on PATH here: use the full path (Claude Code's plugin adds `smurg` to its PATH once it is loaded; for Codex and Antigravity smurg's skill names the full path)"
             ),
         ));
         abs
     };
 
-    // 2. claude
-    let claude = claude_command();
-    let claude_path = if claude.contains('/') {
-        Some(PathBuf::from(&claude)).filter(|p| p.is_file())
-    } else {
-        which(&claude)
-    };
-    let claude_fail = match &claude_path {
-        Some(p) => {
-            steps.push(step("claude", "ok", p.to_string_lossy().into_owned()));
-            false
-        }
-        None => {
-            steps.push(step(
-                "claude",
-                "fail",
-                "the command `claude` is not found: the plugin and the sessions smurg starts need it",
-            ));
-            true
-        }
-    };
+    // 2. the agents: one line for each whose command is found; none at all fails.
+    let agents = found_agents();
+    for a in &agents {
+        steps.push(agent_step(
+            a.agent.command(),
+            a.agent,
+            "ok",
+            a.path.to_string_lossy().into_owned(),
+        ));
+    }
+    let claude_fail = agents.is_empty();
+    if claude_fail {
+        steps.push(step("agents", "fail", NO_AGENT));
+    }
 
     // 3. daemon
     let paths = daemon_paths()?;
@@ -808,7 +981,7 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
                     "daemon",
                     "warn",
                     format!(
-                        "the daemon smurg started {} min ago is gone (did it end with the command that started it? Claude Code's sandbox does that: run smurg outside the sandbox)",
+                        "the daemon smurg started {} min ago is gone (did it end with the command that started it? an agent's sandbox does that: run smurg outside the sandbox)",
                         ago / 60
                     ),
                 ));
@@ -923,35 +1096,44 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
         }
     }
 
-    // 4. plugin
-    let mut plugin_fail = false;
-    let mut plugin_done = false;
+    // 4. plugin: for each agent found, unless this smurg installed it already.
+    let mut plugin_fail: Vec<AgentKind> = Vec::new();
+    let mut plugin_done: Vec<AgentKind> = Vec::new();
     if claude_fail {
-        steps.push(step("plugin", "skip", "without the command `claude`"));
-    } else if plugin_marked() {
-        steps.push(step("plugin", "ok", "installed"));
-    } else {
-        match install_plugin(&claude) {
+        steps.push(step("plugin", "skip", "without an agent's command"));
+    }
+    for a in &agents {
+        if plugin_marked(a.agent) {
+            steps.push(agent_step(
+                "plugin",
+                a.agent,
+                "ok",
+                format!("installed for {}", a.agent.label()),
+            ));
+            continue;
+        }
+        match install_agent(a.agent, &a.command) {
             Ok(_) => {
-                plugin_done = true;
-                // A person's run has no wake step and no `Next:` row that says it: this line does.
-                let reload = if person {
-                    " (in each Claude Code that is open, type /reload-plugins, or start a new one)"
-                } else {
-                    ""
-                };
-                steps.push(step(
+                plugin_done.push(a.agent);
+                steps.push(agent_step(
                     "plugin",
+                    a.agent,
                     "done",
-                    format!("installed for Claude Code (user scope){reload}"),
+                    installed_line(a.agent, person),
                 ));
             }
             Err(e) => {
-                plugin_fail = true;
-                steps.push(step(
+                plugin_fail.push(a.agent);
+                let verb = if a.agent == AgentKind::Codex {
+                    "add"
+                } else {
+                    "install"
+                };
+                steps.push(agent_step(
                     "plugin",
+                    a.agent,
                     "fail",
-                    format!("claude plugin install failed: {}", e.message),
+                    format!("{} plugin {verb} failed: {}", a.agent.command(), e.message),
                 ));
             }
         }
@@ -1059,8 +1241,8 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
         no_answer,
         older,
         claude_fail,
-        plugin_fail,
-        plugin_done,
+        plugin_fail: &plugin_fail,
+        plugin_done: &plugin_done,
         later: &later,
         ready,
     });
@@ -1333,12 +1515,21 @@ fn later_steps(
     // 7. agent
     l.at = "agent";
     let started = client::started_session().is_some();
+    // The agent this runs in, for the texts: the one found by its process, else the session smurg
+    // started (its record says which agent runs there).
+    let me_agent = match client::current_agent() {
+        Some(a) => Some(a.kind),
+        None if started => c.session_me().ok().flatten().and_then(|m| m.session.agent_kind()),
+        None => None,
+    };
+    l.agent = me_agent;
+    let label = me_agent.map_or("agent", AgentKind::label);
     let mut registered_now = registered;
     let mut is_agent = false;
     if person {
-        l.steps.push(step("agent", "skip", "not inside Claude Code"));
+        l.steps.push(step("agent", "skip", "not inside an agent"));
     } else if client::current_agent().is_none() && !started {
-        l.steps.push(step("agent", "skip", "not run by a Claude Code"));
+        l.steps.push(step("agent", "skip", "not run by an agent"));
     } else if let Some(me) = c.session_me()? {
         is_agent = true;
         let addr = render::l(&me.address);
@@ -1406,19 +1597,20 @@ fn later_steps(
             }
         }
     } else {
-        l.steps.push(step("agent", "skip", "not run by a Claude Code"));
+        l.steps.push(step("agent", "skip", "not run by an agent"));
     }
 
     // 8. wake
     l.at = "wake";
+    let registered_antigravity = me_agent == Some(AgentKind::Antigravity) && !started;
     if started {
         l.steps.push(step(
             "wake",
             "skip",
-            "smurg started this Claude Code: smurg wakes it by itself",
+            format!("smurg started this {label}: smurg wakes it by itself"),
         ));
     } else if person {
-        l.steps.push(step("wake", "skip", "not inside Claude Code"));
+        l.steps.push(step("wake", "skip", "not inside an agent"));
     } else if !is_agent {
         l.steps.push(step("wake", "skip", "not an agent"));
     } else if std::env::var("CLAUDE_CODE_SESSION_ATTENDED").as_deref() == Ok("0") {
@@ -1428,8 +1620,19 @@ fn later_steps(
             format!("a run nobody attends reads mail with {cmd} check --wait"),
         ));
     } else if !registered_now && c.session_me()?.is_some_and(|m| m.hooks) {
-        l.steps
-            .push(step("wake", "ok", "smurg can wake this Claude Code"));
+        if registered_antigravity {
+            // Section 7b: nothing reaches an idle Antigravity from outside.
+            l.steps.push(step(
+                "wake",
+                "warn",
+                format!(
+                    "smurg cannot wake an idle Antigravity: it tells this one about mail when its turn ends, and {cmd} check reads it"
+                ),
+            ));
+        } else {
+            l.steps
+                .push(step("wake", "ok", format!("smurg can wake this {label}")));
+        }
     } else if registered_now {
         l.wake_note = true;
         l.steps
@@ -1439,7 +1642,7 @@ fn later_steps(
         l.steps.push(step(
             "wake",
             "wait",
-            "the plugin is installed but not loaded in this Claude Code",
+            format!("the plugin is installed but not loaded in this {label}"),
         ));
     }
     l.status = Some(st);
@@ -1469,10 +1672,12 @@ struct NextIn<'a> {
     /// The daemon took the connection and did not answer (its pid, when known).
     no_answer: Option<Option<u32>>,
     older: Older,
+    /// No agent's command was found.
     claude_fail: bool,
-    plugin_fail: bool,
-    /// This run installed the plugin.
-    plugin_done: bool,
+    /// The agents whose plugin install failed in this run.
+    plugin_fail: &'a [AgentKind],
+    /// The agents this run installed the plugin for.
+    plugin_done: &'a [AgentKind],
     later: &'a Later,
     ready: bool,
 }
@@ -1527,6 +1732,7 @@ const RELOAD_FOR_PERSON: &str = "in each Claude Code that is open, type /reload-
 fn next_step(n: &NextIn<'_>) -> Next {
     let cmd = n.cmd;
     let l = n.later;
+    let label = l.agent.map_or("agent", AgentKind::label);
     if let Some(pid) = n.no_answer {
         // A daemon that runs and does not answer: `smurg daemon` would fail (another daemon runs);
         // stopping it ends its sessions, so the user decides.
@@ -1636,7 +1842,7 @@ fn next_step(n: &NextIn<'_>) -> Next {
                 format!("your computer that is in the workspace {name}"),
             ),
         };
-        let rest = "must allow this one (there: smurg inbox, or ask the Claude Code there)";
+        let rest = "must allow this one (there: smurg inbox, or ask an agent there)";
         let t = format!("{who} {rest}");
         return row(
             format!("tell your user: {t}. Then run: {run}"),
@@ -1680,18 +1886,18 @@ fn next_step(n: &NextIn<'_>) -> Next {
         );
     }
     if l.agent_several {
-        let a = "which workspace this Claude Code is for".to_string();
+        let a = format!("which workspace this {label} is for");
         let run = format!("{cmd} setup --workspace <id>");
         return row(
             format!("ask your user {a}, then run: {run}"),
-            format!("choose the workspace of this Claude Code, then run: {run}"),
+            format!("choose the workspace of this {label}, then run: {run}"),
             None,
             Some(a),
             Some(run),
         );
     }
     if n.claude_fail {
-        let t = "install Claude Code's claude command or put it on PATH".to_string();
+        let t = "install a coding agent (Claude Code, Codex or Antigravity) or put its command (claude, codex or agy) on PATH".to_string();
         return row(
             format!("tell your user: {t}; then run: {cmd} setup"),
             format!("{t}; then run: {cmd} setup"),
@@ -1700,10 +1906,41 @@ fn next_step(n: &NextIn<'_>) -> Next {
             Some(format!("{cmd} setup")),
         );
     }
-    if n.plugin_fail {
+    if !n.plugin_fail.is_empty() {
+        let names: Vec<&str> = n.plugin_fail.iter().map(|a| a.label()).collect();
         return tell_row(
-            "installing smurg's plugin for Claude Code failed (the line above)".to_string(),
+            format!(
+                "installing smurg's plugin for {} failed (the line{} above)",
+                names.join(" and "),
+                if names.len() > 1 { "s" } else { "" }
+            ),
             Some(format!("{cmd} setup")),
+        );
+    }
+    if l.wake_wait && l.agent.is_some_and(|a| a != AgentKind::Claude) {
+        // Codex and Antigravity load a plugin only when they start (section 7b).
+        let agent = l.agent.unwrap_or(AgentKind::Codex);
+        let (name, resume, trust) = match agent {
+            AgentKind::Codex => (
+                "Codex",
+                " (codex resume continues this conversation)",
+                "; at that start Codex asks about hooks: choose \"Trust all and continue\"",
+            ),
+            _ => ("Antigravity", "", ""),
+        };
+        let again = format!(
+            "If this line stays after that, run: {cmd} plugin install --agent {}, then start {name} again.",
+            agent.as_str()
+        );
+        let t =
+            format!("quit this {name} and start it again{resume}, so that it loads smurg's plugin{trust}");
+        let run = format!("{cmd} setup");
+        return row(
+            format!("tell your user: {t}. Then run: {run}. {again}"),
+            format!("start each {name} that is open again, so that it loads smurg's plugin{trust}. {again}"),
+            Some(t),
+            None,
+            Some(run),
         );
     }
     if l.wake_wait {
@@ -1752,16 +1989,32 @@ fn next_step(n: &NextIn<'_>) -> Next {
     }
     let t = match &l.address {
         Some(a) => format!(
-            "that smurg is set up, and that this Claude Code is the agent {}",
+            "that smurg is set up, and that this {label} is the agent {}",
             render::l(a)
         ),
         None => "that smurg is set up".to_string(),
     };
-    // A person who just installed the plugin is told what to do in the Claude Codes that are open.
-    let person = if n.plugin_done {
-        format!("smurg is set up; {RELOAD_FOR_PERSON}.")
-    } else {
+    // A person who just installed the plugin is told what to do in the agents that are open.
+    let mut todo: Vec<String> = Vec::new();
+    if n.plugin_done.contains(&AgentKind::Claude) {
+        todo.push(RELOAD_FOR_PERSON.to_string());
+    }
+    let others: Vec<&str> = n
+        .plugin_done
+        .iter()
+        .filter(|a| **a != AgentKind::Claude)
+        .map(|a| a.label())
+        .collect();
+    if !others.is_empty() {
+        todo.push(format!(
+            "a {} that is open loads smurg's plugin at its next start",
+            others.join(" or ")
+        ));
+    }
+    let person = if todo.is_empty() {
         "smurg is set up.".to_string()
+    } else {
+        format!("smurg is set up; {}.", todo.join("; "))
     };
     row(format!("ready: tell your user {t}."), person, Some(t), None, None)
 }
@@ -1841,8 +2094,8 @@ mod tests {
             no_answer: None,
             older: Older::No,
             claude_fail: false,
-            plugin_fail: false,
-            plugin_done: false,
+            plugin_fail: &[],
+            plugin_done: &[],
             later: &Later::default(),
             ready: true,
         };
@@ -1878,7 +2131,7 @@ mod tests {
         });
         rows.push((n.text, n.person));
         let n = next_step(&NextIn {
-            plugin_fail: true,
+            plugin_fail: &[AgentKind::Claude],
             ready: false,
             ..base
         });
@@ -1960,7 +2213,7 @@ mod tests {
         assert_eq!(ready.person, "smurg is set up.");
         rows.push((ready.text, ready.person));
         let ready = next_step(&NextIn {
-            plugin_done: true,
+            plugin_done: &[AgentKind::Claude],
             ..base
         });
         assert!(
@@ -1986,6 +2239,108 @@ mod tests {
                 assert!(person.contains(&format!("smurg {word}")), "{agent} / {person}");
             }
         }
+    }
+
+    /// Section 7b: the `Next:` rows name the agent that runs setup, and say for Codex and Antigravity
+    /// that they load the plugin when they start (Codex also its hooks question); a person who
+    /// installed for several agents is told what each needs.
+    #[test]
+    fn next_rows_name_the_agent() {
+        let base = NextIn {
+            cmd: "smurg",
+            daemon_fail: false,
+            no_answer: None,
+            older: Older::No,
+            claude_fail: false,
+            plugin_fail: &[],
+            plugin_done: &[],
+            later: &Later::default(),
+            ready: false,
+        };
+        let codex = Later {
+            wake_wait: true,
+            agent: Some(AgentKind::Codex),
+            ..Later::default()
+        };
+        let n = next_step(&NextIn {
+            later: &codex,
+            ..base
+        });
+        assert_eq!(
+            n.text,
+            "tell your user: quit this Codex and start it again (codex resume continues this conversation), so that it loads smurg's plugin; at that start Codex asks about hooks: choose \"Trust all and continue\". Then run: smurg setup. If this line stays after that, run: smurg plugin install --agent codex, then start Codex again."
+        );
+        assert!(!n.person.contains("your user"), "{}", n.person);
+        let agy = Later {
+            wake_wait: true,
+            agent: Some(AgentKind::Antigravity),
+            ..Later::default()
+        };
+        let n = next_step(&NextIn { later: &agy, ..base });
+        assert!(
+            n.text.starts_with("tell your user: quit this Antigravity and start it again, so that it loads smurg's plugin. Then run: smurg setup."),
+            "{}",
+            n.text
+        );
+        assert!(!n.text.contains("reload"), "{}", n.text);
+        let several = Later {
+            agent_several: true,
+            agent: Some(AgentKind::Codex),
+            ..Later::default()
+        };
+        assert_eq!(
+            next_step(&NextIn {
+                later: &several,
+                ..base
+            })
+            .text,
+            "ask your user which workspace this Codex is for, then run: smurg setup --workspace <id>"
+        );
+        let ready = Later {
+            address: Some("box/codex-1".into()),
+            agent: Some(AgentKind::Codex),
+            ..Later::default()
+        };
+        let n = next_step(&NextIn {
+            later: &ready,
+            ready: true,
+            plugin_done: &[AgentKind::Claude, AgentKind::Codex, AgentKind::Antigravity],
+            ..base
+        });
+        assert_eq!(
+            n.text,
+            "ready: tell your user that smurg is set up, and that this Codex is the agent box/codex-1."
+        );
+        assert_eq!(
+            n.person,
+            format!(
+                "smurg is set up; {RELOAD_FOR_PERSON}; a Codex or Antigravity that is open loads smurg's plugin at its next start."
+            )
+        );
+        let n = next_step(&NextIn {
+            plugin_fail: &[AgentKind::Codex, AgentKind::Antigravity],
+            ..base
+        });
+        assert_eq!(
+            n.text,
+            "tell your user: installing smurg's plugin for Codex and Antigravity failed (the lines above). Then run: smurg setup"
+        );
+        let n = next_step(&NextIn {
+            claude_fail: true,
+            ..base
+        });
+        assert_eq!(
+            n.text,
+            "tell your user: install a coding agent (Claude Code, Codex or Antigravity) or put its command (claude, codex or agy) on PATH; then run: smurg setup"
+        );
+        // The plugin lines: the hooks question only for Codex, /reload-plugins only for Claude Code.
+        assert!(installed_line(AgentKind::Codex, false).contains("\"Trust all and continue\""));
+        assert!(!installed_line(AgentKind::Antigravity, true).contains("Trust"));
+        assert!(installed_line(AgentKind::Claude, true).contains("/reload-plugins"));
+        assert_eq!(
+            installed_line(AgentKind::Claude, false),
+            "installed for Claude Code (user scope)"
+        );
     }
 
     /// A start reads its child's lines through its own open log, also after another start moved the
@@ -2037,8 +2392,8 @@ mod tests {
             no_answer: None,
             older: Older::No,
             claude_fail: false,
-            plugin_fail: false,
-            plugin_done: false,
+            plugin_fail: &[],
+            plugin_done: &[],
             later: &later,
             ready: false,
         });
@@ -2056,8 +2411,8 @@ mod tests {
             no_answer: None,
             older: Older::No,
             claude_fail: false,
-            plugin_fail: false,
-            plugin_done: false,
+            plugin_fail: &[],
+            plugin_done: &[],
             later: &later,
             ready: false,
         });
@@ -2099,8 +2454,8 @@ mod tests {
                 no_answer: None,
                 older: Older::No,
                 claude_fail: false,
-                plugin_fail: false,
-                plugin_done: false,
+                plugin_fail: &[],
+                plugin_done: &[],
                 later: l,
                 ready: false,
             })
@@ -2170,8 +2525,8 @@ mod tests {
             no_answer: None,
             older: Older::No,
             claude_fail: false,
-            plugin_fail: false,
-            plugin_done: false,
+            plugin_fail: &[],
+            plugin_done: &[],
             later: &later,
             ready: false,
         });
@@ -2190,8 +2545,8 @@ mod tests {
                 no_answer: None,
                 older,
                 claude_fail: false,
-                plugin_fail: false,
-                plugin_done: false,
+                plugin_fail: &[],
+                plugin_done: &[],
                 later: &later,
                 ready: false,
             })

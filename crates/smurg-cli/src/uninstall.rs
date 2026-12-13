@@ -1,13 +1,14 @@
 //! `smurg uninstall`: takes smurg off this computer. Without `--yes` it only says what it would do
-//! (the CLI never asks a question). With `--yes` it stops the daemon, removes the plugin from Claude
-//! Code, deletes the state folder and deletes the command itself, in that order: when the daemon
-//! cannot be stopped, nothing is removed.
+//! (the CLI never asks a question). With `--yes` it stops the daemon, removes the plugin from each
+//! agent (Claude Code, Codex, Antigravity) whose command is found, deletes the state folder and
+//! deletes the command itself, in that order: when the daemon cannot be stopped, nothing is removed.
 
 use crate::client::{self, CliError, Client};
 use crate::setup;
 use serde::Serialize;
 use smurg_proto::ErrorCode;
 use smurg_proto::local::*;
+use smurg_proto::types::AgentKind;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -22,8 +23,11 @@ struct Report {
     done: bool,
     /// `stopped`, `not_running`, or (without `--yes`) `running`.
     daemon: &'static str,
-    /// `removed`, `not_installed`, `claude_not_found`, or (without `--yes`) `to_remove`.
+    /// Claude Code's plugin: `removed`, `not_installed`, `claude_not_found`, or (without `--yes`)
+    /// `to_remove`.
     plugin: &'static str,
+    /// Each agent's plugin (section 7b).
+    agents: Vec<AgentPlugin>,
     /// The state folder.
     state_dir: PathBuf,
     /// `removed`, `absent`, `not_smurgs` (left: it does not look like a state folder), or (without
@@ -37,6 +41,16 @@ struct Report {
     /// Why the command's file was left.
     #[serde(skip_serializing_if = "Option::is_none")]
     command_note: Option<String>,
+}
+
+/// What happens to the plugin of one agent.
+#[derive(Serialize)]
+struct AgentPlugin {
+    /// `claude`, `codex` or `antigravity`.
+    agent: AgentKind,
+    /// `removed`, `not_installed`, `not_found` (its command is not found), or (without `--yes`)
+    /// `to_remove`.
+    plugin: &'static str,
 }
 
 /// The files a state folder holds: at least one of them makes a folder smurg's.
@@ -162,13 +176,34 @@ pub fn run(yes: bool, keep_command: bool, json: bool) -> Result<(), CliError> {
     } else {
         command_kept_because(&exe)
     };
-    let plugin_name = format!("smurg@{}", smurg_daemon::plugin::MARKETPLACE_NAME);
+    let plugin_name = setup::plugin_name(AgentKind::Claude);
+    // The agents whose command is found, and those that are not but have smurg's marker (installed
+    // by an earlier smurg): the report names those so the person can remove the plugin there.
+    let found: Vec<(AgentKind, bool)> = AgentKind::ALL
+        .into_iter()
+        .map(|a| (a, setup::find_command(&setup::agent_command(a)).is_some()))
+        .collect();
+    let marked: Vec<AgentKind> = AgentKind::ALL
+        .into_iter()
+        .filter(|a| setup::marker(&paths, *a).exists())
+        .collect();
 
     if !yes {
         let report = Report {
             done: false,
             daemon: if running { "running" } else { "not_running" },
             plugin: "to_remove",
+            agents: found
+                .iter()
+                .map(|(a, f)| AgentPlugin {
+                    agent: *a,
+                    plugin: if *f || *a == AgentKind::Claude {
+                        "to_remove"
+                    } else {
+                        "not_found"
+                    },
+                })
+                .collect(),
             state_dir: root.clone(),
             state,
             command: exe.clone(),
@@ -194,6 +229,16 @@ pub fn run(yes: bool, keep_command: bool, json: bool) -> Result<(), CliError> {
             say!("  stop no daemon (none runs)");
         }
         say!("  remove the smurg plugin from Claude Code (claude plugin uninstall {plugin_name})");
+        for (a, f) in &found {
+            if *f && *a != AgentKind::Claude {
+                say!(
+                    "  remove the smurg plugin from {} ({} {})",
+                    a.label(),
+                    a.command(),
+                    setup::uninstall_commands(*a)[0].join(" ")
+                );
+            }
+        }
         match state {
             "to_remove" => say!(
                 "  delete {}: this computer's key and login, its settings, and smurg's records of your workspaces",
@@ -226,31 +271,40 @@ pub fn run(yes: bool, keep_command: bool, json: bool) -> Result<(), CliError> {
         false
     };
 
-    // 2. The plugin in Claude Code, while its marketplace folder is still there. A missing `claude`
-    //    does not stop the removal: the rest says what is left to do.
-    let claude = setup::claude_command();
-    let mut claude_lines = Vec::new();
-    let mut call = |args: &[&str]| -> Option<bool> {
-        let (ok, lines) = setup::run_claude(&claude, args).ok()?;
-        claude_lines.extend(lines);
-        Some(ok)
-    };
-    let plugin = match call(&["plugin", "uninstall", &plugin_name]) {
-        None => "claude_not_found",
-        Some(a) => {
-            let b = call(&[
-                "plugin",
-                "marketplace",
-                "remove",
-                smurg_daemon::plugin::MARKETPLACE_NAME,
-            ]);
-            if a || b == Some(true) {
-                "removed"
-            } else {
-                "not_installed"
-            }
+    // 2. The plugin in each agent, while Claude Code's marketplace folder is still there. A missing
+    //    command does not stop the removal: the rest says what is left to do.
+    let mut agent_lines: Vec<(AgentKind, String)> = Vec::new();
+    let mut agents: Vec<AgentPlugin> = Vec::new();
+    for a in AgentKind::ALL {
+        let command = setup::agent_command(a);
+        let mut any = None;
+        for args in setup::uninstall_commands(a) {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let Ok((ok, lines)) = setup::run_agent(a, &command, &args) else {
+                break;
+            };
+            agent_lines.extend(lines.into_iter().map(|l| (a, l)));
+            any = Some(any.unwrap_or(false) || ok);
         }
-    };
+        agents.push(AgentPlugin {
+            agent: a,
+            plugin: match any {
+                None if a == AgentKind::Claude => "claude_not_found",
+                None => "not_found",
+                Some(true) => "removed",
+                Some(false) => "not_installed",
+            },
+        });
+    }
+    let plugin = agents
+        .iter()
+        .find(|p| p.agent == AgentKind::Claude)
+        .map_or("claude_not_found", |p| p.plugin);
+    for p in &mut agents {
+        if p.plugin == "claude_not_found" {
+            p.plugin = "not_found";
+        }
+    }
 
     // 3. The state folder, and `~/.smurg` when nothing else is in it.
     let state = match state {
@@ -300,6 +354,7 @@ pub fn run(yes: bool, keep_command: bool, json: bool) -> Result<(), CliError> {
         done: true,
         daemon: if stopped { "stopped" } else { "not_running" },
         plugin,
+        agents,
         state_dir: root.clone(),
         state,
         command: exe.clone(),
@@ -309,8 +364,8 @@ pub fn run(yes: bool, keep_command: bool, json: bool) -> Result<(), CliError> {
     if json {
         return crate::print_json(&report);
     }
-    for line in &claude_lines {
-        say!("  claude: {line}");
+    for (a, line) in &agent_lines {
+        say!("  {}: {line}", a.command());
     }
     say!("smurg is uninstalled from this computer:");
     if stopped {
@@ -318,17 +373,25 @@ pub fn run(yes: bool, keep_command: bool, json: bool) -> Result<(), CliError> {
     } else {
         say!("  no daemon ran");
     }
-    match plugin {
-        "removed" => say!("  the plugin {plugin_name} is removed from Claude Code"),
-        "not_installed" => say!("  Claude Code had no plugin {plugin_name}"),
-        _ => {
-            say!("  Claude Code ({claude}) was not found, so its plugin list was not changed. If the smurg");
-            say!("  plugin is installed there, remove it:");
-            say!("    claude plugin uninstall {plugin_name}");
-            say!(
-                "    claude plugin marketplace remove {}",
-                smurg_daemon::plugin::MARKETPLACE_NAME
-            );
+    for p in &report.agents {
+        let a = p.agent;
+        let name = setup::plugin_name(a);
+        match p.plugin {
+            "removed" => say!("  the plugin {name} is removed from {}", a.label()),
+            "not_installed" => say!("  {} had no plugin {name}", a.label()),
+            // Claude Code is always named; another agent only when smurg had installed it there.
+            _ if a == AgentKind::Claude || marked.contains(&a) => {
+                say!(
+                    "  {} ({}) was not found, so its plugin list was not changed. If the smurg",
+                    a.label(),
+                    setup::agent_command(a)
+                );
+                say!("  plugin is installed there, remove it:");
+                for args in setup::uninstall_commands(a) {
+                    say!("    {} {}", a.command(), args.join(" "));
+                }
+            }
+            _ => {}
         }
     }
     match state {
@@ -352,6 +415,18 @@ pub fn run(yes: bool, keep_command: bool, json: bool) -> Result<(), CliError> {
     if plugin == "removed" {
         say!(
             "A Claude Code that is open still has the plugin loaded: run /reload-plugins there, or open it anew."
+        );
+    }
+    let others: Vec<&str> = report
+        .agents
+        .iter()
+        .filter(|p| p.agent != AgentKind::Claude && p.plugin == "removed")
+        .map(|p| p.agent.label())
+        .collect();
+    if !others.is_empty() {
+        say!(
+            "A {} that is open keeps smurg's hooks until it starts again.",
+            others.join(" or ")
         );
     }
     Ok(())

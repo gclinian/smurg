@@ -35,6 +35,10 @@ fn without_session_env(c: &mut std::process::Command) {
             c.env_remove(k);
         }
     }
+    // Never a real Codex or Antigravity (their commands may be on this computer's PATH): a test
+    // that wants one sets a stand-in after this.
+    c.env("SMURG_CODEX_BIN", "smurg-test-no-such-codex");
+    c.env("SMURG_AGY_BIN", "smurg-test-no-such-agy");
 }
 
 struct Env {
@@ -3876,7 +3880,7 @@ async fn a_task_from_another_member_runs_as_member() {
         &format!(
             "run: smurg inbox\n\
              run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN python3 {} - inbox.list\n\
-             run: env HOME={} SMURG_CLAUDE_BIN={} smurg setup; echo setup-exit=$?\n\
+             run: env HOME={} SMURG_CODEX_BIN=smurg-test-no-such-codex SMURG_AGY_BIN=smurg-test-no-such-agy SMURG_CLAUDE_BIN={} smurg setup; echo setup-exit=$?\n\
              run: smurg session me\n\
              run: smurg task start --to {MACHINE} --spec-file sub.txt --title sub\n\
              hold: 30",
@@ -3976,7 +3980,7 @@ async fn plugin_commands_inside_a_session_use_the_daemons_state() {
     .unwrap();
     std::fs::set_permissions(&stand_in, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let vars = format!(
-        "HOME={} SMURG_CLAUDE_BIN={}",
+        "HOME={} SMURG_CODEX_BIN=smurg-test-no-such-codex SMURG_AGY_BIN=smurg-test-no-such-agy SMURG_CLAUDE_BIN={}",
         fake_home.display(),
         stand_in.display()
     );
@@ -4309,7 +4313,7 @@ async fn stolen_session_token_is_refused() {
         &format!(
             "run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN CLAUDE_PID={pid} smurg task start --to {MACHINE} --spec-file t.txt; echo one-done\n\
              run: SMURG_SESSION={sid} SMURG_SESSION_TOKEN={token} smurg task start --to {MACHINE} --spec-file t.txt; echo two-done\n\
-             run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN CLAUDE_PID={pid} HOME={home} SMURG_CLAUDE_BIN={claude} smurg setup; echo setup-exit=$?; printf 'all-%s\\n' done",
+             run: env -u SMURG_SESSION -u SMURG_SESSION_TOKEN CLAUDE_PID={pid} HOME={home} SMURG_CODEX_BIN=smurg-test-no-such-codex SMURG_AGY_BIN=smurg-test-no-such-agy SMURG_CLAUDE_BIN={claude} smurg setup; echo setup-exit=$?; printf 'all-%s\\n' done",
             pid = c.pid(),
             sid = owner.id,
             home = fake_home.display(),
@@ -4515,7 +4519,7 @@ async fn the_plugin_approves_an_agents_own_messages() {
     assert_eq!(c.hook(&e, "PreToolUse", reply.clone()).await, allow);
     let o = e.cli(&["settings"]).await;
     assert!(
-        out_of(&o).contains("approve messages: on (Claude Code is not asked before this smurg's send, reply, task start and task done; off: smurg settings --approve-messages off)"),
+        out_of(&o).contains("approve messages: on (an agent does not ask before this smurg's send, reply, task start and task done; off: smurg settings --approve-messages off)"),
         "{}",
         out_of(&o)
     );
@@ -4523,7 +4527,7 @@ async fn the_plugin_approves_an_agents_own_messages() {
     let o = e.cli(&["settings", "--approve-messages", "off"]).await;
     assert!(o.status.success(), "{}", err_of(&o));
     assert!(
-        out_of(&o).contains("approve messages: off (Claude Code asks before each send, reply, task start and task done; on: smurg settings --approve-messages on)"),
+        out_of(&o).contains("approve messages: off (an agent asks before each send, reply, task start and task done; on: smurg settings --approve-messages on)"),
         "{}",
         out_of(&o)
     );
@@ -4892,7 +4896,7 @@ async fn the_sender_is_told_when_smurg_cannot_wake_the_agent() {
     let c = OwnClaude::start();
     c.register(&e, "quiet").await;
     let to = Env::addr("quiet");
-    let note = "smurg cannot wake it (its Claude Code has not loaded the plugin): it sees the";
+    let note = "smurg cannot wake it (it has not loaded smurg's plugin, or it is an Antigravity its user started): it sees the";
     let o = e
         .cli_as(
             &a2,
@@ -4914,7 +4918,7 @@ async fn the_sender_is_told_when_smurg_cannot_wake_the_agent() {
     assert_eq!(
         out_of(&o).lines().next().unwrap(),
         format!(
-            "task {t} was given to {to}. smurg cannot wake it (its Claude Code has not loaded the plugin): it sees the task when its user next writes to it."
+            "task {t} was given to {to}. smurg cannot wake it (it has not loaded smurg's plugin, or it is an Antigravity its user started): it sees the task when its user next writes to it."
         )
     );
     let o = e
@@ -5376,7 +5380,7 @@ async fn task_to_a_running_agent() {
         )
         .await;
     assert!(
-        err_of(&o).contains("is not a Claude Code agent"),
+        err_of(&o).contains("is not an agent (it is a shell)"),
         "{}",
         err_of(&o)
     );
@@ -5455,7 +5459,7 @@ async fn task_to_a_running_agent() {
         .await;
     // It has sent no hook yet (no plugin loaded), so smurg says that it cannot wake it.
     assert!(
-        out_of(&o).contains("smurg cannot wake it (its Claude Code has not loaded the plugin)"),
+        out_of(&o).contains("smurg cannot wake it (it has not loaded smurg's plugin, or it is an Antigravity its user started)"),
         "{}{}",
         out_of(&o),
         err_of(&o)
@@ -6724,7 +6728,7 @@ fn setup_against_an_older_daemon() {
         )),
         "{text}"
     );
-    assert!(text.contains("fail claude:"), "{text}");
+    assert!(text.contains("fail agents: none of the commands"), "{text}");
     assert!(text.contains("skip plugin:"), "{text}");
     for s in ["login", "workspace", "agent", "wake"] {
         assert!(
@@ -7976,4 +7980,164 @@ async fn sessions_of_other_agents_start_with_their_command() {
         "{}",
         out_of(&o)
     );
+}
+
+/// Section 7b: `smurg plugin install` installs smurg's plugin into Codex and Antigravity (their
+/// commands are stand-ins that record plugin calls and otherwise run as an agent), writes their
+/// markers, and after it `smurg session start --kind codex` is no longer refused. `--agent` limits it
+/// to one agent, `smurg plugin path --agent` names each agent's folder, and `smurg plugin uninstall`
+/// runs each agent's remove commands and removes the markers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plugin_install_makes_codex_sessions_possible() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::Builder::new().prefix("pi").tempdir_in("/tmp").unwrap();
+    let fake_home = tmp.path().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    // `<name> plugin …` records its arguments; anything else runs as an agent that stays.
+    let stand_in = |name: &str| {
+        let p = tmp.path().join(name);
+        std::fs::write(
+            &p,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = plugin ]; then echo \"$@\" >> '{0}.calls'; exit 0; fi\necho ready\nexec sleep 600\n",
+                p.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+    let codex = stand_in("codex");
+    let agy = stand_in("agy");
+    let calls = |p: &Path| -> Vec<String> {
+        std::fs::read_to_string(format!("{}.calls", p.display()))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    let (c2, a2) = (codex.clone(), agy.clone());
+    let e = env_custom(false, Timings::default(), None, move |cfg| {
+        cfg.codex_bin = c2.to_string_lossy().into_owned();
+        cfg.agy_bin = a2.to_string_lossy().into_owned();
+    })
+    .await;
+    let missing = tmp.path().join("no-claude");
+    let smurg = |args: &[&str]| {
+        let mut c = tokio::process::Command::new(SMURG);
+        without_session_env(c.as_std_mut());
+        c.args(args)
+            .env("SMURG_HOME", &e.home)
+            .env("HOME", &fake_home)
+            .env("SMURG_CLAUDE_BIN", &missing)
+            .env("SMURG_CODEX_BIN", &codex)
+            .env("SMURG_AGY_BIN", &agy);
+        c.output()
+    };
+
+    let o = smurg(&["session", "start", "--kind", "codex"]).await.unwrap();
+    assert!(err_of(&o).contains("smurg setup"), "{}", err_of(&o));
+
+    // Both found agents; Claude Code is not there and is not an error.
+    let o = smurg(&["plugin", "install"]).await.unwrap();
+    assert!(o.status.success(), "{}{}", out_of(&o), err_of(&o));
+    let out = out_of(&o);
+    assert!(
+        out.contains(&format!(
+            "installed smurg@smurg for Codex (from {})",
+            e.home.join("codex-marketplace").display()
+        )),
+        "{out}"
+    );
+    assert!(out.contains("choose \"Trust all and continue\""), "{out}");
+    assert!(
+        out.contains(&format!(
+            "installed smurg for Antigravity (from {})",
+            e.home.join("agy-plugin").display()
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("Claude Code"), "{out}");
+    assert_eq!(
+        calls(&codex),
+        [
+            "plugin marketplace remove smurg".to_string(),
+            format!(
+                "plugin marketplace add {}",
+                e.home.join("codex-marketplace").display()
+            ),
+            "plugin add smurg@smurg".to_string(),
+        ]
+    );
+    assert_eq!(
+        calls(&agy),
+        [
+            "plugin uninstall smurg".to_string(),
+            format!("plugin install {}", e.home.join("agy-plugin").display()),
+        ]
+    );
+    for m in ["plugin.installed.codex", "plugin.installed.antigravity"] {
+        let text = std::fs::read_to_string(e.home.join(m)).unwrap();
+        assert_eq!(text.lines().next(), Some(env!("CARGO_PKG_VERSION")), "{m}");
+    }
+    assert!(!e.home.join("plugin.installed").exists());
+
+    // Codex sessions start now.
+    let o = smurg(&["session", "start", "--kind", "codex"]).await.unwrap();
+    assert!(o.status.success(), "{}", err_of(&o));
+    let s = e.live("codex-1").expect("codex-1");
+    e.wait_output(&s.id, "ready").await;
+
+    // One agent only; its JSON.
+    let o = smurg(&["--json", "plugin", "install", "--agent", "codex"])
+        .await
+        .unwrap();
+    assert!(o.status.success(), "{}", err_of(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["agents"][0]["agent"], "codex", "{v}");
+    assert_eq!(v["agents"][0]["installed"], true, "{v}");
+    assert_eq!(v["agents"].as_array().unwrap().len(), 1, "{v}");
+    assert!(v.get("installed").is_none(), "{v}");
+    assert_eq!(calls(&agy).len(), 2);
+    let o = smurg(&["plugin", "install", "--agent", "claude"]).await.unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        err_of(&o).contains("error: not_found: the command `") && err_of(&o).contains("SMURG_CLAUDE_BIN"),
+        "{}",
+        err_of(&o)
+    );
+
+    // The folders of each agent.
+    for (agent, dir) in [
+        ("codex", e.home.join("codex-marketplace")),
+        ("antigravity", e.home.join("agy-plugin")),
+        ("claude", e.home.join("marketplace/smurg")),
+    ] {
+        let o = smurg(&["plugin", "path", "--agent", agent]).await.unwrap();
+        assert_eq!(out_of(&o).trim(), dir.to_str().unwrap(), "{agent}");
+    }
+
+    // Uninstall: each agent's remove commands, and the markers are gone.
+    let o = smurg(&["plugin", "uninstall"]).await.unwrap();
+    assert!(o.status.success(), "{}{}", out_of(&o), err_of(&o));
+    assert!(
+        out_of(&o).contains("removed smurg@smurg from Codex"),
+        "{}",
+        out_of(&o)
+    );
+    assert!(
+        out_of(&o).contains("removed smurg from Antigravity"),
+        "{}",
+        out_of(&o)
+    );
+    let c = calls(&codex);
+    assert_eq!(
+        &c[c.len() - 2..],
+        ["plugin remove smurg@smurg", "plugin marketplace remove smurg"]
+    );
+    assert_eq!(calls(&agy).last().unwrap(), "plugin uninstall smurg");
+    assert!(!e.home.join("plugin.installed.codex").exists());
+    assert!(!e.home.join("plugin.installed.antigravity").exists());
+    let o = smurg(&["session", "start", "--kind", "codex"]).await.unwrap();
+    assert!(err_of(&o).contains("smurg setup"), "{}", err_of(&o));
 }

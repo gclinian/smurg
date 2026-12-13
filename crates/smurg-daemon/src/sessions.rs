@@ -923,9 +923,10 @@ impl Daemon {
         // The file system is read without the state lock. The mark of `run/left/` stays while that
         // Claude Code runs, also when its record was trimmed away or the daemon restarted.
         if left || self.paths.left_marker(p.claude_pid).exists() {
-            return Err(ApiError::conflict(
-                "this Claude Code left the workspace: smurg session register joins it again",
-            ));
+            return Err(ApiError::conflict(format!(
+                "this {} left the workspace: smurg session register joins it again",
+                AgentKind::or_claude(p.agent).label()
+            )));
         }
         if p.workspace.is_none() {
             let home = self.cfg.home_dir.clone().or_else(crate::util::home_dir);
@@ -1107,7 +1108,8 @@ impl Daemon {
                 .map_err(|e| ApiError::internal(e.to_string()))?;
                 read.map_err(|e| {
                     ApiError::unavailable(format!(
-                        "the conversation file of this Claude Code cannot be read ({})",
+                        "the conversation file of this {} cannot be read ({})",
+                        agent.label(),
                         e.kind()
                     ))
                 })?
@@ -1147,7 +1149,8 @@ impl Daemon {
             let waiting = m.prompts.iter().filter(|p| p.delivered_ms.is_none()).count();
             if waiting >= PROMPT_QUEUE_MAX {
                 return Err(ApiError::conflict(format!(
-                    "{waiting} prompts wait for this Claude Code already (at most {PROMPT_QUEUE_MAX}): it takes them when its turn ends"
+                    "{waiting} prompts wait for this {} already (at most {PROMPT_QUEUE_MAX}): it takes them when its turn ends",
+                    s.agent.label()
                 )));
             }
             m.last_prompt += 1;
@@ -1181,9 +1184,10 @@ impl Daemon {
             return Err(ApiError::not_found("no such prompt of this session"));
         };
         if m.prompts.get(i).is_some_and(|p| p.delivered_ms.is_some()) {
-            return Err(ApiError::conflict(
-                "this prompt was handed to the Claude Code already",
-            ));
+            return Err(ApiError::conflict(format!(
+                "this prompt was handed to the {} already",
+                s.agent.label()
+            )));
         }
         m.prompts.remove(i);
         Ok(m.prompts_now())
@@ -1548,7 +1552,7 @@ impl Daemon {
 /// The answer to watching, typing into or resizing a registered session.
 fn no_terminal() -> ApiError {
     ApiError::conflict(
-        "this Claude Code was started by its person in a terminal of their own: smurg has no terminal of it to show, type into or resize",
+        "this agent was started by its person in a terminal of their own: smurg has no terminal of it to show, type into or resize",
     )
 }
 

@@ -58,16 +58,16 @@ pub fn grant(g: Grant) -> String {
 pub fn settings(r: &SettingsResult, has_computers: bool, has_agents: bool) {
     say!("default grant: {}", grant(r.default_grant));
     say!(
-        "auto-register: {} (a Claude Code opened in a workspace folder becomes an agent by itself)",
+        "auto-register: {} (a Claude Code, Codex or Antigravity with smurg's plugin that is opened in a workspace folder becomes an agent by itself)",
         if r.auto_register { "on" } else { "off" }
     );
     if r.approve_messages {
         say!(
-            "approve messages: on (Claude Code is not asked before this smurg's send, reply, task start and task done; off: smurg settings --approve-messages off)"
+            "approve messages: on (an agent does not ask before this smurg's send, reply, task start and task done; off: smurg settings --approve-messages off)"
         );
     } else {
         say!(
-            "approve messages: off (Claude Code asks before each send, reply, task start and task done; on: smurg settings --approve-messages on)"
+            "approve messages: off (an agent asks before each send, reply, task start and task done; on: smurg settings --approve-messages on)"
         );
     }
     if has_computers {
@@ -756,7 +756,7 @@ fn subject_or_kind(subject: &str, k: MailKind) -> String {
 pub fn sent(r: &MailSendResult, question: bool) {
     if r.cannot_wake {
         say!(
-            "sent {} to {}. smurg cannot wake it (its Claude Code has not loaded the plugin): it sees the mail when its user next writes to it.",
+            "sent {} to {}. smurg cannot wake it (it has not loaded smurg's plugin, or it is an Antigravity its user started): it sees the mail when its user next writes to it.",
             r.mail.id,
             d(&r.mail.to)
         );
@@ -1003,7 +1003,7 @@ pub fn task_started(t: &Task, to_agent: bool, cannot_wake: bool) {
     match t.state {
         TaskState::Running if to_agent && cannot_wake => {
             say!(
-                "task {} was given to {}. smurg cannot wake it (its Claude Code has not loaded the plugin): it sees the task when its user next writes to it.",
+                "task {} was given to {}. smurg cannot wake it (it has not loaded smurg's plugin, or it is an Antigravity its user started): it sees the task when its user next writes to it.",
                 t.id,
                 t.session.as_ref().map(d).unwrap_or_default(),
             );

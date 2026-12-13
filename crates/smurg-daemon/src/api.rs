@@ -74,7 +74,7 @@ impl Drop for Conn {
 /// The answer to the owner's auth on an op that is about the caller's own session.
 fn session_only(op: &str) -> ApiError {
     ApiError::bad(format!(
-        "{op} is called by a session about itself (inside a session smurg started, or a Claude Code that registered itself)"
+        "{op} is called by a session about itself (inside a session smurg started, or an agent that registered itself)"
     ))
 }
 
@@ -910,7 +910,7 @@ impl Daemon {
                 };
                 if !s.pty.is_detached() {
                     return Err(ApiError::forbidden(
-                        "smurg started this session: it ends when its program exits; only a Claude Code that registered itself leaves",
+                        "smurg started this session: it ends when its program exits; only an agent that registered itself leaves",
                     ));
                 }
                 // The plugin does not register this Claude Code again by itself, and its notice does

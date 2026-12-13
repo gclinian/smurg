@@ -42,6 +42,10 @@ fn without_session_env(c: &mut std::process::Command) {
             c.env_remove(k);
         }
     }
+    // Never a real Codex or Antigravity (their commands may be on this computer's PATH): a test
+    // that wants one sets a stand-in after this.
+    c.env("SMURG_CODEX_BIN", "smurg-test-no-such-codex");
+    c.env("SMURG_AGY_BIN", "smurg-test-no-such-agy");
 }
 
 async fn relay() -> RelayHandle {
@@ -3848,7 +3852,7 @@ async fn task_to_a_remote_running_agent() {
     .await;
     b.wait_output(
         &b1.id,
-        "was given to a-box/quiet. smurg cannot wake it (its Claude Code has not loaded the plugin): it sees the task when its user next writes to it.",
+        "was given to a-box/quiet. smurg cannot wake it (it has not loaded smurg's plugin, or it is an Antigravity its user started): it sees the task when its user next writes to it.",
     )
     .await;
     task_in(&b, "remote-quiet", TaskState::Running).await;
@@ -4686,8 +4690,8 @@ async fn setup_from_nothing() {
         .unwrap()
         .to_string();
     line(&said, "todo workspace: none on this computer");
-    line(&said, "skip agent: not inside Claude Code");
-    line(&said, "skip wake: not inside Claude Code");
+    line(&said, "skip agent: not inside an agent");
+    line(&said, "skip wake: not inside an agent");
     // It speaks to the person who runs it, not to an agent.
     let default = line(
         &said,
@@ -4828,11 +4832,14 @@ async fn setup_from_nothing() {
     )
     .await;
     let said = text(&o);
-    line(&said, "fail claude: the command `claude` is not found");
+    line(
+        &said,
+        "fail agents: none of the commands `claude`, `codex`, `agy` was found",
+    );
     line(&said, "skip plugin:");
     line(&said, "ok login: Sam");
     assert!(
-        line(&said, "Next: ").contains("install Claude Code's claude command"),
+        line(&said, "Next: ").contains("install a coding agent (Claude Code, Codex or Antigravity)"),
         "{said}"
     );
 
@@ -4897,6 +4904,264 @@ async fn setup_from_nothing() {
     assert!(!home.join("plugin.installed").exists());
 
     drop(claude_code);
+    drop(_guard);
+    r.shutdown().await;
+}
+
+/// A stand-in for an agent's command (`claude`, `codex`, `agy`) that appends its arguments, one call
+/// per line, to `<dir>/<name>-calls` and succeeds.
+fn recording_agent(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
+    let calls = dir.join(format!("{name}-calls"));
+    let script = dir.join(name);
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", calls.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    (script, calls)
+}
+
+/// Section 7b: `smurg setup` installs smurg's plugin in each agent whose command is found (one line
+/// per agent, and a marker per agent), says nothing of an agent that is not there, fails its agent
+/// step only when no agent at all is found, installs again for an agent whose marker is of another
+/// smurg version (after an update), and `smurg uninstall` removes the plugin from every agent. Every
+/// agent here is a stand-in that records its calls.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn setup_installs_the_plugin_in_every_agent_found() {
+    let r = relay().await;
+    let tmp = tempfile::Builder::new().prefix("sa").tempdir_in("/tmp").unwrap();
+    let home = tmp.path().join("h");
+    let fake_home = tmp.path().join("fh");
+    let proj = tmp.path().join("p");
+    let bin = tmp.path().join("bin");
+    for d in [&home, &fake_home, &proj, &bin] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(
+        home.join("config.json"),
+        serde_json::json!({"machine_name": "a-box", "relay": r.url}).to_string(),
+    )
+    .unwrap();
+    let (claude, claude_calls) = recording_agent(&bin, "claude");
+    let (codex, codex_calls) = recording_agent(&bin, "codex");
+    let (agy, agy_calls) = recording_agent(&bin, "agy");
+    let missing = tmp.path().join("missing").to_string_lossy().into_owned();
+    let _guard = StopGuard {
+        home: home.clone(),
+        fake_home: fake_home.clone(),
+    };
+    let run = |args: Vec<&str>, agents: [Option<&PathBuf>; 3]| {
+        let (home, fake_home, proj, missing) =
+            (home.clone(), fake_home.clone(), proj.clone(), missing.clone());
+        let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+        let agents: Vec<String> = agents
+            .iter()
+            .map(|a| a.map_or(missing.clone(), |p| p.to_string_lossy().into_owned()))
+            .collect();
+        async move {
+            let mut c = tokio::process::Command::new(SMURG);
+            without_session_env(c.as_std_mut());
+            c.args(&args)
+                .current_dir(&proj)
+                .env("SMURG_HOME", &home)
+                .env("HOME", &fake_home)
+                .env("SMURG_CLAUDE_BIN", &agents[0])
+                .env("SMURG_CODEX_BIN", &agents[1])
+                .env("SMURG_AGY_BIN", &agents[2]);
+            c.output().await.unwrap()
+        }
+    };
+    let all = [Some(&claude), Some(&codex), Some(&agy)];
+    let calls = |p: &Path| -> Vec<String> {
+        std::fs::read_to_string(p)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+    let has = |said: &str, want: &str| {
+        assert!(said.lines().any(|l| l == want), "no line {want:?} in:\n{said}");
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    let marker = |agent: &str| {
+        let name = if agent == "claude" {
+            "plugin.installed".to_string()
+        } else {
+            format!("plugin.installed.{agent}")
+        };
+        std::fs::read_to_string(home.join(name)).ok()
+    };
+
+    // All three: a line each for the command and for the plugin, and a marker each.
+    let o = run(vec!["setup"], all).await;
+    let said = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{said}");
+    println!("--- setup, all three agents found:\n{said}");
+    has(&said, &format!("ok claude: {}", claude.display()));
+    has(&said, &format!("ok codex: {}", codex.display()));
+    has(&said, &format!("ok agy: {}", agy.display()));
+    has(
+        &said,
+        "done plugin: installed for Claude Code (user scope) (in each Claude Code that is open, type /reload-plugins, or start a new one)",
+    );
+    has(
+        &said,
+        "done plugin: installed for Codex. A Codex that is open loads it at its next start. At that start Codex asks to trust smurg's hooks (\"Hooks need review\"): choose \"Trust all and continue\"",
+    );
+    has(
+        &said,
+        "done plugin: installed for Antigravity. An Antigravity that is open loads it at its next start",
+    );
+    assert_eq!(said.matches("Hooks need review").count(), 1, "{said}");
+    assert!(!said.contains("fail "), "{said}");
+    assert_eq!(
+        calls(&claude_calls),
+        [
+            "plugin marketplace remove smurg".to_string(),
+            format!("plugin marketplace add {}", home.join("marketplace").display()),
+            "plugin install smurg@smurg --scope user".to_string(),
+        ]
+    );
+    assert_eq!(
+        calls(&codex_calls),
+        [
+            "plugin marketplace remove smurg".to_string(),
+            format!(
+                "plugin marketplace add {}",
+                home.join("codex-marketplace").display()
+            ),
+            "plugin add smurg@smurg".to_string(),
+        ]
+    );
+    assert_eq!(
+        calls(&agy_calls),
+        [
+            "plugin uninstall smurg".to_string(),
+            format!("plugin install {}", home.join("agy-plugin").display()),
+        ]
+    );
+    for a in ["claude", "codex", "antigravity"] {
+        let m = marker(a).unwrap_or_else(|| panic!("no marker for {a}"));
+        assert!(m.starts_with(&format!("{version}\n")), "{a}: {m}");
+    }
+    assert!(
+        home.join("codex-marketplace/plugins/smurg/hooks/hooks.json")
+            .is_file()
+    );
+    assert!(home.join("agy-plugin/hooks.json").is_file());
+    let next = said.lines().find(|l| l.starts_with("Next: ")).unwrap();
+    assert!(next.contains("confirm the code"), "{said}");
+
+    // Again: nothing is installed twice; the JSON carries one step per agent.
+    for p in [&claude_calls, &codex_calls, &agy_calls] {
+        std::fs::remove_file(p).unwrap();
+    }
+    let o = run(vec!["setup"], all).await;
+    let said = text(&o);
+    has(&said, "ok plugin: installed for Claude Code");
+    has(&said, "ok plugin: installed for Codex");
+    has(&said, "ok plugin: installed for Antigravity");
+    let o = run(vec!["--json", "setup"], all).await;
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let steps = v["steps"].as_array().unwrap();
+    for (step, agent) in [("claude", "claude"), ("codex", "codex"), ("agy", "antigravity")] {
+        assert!(
+            steps
+                .iter()
+                .any(|s| s["step"] == step && s["state"] == "ok" && s["agent"] == agent),
+            "{v}"
+        );
+        assert!(
+            steps
+                .iter()
+                .any(|s| s["step"] == "plugin" && s["state"] == "ok" && s["agent"] == agent),
+            "{v}"
+        );
+    }
+    for p in [&claude_calls, &codex_calls, &agy_calls] {
+        assert!(!p.exists(), "{:?}", calls(p));
+    }
+
+    // After an update: a marker of another version installs again for that agent only.
+    std::fs::write(home.join("plugin.installed.codex"), "0.0.1\n/elsewhere\n").unwrap();
+    let o = run(vec!["setup"], all).await;
+    let said = text(&o);
+    assert!(
+        said.lines()
+            .any(|l| l.starts_with("done plugin: installed for Codex.")),
+        "{said}"
+    );
+    has(&said, "ok plugin: installed for Claude Code");
+    has(&said, "ok plugin: installed for Antigravity");
+    assert_eq!(calls(&codex_calls).last().unwrap(), "plugin add smurg@smurg");
+    assert!(!claude_calls.exists() && !agy_calls.exists());
+    assert!(marker("codex").unwrap().starts_with(&format!("{version}\n")));
+
+    // Only Codex: no line for the others, and no failed step for them.
+    std::fs::remove_file(home.join("plugin.installed.codex")).unwrap();
+    let o = run(vec!["setup"], [None, Some(&codex), None]).await;
+    let said = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{said}");
+    println!("--- setup, only Codex found:\n{said}");
+    has(&said, &format!("ok codex: {}", codex.display()));
+    assert!(
+        said.lines()
+            .any(|l| l.starts_with("done plugin: installed for Codex.")),
+        "{said}"
+    );
+    for gone in ["claude:", "agy:", "agents:", "for Claude Code", "for Antigravity"] {
+        assert!(!said.contains(gone), "{gone} in:\n{said}");
+    }
+    assert!(!said.lines().any(|l| l.starts_with("fail ")), "{said}");
+
+    // No agent at all: the one failed step, and the `Next:` line says to install one.
+    let o = run(vec!["setup"], [None, None, None]).await;
+    let said = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{said}");
+    has(
+        &said,
+        "fail agents: none of the commands `claude`, `codex`, `agy` was found: the plugin and the sessions smurg starts need one of them",
+    );
+    has(&said, "skip plugin: without an agent's command");
+    has(&said, "ready: no");
+
+    // `smurg plugin uninstall --agent antigravity` runs only Antigravity's remove command.
+    for p in [&claude_calls, &codex_calls, &agy_calls] {
+        let _ = std::fs::remove_file(p);
+    }
+    let o = run(vec!["plugin", "uninstall", "--agent", "antigravity"], all).await;
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(calls(&agy_calls), ["plugin uninstall smurg"]);
+    assert!(!claude_calls.exists() && !codex_calls.exists());
+    assert!(marker("antigravity").is_none());
+    assert!(marker("codex").is_some());
+
+    // `smurg uninstall` takes it out of every agent, and says so per agent.
+    std::fs::remove_file(&agy_calls).unwrap();
+    let o = run(vec!["uninstall", "--yes", "--keep-command", "--json"], all).await;
+    assert!(o.status.success(), "{}", text(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["plugin"], "removed", "{v}");
+    assert_eq!(
+        v["agents"],
+        serde_json::json!([
+            {"agent": "claude", "plugin": "removed"},
+            {"agent": "codex", "plugin": "removed"},
+            {"agent": "antigravity", "plugin": "removed"},
+        ]),
+        "{v}"
+    );
+    assert_eq!(
+        calls(&claude_calls),
+        ["plugin uninstall smurg@smurg", "plugin marketplace remove smurg"]
+    );
+    assert_eq!(
+        calls(&codex_calls),
+        ["plugin remove smurg@smurg", "plugin marketplace remove smurg"]
+    );
+    assert_eq!(calls(&agy_calls), ["plugin uninstall smurg"]);
+    assert!(!home.exists());
     drop(_guard);
     r.shutdown().await;
 }
@@ -5056,7 +5321,7 @@ async fn join_keeps_trying_in_the_background() {
     // A person in a terminal of their own is spoken to; an agent is told what to tell its user.
     assert!(
         said.contains(
-            "Next: your computer a-box must allow this one (there: smurg inbox, or ask the Claude Code there). Then run: "
+            "Next: your computer a-box must allow this one (there: smurg inbox, or ask an agent there). Then run: "
         ),
         "{said}"
     );
@@ -5076,7 +5341,7 @@ async fn join_keeps_trying_in_the_background() {
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert!(
         v["next"]["text"].as_str().unwrap().starts_with(
-            "tell your user: their computer a-box must allow this one (there: smurg inbox, or ask the Claude Code there)"
+            "tell your user: their computer a-box must allow this one (there: smurg inbox, or ask an agent there)"
         ),
         "{v}"
     );

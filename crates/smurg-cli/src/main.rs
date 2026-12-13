@@ -43,7 +43,7 @@ pub const SKILL_STUB: &str = include_str!("../skill/SKILL.md");
 #[command(
     name = "smurg",
     version,
-    about = "smurg: Claude Code agents that talk to each other and give each other tasks, across computers",
+    about = "smurg: coding agents (Claude Code, Codex, Antigravity) that talk to each other and give each other tasks, across computers",
     disable_help_subcommand = false
 )]
 struct Cli {
@@ -59,13 +59,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Set smurg up on this computer: start the daemon, install the plugin, start the login, make this
-    /// Claude Code an agent, and say what is left. Run it again after each step.
+    /// Set smurg up on this computer: start the daemon, install the plugin in each agent found (Claude
+    /// Code, Codex, Antigravity), start the login, make the agent that runs it an agent of the
+    /// workspace, and say what is left. Run it again after each step.
     Setup {
         /// Wait for the login or a join (seconds; 90 without a value, at most 110).
         #[arg(long, value_name = "SECS", num_args = 0..=1)]
         wait: Option<Option<u64>>,
-        /// The session name of this Claude Code as an agent (claude-1 … when left out).
+        /// The session name of the agent that runs it (claude-1, codex-1 … when left out).
         #[arg(long)]
         name: Option<String>,
     },
@@ -163,11 +164,11 @@ enum Cmd {
     /// This machine's settings: the default grant, auto-register, the approval of agents' messages
     /// and what the other computers of your account may do here.
     Settings {
-        /// A Claude Code opened in a workspace folder becomes an agent by itself.
+        /// A Claude Code, Codex or Antigravity opened in a workspace folder becomes an agent by itself.
         #[arg(long, value_name = "on|off")]
         auto_register: Option<OnOff>,
-        /// The plugin lets an agent's own send, reply, task start and task done run without Claude
-        /// Code's question.
+        /// The plugin lets an agent's own send, reply, task start and task done run without the agent's
+        /// permission question.
         #[arg(long, value_name = "on|off")]
         approve_messages: Option<OnOff>,
         /// Which other computers logged in to your account may use this one: allow (every one you did
@@ -225,16 +226,18 @@ enum Cmd {
     /// The guides built into this executable.
     #[command(subcommand)]
     Skills(SkillsCmd),
-    /// The Claude Code hook entry (used by the smurg plugin).
+    /// The hook entry of the agents (used by the smurg plugin; `--agent codex|antigravity` for those).
     Hook {
         /// The hook event, or `wait` (the background hook that wakes a registered session).
         event: String,
     },
-    /// The smurg plugin for a Claude Code you started yourself (`smurg setup` installs it).
+    /// The smurg plugin for the agents you start yourself: Claude Code, Codex, Antigravity (`smurg
+    /// setup` installs it).
     #[command(subcommand)]
     Plugin(PluginCmd),
-    /// Take smurg off this computer: stop the daemon, remove the plugin from Claude Code, delete the
-    /// state folder and this command. Without `--yes` it only says what it would do.
+    /// Take smurg off this computer: stop the daemon, remove the plugin from each agent (Claude Code,
+    /// Codex, Antigravity), delete the state folder and this command. Without `--yes` it only says
+    /// what it would do.
     Uninstall {
         /// Do it (without this, nothing is changed).
         #[arg(long)]
@@ -355,12 +358,13 @@ enum SessionCmd {
     },
     /// The sessions of this machine.
     List,
-    /// End a session. A Claude Code that registered itself is only taken off the list.
+    /// End a session. An agent that registered itself is only taken off the list.
     Close {
         /// The session (name or id).
         session: String,
     },
-    /// Inside a Claude Code you started yourself: make it an agent of the workspace.
+    /// Inside a Claude Code, Codex or Antigravity you started yourself: make it an agent of the
+    /// workspace.
     Register {
         /// The session name, the last part of its address (claude-1 … when left out).
         #[arg(long)]
@@ -371,19 +375,34 @@ enum SessionCmd {
     },
     /// Inside a session: its address, workspace and status.
     Me,
-    /// Inside a Claude Code that registered itself: stop being an agent.
+    /// Inside an agent that registered itself: stop being an agent.
     Leave,
 }
 
 #[derive(Subcommand)]
 enum PluginCmd {
-    /// Install the plugin in Claude Code for your user (`claude plugin install smurg@smurg`; `smurg
-    /// setup` does it too).
-    Install,
-    /// Remove it again.
-    Uninstall,
-    /// Print the plugin's folder, for one session: claude --plugin-dir "$(smurg plugin path)".
-    Path,
+    /// Install the plugin for your user in each agent whose command is found: Claude Code (`claude
+    /// plugin install smurg@smurg`), Codex (`codex plugin add smurg@smurg`) and Antigravity (`agy
+    /// plugin install`). `smurg setup` does it too.
+    Install {
+        /// Only this agent.
+        #[arg(long, value_name = "claude|codex|antigravity")]
+        agent: Option<AgentArg>,
+    },
+    /// Remove it again from each agent whose command is found.
+    Uninstall {
+        /// Only this agent.
+        #[arg(long, value_name = "claude|codex|antigravity")]
+        agent: Option<AgentArg>,
+    },
+    /// Print the plugin's folder. Claude Code (the default), for one session: claude --plugin-dir
+    /// "$(smurg plugin path)". Codex: the marketplace folder (codex plugin marketplace add).
+    /// Antigravity: the plugin folder (agy plugin install).
+    Path {
+        /// The agent whose folder to print.
+        #[arg(long, value_name = "claude|codex|antigravity")]
+        agent: Option<AgentArg>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -756,7 +775,7 @@ fn need_session(what: &str) -> Result<(), CliError> {
         )
     } else {
         format!(
-            "`smurg {what}` runs inside a session smurg started, or inside a Claude Code that registered itself (`smurg session register`)"
+            "`smurg {what}` runs inside a session smurg started, or inside a Claude Code, Codex or Antigravity that registered itself (`smurg session register`)"
         )
     };
     Err(CliError::new(ErrorCode::BadRequest, message))
@@ -839,16 +858,17 @@ fn session_register(
     Ok(())
 }
 
-/// `smurg plugin …`: the plugin for a person's own Claude Code.
+/// `smurg plugin …`: the plugin for the agents a person starts themselves (Claude Code, Codex,
+/// Antigravity).
 fn plugin_cmd(cmd: PluginCmd, json: bool) -> Result<(), CliError> {
     // The standing check of the people commands (section 3 rule 5): a session that works for another
     // member may not change the plugin. `path` only reads. When the daemon runs, one owner-token round
     // trip follows also without a session, so that the daemon's process check refuses a process of a
     // `member` session that dropped its session variables (no daemon op guards these commands).
-    if !matches!(cmd, PluginCmd::Path) {
+    if !matches!(cmd, PluginCmd::Path { .. }) {
         let checked = Client::connect().and_then(|mut c| {
             c.require_owner_standing(match cmd {
-                PluginCmd::Install => "plugin install",
+                PluginCmd::Install { .. } => "plugin install",
                 _ => "plugin uninstall",
             })?;
             match c.call(StatusParams {}) {
@@ -867,13 +887,16 @@ fn plugin_cmd(cmd: PluginCmd, json: bool) -> Result<(), CliError> {
     }
     // Inside a session the state directory is the one of the daemon the session belongs to.
     let paths = smurg_daemon::StatePaths::new(client::daemon_state_dir()?);
-    let claude = setup::claude_command();
     match cmd {
-        PluginCmd::Path => {
+        PluginCmd::Path { agent } => {
+            let agent = agent.map_or(AgentKind::Claude, AgentArg::kind);
             let exe = std::env::current_exe()?;
             smurg_daemon::util::private_dir(&paths.root)?;
-            smurg_daemon::plugin::write_marketplace(&paths, &exe.to_string_lossy(), SKILL_STUB)?;
-            let dir = paths.marketplace_plugin();
+            smurg_daemon::plugin::write_for(&paths, agent, &exe.to_string_lossy(), SKILL_STUB)?;
+            let dir = match agent {
+                AgentKind::Claude => paths.marketplace_plugin(),
+                other => paths.agent_install_dir(other),
+            };
             if json {
                 print_json(&serde_json::json!({ "path": dir }))
             } else {
@@ -881,58 +904,147 @@ fn plugin_cmd(cmd: PluginCmd, json: bool) -> Result<(), CliError> {
                 Ok(())
             }
         }
-        PluginCmd::Install => {
-            let r = setup::install_plugin(&claude)?;
-            if json {
-                return print_json(
-                    &serde_json::json!({ "installed": r.plugin, "marketplace": r.marketplace }),
-                );
-            }
-            for line in &r.lines {
-                say!("  claude: {line}");
-            }
-            say!(
-                "installed {} for your user (from {})",
-                r.plugin,
-                r.marketplace.display()
-            );
-            say!(
-                "A Claude Code opened in a workspace folder becomes an agent by itself once the plugin is loaded"
-            );
-            say!("(/reload-plugins or a new Claude Code); `smurg setup` registers the one that runs it.");
-            Ok(())
-        }
-        PluginCmd::Uninstall => {
-            let plugin = format!("smurg@{}", smurg_daemon::plugin::MARKETPLACE_NAME);
-            // The same way as the install: Claude Code's own variables removed, stdin closed, at most
-            // 20 s per call.
-            let run = |args: &[&str]| -> Result<bool, CliError> {
-                let (ok, lines) = setup::run_claude(&claude, args).map_err(|e| {
-                    CliError::new(
-                        ErrorCode::NotFound,
-                        format!("{e}. Install it, or set SMURG_CLAUDE_BIN to its full path"),
-                    )
-                })?;
-                if !json {
-                    for line in lines {
-                        say!("  claude: {line}");
+        PluginCmd::Install { agent } => {
+            let agents = plugin_targets(agent)?;
+            let mut out = serde_json::Map::new();
+            let mut list = Vec::new();
+            let mut failed: Option<CliError> = None;
+            for a in &agents {
+                match setup::install_agent(a.agent, &a.command) {
+                    Ok(r) => {
+                        if a.agent == AgentKind::Claude {
+                            out.insert("installed".into(), r.plugin.clone().into());
+                            out.insert("marketplace".into(), serde_json::json!(r.marketplace));
+                        }
+                        list.push(serde_json::json!({
+                            "agent": a.agent,
+                            "installed": true,
+                            "plugin": r.plugin,
+                            "folder": r.marketplace,
+                        }));
+                        if json {
+                            continue;
+                        }
+                        for line in &r.lines {
+                            say!("  {}: {line}", a.agent.command());
+                        }
+                        say!(
+                            "installed {} for {} (from {})",
+                            r.plugin,
+                            a.agent.label(),
+                            r.marketplace.display()
+                        );
+                        match a.agent {
+                            AgentKind::Claude => {
+                                say!(
+                                    "A Claude Code opened in a workspace folder becomes an agent by itself once the plugin is loaded"
+                                );
+                                say!(
+                                    "(/reload-plugins or a new Claude Code); `smurg setup` registers the one that runs it."
+                                );
+                            }
+                            AgentKind::Codex => {
+                                say!(
+                                    "A Codex that is open loads it at its next start. {}.",
+                                    setup::CODEX_TRUST
+                                );
+                            }
+                            AgentKind::Antigravity => {
+                                say!("An Antigravity that is open loads it at its next start.");
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        list.push(serde_json::json!({
+                            "agent": a.agent,
+                            "installed": false,
+                            "error": e.message,
+                        }));
+                        failed.get_or_insert(CliError::new(
+                            e.code,
+                            format!("{}: {}", a.agent.label(), e.message),
+                        ));
                     }
                 }
-                Ok(ok)
-            };
-            let a = run(&["plugin", "uninstall", &plugin])?;
-            let b = run(&[
-                "plugin",
-                "marketplace",
-                "remove",
-                smurg_daemon::plugin::MARKETPLACE_NAME,
-            ])?;
-            let _ = std::fs::remove_file(paths.plugin_installed());
-            if json {
-                return print_json(&serde_json::json!({ "uninstalled": a, "marketplace_removed": b }));
             }
-            say!("removed {plugin}");
+            if json {
+                out.insert("agents".into(), list.into());
+                print_json(&serde_json::Value::Object(out))?;
+            }
+            failed.map_or(Ok(()), Err)
+        }
+        PluginCmd::Uninstall { agent } => {
+            let agents = plugin_targets(agent)?;
+            let mut out = serde_json::Map::new();
+            let mut list = Vec::new();
+            for a in &agents {
+                // The same way as the install: agents' own variables removed, stdin closed, at most
+                // 20 s per call.
+                let r = setup::uninstall_agent(a.agent, &a.command).map_err(|e| {
+                    CliError::new(
+                        ErrorCode::NotFound,
+                        format!(
+                            "{e}. Install it, or set {} to its full path",
+                            smurg_daemon::Config::agent_bin_var(a.agent)
+                        ),
+                    )
+                })?;
+                let plugin = setup::plugin_name(a.agent);
+                let removed = r.ok.first().copied().unwrap_or(false);
+                let market = r.ok.get(1).copied();
+                if a.agent == AgentKind::Claude {
+                    out.insert("uninstalled".into(), removed.into());
+                    out.insert("marketplace_removed".into(), market.unwrap_or(false).into());
+                }
+                let mut one = serde_json::json!({ "agent": a.agent, "uninstalled": removed });
+                if let Some(m) = market {
+                    one["marketplace_removed"] = m.into();
+                }
+                list.push(one);
+                if !json {
+                    for line in &r.lines {
+                        say!("  {}: {line}", a.agent.command());
+                    }
+                    say!("removed {plugin} from {}", a.agent.label());
+                }
+            }
+            if json {
+                out.insert("agents".into(), list.into());
+                return print_json(&serde_json::Value::Object(out));
+            }
             Ok(())
+        }
+    }
+}
+
+/// The agents `smurg plugin install|uninstall` works on: the one of `--agent` (its command must be
+/// found), else each whose command is found (at least one).
+fn plugin_targets(agent: Option<AgentArg>) -> Result<Vec<setup::FoundAgent>, CliError> {
+    match agent.map(AgentArg::kind) {
+        Some(a) => {
+            let command = setup::agent_command(a);
+            match setup::find_command(&command) {
+                Some(path) => Ok(vec![setup::FoundAgent {
+                    agent: a,
+                    command,
+                    path,
+                }]),
+                None => Err(CliError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "the command `{command}` is not found: install {}, or set {} to its full path",
+                        a.label(),
+                        smurg_daemon::Config::agent_bin_var(a)
+                    ),
+                )),
+            }
+        }
+        None => {
+            let found = setup::found_agents();
+            if found.is_empty() {
+                return Err(CliError::new(ErrorCode::NotFound, setup::NO_AGENT));
+            }
+            Ok(found)
         }
     }
 }

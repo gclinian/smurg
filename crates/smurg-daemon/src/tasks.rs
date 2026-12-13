@@ -666,7 +666,7 @@ impl Daemon {
             });
         };
         if sess.kind != SessionKind::Claude {
-            return Err(ApiError::bad(format!("{addr} is not a Claude Code agent")));
+            return Err(ApiError::bad(format!("{addr} is not an agent (it is a shell)")));
         }
         if requester == Some(agent.session) {
             return Err(ApiError::bad("you cannot give a task to yourself"));
