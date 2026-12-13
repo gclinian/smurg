@@ -1,20 +1,35 @@
 //! Windows: folder handles that pin the path, and `FILE_FLAG_OPEN_REPARSE_POINT` on every open.
 //!
 //! The standard library has no call that opens a name relative to a folder handle on Windows, so
-//! every call here names a full path: the path of an open [`Dir`] plus one name. What makes that as
-//! safe as the Unix `*at` calls:
+//! every call here names a full path: the path of an open [`Dir`] plus one name. What makes that
+//! nearly as safe as the Unix `*at` calls, and where it falls short:
 //!
-//! - **The path cannot change under us.** A [`Dir`] keeps a handle of its folder and of every folder
-//!   above it up to the root, each opened without `FILE_SHARE_DELETE`. Renaming, moving or deleting a
-//!   folder needs a handle with `DELETE` access to it, which Windows refuses while ours is open; so no
-//!   folder on the way can be swapped for a link (or anything else) until the call is done. (On NTFS a
-//!   folder can also not be renamed while anything below it is open.)
+//! - **The folders on the way stay where they are.** A [`Dir`] keeps a handle of its folder and of
+//!   every folder above it up to the root, each opened without `FILE_SHARE_DELETE`. Renaming, moving
+//!   or deleting a folder needs a handle with `DELETE` access to it, which Windows refuses while ours
+//!   is open; so no folder on the way can be renamed, moved or deleted while we hold it.
+//! - **A held folder that becomes a link is noticed.** A held handle does not stop one thing: another
+//!   program can turn an *empty* folder into a junction or mount point in place (setting a reparse
+//!   point needs only write access to the folder's data or attributes, and sharing modes do not cover
+//!   attributes). A folder that contains a folder we hold is not empty, so this can only happen to the
+//!   deepest folder we hold. Every call that names a path through held folders therefore checks the
+//!   handles it already holds, before the call and again after it, and refuses with the link error
+//!   when one of them has become a reparse point. Opening the folders without `FILE_SHARE_WRITE`
+//!   would not help: it does not cover attribute access, and Windows opens the target folder of every
+//!   rename with write access, so our own atomic writes (and other programs' moves into the folder)
+//!   would fail.
+//! - **What is left.** A program running as the same account that makes the folder a junction just
+//!   before one of our calls opens the path, and turns it back into a folder before our check after
+//!   the call, makes that one call act on the junction's target: a read returns that file, a write or
+//!   create can leave a file there. It has to make both changes in the short time between our check
+//!   before and our check after one call. The Unix code has no such gap.
 //! - **No link is followed.** Every open uses `FILE_FLAG_OPEN_REPARSE_POINT`, which opens a reparse
 //!   point itself instead of what it points to, and the handle's attributes are checked: an entry with
 //!   `FILE_ATTRIBUTE_REPARSE_POINT` counts as a link, whatever its kind (a symbolic link, a junction, a
 //!   mount point, an app execution alias, a cloud placeholder of OneDrive and the like, a
 //!   deduplicated file). Such an entry is never walked through and never read or written; a
-//!   folder or file inside a synced cloud folder is therefore not served.
+//!   folder or file inside a synced cloud folder is therefore not served. A workspace inside a folder
+//!   that OneDrive (or another cloud sync program) keeps in sync may not work.
 //! - **Identity** is the volume serial number and the 64-bit file index of
 //!   `GetFileInformationByHandle` (through the `winapi-util` crate; this crate has no `unsafe` code).
 //!   On ReFS a file id has 128 bits and the 64-bit index may not be unique; the root check and the
@@ -86,8 +101,8 @@ const EPOCH_DIFFERENCE_TICKS: u64 = 116_444_736_000_000_000;
 const COARSE_TIME_MS: u64 = 2_000;
 
 /// An open folder: its handle, its path, and (through `parent`) the handles of every folder above it
-/// up to the root. None of them shares `DELETE`, so the path stays the path of this folder while the
-/// value lives.
+/// up to the root. None of them shares `DELETE`, so none can be renamed, moved or deleted while the
+/// value lives; [`Dir::guarded`] notices one that became a reparse point.
 #[derive(Debug, Clone)]
 pub(crate) struct Dir(Arc<Inner>);
 
@@ -95,7 +110,7 @@ pub(crate) struct Dir(Arc<Inner>);
 struct Inner {
     file: File,
     path: PathBuf,
-    _parent: Option<Dir>,
+    parent: Option<Dir>,
 }
 
 impl Dir {
@@ -105,6 +120,29 @@ impl Dir {
 
     fn child(&self, name: &OsStr) -> PathBuf {
         self.0.path.join(name)
+    }
+
+    /// Checks on the handles already open (`GetFileInformationByHandle` reports the current
+    /// attributes) that this folder and every folder above it is still a folder and no reparse point.
+    fn check_held(&self) -> io::Result<()> {
+        let mut next = Some(self);
+        while let Some(d) = next {
+            if meta_of(&d.0.file)?.kind != Kind::Dir {
+                return Err(link_error());
+            }
+            next = d.0.parent.as_ref();
+        }
+        Ok(())
+    }
+
+    /// Runs one call that names a path through this folder, with [`Dir::check_held`] before and after
+    /// it. A folder that became a reparse point during the call turns any result into the link error
+    /// (what the call did through it is not undone: see the module docs).
+    fn guarded<T>(&self, call: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        self.check_held()?;
+        let result = call();
+        self.check_held()?;
+        result
     }
 }
 
@@ -188,7 +226,7 @@ pub(crate) fn open_root(path: &Path) -> io::Result<Dir> {
     Ok(Dir(Arc::new(Inner {
         file,
         path: path.to_path_buf(),
-        _parent: None,
+        parent: None,
     })))
 }
 
@@ -219,11 +257,11 @@ impl Dir {
     /// `NotADirectory`. The new value keeps this one (and so every folder above) open.
     pub(crate) fn open_dir(&self, name: &OsStr) -> io::Result<Dir> {
         let path = self.child(name);
-        let file = open_dir_path(&path)?;
+        let file = self.guarded(|| open_dir_path(&path))?;
         Ok(Dir(Arc::new(Inner {
             file,
             path,
-            _parent: Some(self.clone()),
+            parent: Some(self.clone()),
         })))
     }
 
@@ -231,74 +269,85 @@ impl Dir {
     /// does not exist. It opens the entry for its attributes only, which other programs' sharing
     /// modes never refuse.
     pub(crate) fn stat_at(&self, name: &OsStr) -> io::Result<Option<Meta>> {
-        let opened = OpenOptions::new()
-            .access_mode(FILE_READ_ATTRIBUTES)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(self.child(name));
-        match opened {
-            Ok(f) => meta_of(&f).map(Some),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
+        self.guarded(|| {
+            let opened = OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(self.child(name));
+            match opened {
+                Ok(f) => meta_of(&f).map(Some),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        })
     }
 
     /// Opens the file `name` for reading; a reparse point is opened itself (the caller checks the
     /// handle's kind and refuses it).
     pub(crate) fn open_file(&self, name: &OsStr) -> io::Result<File> {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(self.child(name))
+        self.guarded(|| {
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(self.child(name))
+        })
     }
 
     /// Creates the new file `name` for writing; fails when anything (also a link) has that name.
-    /// `keep` are the attributes of the file it will replace.
+    /// `keep` are the attributes of the file it will replace. When the check after the open fails,
+    /// the handle is dropped before anything is written to it (an empty file may be left behind).
     pub(crate) fn create_new(&self, name: &OsStr, keep: Option<u32>) -> io::Result<File> {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .attributes(keep.unwrap_or(0) & KEEP_ATTRIBUTES)
-            .open(self.child(name))
+        self.guarded(|| {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .attributes(keep.unwrap_or(0) & KEEP_ATTRIBUTES)
+                .open(self.child(name))
+        })
     }
 
     /// Creates the folder `name`.
     pub(crate) fn mkdir(&self, name: &OsStr) -> io::Result<()> {
-        std::fs::create_dir(self.child(name))
+        self.guarded(|| std::fs::create_dir(self.child(name)))
     }
 
     /// Renames `from` in this folder to `to` in `to_dir`, replacing a file there. The standard
     /// library renames a reparse point itself, never its target.
     pub(crate) fn rename(&self, from: &OsStr, to_dir: &Dir, to: &OsStr) -> io::Result<()> {
-        std::fs::rename(self.child(from), to_dir.child(to))
+        self.guarded(|| to_dir.guarded(|| std::fs::rename(self.child(from), to_dir.child(to))))
     }
 
     /// Renames without replacing: `AlreadyExists` when `to` exists. Check, then rename (see the module
     /// docs for the gap between the two).
     pub(crate) fn rename_noreplace(&self, from: &OsStr, to_dir: &Dir, to: &OsStr) -> io::Result<()> {
         let target = to_dir.child(to);
-        match std::fs::symlink_metadata(&target) {
-            Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => std::fs::rename(self.child(from), target),
-            Err(e) => Err(e),
-        }
+        self.guarded(|| {
+            to_dir.guarded(|| match std::fs::symlink_metadata(&target) {
+                Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => std::fs::rename(self.child(from), &target),
+                Err(e) => Err(e),
+            })
+        })
     }
 
     /// Removes the entry `name` itself: a link or junction is removed, never what it points to. An
     /// entry with the folder attribute (a folder, or a link or junction to one) is removed as a folder
     /// (a real folder must be empty).
     pub(crate) fn remove(&self, name: &OsStr, meta: &Meta) -> io::Result<()> {
-        if meta.dir_attr {
-            std::fs::remove_dir(self.child(name))
-        } else {
-            std::fs::remove_file(self.child(name))
-        }
+        self.guarded(|| {
+            if meta.dir_attr {
+                std::fs::remove_dir(self.child(name))
+            } else {
+                std::fs::remove_file(self.child(name))
+            }
+        })
     }
 
     /// Removes the file `name` (a temporary file after a failed write).
     pub(crate) fn remove_file(&self, name: &OsStr) -> io::Result<()> {
-        std::fs::remove_file(self.child(name))
+        self.guarded(|| std::fs::remove_file(self.child(name)))
     }
 
     /// Nothing to do on Windows (see the module docs).
@@ -308,9 +357,11 @@ impl Dir {
     /// the listing itself carries (no file is opened for it; its identity is not known and left zero).
     /// Windows lists the long names, never the short 8.3 aliases.
     pub(crate) fn entries(&self) -> io::Result<Vec<(OsString, Option<Meta>)>> {
-        std::fs::read_dir(self.path())?
-            .map(|e| e.map(|e| (e.file_name(), e.metadata().ok().map(|m| meta_of_listing(&m)))))
-            .collect()
+        self.guarded(|| {
+            std::fs::read_dir(self.path())?
+                .map(|e| e.map(|e| (e.file_name(), e.metadata().ok().map(|m| meta_of_listing(&m)))))
+                .collect()
+        })
     }
 }
 
@@ -332,6 +383,20 @@ fn meta_of_listing(m: &std::fs::Metadata) -> Meta {
             mtime: i128::from(written),
             ctime: i128::from(m.creation_time()),
         },
+    }
+}
+
+/// A path as people write it: `C:\x` for `\\?\C:\x` and `\\server\share` for
+/// `\\?\UNC\server\share` (the verbatim form `canonicalize` gives). For messages only; the
+/// crate keeps the verbatim form inside (Windows then takes every name literally).
+pub(crate) fn user_path(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => p.to_path_buf(),
     }
 }
 
@@ -476,6 +541,91 @@ pub(crate) fn is_listed_name(parent: &Path, name: &str) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_paths_have_no_verbatim_prefix() {
+        assert_eq!(
+            user_path(Path::new(r"\\?\C:\work\a")),
+            PathBuf::from(r"C:\work\a")
+        );
+        assert_eq!(
+            user_path(Path::new(r"\\?\UNC\server\share\a")),
+            PathBuf::from(r"\\server\share\a")
+        );
+        assert_eq!(user_path(Path::new(r"C:\work")), PathBuf::from(r"C:\work"));
+        // Verbatim forms that have no ordinary spelling stay as they are.
+        assert_eq!(
+            user_path(Path::new(r"\\?\Volume{0}\a")),
+            PathBuf::from(r"\\?\Volume{0}\a")
+        );
+    }
+
+    /// The drive letter of a path such as `C:\...`, if it has one.
+    fn drive_of(p: &Path) -> Option<char> {
+        let s = user_path(p).to_string_lossy().into_owned();
+        let mut c = s.chars();
+        let letter = c.next()?;
+        (c.next() == Some(':') && letter.is_ascii_alphabetic()).then_some(letter)
+    }
+
+    /// Unmounts a folder mounted with `mountvol` when the test ends, also when it fails.
+    struct Unmount(PathBuf);
+
+    impl Drop for Unmount {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("mountvol")
+                .arg(&self.0)
+                .arg("/D")
+                .output();
+        }
+    }
+
+    /// The gap the re-check closes: holding a folder does not stop another program from making the
+    /// empty folder a mount point in place (`mountvol` does that; it needs an elevated process, as
+    /// GitHub's runners are). Every call through the held folder must then refuse with the link
+    /// error instead of reaching the mounted volume. Skipped with a note when it cannot mount.
+    #[test]
+    fn a_held_folder_made_a_mount_point_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(t.path()).unwrap();
+        std::fs::create_dir(root.join("a")).unwrap();
+        let dir = open_root(&root).unwrap().open_dir(OsStr::new("a")).unwrap();
+        let Some(drive) = drive_of(&root) else {
+            eprintln!("skipped: the temporary folder has no drive letter");
+            return;
+        };
+        let volume = std::process::Command::new("mountvol")
+            .arg(format!("{drive}:\\"))
+            .arg("/L")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        if !volume.starts_with(r"\\?\Volume{") {
+            eprintln!("skipped: mountvol gave no volume name ({volume:?})");
+            return;
+        }
+        // mountvol wants the folder in the usual spelling, with a backslash at the end.
+        let mount_at = PathBuf::from(format!("{}\\", user_path(&root.join("a")).display()));
+        let mounted = std::process::Command::new("mountvol")
+            .arg(&mount_at)
+            .arg(&volume)
+            .output();
+        if !mounted.as_ref().is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: mountvol could not mount the held folder ({mounted:?})");
+            return;
+        }
+        let _unmount = Unmount(mount_at);
+        // The held folder is now a mount point of the whole volume.
+        let e = dir.stat_at(OsStr::new("Windows")).unwrap_err();
+        assert!(is_link_error(&e), "stat_at: {e}");
+        let e = dir.entries().unwrap_err();
+        assert!(is_link_error(&e), "entries: {e}");
+        let e = dir.open_dir(OsStr::new("Windows")).unwrap_err();
+        assert!(is_link_error(&e), "open_dir: {e}");
+        let e = dir.create_new(OsStr::new("smurg-test.txt"), None).unwrap_err();
+        assert!(is_link_error(&e), "create_new: {e}");
+    }
 
     #[test]
     fn windows_name_rules() {

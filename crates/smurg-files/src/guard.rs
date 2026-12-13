@@ -102,11 +102,14 @@ impl Roots {
     }
 
     /// The canonical folder of a worktree (`None`: the workspace folder). Unknown names are `not_found`.
+    /// On Windows it is in the verbatim form `std::fs::canonicalize` gives (`\\?\C:\...`), not the
+    /// spelling the caller passed in; compare it with a canonicalized path.
     pub fn root(&self, worktree: Option<&str>) -> Result<&Path> {
         Ok(&self.root_entry(worktree)?.path)
     }
 
-    /// The worktree names and their canonical folders, the workspace folder first (as `None`).
+    /// The worktree names and their canonical folders, the workspace folder first (as `None`). On
+    /// Windows in the verbatim form, as [`Roots::root`].
     pub fn all(&self) -> Vec<(Option<String>, PathBuf)> {
         let mut v = vec![(None, self.main.path.clone())];
         v.extend(
@@ -130,6 +133,7 @@ impl Roots {
     /// Resolves a file reference to an absolute path inside its root, following links that stay inside
     /// (see the module docs). The path need not exist (its parent chain is resolved as far as it exists).
     /// This is the check only: file calls in this crate use [`Roots::locate`] and descriptor walks.
+    /// On Windows the path is in the verbatim form, as [`Roots::root`].
     pub fn resolve(&self, file: &FileRef) -> Result<PathBuf> {
         let loc = self.locate(file, true)?;
         Ok(loc.abs_path())
@@ -487,7 +491,7 @@ pub struct Located {
 }
 
 impl Located {
-    /// The canonical root.
+    /// The canonical root (on Windows in the verbatim form, as [`Roots::root`]).
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -497,7 +501,8 @@ impl Located {
         &self.comps
     }
 
-    /// The absolute path (for messages to the owner and for matching; file calls use descriptors).
+    /// The absolute path (for messages to the owner and for matching; file calls use descriptors). On
+    /// Windows in the verbatim form, as [`Roots::root`].
     pub fn abs_path(&self) -> PathBuf {
         let mut p = self.root.clone();
         p.extend(&self.comps);

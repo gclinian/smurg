@@ -108,6 +108,13 @@ fn classify(roots: &[(Option<String>, PathBuf)], p: &Path) -> Option<(Option<Str
     Some((key.clone(), parts.join("/")))
 }
 
+/// The watcher's error. `notify` names the folders in its text: they are shown the way people write
+/// them (on Windows without the `\\?\` prefix of the canonical form).
+fn watch_error(mut e: notify::Error) -> FilesError {
+    e.paths = e.paths.iter().map(|p| crate::sys::user_path(p)).collect();
+    FilesError::internal(format!("watcher: {e}"))
+}
+
 impl FileWatcher {
     /// Starts watching every root (recursively, not following links) and sends coalesced changes on
     /// `tx`. Must be called inside a tokio runtime. The task ends when `tx`'s receiver is dropped.
@@ -151,12 +158,11 @@ impl FileWatcher {
         let config = Config::default()
             .with_follow_symlinks(false)
             .with_event_kinds(EventKindMask::CORE);
-        let mut watcher = RecommendedWatcher::new(handler, config)
-            .map_err(|e| FilesError::internal(format!("watcher: {e}")))?;
+        let mut watcher = RecommendedWatcher::new(handler, config).map_err(watch_error)?;
         for (_, path) in &list {
             watcher
                 .watch(path, RecursiveMode::Recursive)
-                .map_err(|e| FilesError::internal(format!("watcher: {e}")))?;
+                .map_err(watch_error)?;
         }
 
         let task = tokio::spawn(async move {

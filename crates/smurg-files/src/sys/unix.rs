@@ -240,6 +240,11 @@ pub(crate) fn check_name(_name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// A path as people write it: on Unix the path itself.
+pub(crate) fn user_path(p: &Path) -> std::path::PathBuf {
+    p.to_path_buf()
+}
+
 /// True when a name from a listing cannot be one component of a path (`/` in it).
 pub(crate) fn has_separator(name: &OsStr) -> bool {
     name.as_bytes().contains(&b'/')
