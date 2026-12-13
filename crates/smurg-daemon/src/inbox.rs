@@ -325,7 +325,11 @@ impl Daemon {
     /// `settings.set`: changes the given settings (in `config.json`) and answers them all.
     pub(crate) fn settings_set(&self, p: SettingsSetParams) -> ApiResult<SettingsResult> {
         let before = self.settings();
-        let s = if p.auto_register.is_some() || p.approve_messages.is_some() || p.own_computers.is_some() {
+        let s = if p.auto_register.is_some()
+            || p.approve_messages.is_some()
+            || p.own_computers.is_some()
+            || p.default_agent.is_some()
+        {
             self.write_config(|cfg| {
                 if let Some(on) = p.auto_register {
                     cfg.auto_register = Some(on);
@@ -335,6 +339,9 @@ impl Daemon {
                 }
                 if let Some(policy) = p.own_computers {
                     cfg.own_computers = Some(policy);
+                }
+                if let Some(agent) = p.default_agent {
+                    cfg.default_agent = Some(agent);
                 }
             })?
         } else {
@@ -350,6 +357,7 @@ impl Daemon {
             auto_register: s.auto_register,
             approve_messages: s.approve_messages,
             own_computers: s.own_computers,
+            default_agent: s.default_agent,
         })
     }
 

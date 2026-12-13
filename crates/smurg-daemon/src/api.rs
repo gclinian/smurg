@@ -768,8 +768,22 @@ impl Daemon {
                             "a first prompt is for sessions on this machine only",
                         ));
                     }
+                    // An older machine would start a Claude Code in the place of another agent.
+                    let other_agent = p.kind == SessionKind::Claude
+                        && p.agent
+                            .is_some_and(|a| a != smurg_proto::types::AgentKind::Claude);
+                    if other_agent
+                        && let Some(h) = self.peer_handle(&ws, &m)
+                        && !h.features.iter().any(|f| f == smurg_proto::peer::FEATURE_AGENTS)
+                    {
+                        return Err(ApiError::bad(format!(
+                            "that machine runs an older smurg that starts only Claude Code: update smurg there to start {} on it",
+                            smurg_proto::types::AgentKind::or_claude(p.agent).label()
+                        )));
+                    }
                     let req = PeerReq::StartSession {
                         kind: p.kind,
+                        agent: p.agent.and_then(|a| a.wire()),
                         cwd_worktree: p.worktree,
                         title: p.title,
                         name: p.name,
@@ -785,6 +799,7 @@ impl Daemon {
                     .start_session(StartReq {
                         ws,
                         kind: p.kind,
+                        agent: p.agent,
                         name: p.name,
                         worktree: p.worktree,
                         title: p.title,
@@ -1066,6 +1081,8 @@ impl Daemon {
             default_grant: settings.grant_default,
             auto_register: settings.auto_register,
             approve_messages: settings.approve_messages,
+            agents: self.agents_found(),
+            default_agent: settings.default_agent,
             login: self.login_pending(),
             login_error: self.login_error(),
             joins: self.joins_pending(),

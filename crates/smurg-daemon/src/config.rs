@@ -1,5 +1,6 @@
 //! The daemon's configuration: where the state lives, which programs it starts, and its timings.
 
+use smurg_proto::types::AgentKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -78,6 +79,10 @@ pub struct Config {
     pub smurg_exe: PathBuf,
     /// The Claude Code program (`SMURG_CLAUDE_BIN`, default `claude` on PATH).
     pub claude_bin: String,
+    /// The Codex CLI (`SMURG_CODEX_BIN`, default `codex` on PATH).
+    pub codex_bin: String,
+    /// The Antigravity CLI (`SMURG_AGY_BIN`, default `agy` on PATH).
+    pub agy_bin: String,
     /// The machine name; the `config.json` value or the host name when `None`.
     pub machine_name: Option<String>,
     /// Serve the local API as a WebSocket on 127.0.0.1 at this port (`--ui-bridge`; 0 picks a free
@@ -93,14 +98,19 @@ pub struct Config {
 }
 
 impl Config {
-    /// A configuration from the environment: `SMURG_HOME`, `SMURG_CLAUDE_BIN`, the running executable.
+    /// A configuration from the environment: `SMURG_HOME`, `SMURG_CLAUDE_BIN`, `SMURG_CODEX_BIN`,
+    /// `SMURG_AGY_BIN`, the running executable.
     pub fn from_env() -> std::io::Result<Self> {
         let state_dir = default_state_dir()?;
         let smurg_exe = std::env::current_exe()?;
+        let bin =
+            |var: &str, agent: AgentKind| std::env::var(var).unwrap_or_else(|_| agent.command().to_string());
         Ok(Config {
             state_dir,
             smurg_exe,
-            claude_bin: std::env::var("SMURG_CLAUDE_BIN").unwrap_or_else(|_| "claude".to_string()),
+            claude_bin: bin("SMURG_CLAUDE_BIN", AgentKind::Claude),
+            codex_bin: bin("SMURG_CODEX_BIN", AgentKind::Codex),
+            agy_bin: bin("SMURG_AGY_BIN", AgentKind::Antigravity),
             machine_name: None,
             ui_bridge: None,
             skill_stub: FALLBACK_STUB.to_string(),
@@ -115,11 +125,31 @@ impl Config {
             state_dir: state_dir.into(),
             smurg_exe: smurg_exe.into(),
             claude_bin: "claude".to_string(),
+            codex_bin: "codex".to_string(),
+            agy_bin: "agy".to_string(),
             machine_name: None,
             ui_bridge: None,
             skill_stub: FALLBACK_STUB.to_string(),
             timings: Timings::default(),
             home_dir: None,
+        }
+    }
+
+    /// The program of an agent: [`Config::claude_bin`], [`Config::codex_bin`] or [`Config::agy_bin`].
+    pub fn agent_bin(&self, agent: AgentKind) -> &str {
+        match agent {
+            AgentKind::Claude => &self.claude_bin,
+            AgentKind::Codex => &self.codex_bin,
+            AgentKind::Antigravity => &self.agy_bin,
+        }
+    }
+
+    /// The variable that names an agent's program for the daemon.
+    pub fn agent_bin_var(agent: AgentKind) -> &'static str {
+        match agent {
+            AgentKind::Claude => "SMURG_CLAUDE_BIN",
+            AgentKind::Codex => "SMURG_CODEX_BIN",
+            AgentKind::Antigravity => "SMURG_AGY_BIN",
         }
     }
 }
@@ -151,6 +181,14 @@ pub const CHILD_ENV: &[&str] = &[
     "SMURG_SOCKET",
     "SMURG_WORKSPACE",
     "NoDefaultCurrentDirectoryInExePath",
+    // Codex gives its tool commands the thread id, and marks a command that runs in its sandbox;
+    // Antigravity gives its hooks and commands the conversation id (section 7b). A session smurg
+    // starts from such a process must not be taken for that registered agent. `CODEX_HOME` stays: it
+    // selects the person's Codex configuration.
+    "CODEX_THREAD_ID",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+    "ANTIGRAVITY_CONVERSATION_ID",
 ];
 
 /// Prefixes of variables Claude Code sets in the processes it starts.
@@ -170,6 +208,22 @@ pub fn is_child_env(name: &str, value: &str) -> bool {
     CHILD_ENV.contains(&name)
         || CHILD_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
         || (name == "GIT_EDITOR" && value == "true")
+}
+
+/// True when the smurg plugin is installed for `agent` in this smurg's version: always for Claude
+/// Code (smurg hands its sessions the plugin folder, `--plugin-dir`); for Codex and Antigravity when
+/// the first line of `plugin.installed.<agent>` in the state folder is this smurg's version
+/// ([`StatePaths::agent_plugin_installed`]). Neither agent takes a plugin folder on its command line,
+/// so a session smurg starts has smurg's hooks only through the installed plugin, and both agents keep
+/// a copy of it: a marker of another version means a copy of another smurg.
+pub fn agent_plugin_installed(paths: &StatePaths, agent: AgentKind) -> bool {
+    if agent == AgentKind::Claude {
+        return true;
+    }
+    std::fs::read_to_string(paths.agent_plugin_installed(agent))
+        .ok()
+        .and_then(|t| t.lines().next().map(|l| l.trim() == env!("CARGO_PKG_VERSION")))
+        .unwrap_or(false)
 }
 
 /// `$SMURG_HOME`, or `~/.smurg/node`.
@@ -221,6 +275,14 @@ impl StatePaths {
     pub fn plugin_installed(&self) -> PathBuf {
         self.root.join("plugin.installed")
     }
+    /// `plugin.installed.<agent>` (`codex`, `antigravity`): the marker of the plugin installed for
+    /// that agent (section 7b). Its first line is the smurg version that installed it. Whoever installs
+    /// the plugin into that agent (`smurg setup`, `smurg plugin install`) writes it after the agent's
+    /// own install command succeeded, and removes it when it uninstalls; [`agent_plugin_installed`]
+    /// reads it.
+    pub fn agent_plugin_installed(&self, agent: AgentKind) -> PathBuf {
+        self.root.join(format!("plugin.installed.{}", agent.as_str()))
+    }
     /// `node.key`.
     pub fn node_key(&self) -> PathBuf {
         self.root.join("node.key")
@@ -254,9 +316,15 @@ impl StatePaths {
     pub fn external(&self) -> PathBuf {
         self.run().join(smurg_proto::local::EXTERNAL_DIR_NAME)
     }
-    /// `run/external/<pid>.json`: the link file of the Claude Code with this process id.
+    /// `run/external/<pid>.json`: the link file of the registered agent with this process id.
     pub fn external_link(&self, claude_pid: u32) -> PathBuf {
         self.external().join(format!("{claude_pid}.json"))
+    }
+    /// `run/external/<agent>-<id>.json`: the second link file of a registered Codex or Antigravity,
+    /// named by its own session id ([`smurg_proto::local::agent_link_name`]); `None` for an id that
+    /// names no file.
+    pub fn agent_link(&self, agent: AgentKind, id: &str) -> Option<PathBuf> {
+        smurg_proto::local::agent_link_name(agent, id).map(|n| self.external().join(n))
     }
     /// `run/left/`: a file per Claude Code process id that left (`session.leave`).
     pub fn left(&self) -> PathBuf {
@@ -273,5 +341,37 @@ impl StatePaths {
     /// `workspaces/<id>/`.
     pub fn workspace(&self, id: &smurg_proto::ids::WorkspaceId) -> PathBuf {
         self.workspaces().join(id.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn the_plugin_marker_of_an_agent_holds_this_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = StatePaths::new(dir.path());
+        assert!(agent_plugin_installed(&paths, AgentKind::Claude));
+        assert!(!agent_plugin_installed(&paths, AgentKind::Codex));
+        let marker = paths.agent_plugin_installed(AgentKind::Codex);
+        assert!(marker.ends_with("plugin.installed.codex"));
+        std::fs::write(&marker, "0.0.1\n").unwrap();
+        assert!(
+            !agent_plugin_installed(&paths, AgentKind::Codex),
+            "another version"
+        );
+        std::fs::write(&marker, format!("{}\n/some/where\n", env!("CARGO_PKG_VERSION"))).unwrap();
+        assert!(agent_plugin_installed(&paths, AgentKind::Codex));
+        assert!(!agent_plugin_installed(&paths, AgentKind::Antigravity));
+    }
+
+    #[test]
+    fn agent_variables_are_not_inherited() {
+        for n in ["CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"] {
+            assert!(is_child_env(n, "x"), "{n}");
+        }
+        assert!(!is_child_env("CODEX_HOME", "/h/.codex"));
     }
 }

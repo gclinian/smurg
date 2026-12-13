@@ -223,6 +223,7 @@ impl Daemon {
             }
             PeerReq::StartSession {
                 kind,
+                agent,
                 cwd_worktree,
                 title,
                 name,
@@ -245,6 +246,7 @@ impl Daemon {
                     .start_session(StartReq {
                         ws: *ws,
                         kind,
+                        agent,
                         name,
                         worktree: cwd_worktree,
                         title,

@@ -31,7 +31,7 @@ use smurg_proto::ErrorCode;
 use smurg_proto::ids::{InboxItemId, MailId, SessionId, TaskId, WorkspaceId};
 use smurg_proto::local::*;
 use smurg_proto::types::{
-    Address, InboxAnswer, MailKind, MailPolicy, Role, SessionKind, TaskOutcome, WorktreeSpec,
+    Address, AgentKind, InboxAnswer, MailKind, MailPolicy, Role, SessionKind, TaskOutcome, WorktreeSpec,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -174,6 +174,10 @@ enum Cmd {
         /// not block), ask (a new one waits for `smurg computers allow`), off (none).
         #[arg(long, value_name = "allow|ask|off")]
         own_computers: Option<OwnArg>,
+        /// The agent a session starts with when none is named (a task's worker, `smurg session start`
+        /// without --kind): claude, codex or antigravity.
+        #[arg(long, value_name = "claude|codex|antigravity")]
+        default_agent: Option<AgentArg>,
     },
     /// The other computers logged in to your account, what each may do here and what it lets this
     /// one do; allow or block one.
@@ -333,10 +337,10 @@ enum InboxCmd {
 enum SessionCmd {
     /// Start a session.
     Start {
-        /// claude or shell.
-        #[arg(long, default_value = "claude")]
-        kind: KindArg,
-        /// The session name (claude-1 … when left out).
+        /// claude, codex, antigravity or shell; left out, this machine's default agent.
+        #[arg(long)]
+        kind: Option<KindArg>,
+        /// The session name (claude-1, codex-1 … when left out).
         #[arg(long)]
         name: Option<String>,
         /// Run in this worktree instead of the workspace folder.
@@ -649,7 +653,26 @@ enum AnswerArg {
 #[derive(Clone, Copy, ValueEnum)]
 enum KindArg {
     Claude,
+    Codex,
+    Antigravity,
     Shell,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum AgentArg {
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+impl AgentArg {
+    fn kind(self) -> AgentKind {
+        match self {
+            AgentArg::Claude => AgentKind::Claude,
+            AgentArg::Codex => AgentKind::Codex,
+            AgentArg::Antigravity => AgentKind::Antigravity,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -726,9 +749,10 @@ fn need_session(what: &str) -> Result<(), CliError> {
     if client::session_env().is_some() {
         return Ok(());
     }
-    let message = if client::claude_pid().is_some() {
+    let message = if let Some(a) = client::current_agent() {
         format!(
-            "`smurg {what}` is for an agent, and this Claude Code is not one yet: run `smurg setup` (it registers it)"
+            "`smurg {what}` is for an agent, and this {} is not one yet: run `smurg setup` (it registers it)",
+            a.kind.label()
         )
     } else {
         format!(
@@ -751,12 +775,13 @@ fn session_register(
             "smurg started this session: it is an agent already",
         ));
     }
-    let Some(claude_pid) = client::claude_pid() else {
+    let Some(agent) = client::current_agent() else {
         return Err(CliError::new(
             ErrorCode::BadRequest,
-            "`smurg session register` is run by a Claude Code about itself (CLAUDE_PID is not set here): ask the Claude Code you want in the workspace to run it",
+            "`smurg session register` is run by an agent about itself (CLAUDE_PID, CODEX_THREAD_ID or ANTIGRAVITY_CONVERSATION_ID is not set here, or its process was not found): ask the Claude Code, Codex or Antigravity you want in the workspace to run it",
         ));
     };
+    let label = agent.kind.label();
     // Registered already: ask as that session.
     if let Some(link) = client::registered_session()
         && let Ok(mut c) = Client::connect_with(Auth::Session {
@@ -769,7 +794,7 @@ fn session_register(
             return Err(CliError::new(
                 ErrorCode::Conflict,
                 format!(
-                    "this Claude Code is registered already as {}: run `smurg session leave` first",
+                    "this {label} is registered already as {}: run `smurg session leave` first",
                     render::l(&me.address)
                 ),
             ));
@@ -786,12 +811,19 @@ fn session_register(
         return Ok(());
     }
     let cwd = std::env::current_dir()?;
-    let r = Client::connect_with(client::owner_auth()?)?.call(SessionRegisterParams {
+    let mut c = Client::connect_with(client::owner_auth()?)?;
+    if agent.kind != AgentKind::Claude {
+        // An older daemon would take it for a Claude Code.
+        c.require_api(API_AGENTS)?;
+    }
+    let r = c.call(SessionRegisterParams {
         workspace: ws,
         cwd: cwd.to_string_lossy().into_owned(),
         name,
         title,
-        claude_pid,
+        claude_pid: agent.pid,
+        agent: agent.kind.wire(),
+        agent_session: agent.session,
         auto: false,
     })?;
     if json {
@@ -802,9 +834,7 @@ fn session_register(
         render::l(&r.address),
         r.workspace
     );
-    say!(
-        "You are an agent of this workspace now, until this Claude Code ends or you run `smurg session leave`."
-    );
+    say!("You are an agent of this workspace now, until this {label} ends or you run `smurg session leave`.");
     say!("Run `smurg skills get smurg` for the commands if you have not read it in this conversation.");
     Ok(())
 }
@@ -1362,15 +1392,19 @@ fn run(cli: Cli) -> Result<(), CliError> {
             auto_register,
             approve_messages,
             own_computers,
+            default_agent,
         } => {
             let mut c = Client::connect()?;
             // A daemon that does not know a setting would answer as if it had set it.
-            c.require_api(if own_computers.is_some() {
+            c.require_api(if default_agent.is_some() {
+                API_AGENTS
+            } else if own_computers.is_some() {
                 API_COMPUTERS
             } else {
                 API_SETTINGS
             })?;
             let has_computers = c.daemon_api()? >= API_COMPUTERS;
+            let has_agents = c.daemon_api()? >= API_AGENTS;
             let r = c.call(SettingsSetParams {
                 auto_register: auto_register.map(|o| matches!(o, OnOff::On)),
                 approve_messages: approve_messages.map(|o| matches!(o, OnOff::On)),
@@ -1379,11 +1413,12 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     OwnArg::Ask => OwnPolicy::Ask,
                     OwnArg::Off => OwnPolicy::Off,
                 }),
+                default_agent: default_agent.map(AgentArg::kind),
             })?;
             if json {
                 return print_json(&r);
             }
-            render::settings(&r, has_computers);
+            render::settings(&r, has_computers, has_agents);
             Ok(())
         }
         Cmd::Computers { cmd } => {
@@ -1478,13 +1513,24 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 Ok(w) if w.ws_col > 0 && w.ws_row > 0 => (Some(w.ws_col), Some(w.ws_row)),
                 _ => (None, None),
             };
-            let r = Client::connect()?.call(SessionStartParams {
+            let (kind, agent) = match kind {
+                // The daemon's default agent.
+                None => (SessionKind::Claude, None),
+                Some(KindArg::Shell) => (SessionKind::Shell, None),
+                Some(KindArg::Claude) => (SessionKind::Claude, None),
+                Some(KindArg::Codex) => (SessionKind::Claude, Some(AgentKind::Codex)),
+                Some(KindArg::Antigravity) => (SessionKind::Claude, Some(AgentKind::Antigravity)),
+            };
+            let mut c = Client::connect()?;
+            if agent.is_some() {
+                // An older daemon would start a Claude Code.
+                c.require_api(API_AGENTS)?;
+            }
+            let r = c.call(SessionStartParams {
                 workspace: ws,
                 machine: None,
-                kind: match kind {
-                    KindArg::Claude => SessionKind::Claude,
-                    KindArg::Shell => SessionKind::Shell,
-                },
+                kind,
+                agent,
                 name,
                 worktree,
                 title,
@@ -1561,7 +1607,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&Empty {});
             }
-            say!("left: this Claude Code is no longer an agent of the workspace");
+            let who = client::current_agent().map_or("agent", |a| a.kind.label());
+            say!("left: this {who} is no longer an agent of the workspace");
             Ok(())
         }
         Cmd::Session(SessionCmd::Close { session }) => {

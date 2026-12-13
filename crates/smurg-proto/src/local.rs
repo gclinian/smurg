@@ -26,8 +26,8 @@ use crate::ids::{InboxItemId, InviteId, MachineId, MailId, SessionId, TaskId, Us
 use crate::own::{OwnAccess, OwnWorkspace};
 use crate::roster::MemberRole;
 use crate::types::{
-    AgentInfo, FileEntry, FileRef, Grant, GrantView, InboxAnswer, InboxItem, MailKind, MailPolicy, MailView,
-    Presence, Role, SessionInfo, SessionKind, Task, TaskOutcome, WorktreeInfo, WorktreeSpec,
+    AgentInfo, AgentKind, FileEntry, FileRef, Grant, GrantView, InboxAnswer, InboxItem, MailKind, MailPolicy,
+    MailView, Presence, Role, SessionInfo, SessionKind, Task, TaskOutcome, WorktreeInfo, WorktreeSpec,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -407,11 +407,15 @@ pub const API_COMPUTERS: u32 = 2;
 /// The `api` from which a daemon shows what a registered session said and did and takes a prompt for
 /// it (section 7a): `session.transcript`, `session.prompt`.
 pub const API_TRANSCRIPT: u32 = 3;
+/// The `api` from which a daemon runs other agents than Claude Code (section 7b): `agent` in
+/// `session.start` and `session.register`, `agents` and `default_agent` in the status and the
+/// settings. An older daemon ignores `agent` and would start a Claude Code.
+pub const API_AGENTS: u32 = 4;
 /// The local API's capability number, answered in [`StatusResult::api`]. A later change that adds ops
 /// the CLI must not call on an older daemon raises it. A caller asks for the number of the thing it
-/// needs ([`API_SETTINGS`], [`API_COMPUTERS`], [`API_TRANSCRIPT`]), not for this one: a daemon that is
-/// one step behind still does everything it knows.
-pub const LOCAL_API: u32 = API_TRANSCRIPT;
+/// needs ([`API_SETTINGS`], [`API_COMPUTERS`], [`API_TRANSCRIPT`], [`API_AGENTS`]), not for this one:
+/// a daemon that is one step behind still does everything it knows.
+pub const LOCAL_API: u32 = API_AGENTS;
 
 /// The longest prompt `session.prompt` takes, in bytes.
 pub const PROMPT_MAX_BYTES: usize = 16 * 1024;
@@ -836,6 +840,16 @@ pub struct StatusResult {
     /// without Claude Code's question. Absent, as from an older daemon, reads true.
     #[serde(default = "yes")]
     pub approve_messages: bool,
+    /// The agents whose command this machine's daemon finds (section 7b), in the order of
+    /// [`AgentKind::ALL`]. Absent, as from a daemon with `api` below 4: only Claude Code is run there.
+    #[serde(default)]
+    pub agents: Vec<AgentKind>,
+    /// The agent a session starts with when none is asked for (a task's worker, `smurg session start`
+    /// without `--kind`), as the owner set it (`smurg settings --default-agent`); `None`: the first
+    /// of `agents`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub default_agent: Option<AgentKind>,
     /// The device-code login in progress, while its code can still be confirmed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<LoginPending>,
@@ -1354,6 +1368,10 @@ pub struct SettingsSetParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub own_computers: Option<OwnPolicy>,
+    /// The agent a session starts with when none is asked for (section 7b). Needs `api` 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub default_agent: Option<AgentKind>,
 }
 
 /// The machine's settings (`settings.set` result).
@@ -1372,6 +1390,11 @@ pub struct SettingsResult {
     /// with `api` below 2, there is no such thing.
     #[serde(default)]
     pub own_computers: OwnPolicy,
+    /// The agent a session starts with when none is asked for, as the owner set it; `None`: the
+    /// first agent found on this machine (section 7b).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub default_agent: Option<AgentKind>,
 }
 
 /// `computer.allow`: the computer may use this one from now on (also one that was blocked).
@@ -1470,8 +1493,13 @@ pub struct SessionStartParams {
     /// The machine; this one when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<MachineId>,
-    /// Claude or shell.
+    /// An agent (`claude`, whichever agent [`SessionStartParams::agent`] names) or a shell.
     pub kind: SessionKind,
+    /// The agent of a session of kind `claude` (section 7b); left out, the machine's default agent
+    /// (a daemon with `api` below 4 starts Claude Code). Ignored for a shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agent: Option<AgentKind>,
     /// The session name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -1615,8 +1643,19 @@ pub struct SessionRegisterParams {
     /// The title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// The process id of that Claude Code (`CLAUDE_PID`). The session ends when the process does.
+    /// The process id of that agent: `CLAUDE_PID` of a Claude Code, the nearest parent process named
+    /// `codex` or `agy` for the other agents (section 7b). The session ends when the process does. The
+    /// name stays `claude_pid` on the wire, so an older daemon reads it.
     pub claude_pid: u32,
+    /// Which agent registers (section 7b); left out, Claude Code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agent: Option<AgentKind>,
+    /// The agent's own session id (Codex's thread id, Antigravity's conversation id): its hooks and
+    /// commands find the session by it ([`agent_link_name`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agent_session: Option<String>,
     /// The plugin's hook registers its Claude Code by itself (section 7a): only in a workspace folder
     /// or its worktrees folder (never the only-workspace fallback, never a workspace whose folder is
     /// or holds the home folder), not while the machine's `auto_register` is off, and not again for a
@@ -1877,6 +1916,28 @@ impl fmt::Debug for ExternalLink {
 
 /// The directory of [`ExternalLink`] files under `run/`.
 pub const EXTERNAL_DIR_NAME: &str = "external";
+
+/// The longest agent session id a link file is named by.
+pub const AGENT_SESSION_MAX: usize = 128;
+
+/// The name of the second link file of a registered Codex or Antigravity (section 7b), beside
+/// `<pid>.json`: `<agent>-<id>.json`, the agent's own session id cleaned to `A-Z a-z 0-9 -`. Their hooks
+/// and commands find their session by that id (a Codex hook has no variable of Codex; Antigravity's
+/// have `ANTIGRAVITY_CONVERSATION_ID`). `None` for an id that is empty, longer than
+/// [`AGENT_SESSION_MAX`], or holds nothing that is kept.
+pub fn agent_link_name(agent: AgentKind, id: &str) -> Option<String> {
+    if id.is_empty() || id.len() > AGENT_SESSION_MAX {
+        return None;
+    }
+    let clean: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    if clean.is_empty() {
+        return None;
+    }
+    Some(format!("{}-{clean}.json", agent.as_str()))
+}
 
 /// The directory under `run/` that holds one empty file per Claude Code process id that ran
 /// `smurg session leave`: the plugin does not make it an agent by itself again (nor says it will).
@@ -2404,14 +2465,38 @@ pub struct HookResult {
 }
 
 impl HookResult {
-    /// What `smurg hook` prints on stdout.
+    /// What `smurg hook` prints on stdout for Claude Code.
     pub fn hook_output(&self) -> serde_json::Value {
-        match &self.stop_context {
-            Some(r) => serde_json::json!({
+        self.hook_output_for(AgentKind::Claude)
+    }
+
+    /// What `smurg hook` prints on stdout for an agent (section 7b): with a `Stop` text Claude Code's
+    /// `additionalContext`, Codex's `{"decision":"block","reason":…}` (Codex goes on with the reason
+    /// as its next prompt) and Antigravity's `{"decision":"continue","reason":…}`; without one `{}`.
+    pub fn hook_output_for(&self, agent: AgentKind) -> serde_json::Value {
+        match (&self.stop_context, agent) {
+            (Some(r), AgentKind::Claude) => serde_json::json!({
                 "hookSpecificOutput": { "hookEventName": "Stop", "additionalContext": r }
             }),
-            None => serde_json::json!({}),
+            (Some(r), AgentKind::Codex) => serde_json::json!({ "decision": "block", "reason": r }),
+            (Some(r), AgentKind::Antigravity) => serde_json::json!({ "decision": "continue", "reason": r }),
+            (None, _) => serde_json::json!({}),
         }
+    }
+}
+
+/// The answer of `smurg hook` that lets one of smurg's own commands run without the agent's question
+/// (section 7): Claude Code's at `PreToolUse`, Codex's at `PermissionRequest`, Antigravity's at
+/// `PreToolUse`.
+pub fn approval_output(agent: AgentKind) -> serde_json::Value {
+    match agent {
+        AgentKind::Claude => serde_json::json!({
+            "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "allow" }
+        }),
+        AgentKind::Codex => serde_json::json!({
+            "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } }
+        }),
+        AgentKind::Antigravity => serde_json::json!({ "decision": "auto_approve" }),
     }
 }
 
@@ -2822,6 +2907,83 @@ mod tests {
             assert_eq!(HookEvent::parse(e.as_str()), Some(e));
             assert_eq!(serde_json::to_value(e).unwrap(), json!(e.as_str()));
         }
+    }
+
+    /// Section 7b: each agent's form of the `Stop` answer and of the approval.
+    #[test]
+    fn hook_output_per_agent() {
+        let r = HookResult {
+            stop_context: Some(wake_note(1)),
+        };
+        assert_eq!(r.hook_output_for(AgentKind::Claude), r.hook_output());
+        assert_eq!(
+            r.hook_output_for(AgentKind::Codex),
+            json!({"decision": "block", "reason": wake_note(1)})
+        );
+        assert_eq!(
+            r.hook_output_for(AgentKind::Antigravity),
+            json!({"decision": "continue", "reason": wake_note(1)})
+        );
+        for a in AgentKind::ALL {
+            assert_eq!(HookResult::default().hook_output_for(a), json!({}));
+        }
+        assert_eq!(
+            approval_output(AgentKind::Claude),
+            json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}})
+        );
+        assert_eq!(
+            approval_output(AgentKind::Codex),
+            json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}})
+        );
+        assert_eq!(
+            approval_output(AgentKind::Antigravity),
+            json!({"decision": "auto_approve"})
+        );
+    }
+
+    #[test]
+    fn agent_link_names_are_clean() {
+        assert_eq!(
+            agent_link_name(AgentKind::Codex, "019b2c3d-aaaa-7bbb-8ccc-0123456789ab").as_deref(),
+            Some("codex-019b2c3d-aaaa-7bbb-8ccc-0123456789ab.json")
+        );
+        assert_eq!(
+            agent_link_name(AgentKind::Antigravity, "../../etc/pass wd").as_deref(),
+            Some("antigravity-etcpasswd.json")
+        );
+        assert_eq!(agent_link_name(AgentKind::Codex, ""), None);
+        assert_eq!(agent_link_name(AgentKind::Codex, "/./"), None);
+        assert_eq!(
+            agent_link_name(AgentKind::Codex, &"a".repeat(AGENT_SESSION_MAX + 1)),
+            None
+        );
+        assert!(agent_link_name(AgentKind::Codex, &"a".repeat(AGENT_SESSION_MAX)).is_some());
+    }
+
+    /// An older daemon or app reads the new fields' absence as before, and the new requests without
+    /// them as Claude Code.
+    #[test]
+    fn agent_fields_are_optional() {
+        let p: SessionStartParams = serde_json::from_value(json!({"kind": "claude"})).unwrap();
+        assert_eq!(p.agent, None);
+        let p: SessionRegisterParams =
+            serde_json::from_value(json!({"cwd": "/w", "claude_pid": 42})).unwrap();
+        assert_eq!((p.agent, p.agent_session), (None, None));
+        let p = SessionRegisterParams {
+            agent: Some(AgentKind::Codex),
+            agent_session: Some("t".into()),
+            ..p
+        };
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(
+            (v["agent"].clone(), v["claude_pid"].clone()),
+            (json!("codex"), json!(42))
+        );
+        let s: SettingsResult = serde_json::from_value(json!({
+            "default_grant": {"role": "viewer", "mail": "ask"}, "auto_register": true
+        }))
+        .unwrap();
+        assert_eq!(s.default_agent, None);
     }
 
     #[test]

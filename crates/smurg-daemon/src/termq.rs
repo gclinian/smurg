@@ -8,8 +8,10 @@
 //! - [`draft_change`]: whether a person's input leaves text in the prompt (a draft): then the idle wake
 //!   note is not pasted, so it never lands in the middle of what someone is typing.
 //! - [`ends_with_enter`]: whether the last key of a person's input was Enter (a dialog was answered).
-//! - [`prompt_is_empty`]: whether a screen shows Claude Code's input box with nothing in it: the proof
+//! - [`prompt_is_empty`]: whether a screen shows the agent's input box with nothing in it: the proof
 //!   that ends a draft nothing else ended (a menu was used and closed, a dialog was answered by a key).
+
+use smurg_proto::types::AgentKind;
 
 /// A query the daemon may answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,31 +160,62 @@ pub fn ends_with_enter(input: &[u8]) -> Option<bool> {
 
 /// The mark Claude Code draws at the start of its input box (and before the chosen line of a menu).
 const PROMPT_MARK: char = '\u{276f}';
+/// The mark Antigravity's CLI draws at the start of its input box.
+const AGY_MARK: char = '>';
+/// The mark Codex draws at the start of its input box.
+const CODEX_MARK: char = '\u{203a}';
 /// The line Claude Code draws above and below its input box.
 const RULE: char = '\u{2500}';
 /// A rule is at least this many [`RULE`] characters.
 const RULE_MIN: usize = 8;
 
-/// True when the screen (its rows from the top) shows Claude Code's input box with nothing in it: the
-/// last row that starts with the prompt mark holds nothing else, and the rows right above and below
-/// it are rules. A menu or a dialog (they replace the box, or put text after the mark), typed text, a
-/// second line of a draft, a suggestion shown in the box, or a look this function does not know all
-/// give `false`: it only ever proves that the box is empty.
-pub fn prompt_is_empty<S: AsRef<str>>(rows: &[S]) -> bool {
-    let blank = |c: char| c.is_whitespace() || c == '\u{a0}';
+/// True when the screen (its rows from the top) shows the agent's input box with nothing in it. A menu
+/// or a dialog (they replace the box, or put text after the mark), typed text, a second line of a
+/// draft, a suggestion shown in the box, or a look this function does not know all give `false`: it
+/// only ever proves that the box is empty.
+///
+/// - Claude Code: the last row that starts with `❯` holds nothing else, at the left edge, and the rows
+///   right above and below it are rules of `─`.
+/// - Antigravity: the same with `>`.
+/// - Codex: the last row that starts with `›` holds nothing else, at the left edge or after one blank
+///   (used only when `codex queue` failed and the note is typed).
+pub fn prompt_is_empty<S: AsRef<str>>(agent: AgentKind, rows: &[S]) -> bool {
+    match agent {
+        AgentKind::Claude => boxed_prompt_is_empty(PROMPT_MARK, rows),
+        AgentKind::Antigravity => boxed_prompt_is_empty(AGY_MARK, rows),
+        AgentKind::Codex => {
+            let Some(row) = rows
+                .iter()
+                .map(AsRef::as_ref)
+                .rfind(|row| row.trim_start_matches(blank).starts_with(CODEX_MARK))
+            else {
+                return false;
+            };
+            let lead = row.chars().take_while(|c| blank(*c)).count();
+            lead <= 1 && row.chars().skip(lead + 1).all(blank)
+        }
+    }
+}
+
+fn blank(c: char) -> bool {
+    c.is_whitespace() || c == '\u{a0}'
+}
+
+/// Claude Code's and Antigravity's look: the mark alone at the left edge, between two rules.
+fn boxed_prompt_is_empty<S: AsRef<str>>(mark: char, rows: &[S]) -> bool {
     let is_rule = |row: &str| {
         let row = row.trim_matches(blank);
         row.chars().count() >= RULE_MIN && row.chars().all(|c| c == RULE)
     };
     let Some(at) = rows
         .iter()
-        .rposition(|row| row.as_ref().trim_start_matches(blank).starts_with(PROMPT_MARK))
+        .rposition(|row| row.as_ref().trim_start_matches(blank).starts_with(mark))
     else {
         return false;
     };
     let row = rows[at].as_ref();
     // The box starts at the left edge; a menu's mark is indented.
-    row.starts_with(PROMPT_MARK)
+    row.starts_with(mark)
         && row.chars().skip(1).all(blank)
         && at > 0
         && is_rule(rows[at - 1].as_ref())
@@ -297,15 +330,22 @@ mod tests {
             rows
         };
         // as Claude Code draws it: the mark and a no-break space
-        assert!(prompt_is_empty(&screen(&["\u{276f}\u{a0}"])));
-        assert!(prompt_is_empty(&screen(&["\u{276f}"])));
-        assert!(prompt_is_empty(&screen(&["\u{276f}   "])));
+        assert!(prompt_is_empty(AgentKind::Claude, &screen(&["\u{276f}\u{a0}"])));
+        assert!(prompt_is_empty(AgentKind::Claude, &screen(&["\u{276f}"])));
+        assert!(prompt_is_empty(AgentKind::Claude, &screen(&["\u{276f}   "])));
         // typed text, a suggestion, a second line
-        assert!(!prompt_is_empty(&screen(&["\u{276f}\u{a0}fix the bug"])));
-        assert!(!prompt_is_empty(&screen(&[
-            "\u{276f}\u{a0}Try \"refactor <filepath>\""
-        ])));
-        assert!(!prompt_is_empty(&screen(&["\u{276f}\u{a0}", "  second line"])));
+        assert!(!prompt_is_empty(
+            AgentKind::Claude,
+            &screen(&["\u{276f}\u{a0}fix the bug"])
+        ));
+        assert!(!prompt_is_empty(
+            AgentKind::Claude,
+            &screen(&["\u{276f}\u{a0}Try \"refactor <filepath>\""])
+        ));
+        assert!(!prompt_is_empty(
+            AgentKind::Claude,
+            &screen(&["\u{276f}\u{a0}", "  second line"])
+        ));
         // a menu: its mark is indented and has text; no box at all
         let trust = vec![
             rule.clone(),
@@ -314,31 +354,68 @@ mod tests {
             "   Yes, I trust this folder".to_string(),
             " Enter to confirm".to_string(),
         ];
-        assert!(!prompt_is_empty(&trust));
+        assert!(!prompt_is_empty(AgentKind::Claude, &trust));
         let status_menu = vec![
             rule.clone(),
             "  Model: opus".to_string(),
             "  Esc to close".to_string(),
         ];
-        assert!(!prompt_is_empty(&status_menu));
+        assert!(!prompt_is_empty(AgentKind::Claude, &status_menu));
         // an old empty box above a menu that is open now
         let mut stale = screen(&["\u{276f}\u{a0}"]);
         stale.extend([" \u{276f} 1. Yes".to_string(), "   2. No".to_string()]);
-        assert!(!prompt_is_empty(&stale));
+        assert!(!prompt_is_empty(AgentKind::Claude, &stale));
         // an indented mark alone is not the box; a box without its rules is not known
-        assert!(!prompt_is_empty(&screen(&[" \u{276f}"])));
-        assert!(!prompt_is_empty(&["\u{276f}".to_string()]));
-        assert!(!prompt_is_empty(&[
-            "text".to_string(),
-            "\u{276f}".to_string(),
-            rule.clone()
-        ]));
-        assert!(!prompt_is_empty(&[rule.clone(), "\u{276f}".to_string()]));
-        assert!(!prompt_is_empty(&[
-            rule,
-            "\u{276f}".to_string(),
-            "\u{2500}\u{2500}".to_string()
-        ]));
-        assert!(!prompt_is_empty::<String>(&[]));
+        assert!(!prompt_is_empty(AgentKind::Claude, &screen(&[" \u{276f}"])));
+        assert!(!prompt_is_empty(AgentKind::Claude, &["\u{276f}".to_string()]));
+        assert!(!prompt_is_empty(
+            AgentKind::Claude,
+            &["text".to_string(), "\u{276f}".to_string(), rule.clone()]
+        ));
+        assert!(!prompt_is_empty(
+            AgentKind::Claude,
+            &[rule.clone(), "\u{276f}".to_string()]
+        ));
+        assert!(!prompt_is_empty(
+            AgentKind::Claude,
+            &[rule, "\u{276f}".to_string(), "\u{2500}\u{2500}".to_string()]
+        ));
+        assert!(!prompt_is_empty::<String>(AgentKind::Claude, &[]));
+    }
+
+    #[test]
+    fn the_empty_input_box_of_each_agent() {
+        let rule = "\u{2500}".repeat(40);
+        let boxed = |line: &str| vec!["done".to_string(), rule.clone(), line.to_string(), rule.clone()];
+        // Antigravity: `>` between two rules, like Claude Code's box.
+        assert!(prompt_is_empty(AgentKind::Antigravity, &boxed(">")));
+        assert!(prompt_is_empty(AgentKind::Antigravity, &boxed(">  ")));
+        assert!(!prompt_is_empty(AgentKind::Antigravity, &boxed("> fix it")));
+        assert!(!prompt_is_empty(AgentKind::Antigravity, &boxed(" > 1. Yes")));
+        assert!(!prompt_is_empty(AgentKind::Antigravity, &[">".to_string()]));
+        // each agent knows only its own mark
+        assert!(!prompt_is_empty(AgentKind::Claude, &boxed(">")));
+        assert!(!prompt_is_empty(AgentKind::Antigravity, &boxed("\u{276f}")));
+        // Codex: `›` alone
+        let codex = |line: &str| {
+            vec![
+                "• Ran cargo test".to_string(),
+                String::new(),
+                line.to_string(),
+                String::new(),
+            ]
+        };
+        assert!(prompt_is_empty(AgentKind::Codex, &codex("\u{203a}")));
+        assert!(prompt_is_empty(AgentKind::Codex, &codex(" \u{203a} ")));
+        assert!(!prompt_is_empty(
+            AgentKind::Codex,
+            &codex("\u{203a} Ask Codex to do anything")
+        ));
+        assert!(!prompt_is_empty(
+            AgentKind::Codex,
+            &codex("    \u{203a} 1. Yes, proceed")
+        ));
+        assert!(!prompt_is_empty(AgentKind::Codex, &codex("\u{276f}")));
+        assert!(!prompt_is_empty::<String>(AgentKind::Codex, &[]));
     }
 }

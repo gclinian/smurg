@@ -74,6 +74,9 @@ struct Node {
 fn config(home: &Path, name: &str) -> Config {
     let mut cfg = Config::new(home, SMURG);
     cfg.claude_bin = FAKE.to_string();
+    // Never a real Codex or Antigravity: a test that needs one sets a stand-in.
+    cfg.codex_bin = "smurg-test-no-such-codex".to_string();
+    cfg.agy_bin = "smurg-test-no-such-agy".to_string();
     cfg.machine_name = Some(name.to_string());
     cfg.skill_stub = include_str!("../skill/SKILL.md").to_string();
     cfg.timings = Timings::default();
@@ -211,6 +214,7 @@ impl Node {
             workspace: None,
             machine: None,
             kind: SessionKind::Claude,
+            agent: None,
             name: Some(name.into()),
             worktree: None,
             title: None,
@@ -816,6 +820,7 @@ async fn watching_and_typing_across_machines() {
             workspace: None,
             machine: Some(am),
             kind: SessionKind::Shell,
+            agent: None,
             name: None,
             worktree: None,
             title: None,
@@ -3375,6 +3380,7 @@ async fn bad_remote_session_entries_are_dropped() {
         cols: 80,
         rows: 24,
         external: false,
+        agent: None,
     };
     let list = vec![
         info(
@@ -3827,6 +3833,8 @@ async fn task_to_a_remote_running_agent() {
         name: Some("quiet".into()),
         title: None,
         claude_pid: unhooked.0.id(),
+        agent: None,
+        agent_session: None,
         auto: false,
     })
     .await
@@ -4035,6 +4043,7 @@ async fn task_offers_for_an_agent_are_checked_both_ways() {
         cols: 80,
         rows: 24,
         external: false,
+        agent: None,
     };
     e.send_msg(&mut ch, am, &PeerMsg::Ev(PeerEvent::Sessions(vec![w])))
         .await;
@@ -5313,6 +5322,7 @@ impl Node {
                 auto_register: None,
                 approve_messages: None,
                 own_computers: Some(policy),
+                default_agent: None,
             })
             .await
             .unwrap();
@@ -5525,6 +5535,7 @@ async fn one_computer_uses_another_of_its_account() {
                 workspace: None,
                 machine: None,
                 kind: SessionKind::Claude,
+                agent: None,
                 name: Some("w1".into()),
                 worktree: None,
                 title: None,
@@ -5602,6 +5613,8 @@ async fn one_computer_uses_another_of_its_account() {
             name: Some("own".into()),
             title: None,
             claude_pid: own.0.id(),
+            agent: None,
+            agent_session: None,
             auto: false,
         })
         .await

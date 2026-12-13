@@ -1028,6 +1028,10 @@ pub struct NodeConfig {
     /// [`OwnPolicy::Allow`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_computers: Option<OwnPolicy>,
+    /// The agent a session starts with when none is asked for (section 7b); `None` is the first agent
+    /// whose command is found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_agent: Option<smurg_proto::types::AgentKind>,
 }
 
 /// What the owner decided about another computer of the account.
@@ -1153,6 +1157,7 @@ pub(crate) mod tests {
                 cols: 80,
                 rows: 24,
                 external: false,
+                agent: None,
             },
             cwd: d.to_path_buf(),
             task: None,
@@ -1186,6 +1191,37 @@ pub(crate) mod tests {
             LoadedWs::Damaged(x) => assert!(x.message.starts_with("roster.bin"), "{}", x.message),
             LoadedWs::Ok(..) => panic!("a bad roster loaded"),
         }
+    }
+
+    /// Section 7b: a session record keeps its agent; one written before 0.9 (no `agent`) is Claude Code.
+    #[test]
+    fn records_keep_the_agent_and_old_ones_are_claude_code() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join(WorkspaceId::from_random_bytes([1; 16]).to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        fixture(&d);
+        let old = serde_json::to_value(rec(&d)).unwrap();
+        assert!(old["info"].get("agent").is_none());
+        let mut codex = rec(&d);
+        codex.info.id = SessionId::from_random_bytes([2; 8]);
+        codex.info.name = "codex-1".into();
+        codex.info.agent = Some(smurg_proto::types::AgentKind::Codex);
+        std::fs::write(
+            d.join("sessions.json"),
+            serde_json::to_vec(&serde_json::json!([old, codex])).unwrap(),
+        )
+        .unwrap();
+        let LoadedWs::Ok(ws, _) = load_workspace(&d, &mut || Ok(())).unwrap() else {
+            panic!("damaged")
+        };
+        let agents: Vec<_> = ws.sessions.iter().map(|r| r.info.agent_kind()).collect();
+        assert_eq!(
+            agents,
+            [
+                Some(smurg_proto::types::AgentKind::Claude),
+                Some(smurg_proto::types::AgentKind::Codex)
+            ]
+        );
     }
 
     #[test]

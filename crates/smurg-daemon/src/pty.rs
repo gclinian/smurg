@@ -383,13 +383,13 @@ impl Pty {
         lock(&self.term).parser.screen().contents()
     }
 
-    /// True when the screen shows Claude Code's input box with nothing in it
+    /// True when the screen shows the agent's input box with nothing in it
     /// ([`crate::termq::prompt_is_empty`]).
-    pub fn prompt_is_empty(&self) -> bool {
+    pub fn prompt_is_empty(&self, agent: smurg_proto::types::AgentKind) -> bool {
         let term = lock(&self.term);
         let screen = term.parser.screen();
         let rows: Vec<String> = screen.rows(0, screen.size().1.get()).collect();
-        crate::termq::prompt_is_empty(&rows)
+        crate::termq::prompt_is_empty(agent, &rows)
     }
 
     /// True when the program turned on bracketed paste.

@@ -53,8 +53,9 @@ pub fn grant(g: Grant) -> String {
 }
 
 /// `smurg settings`.
-/// `has_computers`: the daemon knows the setting `own_computers` (its `api`).
-pub fn settings(r: &SettingsResult, has_computers: bool) {
+/// `has_computers`: the daemon knows the setting `own_computers` (its `api`); `has_agents`: it knows
+/// `default_agent`.
+pub fn settings(r: &SettingsResult, has_computers: bool, has_agents: bool) {
     say!("default grant: {}", grant(r.default_grant));
     say!(
         "auto-register: {} (a Claude Code opened in a workspace folder becomes an agent by itself)",
@@ -71,6 +72,27 @@ pub fn settings(r: &SettingsResult, has_computers: bool) {
     }
     if has_computers {
         say!("own computers: {}", own_policy(r.own_computers));
+    }
+    if has_agents {
+        match r.default_agent {
+            Some(a) => say!(
+                "default agent: {} (a session started without --kind and a task's worker; to change: smurg settings --default-agent claude|codex|antigravity)",
+                a.as_str()
+            ),
+            None => say!(
+                "default agent: not set (the first of claude, codex, agy found on this machine; to set: smurg settings --default-agent claude|codex|antigravity)"
+            ),
+        }
+    }
+}
+
+/// The kind column of a session: `claude`, `codex`, `antigravity` or `shell`, and ` (registered)`
+/// for an agent its person started that registered itself.
+pub fn session_kind(s: &SessionInfo) -> String {
+    match s.agent_kind() {
+        Some(a) if s.external => format!("{} (registered)", a.as_str()),
+        Some(a) => a.as_str().to_string(),
+        None => "shell".to_string(),
     }
 }
 
@@ -215,6 +237,20 @@ pub fn status_lines(r: &StatusResult) {
     }
     if r.api >= smurg_proto::local::API_SETTINGS {
         say!("default grant: {}", grant(r.default_grant));
+    }
+    if r.api >= smurg_proto::local::API_AGENTS {
+        let found: Vec<&str> = r.agents.iter().map(|a| a.as_str()).collect();
+        say!(
+            "agents found: {}{}",
+            if found.is_empty() {
+                "none".to_string()
+            } else {
+                found.join(", ")
+            },
+            r.default_agent
+                .map(|a| format!(" (default: {a})"))
+                .unwrap_or_default()
+        );
     }
     if r.api >= smurg_proto::local::API_COMPUTERS && r.account.is_some() {
         let online = r.computers.iter().filter(|c| c.online).count();
@@ -468,12 +504,7 @@ pub fn sessions(list: &[SessionInfo]) {
                 vec![
                     l(&s.name),
                     s.id.to_string(),
-                    match s.kind {
-                        // A Claude Code its person started and that registered itself.
-                        smurg_proto::types::SessionKind::Claude if s.external => "claude (registered)".into(),
-                        smurg_proto::types::SessionKind::Claude => "claude".into(),
-                        smurg_proto::types::SessionKind::Shell => "shell".into(),
-                    },
+                    session_kind(s),
                     status(s.status).into(),
                     l(&s.folder),
                     l(s.branch.as_deref().unwrap_or_default()),
@@ -509,6 +540,11 @@ pub fn agents(list: &[AgentInfo]) {
                     l(a.session.branch.as_deref().unwrap_or_default()),
                     if a.held {
                         "held until allowed".into()
+                    } else if a.session.external
+                        && a.session.agent == Some(smurg_proto::types::AgentKind::Antigravity)
+                    {
+                        // Nothing wakes it while it is idle (section 7b).
+                        "delivered, read when its next turn ends".into()
                     } else {
                         "delivered".into()
                     },
@@ -1124,6 +1160,8 @@ mod tests {
             default_grant: Grant::MEMBER_DEFAULT,
             auto_register: true,
             approve_messages: true,
+            agents: Vec::new(),
+            default_agent: None,
             login: None,
             login_error: None,
             joins: Vec::new(),

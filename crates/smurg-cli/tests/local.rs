@@ -50,6 +50,9 @@ struct Env {
 fn config(home: &Path, timings: Timings, bridge: Option<u16>) -> Config {
     let mut cfg = Config::new(home, SMURG);
     cfg.claude_bin = FAKE.to_string();
+    // Never a real Codex or Antigravity: a test that needs one sets a stand-in.
+    cfg.codex_bin = "smurg-test-no-such-codex".to_string();
+    cfg.agy_bin = "smurg-test-no-such-agy".to_string();
     cfg.machine_name = Some(MACHINE.to_string());
     cfg.skill_stub = include_str!("../skill/SKILL.md").to_string();
     cfg.timings = timings;
@@ -147,6 +150,7 @@ impl Env {
             workspace: None,
             machine: None,
             kind: SessionKind::Claude,
+            agent: None,
             name: Some(name.into()),
             worktree: None,
             title: None,
@@ -266,6 +270,7 @@ async fn a_claude_that_is_not_found_is_said_before_anything_is_made() {
         workspace: None,
         machine: None,
         kind,
+        agent: None,
         name: Some(name.into()),
         worktree: worktree.map(str::to_string),
         title: None,
@@ -2646,6 +2651,7 @@ async fn inbox_previews_caps_and_clean_text() {
             workspace: None,
             machine: None,
             kind: SessionKind::Shell,
+            agent: None,
             name: None,
             worktree: None,
             title: Some("t\u{1b}]0;x\u{7}".into()),
@@ -2954,6 +2960,7 @@ async fn the_title_reaches_claude_as_one_name_argument() {
             workspace: None,
             machine: None,
             kind: SessionKind::Claude,
+            agent: None,
             name: Some("t".into()),
             worktree: None,
             title: Some("Fix the login page".into()),
@@ -4368,6 +4375,8 @@ async fn a_register_that_cannot_get_the_guard_is_refused() {
                         name: None,
                         title: None,
                         claude_pid: pid,
+                        agent: None,
+                        agent_session: None,
                         auto: false,
                     },
                     auth,
@@ -4409,6 +4418,8 @@ async fn concurrent_registers(e: &Env, auto: bool) {
                         name: None,
                         title: None,
                         claude_pid: pid,
+                        agent: None,
+                        agent_session: None,
                         auto,
                     },
                     auth,
@@ -5347,6 +5358,7 @@ async fn task_to_a_running_agent() {
         workspace: None,
         machine: None,
         kind: SessionKind::Shell,
+        agent: None,
         name: Some("sh".into()),
         worktree: None,
         title: None,

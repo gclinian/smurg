@@ -108,6 +108,8 @@ pub(crate) struct Settings {
     pub approve_messages: bool,
     /// What this computer lets the other computers of its owner's account do (section 6a).
     pub own_computers: smurg_proto::local::OwnPolicy,
+    /// The agent a session starts with when none is asked for, as the owner set it (section 7b).
+    pub default_agent: Option<smurg_proto::types::AgentKind>,
 }
 
 /// The daemon's in-memory state.
@@ -733,6 +735,7 @@ fn settings_of(cfg: &NodeConfig) -> Settings {
         auto_register: cfg.auto_register.unwrap_or(true),
         approve_messages: cfg.approve_messages.unwrap_or(true),
         own_computers: cfg.own_computers.unwrap_or_default(),
+        default_agent: cfg.default_agent,
     }
 }
 

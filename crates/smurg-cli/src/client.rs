@@ -5,8 +5,9 @@ use smurg_proto::ErrorCode;
 use smurg_proto::ids::{SessionId, WorkspaceId};
 use smurg_proto::local::{
     Auth, ExternalLink, LocalOp, OpAuth, Request, RequestId, ServerMessage, SessionMeParams, SessionMeResult,
-    Standing, StatusParams, StatusResult,
+    Standing, StatusParams, StatusResult, agent_link_name,
 };
+use smurg_proto::types::AgentKind;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -86,19 +87,118 @@ pub fn claude_pid() -> Option<u32> {
         .filter(|p| *p > 1)
 }
 
+/// The variable that holds the agent's own session id in the commands it runs (and, for
+/// Antigravity, in its hooks too): Codex's thread id, Antigravity's conversation id (section 7b).
+pub fn agent_session_var(agent: AgentKind) -> Option<&'static str> {
+    match agent {
+        AgentKind::Claude => None,
+        AgentKind::Codex => Some("CODEX_THREAD_ID"),
+        AgentKind::Antigravity => Some("ANTIGRAVITY_CONVERSATION_ID"),
+    }
+}
+
+fn nonempty_var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+/// The agent a process runs in: which, its process id, and its own session id when known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentProc {
+    /// Which agent.
+    pub kind: AgentKind,
+    /// Its process id: the session ends when this process does.
+    pub pid: u32,
+    /// Its own session id (Codex's thread id, Antigravity's conversation id); `None` for Claude Code.
+    pub session: Option<String>,
+}
+
+/// The agent this command runs in: a Claude Code (`CLAUDE_PID`), else a Codex (`CODEX_THREAD_ID`) or
+/// an Antigravity (`ANTIGRAVITY_CONVERSATION_ID`) whose process is the nearest parent named like its
+/// command ([`agent_parent`]). `None` outside an agent, and for a Codex or Antigravity whose process
+/// is not found.
+pub fn current_agent() -> Option<AgentProc> {
+    if let Some(pid) = claude_pid() {
+        return Some(AgentProc {
+            kind: AgentKind::Claude,
+            pid,
+            session: None,
+        });
+    }
+    for kind in [AgentKind::Codex, AgentKind::Antigravity] {
+        if let Some(id) = agent_session_var(kind).and_then(nonempty_var) {
+            return Some(AgentProc {
+                kind,
+                pid: agent_parent(kind, std::os::unix::process::parent_id())?,
+                session: Some(id),
+            });
+        }
+    }
+    None
+}
+
+/// How far up the process tree [`agent_parent`] looks.
+const MAX_PARENTS: usize = 32;
+
+/// The nearest process from `start` upwards (`start` included) whose name is the agent's command
+/// (`codex`, `agy`; a name that starts with it and a `-` counts too, as the name of a platform build
+/// does): Codex runs its hooks itself, Antigravity through a shell. Linux reads `/proc`, macOS asks
+/// `ps -o ppid=,comm= -p <pid>`.
+pub fn agent_parent(agent: AgentKind, start: u32) -> Option<u32> {
+    let command = agent.command();
+    let mut pid = start;
+    for _ in 0..MAX_PARENTS {
+        if pid <= 1 {
+            return None;
+        }
+        let (parent, name) = process_info(pid)?;
+        let name = name.rsplit('/').next().unwrap_or_default();
+        if name == command || name.strip_prefix(command).is_some_and(|r| r.starts_with('-')) {
+            return Some(pid);
+        }
+        if parent == pid {
+            return None;
+        }
+        pid = parent;
+    }
+    None
+}
+
+/// The parent process id and the name of a process.
+#[cfg(target_os = "linux")]
+fn process_info(pid: u32) -> Option<(u32, String)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let open = stat.find('(')?;
+    let close = stat.rfind(')')?;
+    let name = stat.get(open + 1..close)?.to_string();
+    let parent = stat.get(close + 1..)?.split_whitespace().nth(1)?.parse().ok()?;
+    Some((parent, name))
+}
+
+/// The parent process id and the name of a process.
+#[cfg(not(target_os = "linux"))]
+fn process_info(pid: u32) -> Option<(u32, String)> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let text = text.trim();
+    let (parent, name) = text.split_once(char::is_whitespace)?;
+    Some((parent.trim().parse().ok()?, name.trim().to_string()))
+}
+
 /// The most bytes of a link file read.
 const MAX_LINK: u64 = 4096;
 
-/// The registered session of the Claude Code this process runs in (`smurg session register`): the
-/// link file `run/external/<CLAUDE_PID>.json` that the daemon wrote. `None` in a session smurg
-/// started, outside Claude Code, and in a Claude Code that is not registered.
-pub fn registered_session() -> Option<ExternalLink> {
+/// The link file `run/external/<name>` the daemon wrote for a registered session.
+pub fn read_link(name: &str) -> Option<ExternalLink> {
     use std::io::Read;
-    let pid = claude_pid()?;
     let path = run_dir()
         .ok()?
         .join(smurg_proto::local::EXTERNAL_DIR_NAME)
-        .join(format!("{pid}.json"));
+        .join(name);
     let mut buf = Vec::new();
     std::fs::File::open(path)
         .ok()?
@@ -106,6 +206,28 @@ pub fn registered_session() -> Option<ExternalLink> {
         .read_to_end(&mut buf)
         .ok()?;
     serde_json::from_slice(&buf).ok()
+}
+
+/// The registered session of the agent this process runs in (`smurg session register`): the link file
+/// the daemon wrote, `run/external/<CLAUDE_PID>.json` for a Claude Code; for a Codex or an
+/// Antigravity `run/external/<agent>-<id>.json` by its own session id (`CODEX_THREAD_ID`,
+/// `ANTIGRAVITY_CONVERSATION_ID`), else the `<pid>.json` of its nearest agent parent (a new
+/// conversation the daemon has not heard of yet). `None` in a session smurg started, outside an
+/// agent, and in an agent that is not registered.
+pub fn registered_session() -> Option<ExternalLink> {
+    if let Some(pid) = claude_pid() {
+        return read_link(&format!("{pid}.json"));
+    }
+    for kind in [AgentKind::Codex, AgentKind::Antigravity] {
+        if let Some(id) = agent_session_var(kind).and_then(nonempty_var) {
+            if let Some(link) = agent_link_name(kind, &id).and_then(|n| read_link(&n)) {
+                return Some(link);
+            }
+            let pid = agent_parent(kind, std::os::unix::process::parent_id())?;
+            return read_link(&format!("{pid}.json"));
+        }
+    }
+    None
 }
 
 /// The session this process acts as: the one smurg started it in, else the registered session of its
@@ -457,5 +579,49 @@ impl Client {
     /// A clone of the socket for a second thread (attach).
     pub fn try_clone_stream(&self) -> Result<UnixStream, CliError> {
         Ok(self.stream.try_clone()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// The parent walk finds a process by the name it was started under, also a script's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_agent_parent_is_found_by_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("codex");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child = std::process::Command::new(&script).spawn().unwrap();
+        let pid = child.id();
+        // The script runs `sleep` as its child: from the sleep up, the script is the Codex.
+        let mut found = None;
+        for _ in 0..50 {
+            let kids =
+                std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
+            if let Some(k) = kids.split_whitespace().next().and_then(|k| k.parse::<u32>().ok()) {
+                found = Some(k);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let sleeper = found.unwrap();
+        assert_eq!(agent_parent(AgentKind::Codex, sleeper), Some(pid));
+        assert_eq!(agent_parent(AgentKind::Codex, pid), Some(pid));
+        assert_eq!(agent_parent(AgentKind::Antigravity, sleeper), None);
+        assert_eq!(agent_parent(AgentKind::Codex, std::process::id()), None);
+        // Both are this test's own processes.
+        if let Some(p) = i32::try_from(sleeper)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            let _ = rustix::process::kill_process(p, rustix::process::Signal::KILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

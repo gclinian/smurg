@@ -1337,7 +1337,7 @@ fn later_steps(
     let mut is_agent = false;
     if person {
         l.steps.push(step("agent", "skip", "not inside Claude Code"));
-    } else if client::claude_pid().is_none() && !started {
+    } else if client::current_agent().is_none() && !started {
         l.steps.push(step("agent", "skip", "not run by a Claude Code"));
     } else if let Some(me) = c.session_me()? {
         is_agent = true;
@@ -1349,20 +1349,35 @@ fn later_steps(
     } else if st.workspaces.is_empty() {
         l.steps
             .push(step("agent", "todo", "not an agent yet (no workspace)"));
-    } else if let Some(claude_pid) = client::claude_pid() {
+    } else if let Some(agent) = client::current_agent() {
         let cwd = std::env::current_dir()?;
         let mut reg = Client::connect_with(client::owner_auth()?)?;
         if let Some((until, each)) = c.call_limit() {
             reg.limit_calls(until, each);
         }
-        let r = reg.call(SessionRegisterParams {
-            workspace: args.workspace,
-            cwd: cwd.to_string_lossy().into_owned(),
-            name: args.name.clone(),
-            title: None,
-            claude_pid,
-            auto: false,
-        });
+        // An older daemon would take another agent for a Claude Code.
+        let r = if agent.kind != smurg_proto::types::AgentKind::Claude
+            && st.api < smurg_proto::local::API_AGENTS
+        {
+            Err(CliError::new(
+                ErrorCode::Conflict,
+                format!(
+                    "the running daemon is smurg {}: restart it (smurg stop, then smurg setup)",
+                    st.version
+                ),
+            ))
+        } else {
+            reg.call(SessionRegisterParams {
+                workspace: args.workspace,
+                cwd: cwd.to_string_lossy().into_owned(),
+                name: args.name.clone(),
+                title: None,
+                claude_pid: agent.pid,
+                agent: agent.kind.wire(),
+                agent_session: agent.session,
+                auto: false,
+            })
+        };
         match r {
             Ok(r) => {
                 is_agent = true;

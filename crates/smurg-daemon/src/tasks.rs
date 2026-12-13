@@ -883,6 +883,8 @@ impl Daemon {
             .start_session(StartReq {
                 ws,
                 kind: SessionKind::Claude,
+                // The machine's default agent (section 7b).
+                agent: None,
                 name: Some(format!("task-{short}")),
                 worktree,
                 title: Some(task.title.clone()),
