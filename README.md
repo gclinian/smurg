@@ -7,6 +7,10 @@
 <p align="center"><b>A real-time workspace for your team and coding agents.</b></p>
 
 <p align="center">
+  Works with <b>Claude Code</b>, <b>Codex</b> and <b>Antigravity</b> · on <b>macOS</b>, <b>Linux</b> and <b>Windows</b>
+</p>
+
+<p align="center">
   <a href="https://smurg.ai">smurg.ai</a> ·
   <a href="#install">Install</a> ·
   <a href="docs/HOW-IT-WORKS.md">How it works</a> ·

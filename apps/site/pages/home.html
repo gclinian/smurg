@@ -12,12 +12,14 @@
   <div class="wrap hero-text">
     <h1>{{hero.h1}}</h1>
     <p class="hero-sub">{{hero.sub}}</p>
+    <p class="hero-works">{{hero.works}}</p>
     <div class="cta" id="get">
       <a class="btn btn-primary" data-for="any" href="#download">{{cta.any}}</a>
       <a class="btn btn-primary" data-for="darwin-arm64" href="/download/smurg-desktop-darwin-arm64.dmg" hidden>{{cta.mac}}</a>
       <a class="btn btn-primary" data-for="darwin-x64" href="/download/smurg-desktop-darwin-x64.dmg" hidden>{{cta.mac}}</a>
       <a class="btn btn-primary" data-for="linux-x64" href="/download/smurg-desktop-linux-x64.deb" hidden>{{cta.linux}}</a>
       <a class="btn btn-primary" data-for="linux-arm64" href="/download/smurg-desktop-linux-arm64.deb" hidden>{{cta.linux}}</a>
+      <a class="btn btn-primary" data-for="windows" href="/download/smurg-desktop-windows-x64-setup.exe" hidden>{{cta.windows}}</a>
       <a class="btn" href="https://github.com/gclinian/smurg">{{cta.source}}</a>
     </div>
     <div class="cta-note" id="get-note">
@@ -31,8 +33,14 @@
     </div>
     <div class="cli" id="cli">
       <p class="cli-label">{{cli.label}}</p>
-      <div class="cmd cmd-big"><pre><code>curl -fsSL https://smurg.ai/install.sh | sh</code></pre></div>
-      <p class="cli-note">{{cli.note}}</p>
+      <div id="cli-cmd">
+        <div class="cmd cmd-big" data-for="any"><pre><code>curl -fsSL https://smurg.ai/install.sh | sh</code></pre></div>
+        <div class="cmd cmd-big cmd-ps" data-for="windows" hidden><pre><code>irm https://smurg.ai/install.ps1 | iex</code></pre></div>
+      </div>
+      <div id="cli-note">
+        <p class="cli-note" data-for="any">{{cli.note}}</p>
+        <p class="cli-note" data-for="windows" hidden>{{cli.note.windows}}</p>
+      </div>
     </div>
   </div>
 </section>
@@ -123,6 +131,20 @@
         <p class="or">{{dl.linux.appimage}}</p>
         <div class="cmd"><pre><code>chmod +x smurg-desktop-*.AppImage &amp;&amp; ./smurg-desktop-*.AppImage</code></pre></div>
       </article>
+
+      <article class="os" id="download-windows">
+        <h3>Windows</h3>
+        <p class="os-files">
+          <a class="btn btn-primary" href="/download/smurg-desktop-windows-x64-setup.exe">{{dl.winSetup}}</a>
+        </p>
+        <p class="os-more">{{dl.win.new}}</p>
+        <ol class="steps">
+          <li>{{dl.win.1}}</li>
+          <li>{{dl.win.2}}</li>
+        </ol>
+        <p class="or">{{dl.win.cli}}</p>
+        <div class="cmd cmd-ps"><pre><code>irm https://smurg.ai/install.ps1 | iex</code></pre></div>
+      </article>
     </div>
 
     <div class="more-files">
@@ -138,7 +160,6 @@
         <a href="/download/THIRD-PARTY-NOTICES.txt">{{dl.notices}}</a> ·
         <a href="https://github.com/gclinian/smurg/releases">{{dl.releases}}</a>
       </p>
-      <p>{{dl.windows}}</p>
     </div>
   </div>
 </section>
