@@ -312,6 +312,28 @@ impl StatePaths {
     pub fn marketplace_plugin(&self) -> PathBuf {
         self.marketplace().join("smurg")
     }
+    /// `codex-marketplace/`: a Codex plugin marketplace of one plugin (section 7b; `codex plugin
+    /// marketplace add` takes this folder).
+    pub fn codex_marketplace(&self) -> PathBuf {
+        self.root.join("codex-marketplace")
+    }
+    /// `codex-marketplace/plugins/smurg/`: that plugin.
+    pub fn codex_plugin(&self) -> PathBuf {
+        self.codex_marketplace().join("plugins/smurg")
+    }
+    /// `agy-plugin/`: the plugin for Antigravity (section 7b; `agy plugin install` takes this folder).
+    pub fn agy_plugin(&self) -> PathBuf {
+        self.root.join("agy-plugin")
+    }
+    /// The folder an agent's install command takes: [`StatePaths::marketplace`] (Claude Code),
+    /// [`StatePaths::codex_marketplace`] or [`StatePaths::agy_plugin`].
+    pub fn agent_install_dir(&self, agent: AgentKind) -> PathBuf {
+        match agent {
+            AgentKind::Claude => self.marketplace(),
+            AgentKind::Codex => self.codex_marketplace(),
+            AgentKind::Antigravity => self.agy_plugin(),
+        }
+    }
     /// `run/external/`: the link files of the registered sessions.
     pub fn external(&self) -> PathBuf {
         self.run().join(smurg_proto::local::EXTERNAL_DIR_NAME)
