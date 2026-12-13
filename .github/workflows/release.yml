@@ -258,8 +258,8 @@ jobs:
       - name: Collect and check the files of this target
         run: scripts/release-collect-windows.sh "$VERSION" release-files
 
-      # The window once, through Edge WebDriver: it opens, shows the interface and starts its own daemon. A picture
-      # of it is kept with the job. It does not hold a release back: the runner's desktop is not a person's.
+      # The window once: the app opens a window titled smurg and starts its own daemon. A picture of the screen is
+      # kept with the job. It does not hold a release back: the runner's desktop is not a person's.
       - name: Open the app's window once
         continue-on-error: true
         run: scripts/windows-window-check.sh apps/desktop/src-tauri/target/release/smurg-desktop.exe window/smurg-desktop-window.png
