@@ -273,18 +273,7 @@ impl Drop for Registering<'_> {
 /// The file a program name stands for: a name with a `/` is that path; another name is the first executable
 /// file of that name in the directories of `path`.
 fn find_program(program: &str, path: &str) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let executable = |p: &std::path::Path| {
-        std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
-    if program.contains('/') {
-        let p = std::path::PathBuf::from(program);
-        return executable(&p).then_some(p);
-    }
-    std::env::split_paths(path)
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .map(|dir| dir.join(program))
-        .find(|candidate| executable(candidate))
+    crate::os::find_program_here(program, path)
 }
 
 impl Daemon {

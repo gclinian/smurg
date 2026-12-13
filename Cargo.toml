@@ -32,6 +32,9 @@ tempfile = "=3.27.0"
 tokio = { version = "=1.54.1", features = ["full"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 vt100 = "=0.18.1"
+# Windows only: the process table (parents, names, folders) and ending a process, which Unix reads from
+# /proc, ps and signals
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 # TLS for wss:// and https:// relays (rustls with ring: no system OpenSSL)
 httparse = "=1.10.1"
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }

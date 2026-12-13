@@ -124,11 +124,10 @@ fn plugin_files(dir: &Path, smurg_exe: &str, skill_stub: &str) -> Vec<PluginFile
 
 /// Sets the mode of a written plugin file when it is not the default one.
 fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     if mode == FILE_MODE {
         return Ok(());
     }
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    crate::os::set_mode(path, mode)
 }
 
 /// Writes the marketplace directory for a person's own Claude Code: `.claude-plugin/marketplace.json`
@@ -660,12 +659,9 @@ mod tests {
             agy.join("hooks.json"),
             paths.codex_plugin().join("hooks/hooks.json"),
         ] {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
-                0o600,
-                "{f:?}"
-            );
+            if cfg!(unix) {
+                assert_eq!(crate::os::mode_of(&f), Some(0o600), "{f:?}");
+            }
         }
     }
 

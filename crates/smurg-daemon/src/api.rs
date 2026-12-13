@@ -1233,11 +1233,7 @@ impl Daemon {
             // workspace.json last: a directory without it is skipped at load.
             ("workspace.json", json_bytes(&meta)),
         ];
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::create_dir_all(files.dir()).await?;
-            tokio::fs::set_permissions(files.dir(), std::fs::Permissions::from_mode(0o700)).await?;
-        }
+        crate::util::private_dir(files.dir())?;
         for (n, b) in writes {
             self.persist.write_now(files.file(n), b).await?;
         }
