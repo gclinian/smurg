@@ -38,8 +38,8 @@ $section
 
 ## Install
 
-smurg runs on Linux and macOS, and its command also on Windows (no desktop app there yet). You also need Claude
-Code (\`claude\`) and git.
+smurg runs on Linux, macOS and Windows (Windows is new and tested only by automated checks). You also need
+Claude Code (\`claude\`) and git.
 
 **The desktop app** carries the \`smurg\` executable; nothing else is needed.
 
@@ -51,10 +51,14 @@ Code (\`claude\`) and git.
 | Linux arm64, any distribution | [smurg-desktop-$version-linux-arm64.AppImage]($base/smurg-desktop-$version-linux-arm64.AppImage) |
 | macOS, Apple silicon | [smurg-desktop-$version-darwin-arm64.dmg]($base/smurg-desktop-$version-darwin-arm64.dmg) |
 | macOS, Intel | [smurg-desktop-$version-darwin-x64.dmg]($base/smurg-desktop-$version-darwin-x64.dmg) |
+| Windows 10 or 11, x64 | [smurg-desktop-$version-windows-x64-setup.exe]($base/smurg-desktop-$version-windows-x64-setup.exe) |
 
 The macOS app has no Apple signature (an ad hoc one only). After copying it to Applications, and before
 you open it for the first time, run:
 \`xattr -dr com.apple.quarantine /Applications/smurg.app\`
+
+The Windows installer is not signed either, so SmartScreen warns before it runs: choose "More info", then
+"Run anyway". It installs for your account only, with no administrator rights.
 
 **Only the \`smurg\` command** (no window), on macOS or Linux: one line puts this version in \`~/.local/bin\`,
 after checking it against \`SHA256SUMS\`:
@@ -73,8 +77,8 @@ tar -xzf smurg-$version-linux-x64.tar.gz
 install -m 755 smurg-$version-linux-x64/smurg ~/.local/bin/smurg
 \`\`\`
 
-**Windows: only the \`smurg\` command.** It is new: 0.9.1 is the first release with a Windows file. The desktop
-app has no Windows build yet. In PowerShell, one line puts the newest \`smurg.exe\` in
+**Only the \`smurg\` command on Windows.** Windows is new: 0.9.1 is the first release with the command for it,
+0.9.2 the first with the desktop app. In PowerShell, one line puts the newest \`smurg.exe\` in
 \`%USERPROFILE%\\.local\\bin\` and on your \`PATH\`, after checking it against \`SHA256SUMS\`:
 
 \`\`\`powershell

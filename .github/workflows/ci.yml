@@ -1,6 +1,6 @@
 # The checks of smurg 0.8.0: the Rust workspace (crates/) on Linux and macOS, its command and daemon on Windows,
 # the desktop interface (apps/desktop/ui, with the type check of the end-to-end tests) on Linux, and the Tauri
-# shell (apps/desktop/src-tauri, its own Cargo workspace) on Linux. The same commands run locally:
+# shell (apps/desktop/src-tauri, its own Cargo workspace) on Linux and Windows. The same commands run locally:
 # `pnpm check:rust`, `pnpm check:ui` and `pnpm check:shell`; `pnpm check` runs all three (docs/DEVELOPMENT.md).
 #
 # The e2e job runs the interface against four real daemons and a dev relay in the runner's own Google Chrome
@@ -78,7 +78,7 @@ jobs:
           cargo test -p smurg-proto --features ts --test export_ts
           git diff --exit-code -- apps/desktop/ui/src/api/generated
 
-  # Windows: the command and the daemon are built, linted and tested there (the app's shell is not yet). The
+  # Windows: the command and the daemon are built, linted and tested there (the app's shell: job "Tauri shell"). The
   # tests that need a Unix terminal or a POSIX shell are left out by `cfg(unix)`; `crates/smurg-cli/tests/smoke.rs`
   # runs the real executable from start to stop.
   rust-windows:
@@ -158,10 +158,17 @@ jobs:
           source scripts/env.sh
           pnpm --filter @smurg/desktop-ui run build
 
+  # The shell on Linux and Windows (WebView2 is part of the Windows image). Its tests use a stand-in daemon on the
+  # system's own transport (a Unix socket; on Windows a port behind the handshake), and tests/real_daemon.rs starts
+  # the real `smurg daemon` of this checkout and talks to it through the shell's bridge. No window is opened.
   shell:
-    name: Tauri shell
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    name: Tauri shell (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
     defaults:
       run:
         shell: bash
@@ -173,6 +180,7 @@ jobs:
           persist-credentials: false
 
       - name: WebKitGTK and the other system libraries of Tauri on Linux
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev
@@ -184,14 +192,21 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: apps/desktop/src-tauri
+          workspaces: |
+            apps/desktop/src-tauri
+            .
+
+      - name: The smurg of this checkout, for the test against the real daemon
+        run: cargo build -p smurg-cli --bin smurg
 
       - name: cargo fmt, clippy and test (no window is opened)
         working-directory: apps/desktop/src-tauri
         run: |
           cargo fmt -- --check
           cargo clippy --all-targets -- -D warnings
-          cargo test
+          smurg_bin="$GITHUB_WORKSPACE/target/debug/smurg"
+          if [ "$RUNNER_OS" = Windows ]; then smurg_bin="$(cygpath -w "$smurg_bin.exe")"; fi
+          SMURG_DESKTOP_TEST_SMURG="$smurg_bin" cargo test
 
   e2e:
     name: Desktop interface end to end

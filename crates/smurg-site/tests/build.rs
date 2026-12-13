@@ -118,12 +118,19 @@ fn the_site_of_this_checkout_builds() {
 
     // What the pages must say plainly, whatever else changes.
     assert!(en.contains("not affiliated with Anthropic"));
-    // Windows has the command only, and both pages say that it is new there.
-    assert!(en.contains("Windows has only the command, new and little tested"));
-    assert!(!en.contains("There is no Windows version"));
-    assert!(zh.contains("與 Anthropic 沒有關係") && zh.contains("Windows 上只有指令"));
+    // Windows has the app and the command, and both pages say that it is new there and little tested.
+    assert!(en.contains("Windows is new and little tested: "));
+    assert!(en.contains("Windows, new and little tested: "));
+    assert!(!en.contains("There is no Windows version") && !en.contains("only the command"));
+    assert!(zh.contains("與 Anthropic 沒有關係") && zh.contains("Windows 版是新的、測試還不多"));
+    assert!(!zh.contains("Windows 上只有指令"));
     for page in [&en, &zh] {
         assert_eq!(page.matches("install.ps1 | iex</code>").count(), 2);
+        assert_eq!(
+            page.matches("href=\"/download/smurg-desktop-windows-x64-setup.exe\"")
+                .count(),
+            2
+        );
     }
     // The home page is short on purpose: the warnings are in the security model, which each page links.
     let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");

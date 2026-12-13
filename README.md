@@ -142,7 +142,7 @@ Every command: [docs/COMMANDS.md](docs/COMMANDS.md). What agents can do, with ex
 
 ## Status
 
-**Version 0.9.1.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
+**Version 0.9.2.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
 compatible. The shared relay `https://relay.smurg.ai` (login with Google) is running; you can also deploy a relay
 of your own and name it with `smurg login --relay <origin>`. The app runs on macOS and Linux. The command runs
 on macOS and Linux, and, new in 0.9.1 and tested only by automated tests, on Windows.

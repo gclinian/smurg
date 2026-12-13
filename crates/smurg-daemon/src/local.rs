@@ -139,32 +139,21 @@ impl Incoming {
 /// that proves the key in both directions. It is built on every system so that its tests run on
 /// every system; only Windows uses it.
 ///
-/// The handshake, one line each (`nc`, `ns`: 16 random bytes in hex; a proof: BLAKE2s-256 over the
-/// key, a label, both nonces and the rest of the line, in hex):
-///
-/// ```text
-/// client: smurg-local 1 <nc>
-/// daemon: <ns> <proof "daemon">
-/// client: <pid> <proof "client">
-/// ```
-///
-/// The client checks the daemon's proof before it sends anything else, so a program that only holds
-/// the port gets one random number. The daemon checks the client's proof before it reads a request.
+/// The handshake itself (its lines, the proofs, the address file's text) is
+/// [`smurg_proto::local_tcp`], which the desktop app's shell uses too; this module reads and writes
+/// it.
 pub mod tcp {
-    use blake2::{Blake2s256, Digest};
+    use smurg_proto::local_tcp::{self as hs, MAX_LINE};
     use std::io::{Read, Write};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::path::Path;
     use std::time::Duration;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncReadExt;
+    #[cfg(test)]
+    use tokio::io::AsyncWriteExt;
 
-    /// The key of one daemon run.
-    pub type Key = [u8; 32];
+    pub use smurg_proto::local_tcp::{Endpoint, Key};
 
-    /// The first word of the handshake.
-    const HELLO: &str = "smurg-local 1";
-    /// The longest handshake line.
-    const MAX_LINE: usize = 256;
     /// How long a connect to the port may take. A daemon on this computer answers within
     /// milliseconds; a port nobody listens on is refused by Windows only after about two seconds.
     const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
@@ -175,79 +164,19 @@ pub mod tcp {
         std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string())
     }
 
-    /// The address file's content: where the daemon listens and the key of this run.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct Endpoint {
-        /// The port on `127.0.0.1`.
-        pub port: u16,
-        /// The key.
-        pub key: Key,
-        /// The daemon's process. A client does not try the port of a daemon that is gone: Windows
-        /// refuses a connection to a port nobody listens on only after a second or two, too long for
-        /// a hook.
-        pub pid: u32,
+    fn random_error(e: smurg_proto::Error) -> std::io::Error {
+        std::io::Error::other(e.to_string())
     }
 
-    impl Endpoint {
-        /// Reads the address file.
-        pub fn read(path: &Path) -> std::io::Result<Endpoint> {
-            let text = std::fs::read_to_string(path)?;
-            let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| bad("not an address file"))?;
-            let port = v
-                .get("port")
-                .and_then(serde_json::Value::as_u64)
-                .and_then(|p| u16::try_from(p).ok())
-                .filter(|p| *p != 0)
-                .ok_or_else(|| bad("the address file names no port"))?;
-            let key = v
-                .get("key")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|k| hex::decode(k).ok())
-                .and_then(|k| Key::try_from(k).ok())
-                .ok_or_else(|| bad("the address file holds no key"))?;
-            let pid = v
-                .get("pid")
-                .and_then(serde_json::Value::as_u64)
-                .and_then(|p| u32::try_from(p).ok())
-                .filter(|p| *p != 0)
-                .ok_or_else(|| bad("the address file names no process"))?;
-            Ok(Endpoint { port, key, pid })
-        }
-
-        /// Writes the address file: private, and whole or not at all.
-        pub fn write(&self, path: &Path) -> std::io::Result<()> {
-            let text =
-                serde_json::json!({ "port": self.port, "key": hex::encode(self.key), "pid": self.pid })
-                    .to_string();
-            crate::util::write_atomic(path, format!("{text}\n").as_bytes())
-        }
+    /// Reads the address file.
+    pub fn read_endpoint(path: &Path) -> std::io::Result<Endpoint> {
+        let text = std::fs::read_to_string(path)?;
+        Endpoint::parse(&text).map_err(bad)
     }
 
-    /// The proof of `role` for the nonces `nc` and `ns` and the text `rest`.
-    fn proof(key: &Key, role: &str, nc: &str, ns: &str, rest: &str) -> String {
-        let mut h = Blake2s256::new();
-        for part in [
-            key.as_slice(),
-            role.as_bytes(),
-            nc.as_bytes(),
-            ns.as_bytes(),
-            rest.as_bytes(),
-        ] {
-            // Each part with its length, so that no two different inputs give the same bytes.
-            h.update((part.len() as u64).to_le_bytes());
-            h.update(part);
-        }
-        hex::encode(h.finalize())
-    }
-
-    fn nonce() -> std::io::Result<String> {
-        let mut b = [0u8; 16];
-        getrandom::fill(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
-        Ok(hex::encode(b))
-    }
-
-    fn is_nonce(s: &str) -> bool {
-        s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    /// Writes the address file: private, and whole or not at all.
+    pub fn write_endpoint(end: &Endpoint, path: &Path) -> std::io::Result<()> {
+        crate::util::write_atomic(path, end.to_text().as_bytes())
     }
 
     /// Reads one handshake line, byte by byte, so that nothing after it is taken.
@@ -286,7 +215,9 @@ pub mod tcp {
     /// directions. Fails when nothing listens on the port, and when what listens there does not know
     /// the key (it is not this account's daemon).
     pub fn connect(path: &Path) -> std::io::Result<std::net::TcpStream> {
-        let end = Endpoint::read(path)?;
+        let end = read_endpoint(path)?;
+        // A client does not try the port of a daemon that is gone: Windows refuses a connection to a
+        // port nobody listens on only after a second or two, too long for a hook.
         if !crate::os::exists(end.pid) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::ConnectionRefused,
@@ -298,18 +229,11 @@ pub mod tcp {
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
         stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
-        let nc = nonce()?;
-        stream.write_all(format!("{HELLO} {nc}\n").as_bytes())?;
+        let nc = hs::nonce().map_err(random_error)?;
+        stream.write_all(hs::hello_line(&nc).as_bytes())?;
         let answer = read_line(&mut stream)?;
-        let (ns, theirs) = answer
-            .split_once(' ')
-            .ok_or_else(|| bad("not a daemon's answer"))?;
-        if !is_nonce(ns) || !crate::util::secret_eq(theirs, &proof(&end.key, "daemon", &nc, ns, "")) {
-            return Err(bad("what answers on the port is not this account's daemon"));
-        }
-        let pid = std::process::id().to_string();
-        let mine = proof(&end.key, "client", &nc, ns, &pid);
-        stream.write_all(format!("{pid} {mine}\n").as_bytes())?;
+        let ns = hs::check_daemon(&end.key, &nc, &answer).map_err(bad)?;
+        stream.write_all(hs::client_line(&end.key, &nc, ns, std::process::id()).as_bytes())?;
         stream.set_read_timeout(None)?;
         stream.set_write_timeout(None)?;
         Ok(stream)
@@ -325,15 +249,14 @@ pub mod tcp {
         /// Listens on a free port of `127.0.0.1` and writes the address file `path`.
         pub async fn bind(path: &Path) -> std::io::Result<Listener> {
             let inner = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-            let mut key = [0u8; 32];
-            getrandom::fill(&mut key).map_err(|e| std::io::Error::other(e.to_string()))?;
+            let key = hs::new_key().map_err(random_error)?;
             let end = Endpoint {
                 port: inner.local_addr()?.port(),
                 key,
                 pid: std::process::id(),
             };
             let file = path.to_path_buf();
-            tokio::task::spawn_blocking(move || end.write(&file))
+            tokio::task::spawn_blocking(move || write_endpoint(&end, &file))
                 .await
                 .map_err(|e| std::io::Error::other(e.to_string()))??;
             Ok(Listener { inner, key })
@@ -356,22 +279,14 @@ pub mod tcp {
     /// (none when it named none that fits). Fails when the client does not prove the key within
     /// [`HANDSHAKE_TIMEOUT`]; the caller then drops the connection.
     pub async fn admit(stream: &mut tokio::net::TcpStream, key: &Key) -> std::io::Result<Option<i32>> {
+        use tokio::io::AsyncWriteExt as _;
         tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
             let hello = read_line_async(stream).await?;
-            let nc = hello
-                .strip_prefix(HELLO)
-                .and_then(|r| r.strip_prefix(' '))
-                .filter(|n| is_nonce(n))
-                .ok_or_else(|| bad("not a smurg client"))?;
-            let ns = nonce()?;
-            let mine = proof(key, "daemon", nc, &ns, "");
-            stream.write_all(format!("{ns} {mine}\n").as_bytes()).await?;
+            let nc = hs::check_hello(&hello).map_err(bad)?;
+            let ns = hs::nonce().map_err(random_error)?;
+            stream.write_all(hs::daemon_line(key, nc, &ns).as_bytes()).await?;
             let last = read_line_async(stream).await?;
-            let (pid, theirs) = last.split_once(' ').ok_or_else(|| bad("not a client's proof"))?;
-            if !crate::util::secret_eq(theirs, &proof(key, "client", nc, &ns, pid)) {
-                return Err(bad("the client does not know the key"));
-            }
-            Ok(pid.parse::<i32>().ok().filter(|p| *p > 0))
+            hs::check_client(key, nc, &ns, &last).map_err(bad)
         })
         .await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "the handshake took too long"))?
@@ -395,7 +310,7 @@ pub mod tcp {
             let d = tempfile::tempdir().unwrap();
             let path = d.path().join("daemon.sock");
             let l = Listener::bind(&path).await.unwrap();
-            let end = Endpoint::read(&path).unwrap();
+            let end = read_endpoint(&path).unwrap();
             assert_eq!(end.key, l.key());
             if cfg!(unix) {
                 assert_eq!(crate::os::mode_of(&path), Some(0o600));
@@ -419,15 +334,17 @@ pub mod tcp {
             let d = tempfile::tempdir().unwrap();
             let path = d.path().join("daemon.sock");
             let l = Listener::bind(&path).await.unwrap();
-            let port = Endpoint::read(&path).unwrap().port;
+            let port = read_endpoint(&path).unwrap().port;
             // The same port, a key the daemon does not have.
             let other = d.path().join("other.sock");
-            Endpoint {
-                port,
-                key: [7u8; 32],
-                pid: std::process::id(),
-            }
-            .write(&other)
+            write_endpoint(
+                &Endpoint {
+                    port,
+                    key: [7u8; 32],
+                    pid: std::process::id(),
+                },
+                &other,
+            )
             .unwrap();
             let server = tokio::spawn(async move {
                 let mut s = l.accept().await.unwrap();
@@ -449,12 +366,14 @@ pub mod tcp {
             let squatter = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
                 .await
                 .unwrap();
-            Endpoint {
-                port: squatter.local_addr().unwrap().port(),
-                key: [9u8; 32],
-                pid: std::process::id(),
-            }
-            .write(&path)
+            write_endpoint(
+                &Endpoint {
+                    port: squatter.local_addr().unwrap().port(),
+                    key: [9u8; 32],
+                    pid: std::process::id(),
+                },
+                &path,
+            )
             .unwrap();
             let seen = tokio::spawn(async move {
                 let (mut s, _) = squatter.accept().await.unwrap();
@@ -479,7 +398,7 @@ pub mod tcp {
             let d = tempfile::tempdir().unwrap();
             let path = d.path().join("daemon.sock");
             let l = Listener::bind(&path).await.unwrap();
-            let port = Endpoint::read(&path).unwrap().port;
+            let port = read_endpoint(&path).unwrap().port;
             let server = tokio::spawn(async move {
                 let mut s = l.accept().await.unwrap();
                 admit(&mut s, &l.key()).await
@@ -492,51 +411,33 @@ pub mod tcp {
         }
 
         #[test]
-        fn an_address_file_that_is_not_one_is_refused() {
+        fn no_connection_is_tried_without_a_daemon() {
             let d = tempfile::tempdir().unwrap();
             let path = d.path().join("daemon.sock");
-            assert!(Endpoint::read(&path).is_err());
-            let key = "01".repeat(32);
-            for text in [
-                String::new(),
-                "{}".to_string(),
-                format!("{{\"port\":0,\"key\":\"{key}\",\"pid\":4}}"),
-                format!("{{\"port\":70000,\"key\":\"{key}\",\"pid\":4}}"),
-                "{\"port\":5,\"key\":\"zz\",\"pid\":4}".to_string(),
-                format!("{{\"port\":5,\"key\":\"{key}\"}}"),
-            ] {
-                std::fs::write(&path, &text).unwrap();
-                assert!(Endpoint::read(&path).is_err(), "{text}");
-            }
+            assert!(read_endpoint(&path).is_err());
+            std::fs::write(&path, "{}").unwrap();
+            assert_eq!(
+                read_endpoint(&path).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidData
+            );
             let end = Endpoint {
                 port: 5,
                 key: [1u8; 32],
                 pid: 4,
             };
-            end.write(&path).unwrap();
-            assert_eq!(Endpoint::read(&path).unwrap(), end);
+            write_endpoint(&end, &path).unwrap();
+            assert_eq!(read_endpoint(&path).unwrap(), end);
             // The process of the file is gone: no connection is tried.
             let gone = Endpoint {
                 port: 5,
                 key: [1u8; 32],
                 pid: u32::MAX - 7,
             };
-            gone.write(&path).unwrap();
+            write_endpoint(&gone, &path).unwrap();
             assert_eq!(
                 connect(&path).unwrap_err().kind(),
                 std::io::ErrorKind::ConnectionRefused
             );
-        }
-
-        #[test]
-        fn a_proof_depends_on_every_part() {
-            let k = [3u8; 32];
-            let p = proof(&k, "daemon", "aa", "bb", "");
-            assert_eq!(p.len(), 64);
-            assert_ne!(p, proof(&[4u8; 32], "daemon", "aa", "bb", ""));
-            assert_ne!(p, proof(&k, "client", "aa", "bb", ""));
-            assert_ne!(p, proof(&k, "daemon", "aab", "b", ""));
-            assert_ne!(p, proof(&k, "daemon", "aa", "bb", "1"));
         }
     }
 }

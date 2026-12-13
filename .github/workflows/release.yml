@@ -7,18 +7,20 @@
 #        linux-arm64  ubuntu-24.04-arm   smurg, .deb, .AppImage
 #        darwin-arm64 macos-15           smurg, .dmg
 #        darwin-x64   macos-15-intel     smurg, .dmg
-#        windows-x64  windows-2025       smurg.exe only (no desktop app for Windows yet)
+#        windows-x64  windows-2025       smurg.exe (.zip), the desktop app's installer (NSIS, -setup.exe)
 #      and checks each build where it was made: the executable says the version, the package contains `smurg`;
-#      on Windows, smurg.exe is an x86-64 program that needs no Visual C++ runtime, and the .zip unpacks with
-#      PowerShell's Expand-Archive;
+#      on Windows, smurg.exe and the app are x86-64 programs that need no Visual C++ runtime, the .zip unpacks
+#      with PowerShell's Expand-Archive, and the installer installs silently, installs again over a running
+#      daemon and uninstalls (scripts/release-collect-windows.sh);
 #   3. creates the GitHub release vX.Y.Z as a draft with those files, SHA256SUMS, THIRD-PARTY-NOTICES.txt and the
 #      notes (the CHANGELOG section, how to install, the checksums), checks the list of uploaded files, then
 #      publishes it. A version with a pre-release part (0.9.0-rc.1) is published as a pre-release.
 # The GitHub release is the one download place. Nothing is deployed: the relay (a Cloudflare Worker) is deployed by a
 # person (docs/RELEASING.md), and no workflow holds a Cloudflare or Google credential.
 #
-# Signing: none from Apple or anyone else. The macOS app and executable are signed ad hoc (tauri.conf.json,
-# bundle.macOS.signingIdentity "-"), so macOS asks before the first start (docs/RELEASING.md says what to do).
+# Signing: none from Apple, Microsoft or anyone else. The macOS app and executable are signed ad hoc
+# (tauri.conf.json, bundle.macOS.signingIdentity "-"), so macOS asks before the first start; the Windows installer
+# and programs are not signed, so SmartScreen warns before the first start (docs/RELEASING.md says what to do).
 #
 # Manual run (Actions, Release, Run workflow): a DRY RUN of the same pipeline for the version given, from the chosen
 # branch. Everything is built and checked and kept as workflow artifacts; no GitHub release is made, and the
@@ -198,13 +200,16 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # Windows: only the command, so none of the desktop app's steps (Node, pnpm, Tauri). The C runtime is linked into
-  # smurg.exe (+crt-static, for this target only), so it runs without the Visual C++ redistributable.
+  # Windows: the command and the desktop app. The C runtime is linked into smurg.exe (+crt-static, for this target
+  # only), so it runs without the Visual C++ redistributable; Tauri links the Visual C++ runtime into the app by
+  # default (build.windows.staticVCRuntime). The app is an NSIS installer for the current user (no administrator
+  # rights) that carries that same smurg.exe; WebView2 comes with Windows 10 and 11, or the installer fetches
+  # Microsoft's bootstrapper. Nothing is signed.
   build-windows:
     name: windows-x64
     needs: prepare
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
@@ -219,13 +224,38 @@ jobs:
           rustc -vV
           cargo --version
 
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Repo-local pnpm
+        run: scripts/bootstrap-tools.sh
+
+      - name: Install dependencies
+        run: |
+          # shellcheck source=/dev/null
+          source scripts/env.sh
+          pnpm install --frozen-lockfile
+
       - name: The command, smurg.exe, with the C runtime linked in
         env:
           # With --target named, these flags reach only what is built for that target, not build scripts.
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --locked -p smurg-cli --target x86_64-pc-windows-msvc
 
-      - name: Collect and check the file of this target
+      - name: Build the interface and the desktop app (NSIS installer)
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source scripts/env.sh
+          # The `tauri` script of apps/desktop/ui sets two variables the way a POSIX shell does, which pnpm runs
+          # with cmd.exe on Windows: the same call, with the variables set here. beforeBuildCommand builds the
+          # interface and stages smurg.exe (scripts/stage-smurg.sh builds it as the step above did: no rebuild).
+          cd apps/desktop/ui
+          TAURI_FRONTEND_PATH=. TAURI_APP_PATH=../src-tauri pnpm exec tauri build --ci --bundles nsis
+
+      - name: Collect and check the files of this target
         run: scripts/release-collect-windows.sh "$VERSION" release-files
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
