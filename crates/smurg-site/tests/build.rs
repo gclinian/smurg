@@ -98,8 +98,18 @@ fn the_site_of_this_checkout_builds() {
         assert!(at("install.sh | sh</code>") < at("id=\"together\""));
         assert!(at("id=\"together\"") < at("id=\"features\""));
         assert_eq!(page.matches("<svg class=\"dg ").count(), 2);
-        // The line for macOS and Linux: once as the one line, once in the note a Windows computer gets.
-        assert_eq!(page.matches("install.sh | sh</code>").count(), 2);
+        // Both lines stand there for every visitor, the one for macOS and Linux first.
+        assert_eq!(page.matches("install.sh | sh</code>").count(), 1);
+        assert!(at("install.sh | sh</code>") < at("install.ps1 | iex</code>"));
+        assert!(at("install.ps1 | iex</code>") < at("class=\"cmd cmd-big cmd-prompt\""));
+        assert!(at("class=\"cmd cmd-big cmd-prompt\"") < at("id=\"together\""));
+        // The prompt for the agent names the command that does the setup and the words it ends with.
+        let prompt = &page[at("class=\"cmd cmd-big cmd-prompt\"")..at("id=\"together\"")];
+        assert!(prompt.contains("smurg setup") && prompt.contains("Next:") && prompt.contains("ready: yes"));
+        assert!(
+            !page.contains("id=\"cli-cmd\""),
+            "one of the two lines is hidden again"
+        );
         assert!(!page.contains("demo"), "the recording is back");
     }
     assert!(en.contains("<link rel=\"canonical\" href=\"https://smurg.ai/\">"));
