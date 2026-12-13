@@ -179,11 +179,7 @@ impl Fake {
             json!({ "tool_name": "Bash", "tool_input": { "command": cmd } }),
         );
         out(&format!("$ {cmd}\n"));
-        let o = Command::new("sh")
-            .arg("-c")
-            .arg(cmd)
-            .stdin(Stdio::null())
-            .output();
+        let o = shell(cmd).stdin(Stdio::null()).output();
         let text = match o {
             Ok(o) => format!(
                 "{}{}",
@@ -212,6 +208,54 @@ impl Fake {
             }
         }
     }
+}
+
+/// The command line `cmd` as a shell runs it.
+#[cfg(unix)]
+fn shell(cmd: &str) -> Command {
+    let mut c = Command::new("sh");
+    c.arg("-c").arg(cmd);
+    c
+}
+
+/// The command line `cmd`, run without a shell: Windows has no `sh` of its own. Its words are
+/// split the way `sh` splits the plain command lines of the tests (blanks, `'…'` and `"…"`).
+#[cfg(not(unix))]
+fn shell(cmd: &str) -> Command {
+    let mut words = words(cmd).into_iter();
+    let mut c = Command::new(words.next().unwrap_or_default());
+    c.args(words);
+    c
+}
+
+/// The words of a plain command line: split at blanks, with `'…'` and `"…"` kept whole.
+#[cfg_attr(unix, allow(dead_code))]
+fn words(line: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    let mut word = String::new();
+    let mut open = false;
+    let mut quote: Option<char> = None;
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.push(c),
+            None if c == '\'' || c == '"' => {
+                quote = Some(c);
+                open = true;
+            }
+            None if c.is_whitespace() => {
+                if open || !word.is_empty() {
+                    all.push(std::mem::take(&mut word));
+                }
+                open = false;
+            }
+            None => word.push(c),
+        }
+    }
+    if open || !word.is_empty() {
+        all.push(word);
+    }
+    all
 }
 
 /// Writes a terminal query and reads the answer up to its final byte (blocking, like a real program).
@@ -305,14 +349,32 @@ fn main() {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
     };
-    // Raw mode, as an agent's interface has it. (Not on Windows, where the tests that type into this
-    // stand-in do not run yet.)
+    // Raw mode, as an agent's interface has it.
     #[cfg(unix)]
     {
         let stdin = std::io::stdin();
         if let Ok(mut raw) = rustix::termios::tcgetattr(&stdin) {
             raw.make_raw();
             let _ = rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &raw);
+        }
+    }
+    // The same on Windows: keys come one by one, without an echo, and as the escape sequences of a
+    // terminal (which is how an agent's interface reads a paste there too); the output's escape
+    // sequences are the terminal's to read.
+    #[cfg(windows)]
+    {
+        use winapi_util::console::{mode, set_mode};
+        const PROCESSED_INPUT: u32 = 0x1;
+        const LINE_INPUT: u32 = 0x2;
+        const ECHO_INPUT: u32 = 0x4;
+        const VIRTUAL_TERMINAL_INPUT: u32 = 0x200;
+        const VIRTUAL_TERMINAL_PROCESSING: u32 = 0x4;
+        if let Ok(m) = mode(std::io::stdin()) {
+            let raw = (m & !(PROCESSED_INPUT | LINE_INPUT | ECHO_INPUT)) | VIRTUAL_TERMINAL_INPUT;
+            let _ = set_mode(std::io::stdin(), raw);
+        }
+        if let Ok(m) = mode(std::io::stdout()) {
+            let _ = set_mode(std::io::stdout(), m | VIRTUAL_TERMINAL_PROCESSING);
         }
     }
     out("\x1b[?2004h");
