@@ -258,6 +258,20 @@ jobs:
       - name: Collect and check the files of this target
         run: scripts/release-collect-windows.sh "$VERSION" release-files
 
+      # The window once, through Edge WebDriver: it opens, shows the interface and starts its own daemon. A picture
+      # of it is kept with the job. It does not hold a release back: the runner's desktop is not a person's.
+      - name: Open the app's window once
+        continue-on-error: true
+        run: scripts/windows-window-check.sh apps/desktop/src-tauri/target/release/smurg-desktop.exe window/smurg-desktop-window.png
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: window-${{ needs.prepare.outputs.version }}-windows-x64
+          path: window/
+          if-no-files-found: ignore
+          retention-days: 30
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: smurg-${{ needs.prepare.outputs.version }}-windows-x64

@@ -16,11 +16,13 @@
 # exactly that one folder with those four files, and its smurg.exe is the one that was checked.
 # The installer: exactly one was built; unpacked by 7-Zip (without running it) it holds the app's
 # smurg-desktop.exe, an x86-64 program with a window that needs no Visual C++ runtime (windows-exe-check.sh
-# --gui), the smurg.exe that was checked, LICENSE and THIRD-PARTY-NOTICES.txt. Then it is run as a person's
-# computer would run it, silently (/S) into a folder of the test: it installs both programs, and the installed
+# --gui; Tauri marks the bundle kind in that copy, so the copy itself is checked), the smurg.exe that was
+# checked, LICENSE and THIRD-PARTY-NOTICES.txt. Then it is run as a person's computer would run it, silently
+# (/S) into a folder of the test: it installs both programs, and the installed
 # smurg.exe says the version; with a daemon running from that smurg.exe (in a state folder of the test), a second
 # install still succeeds (it sets the running file aside: apps/desktop/src-tauri/windows/installer-hooks.nsh);
-# the daemon is stopped and the uninstaller removes the programs. No window is opened: the app is never started.
+# the daemon is stopped and the uninstaller removes the programs. The app is not started here (the window is
+# scripts/windows-window-check.sh).
 #
 # The zip is made by 7-Zip (`7z`, which the runner image installs), not by Compress-Archive: the Compress-Archive of
 # Windows PowerShell 5.1 writes `\` between folder and file inside a zip, which the zip format does not allow and
@@ -143,7 +145,10 @@ packed_app="$(one_file smurg-desktop.exe)"
 one_file LICENSE >/dev/null
 one_file THIRD-PARTY-NOTICES.txt >/dev/null
 same_file "$packed_smurg" "$bin" "the smurg.exe of the installer is not the one that was checked"
-same_file "$packed_app" "$app_exe" "the smurg-desktop.exe of the installer is not the one that was checked"
+# Tauri writes the kind of bundle (nsis) into the copy of smurg-desktop.exe it packs, so that copy differs from the
+# one built by a few bytes: it is checked itself.
+checked="$(scripts/windows-exe-check.sh --gui "$packed_app")" || fail "the smurg-desktop.exe of the installer is not a program to release (see above)"
+echo "release-collect-windows: smurg-desktop.exe of the installer: $checked"
 says_version "$packed_smurg" "smurg.exe of the installer"
 
 # Install it the way a person does, but silently and into a folder of this test. MSYS2_ARG_CONV_EXCL: Git Bash
