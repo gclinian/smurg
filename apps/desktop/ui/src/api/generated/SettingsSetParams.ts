@@ -22,4 +22,9 @@ own_computers?: OwnPolicy,
 /**
  * The agent a session starts with when none is asked for (section 7b). Needs `api` 4.
  */
-default_agent?: AgentKind, };
+default_agent?: AgentKind, 
+/**
+ * Takes the owner's choice of `default_agent` back: the first agent found on this machine is
+ * the default again. Not together with `default_agent`.
+ */
+default_agent_auto?: boolean, };

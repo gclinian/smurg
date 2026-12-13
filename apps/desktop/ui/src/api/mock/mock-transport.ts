@@ -827,6 +827,7 @@ export class MockTransport extends BaseTransport {
         if (this.options.api1 && params['own_computers'] !== undefined) throw new TransportError('bad_request', 'unknown field `own_computers`');
         if (typeof params['auto_register'] === 'boolean') this.autoRegister = params['auto_register'];
         if (typeof params['approve_messages'] === 'boolean') this.approveMessages = params['approve_messages'];
+        if (params['default_agent_auto'] === true) this.defaultAgent = undefined;
         if (params['default_agent'] !== undefined) {
           if (!this.hasAgents()) throw new TransportError('bad_request', 'unknown field `default_agent`');
           if (!AGENTS.includes(params['default_agent'] as AgentKind)) throw new TransportError('bad_request', 'unknown agent');

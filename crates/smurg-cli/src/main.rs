@@ -176,9 +176,9 @@ enum Cmd {
         #[arg(long, value_name = "allow|ask|off")]
         own_computers: Option<OwnArg>,
         /// The agent a session starts with when none is named (a task's worker, `smurg session start`
-        /// without --kind): claude, codex or antigravity.
-        #[arg(long, value_name = "claude|codex|antigravity")]
-        default_agent: Option<AgentArg>,
+        /// without --kind): claude, codex or antigravity; auto: the first of them found here.
+        #[arg(long, value_name = "claude|codex|antigravity|auto")]
+        default_agent: Option<DefaultAgentArg>,
     },
     /// The other computers logged in to your account, what each may do here and what it lets this
     /// one do; allow or block one.
@@ -690,6 +690,25 @@ impl AgentArg {
             AgentArg::Claude => AgentKind::Claude,
             AgentArg::Codex => AgentKind::Codex,
             AgentArg::Antigravity => AgentKind::Antigravity,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum DefaultAgentArg {
+    Claude,
+    Codex,
+    Antigravity,
+    Auto,
+}
+
+impl DefaultAgentArg {
+    fn kind(self) -> Option<AgentKind> {
+        match self {
+            DefaultAgentArg::Claude => Some(AgentKind::Claude),
+            DefaultAgentArg::Codex => Some(AgentKind::Codex),
+            DefaultAgentArg::Antigravity => Some(AgentKind::Antigravity),
+            DefaultAgentArg::Auto => None,
         }
     }
 }
@@ -1525,7 +1544,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     OwnArg::Ask => OwnPolicy::Ask,
                     OwnArg::Off => OwnPolicy::Off,
                 }),
-                default_agent: default_agent.map(AgentArg::kind),
+                default_agent: default_agent.and_then(DefaultAgentArg::kind),
+                default_agent_auto: matches!(default_agent, Some(DefaultAgentArg::Auto)),
             })?;
             if json {
                 return print_json(&r);

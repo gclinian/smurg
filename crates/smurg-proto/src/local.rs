@@ -1372,6 +1372,10 @@ pub struct SettingsSetParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub default_agent: Option<AgentKind>,
+    /// Takes the owner's choice of `default_agent` back: the first agent found on this machine is
+    /// the default again. Not together with `default_agent`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub default_agent_auto: bool,
 }
 
 /// The machine's settings (`settings.set` result).

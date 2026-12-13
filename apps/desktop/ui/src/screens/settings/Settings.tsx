@@ -2,7 +2,7 @@
 // and look.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isInviteLink, thisMachineName } from '../../api/adapters.ts';
-import { AGENT_NAME, agentsOf, defaultAgentOf, hasAgents } from '../../api/agents.ts';
+import { AGENT_NAME, agentsOf, hasAgents } from '../../api/agents.ts';
 import type { AgentKind, Grant, InviteCreateResult, InviteView, LoginStartResult, MachineView, MemberView } from '../../api/generated/index.ts';
 import { INVITE_MAX_DAYS, INVITE_MAX_USES } from '../../api/generated/limits.ts';
 import { openUrl } from '../../api/open-url.ts';
@@ -182,7 +182,7 @@ function AgentSwitches({ machineName }: { machineName: string }) {
   const approveMessages = useStore(model.status, (s) => s?.approve_messages ?? true);
   const status = useStore(model.status);
   const [busy, setBusy] = useState(false);
-  const change = async (params: { auto_register?: boolean; approve_messages?: boolean; default_agent?: AgentKind }): Promise<void> => {
+  const change = async (params: { auto_register?: boolean; approve_messages?: boolean; default_agent?: AgentKind; default_agent_auto?: boolean }): Promise<void> => {
     setBusy(true);
     try {
       await model.setSettings(params);
@@ -206,9 +206,8 @@ function AgentSwitches({ machineName }: { machineName: string }) {
             const found = agentsOf(status);
             const choices = set && !found.includes(set) ? [...found, set] : found;
             return (
-              <Select id={id} aria-describedby={describedBy} value={set ?? ''} disabled={busy} onChange={(e) => e.target.value && void change({ default_agent: e.target.value as AgentKind })}>
-                {/* Once one is set, settings.set cannot make it automatic again. */}
-                {!set && <option value="">{t('settings.defaultAgentAuto', { agent: AGENT_NAME[defaultAgentOf(status)] })}</option>}
+              <Select id={id} aria-describedby={describedBy} value={set ?? ''} disabled={busy} onChange={(e) => void change(e.target.value ? { default_agent: e.target.value as AgentKind } : { default_agent_auto: true })}>
+                <option value="">{t('settings.defaultAgentAuto', { agent: AGENT_NAME[found[0] as AgentKind] })}</option>
                 {choices.map((a) => (
                   <option key={a} value={a}>
                     {AGENT_NAME[a]}

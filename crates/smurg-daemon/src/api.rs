@@ -772,10 +772,10 @@ impl Daemon {
                     let other_agent = p.kind == SessionKind::Claude
                         && p.agent
                             .is_some_and(|a| a != smurg_proto::types::AgentKind::Claude);
-                    if other_agent
-                        && let Some(h) = self.peer_handle(&ws, &m)
-                        && !h.features.iter().any(|f| f == smurg_proto::peer::FEATURE_AGENTS)
-                    {
+                    let knows_agents = self
+                        .peer_handle(&ws, &m)
+                        .is_some_and(|h| h.features.iter().any(|f| f == smurg_proto::peer::FEATURE_AGENTS));
+                    if other_agent && !knows_agents {
                         return Err(ApiError::bad(format!(
                             "that machine runs an older smurg that starts only Claude Code: update smurg there to start {} on it",
                             smurg_proto::types::AgentKind::or_claude(p.agent).label()
@@ -783,7 +783,9 @@ impl Daemon {
                     }
                     let req = PeerReq::StartSession {
                         kind: p.kind,
-                        agent: p.agent.and_then(|a| a.wire()),
+                        // As asked: a Claude Code that is named is one there too, and no agent named
+                        // is that machine's default. An older machine knows no agent but Claude Code.
+                        agent: p.agent.filter(|_| knows_agents),
                         cwd_worktree: p.worktree,
                         title: p.title,
                         name: p.name,

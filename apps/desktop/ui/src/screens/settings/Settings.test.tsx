@@ -179,7 +179,7 @@ describe('settings: the agents on this computer', () => {
     expect(mock.autoRegister).toBe(false);
   });
 
-  it('sets the agent for new sessions and tasks: automatic until one is picked, only the agents found', async () => {
+  it('sets the agent for new sessions and tasks: automatic or one of the agents found', async () => {
     const user = userEvent.setup();
     const { renderApp, mock, services } = await withApp(new MockTransport({ agents: ['codex', 'antigravity'] }));
     renderApp(<Settings />);
@@ -189,9 +189,12 @@ describe('settings: the agents on this computer', () => {
     await user.selectOptions(select, 'Antigravity');
     await waitFor(() => expect(mock.log.filter((l) => l.op === 'settings.set').at(-1)?.params).toEqual({ default_agent: 'antigravity' }));
     await waitFor(() => expect(services.model.status.get()?.default_agent).toBe('antigravity'));
-    // settings.set cannot make it automatic again: that choice is gone.
-    expect([...select.options].map((o) => o.text)).toEqual(['Codex', 'Antigravity']);
     expect(select.value).toBe('antigravity');
+    // Back to automatic: the first agent found is the default again.
+    await user.selectOptions(select, 'Automatic (Codex, the first found)');
+    await waitFor(() => expect(mock.log.filter((l) => l.op === 'settings.set').at(-1)?.params).toEqual({ default_agent_auto: true }));
+    await waitFor(() => expect(services.model.status.get()?.default_agent).toBeUndefined());
+    expect(select.value).toBe('');
   });
 
   it('shows no agent choice for a daemon that runs only Claude Code', async () => {

@@ -5588,6 +5588,7 @@ impl Node {
                 approve_messages: None,
                 own_computers: Some(policy),
                 default_agent: None,
+                default_agent_auto: false,
             })
             .await
             .unwrap();

@@ -474,8 +474,13 @@ export class AppModel {
    */
   async setSettings(change: Params<'settings.set'>): Promise<void> {
     const result = await this.transport.request('settings.set', change);
-    const agent = result.default_agent ? { default_agent: result.default_agent } : {};
-    this.status.set((s) => (s ? { ...s, auto_register: result.auto_register, approve_messages: result.approve_messages, ...agent } : s));
+    // The answer holds every setting: no `default_agent` in it means none is set (the first agent found).
+    this.status.set((s) => {
+      if (!s) return s;
+      const { default_agent: _was, ...rest } = s;
+      const agent = result.default_agent ? { default_agent: result.default_agent } : {};
+      return { ...rest, auto_register: result.auto_register, approve_messages: result.approve_messages, ...agent };
+    });
   }
 
   /** Lets another computer of the account use this one (also one that was blocked). */
