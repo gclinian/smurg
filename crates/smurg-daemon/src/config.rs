@@ -1,7 +1,7 @@
 //! The daemon's configuration: where the state lives, which programs it starts, and its timings.
 
 use smurg_proto::types::AgentKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// The timings of section 7 and 8. The defaults are the designed values; tests may shorten them.
@@ -231,10 +231,10 @@ pub fn default_state_dir() -> std::io::Result<PathBuf> {
     if let Some(h) = std::env::var_os("SMURG_HOME").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(h));
     }
-    let home = std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| std::io::Error::other("HOME is not set; set SMURG_HOME"))?;
-    Ok(Path::new(&home).join(".smurg").join("node"))
+    let home = crate::util::home_dir().ok_or_else(|| {
+        std::io::Error::other(format!("{} is not set; set SMURG_HOME", crate::util::HOME_VAR))
+    })?;
+    Ok(home.join(".smurg").join("node"))
 }
 
 /// The paths inside the state directory (section 11).

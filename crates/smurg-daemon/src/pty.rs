@@ -5,8 +5,8 @@
 //! Blocking PTY calls run on dedicated threads (reader, writer, waiter); the async side only sees
 //! channels.
 
-use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use crate::os::Signal;
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;

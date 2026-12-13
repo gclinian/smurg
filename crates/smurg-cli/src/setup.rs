@@ -100,7 +100,7 @@ pub fn start_background() -> Result<Started, CliError> {
     let paths = daemon_paths()?;
     let log = paths.daemon_log();
     let socket = client::socket_path()?;
-    if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+    if smurg_daemon::local::answers(&socket) {
         return Ok(Started {
             started: false,
             pid: None,
@@ -123,21 +123,15 @@ pub fn start_background() -> Result<Started, CliError> {
     if std::fs::metadata(&log).is_ok_and(|m| m.len() > LOG_ROTATE) {
         let _ = std::fs::rename(&log, own.run().join("daemon.log.1"));
     }
-    let out = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create(true)
-            .mode(0o600)
+    let out =
+        smurg_daemon::os::private_file(std::fs::OpenOptions::new().read(true).append(true).create(true))
             .open(&log)
             .map_err(|e| {
                 CliError::new(
                     ErrorCode::Internal,
                     format!("cannot open the log {}: {e}", log.display()),
                 )
-            })?
-    };
+            })?;
     let err = out.try_clone()?;
     // Only what this start's child writes may say that another daemon holds the state folder. It is
     // read through this start's own open file: another start may move the log aside meanwhile.
@@ -150,18 +144,26 @@ pub fn start_background() -> Result<Started, CliError> {
         env.retain(|(k, _)| k != "SMURG_HOME");
         env.push(("SMURG_HOME".into(), abs.into_os_string()));
     }
-    let home = std::env::var_os("HOME")
-        .filter(|h| Path::new(h).is_dir())
-        .unwrap_or_else(|| "/".into());
-    let mut child = Command::new(std::env::current_exe()?)
+    // Without a home folder: the root on Unix, the folder of temporary files on Windows.
+    let home = smurg_daemon::util::home_dir()
+        .filter(|h| h.is_dir())
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                std::env::temp_dir()
+            } else {
+                PathBuf::from("/")
+            }
+        });
+    let mut command = Command::new(std::env::current_exe()?);
+    command
         .args(["daemon", "--detached-child"])
         .env_clear()
         .envs(env)
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
-        .current_dir(home)
-        .spawn()
+        .current_dir(home);
+    let mut child = smurg_daemon::os::spawn_background(&mut command)
         .map_err(|e| CliError::new(ErrorCode::Internal, format!("cannot start the daemon: {e}")))?;
     let child_pid = child.id();
     let deadline = Instant::now() + START_WAIT;
@@ -171,7 +173,7 @@ pub fn start_background() -> Result<Started, CliError> {
         log,
     };
     loop {
-        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+        if smurg_daemon::local::answers(&socket) {
             // The daemon that answers names its pid. When it is not this start's child, another
             // start won the state folder's lock: that daemon runs, and this child ends. Without an
             // answer to `status` the polling goes on.
@@ -227,12 +229,7 @@ pub fn start_background() -> Result<Started, CliError> {
 /// Ends a child this process started: `SIGTERM`, then `SIGKILL` when it has not ended after `grace`;
 /// it is waited for either way.
 fn end_child(child: &mut std::process::Child, grace: Duration) {
-    if let Some(pid) = i32::try_from(child.id())
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    {
-        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
-    }
+    smurg_daemon::os::terminate(child.id());
     let until = Instant::now() + grace;
     while Instant::now() < until {
         if let Ok(Some(_)) = child.try_wait() {
@@ -310,17 +307,29 @@ pub fn no_answer_detail() -> (Option<u32>, String) {
 
 /// The text of an open log from byte `from` on (at most 64 KiB of it).
 fn log_since(f: &std::fs::File, from: u64) -> String {
-    use std::os::unix::fs::FileExt;
     let mut buf = vec![0u8; 64 * 1024];
     let mut n = 0;
     while n < buf.len() {
-        match f.read_at(&mut buf[n..], from + n as u64) {
+        match read_at(f, &mut buf[n..], from + n as u64) {
             Ok(0) | Err(_) => break,
             Ok(k) => n += k,
         }
     }
     buf.truncate(n);
     String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// Reads from `f` at byte `at` (the file's own position is not what counts: the file is opened for
+/// appending, and on Windows the read moves that position, which an appending file does not use).
+fn read_at(f: &std::fs::File, buf: &mut [u8], at: u64) -> std::io::Result<usize> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_at(f, buf, at)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::FileExt::seek_read(f, buf, at)
+    }
 }
 
 /// The marker `run/daemon.started`: the pid and the start time (unix seconds) of a background start.
@@ -334,13 +343,7 @@ fn read_started(path: &Path) -> Option<(u32, u64)> {
 
 /// True while a process with this id exists.
 pub fn pid_alive(pid: u32) -> bool {
-    let Some(p) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) else {
-        return false;
-    };
-    match rustix::process::test_kill_process(p) {
-        Ok(()) => true,
-        Err(e) => e == rustix::io::Errno::PERM,
-    }
+    smurg_daemon::os::exists(pid)
 }
 
 /// Runs one command of an agent's program (`claude`, `codex`, `agy`): the variables agents set in
@@ -367,15 +370,25 @@ fn spawn_when_not_busy(cmd: &mut Command) -> std::io::Result<std::process::Child
     let mut tries = 1;
     loop {
         match cmd.spawn() {
-            Err(e)
-                if e.raw_os_error() == Some(rustix::io::Errno::TXTBSY.raw_os_error())
-                    && tries < BUSY_TRIES =>
-            {
+            Err(e) if is_text_busy(&e) && tries < BUSY_TRIES => {
                 tries += 1;
                 std::thread::sleep(BUSY_PAUSE);
             }
             other => return other,
         }
+    }
+}
+
+/// True for the error of starting a program whose file is open for writing (`ETXTBSY`; Unix only).
+fn is_text_busy(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        e.raw_os_error() == Some(rustix::io::Errno::TXTBSY.raw_os_error())
+    }
+    #[cfg(windows)]
+    {
+        let _ = e;
+        false
     }
 }
 
@@ -394,14 +407,13 @@ fn run_program_for(
     args: &[&str],
     limit: Duration,
 ) -> Result<(bool, Vec<String>), String> {
-    use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
-    let mut cmd = Command::new(program);
+    let mut cmd = smurg_daemon::os::command(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+        .stderr(Stdio::piped());
+    smurg_daemon::os::own_group(&mut cmd);
     for (k, v) in std::env::vars_os() {
         if let (Some(k), Some(v)) = (k.to_str(), v.to_str())
             && smurg_daemon::config::is_child_env(k, v)
@@ -459,9 +471,7 @@ fn run_program_for(
                 }
                 Ok(None) if Instant::now() < deadline => {}
                 _ => {
-                    if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
-                        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-                    }
+                    smurg_daemon::os::signal_group(child.id(), smurg_daemon::os::Signal::Kill);
                     let _ = child.kill();
                     let _ = child.wait();
                     read_until = Some(Instant::now() + OUTPUT_GRACE);
@@ -969,7 +979,7 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
     let log = paths.daemon_log();
     let mut daemon_fail = false;
     let mut started_pid = None;
-    if std::os::unix::net::UnixStream::connect(client::socket_path()?).is_err() {
+    if !smurg_daemon::local::answers(&client::socket_path()?) {
         if let Some((pid, at)) = read_started(&paths.daemon_started()) {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1865,7 +1875,7 @@ fn next_step(n: &NextIn<'_>) -> Next {
     }
     if l.workspace_todo {
         let cwd = std::env::current_dir().unwrap_or_default();
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = smurg_daemon::util::home_dir();
         let q = if home.is_some_and(|h| h == cwd) {
             "\"Do you have a smurg invite link? Without one I create a workspace. Which folder is the project in?\"".to_string()
         } else {
@@ -2041,15 +2051,15 @@ fn runs_this_smurg(found: &Path, exe: &Path, exe_c: &Path) -> bool {
 
 /// The first executable `name` on `PATH`.
 pub fn which(name: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .filter(|d| d.is_absolute())
-        .map(|d| d.join(name))
-        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+    let absolute: Vec<PathBuf> = std::env::split_paths(&path).filter(|d| d.is_absolute()).collect();
+    let path = std::env::join_paths(absolute).ok()?;
+    smurg_daemon::os::find_program_here(name, &path.to_string_lossy())
 }
 
+// The stand-in programs of these tests are shell scripts.
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

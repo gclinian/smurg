@@ -140,6 +140,82 @@ pub fn no_window_async(command: &mut tokio::process::Command) -> &mut tokio::pro
     command
 }
 
+/// What parts the folders of `PATH`.
+pub const PATH_SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
+
+/// True when `a` and `b` name the same environment variable: Windows does not tell letter case apart
+/// (its `PATH` is usually written `Path`).
+pub fn same_variable(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+/// A command that runs `program`. On Windows the program is looked up first ([`find_program_here`] on
+/// this process's `PATH`), because the system itself finds only `.exe` files by a bare name and many
+/// tools there are `.cmd` files; a name that is not found is left as it is.
+pub fn command(program: &str) -> std::process::Command {
+    std::process::Command::new(resolved(program))
+}
+
+/// [`command`] for tokio.
+pub fn command_async(program: &str) -> tokio::process::Command {
+    tokio::process::Command::new(resolved(program))
+}
+
+fn resolved(program: &str) -> std::ffi::OsString {
+    if cfg!(windows) {
+        let path = std::env::var("PATH").unwrap_or_default();
+        if let Some(found) = find_program_here(program, &path) {
+            return found.into_os_string();
+        }
+    }
+    program.into()
+}
+
+/// Starts the child of `command` so that it outlives this process and its terminal: a daemon in the
+/// background. On Unix the child leaves the terminal itself ([`leave_terminal`]). On Windows it gets a
+/// console of its own that shows no window (what it starts shares that console, so nothing opens on
+/// the screen), a process group of its own, and it leaves the job of this process when that job allows
+/// it (a tool that ends its job would end the daemon with it).
+pub fn spawn_background(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+        command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
+        if let Ok(child) = command.spawn() {
+            return Ok(child);
+        }
+        // The job does not let a process leave: stay in it.
+        command.creation_flags(flags);
+    }
+    command.spawn()
+}
+
+/// The program and the arguments of a shell session: on Unix the person's `$SHELL` (an absolute path,
+/// else `/bin/sh`) as a login shell; on Windows `%COMSPEC%`, else `cmd.exe`.
+pub fn login_shell() -> (String, Vec<String>) {
+    if cfg!(windows) {
+        let shell = std::env::var("COMSPEC")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "cmd.exe".to_string());
+        (shell, Vec::new())
+    } else {
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|s| s.starts_with('/'))
+            .unwrap_or_else(|| "/bin/sh".to_string());
+        (shell, vec!["-l".to_string()])
+    }
+}
+
+/// The Windows process creation flag "leave the job of the parent".
+#[cfg(windows)]
+const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 /// The Windows process creation flag "a new process group".
 #[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -250,7 +326,9 @@ mod imp {
     }
 
     pub(super) fn leave_terminal() -> std::io::Result<()> {
-        rustix::process::setsid().map(|_| ()).map_err(std::io::Error::from)
+        rustix::process::setsid()
+            .map(|_| ())
+            .map_err(std::io::Error::from)
     }
 
     pub(super) fn host_name() -> String {
@@ -266,7 +344,9 @@ mod imp {
     }
 
     pub(super) fn mode_of(path: &Path) -> Option<u32> {
-        std::fs::metadata(path).ok().map(|m| m.permissions().mode() & 0o777)
+        std::fs::metadata(path)
+            .ok()
+            .map(|m| m.permissions().mode() & 0o777)
     }
 
     pub(super) fn is_executable(path: &Path) -> bool {
@@ -370,7 +450,10 @@ pub fn tree_under(rows: &[ProcessRow], pid: u32) -> Vec<u32> {
         let (parent, parent_started) = tree[at];
         at += 1;
         for r in rows {
-            if r.parent == Some(parent) && r.started >= parent_started && !tree.iter().any(|(p, _)| *p == r.pid) {
+            if r.parent == Some(parent)
+                && r.started >= parent_started
+                && !tree.iter().any(|(p, _)| *p == r.pid)
+            {
                 tree.push((r.pid, r.started));
             }
         }
@@ -454,7 +537,11 @@ pub mod table {
             return 0;
         };
         let list: Vec<Pid> = pids.iter().map(|p| Pid::from_u32(*p)).collect();
-        sys.refresh_processes_specifics(ProcessesToUpdate::Some(&list), true, ProcessRefreshKind::nothing());
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&list),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
         list.iter()
             .filter(|p| sys.process(**p).is_some_and(sysinfo::Process::kill))
             .count()
@@ -504,17 +591,28 @@ mod tests {
         let b = d.path().join("b");
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
-        for f in [a.join("codex.cmd"), b.join("codex.exe"), b.join("agy"), b.join("tool.exe")] {
+        for f in [
+            a.join("codex.cmd"),
+            b.join("codex.exe"),
+            b.join("agy"),
+            b.join("tool.exe"),
+        ] {
             std::fs::write(&f, "").unwrap();
             set_mode(&f, 0o755).unwrap();
         }
-        let path = std::env::join_paths([&a, &b]).unwrap().to_string_lossy().into_owned();
+        let path = std::env::join_paths([&a, &b])
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         let endings = program_endings(".COM;.EXE;.BAT;.CMD");
         assert_eq!(endings, [".com", ".exe", ".bat", ".cmd"]);
         assert_eq!(program_endings(""), endings);
         // The first folder wins, with whichever ending it has there.
         assert_eq!(find_program("codex", &path, &endings), Some(a.join("codex.cmd")));
-        assert_eq!(find_program("codex.exe", &path, &endings), Some(b.join("codex.exe")));
+        assert_eq!(
+            find_program("codex.exe", &path, &endings),
+            Some(b.join("codex.exe"))
+        );
         assert_eq!(find_program("tool", &path, &endings), Some(b.join("tool.exe")));
         // A file without an ending is found last.
         assert_eq!(find_program("agy", &path, &endings), Some(b.join("agy")));

@@ -368,7 +368,7 @@ impl Daemon {
     /// auth used from a process of a live `member` session other than that session itself
     /// (`unauthorized`). Nothing is restricted while no `member` session runs.
     async fn check_process(&self, conn: &mut Conn, auth: &Auth, op: &Op) -> ApiResult<()> {
-        let crate::server::Peer::Unix(pid) = conn.peer else {
+        let crate::server::Peer::Local(pid) = conn.peer else {
             return Ok(());
         };
         let own = match auth {

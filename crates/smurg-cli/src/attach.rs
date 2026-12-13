@@ -35,10 +35,93 @@ const DETACH: u8 = 0x1d;
 const RESET: &[u8] = b"\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\
 \x1b[?2004l\x1b[?1004l\x1b[?1l\x1b>\x1b[?1049l\x1b[?47l\x1b[?1047l\x1b[?25h\x1b[r\x1b[0m\x1b[?7h";
 
-/// The terminal mode saved when attach started; taken (so restored once) by [`restore`].
-static SAVED: Mutex<Option<rustix::termios::Termios>> = Mutex::new(None);
+/// The terminal of this process: its size, raw mode, and the signals that end an attach.
+#[cfg(unix)]
+mod tty {
+    /// A terminal mode to go back to.
+    pub type Mode = rustix::termios::Termios;
 
-fn saved() -> std::sync::MutexGuard<'static, Option<rustix::termios::Termios>> {
+    /// Columns and rows of the terminal on stdout, when it is one.
+    pub fn size() -> Option<(u16, u16)> {
+        match rustix::termios::tcgetwinsize(std::io::stdout()) {
+            Ok(w) if w.ws_col > 0 && w.ws_row > 0 => Some((w.ws_col, w.ws_row)),
+            _ => None,
+        }
+    }
+
+    /// Puts the terminal on stdin into raw mode and returns the mode it had. None when stdin is no
+    /// terminal.
+    pub fn enter_raw() -> Option<Mode> {
+        let stdin = std::io::stdin();
+        if !rustix::termios::isatty(&stdin) {
+            return None;
+        }
+        let orig = rustix::termios::tcgetattr(&stdin).ok()?;
+        let mut raw = orig.clone();
+        raw.make_raw();
+        let _ = rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &raw);
+        Some(orig)
+    }
+
+    /// Gives the terminal the mode `mode` again.
+    pub fn leave_raw(mode: &Mode) {
+        let _ = rustix::termios::tcsetattr(std::io::stdin(), rustix::termios::OptionalActions::Now, mode);
+    }
+
+    /// Waits for a signal that ends the process (interrupt, terminate, hangup) and returns the exit
+    /// code that belongs to it. None when the signals cannot be watched.
+    pub async fn ending_signal() -> Option<i32> {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (Ok(mut int), Ok(mut term), Ok(mut hup)) = (
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+        ) else {
+            return None;
+        };
+        Some(tokio::select! {
+            _ = int.recv() => 130,
+            _ = term.recv() => 143,
+            _ = hup.recv() => 129,
+        })
+    }
+}
+
+/// The terminal of this process on Windows: nothing yet. `smurg attach` needs the console in a mode
+/// that passes key presses on as the bytes a Unix terminal sends, which is not built; [`run`] says so.
+#[cfg(windows)]
+mod tty {
+    /// A terminal mode to go back to.
+    pub struct Mode;
+
+    /// Columns and rows of the terminal on stdout: not known.
+    pub fn size() -> Option<(u16, u16)> {
+        None
+    }
+
+    /// Raw mode is not entered.
+    pub fn enter_raw() -> Option<Mode> {
+        None
+    }
+
+    /// Nothing to give back.
+    pub fn leave_raw(_mode: &Mode) {}
+
+    /// Ctrl-C ends the process with the code a Unix interrupt gives.
+    pub async fn ending_signal() -> Option<i32> {
+        tokio::signal::ctrl_c().await.ok().map(|()| 130)
+    }
+}
+
+/// Columns and rows of the terminal on stdout, when it is one and its size is known.
+pub fn terminal_size() -> Option<(u16, u16)> {
+    tty::size()
+}
+
+/// The terminal mode saved when attach started; taken (so restored once) by [`restore`].
+static SAVED: Mutex<Option<tty::Mode>> = Mutex::new(None);
+
+fn saved() -> std::sync::MutexGuard<'static, Option<tty::Mode>> {
     match SAVED.lock() {
         Ok(g) => g,
         Err(p) => p.into_inner(),
@@ -53,7 +136,7 @@ pub fn restore() {
         let mut o = std::io::stdout();
         let _ = o.write_all(RESET);
         let _ = o.flush();
-        let _ = rustix::termios::tcsetattr(std::io::stdin(), rustix::termios::OptionalActions::Now, &t);
+        tty::leave_raw(&t);
     }
 }
 
@@ -62,18 +145,15 @@ struct RawMode;
 
 impl RawMode {
     fn enter() -> RawMode {
-        let stdin = std::io::stdin();
-        if !rustix::termios::isatty(&stdin) {
-            return RawMode;
+        // The handlers are in place before the mode changes; a signal between the two finds the
+        // saved mode and gives it back.
+        if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            install_handlers();
         }
-        let Ok(orig) = rustix::termios::tcgetattr(&stdin) else {
-            return RawMode;
-        };
-        let mut raw = orig.clone();
-        raw.make_raw();
-        *saved() = Some(orig);
-        install_handlers();
-        let _ = rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &raw);
+        let mut slot = saved();
+        if let Some(orig) = tty::enter_raw() {
+            *slot = Some(orig);
+        }
         RawMode
     }
 }
@@ -98,18 +178,8 @@ fn install_handlers() {
                 return;
             };
             rt.block_on(async {
-                use tokio::signal::unix::{SignalKind, signal};
-                let (Ok(mut int), Ok(mut term), Ok(mut hup)) = (
-                    signal(SignalKind::interrupt()),
-                    signal(SignalKind::terminate()),
-                    signal(SignalKind::hangup()),
-                ) else {
+                let Some(code) = tty::ending_signal().await else {
                     return;
-                };
-                let code = tokio::select! {
-                    _ = int.recv() => 130,
-                    _ = term.recv() => 143,
-                    _ = hup.recv() => 129,
                 };
                 restore();
                 std::process::exit(code);
@@ -433,16 +503,17 @@ pub struct Target {
 pub fn run(mut c: Client, t: Target) -> Result<(), CliError> {
     let session = t.session;
     let machine = t.machine;
+    if cfg!(windows) {
+        return Err(CliError::new(
+            ErrorCode::BadRequest,
+            "smurg attach does not work on Windows yet: look at the session in the smurg app, or run the \
+             agent in a terminal of your own (it joins smurg by itself)",
+        ));
+    }
     if machine.is_none()
-        && let Ok(ws) = rustix::termios::tcgetwinsize(std::io::stdout())
-        && ws.ws_col > 0
-        && ws.ws_row > 0
+        && let Some((cols, rows)) = tty::size()
     {
-        let _ = c.call(SessionResizeParams {
-            session,
-            cols: ws.ws_col,
-            rows: ws.ws_row,
-        });
+        let _ = c.call(SessionResizeParams { session, cols, rows });
     }
     c.send(
         RequestId::Str("subscribe".into()),

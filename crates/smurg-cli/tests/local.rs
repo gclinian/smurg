@@ -2,6 +2,9 @@
 //! entry points) in a temporary `SMURG_HOME`, the real `smurg` executable for hooks and agent
 //! commands, and `smurg-test-claude` as the stand-in for Claude Code. No real `claude`, no account.
 
+// These tests type into terminals, start shell scripts as stand-in programs and signal processes: they
+// run on Unix. What runs on every system is in `smoke.rs`.
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use smurg_daemon::{Config, Daemon, DaemonHandle, Timings};

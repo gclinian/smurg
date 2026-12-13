@@ -1,6 +1,7 @@
 //! A blocking client of the daemon's local API (the CLI needs no async runtime except for `smurg
 //! daemon`).
 
+use smurg_daemon::local::Stream;
 use smurg_proto::ErrorCode;
 use smurg_proto::ids::{SessionId, WorkspaceId};
 use smurg_proto::local::{
@@ -9,7 +10,6 @@ use smurg_proto::local::{
 };
 use smurg_proto::types::AgentKind;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -128,7 +128,7 @@ pub fn current_agent() -> Option<AgentProc> {
         if let Some(id) = agent_session_var(kind).and_then(nonempty_var) {
             return Some(AgentProc {
                 kind,
-                pid: agent_process(kind, std::os::unix::process::parent_id(), None)?,
+                pid: agent_process(kind, smurg_daemon::os::parent_id()?, None)?,
                 session: Some(id),
             });
         }
@@ -142,7 +142,7 @@ const MAX_PARENTS: usize = 32;
 /// The nearest process from `start` upwards (`start` included) whose name is the agent's command
 /// (`codex`, `agy`; a name that starts with it and a `-` counts too, as the name of a platform build
 /// does): Codex runs its hooks itself, Antigravity through a shell. Linux reads `/proc`, macOS asks
-/// `ps -o ppid=,comm= -p <pid>`.
+/// `ps -o ppid=,comm= -p <pid>`, Windows reads the system's process table.
 pub fn agent_parent(agent: AgentKind, start: u32) -> Option<u32> {
     let command = agent.command();
     let mut pid = start;
@@ -165,8 +165,28 @@ pub fn agent_parent(agent: AgentKind, start: u32) -> Option<u32> {
 /// True when a process name is `command`: the name itself (of a path, its last part), or one that
 /// starts with it and a `-` (the name of a platform build).
 fn names_command(name: &str, command: &str) -> bool {
-    let name = name.rsplit('/').next().unwrap_or_default();
+    let name = program_name(name, cfg!(windows));
     name == command || name.strip_prefix(command).is_some_and(|r| r.starts_with('-'))
+}
+
+/// The name of a program from a process name or a path: its last part. With `windows`, a `\\` parts
+/// a path too, letter case does not count and the ending of a program file (`.exe`, `.cmd`, `.bat`,
+/// `.com`) is left out.
+fn program_name(name: &str, windows: bool) -> String {
+    if !windows {
+        return name.rsplit('/').next().unwrap_or_default().to_string();
+    }
+    let last = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    for ending in [".exe", ".cmd", ".bat", ".com"] {
+        if let Some(stem) = last.strip_suffix(ending) {
+            return stem.to_string();
+        }
+    }
+    last
 }
 
 /// The process a registered agent is known by, from a hook or a command of it (`start`): its nearest
@@ -210,11 +230,8 @@ pub fn above_shell(parent: u32) -> Option<u32> {
     let pid = match process_info(parent) {
         Some((above, name))
             if matches!(
-                name.rsplit('/')
-                    .next()
-                    .unwrap_or_default()
-                    .trim_start_matches('-'),
-                "sh" | "bash" | "zsh" | "dash"
+                program_name(&name, cfg!(windows)).trim_start_matches('-'),
+                "sh" | "bash" | "zsh" | "dash" | "cmd" | "powershell" | "pwsh"
             ) =>
         {
             above
@@ -331,7 +348,7 @@ fn codex_terminals(cwd: &Path) -> Vec<(u32, u64)> {
 /// The Codex processes of this user in a terminal whose working folder is `cwd`, each with its age
 /// in seconds. macOS has no `/proc`: `ps -x -o pid=,comm=` lists this user's processes,
 /// `ps -o etime= -p` gives the age and `lsof -a -d cwd -p <pid> -Fn` the working folder.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn codex_terminals(cwd: &Path) -> Vec<(u32, u64)> {
     let Some(list) = run_text("ps", &["-x", "-o", "pid=,comm="]) else {
         return Vec::new();
@@ -363,8 +380,29 @@ fn codex_terminals(cwd: &Path) -> Vec<(u32, u64)> {
     out
 }
 
+/// The Codex processes in a terminal whose working folder is `cwd`, each with its age in seconds,
+/// from the process table of Windows (a process of another account shows no folder and so never
+/// fits).
+#[cfg(windows)]
+fn codex_terminals(cwd: &Path) -> Vec<(u32, u64)> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    smurg_daemon::os::table::rows(smurg_daemon::os::table::Detail::Everything)
+        .into_iter()
+        .filter(|r| names_command(&r.name, AgentKind::Codex.command()) && is_codex_terminal(&r.args))
+        .filter(|r| {
+            r.cwd
+                .as_ref()
+                .is_some_and(|f| std::fs::canonicalize(f).unwrap_or_else(|_| f.clone()) == cwd)
+        })
+        .map(|r| (r.pid, now.saturating_sub(r.started)))
+        .collect()
+}
+
 /// What a command printed, when it ran and ended well.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn run_text(program: &str, args: &[&str]) -> Option<String> {
     let out = std::process::Command::new(program)
         .args(args)
@@ -376,7 +414,7 @@ fn run_text(program: &str, args: &[&str]) -> Option<String> {
 }
 
 /// The seconds of `ps`'s `etime` (`[[dd-]hh:]mm:ss`).
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(any(target_os = "linux", windows), allow(dead_code))]
 fn etime_seconds(t: &str) -> Option<u64> {
     let (days, rest) = match t.split_once('-') {
         Some((d, r)) => (d.parse::<u64>().ok()?, r),
@@ -408,7 +446,7 @@ fn process_args(pid: u32) -> Vec<String> {
 
 /// The arguments of a process, its program first (`ps -o args=`, cut at white space); empty when they
 /// cannot be read.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn process_args(pid: u32) -> Vec<String> {
     run_text("ps", &["-o", "args=", "-p", &pid.to_string()])
         .map(|t| t.split_whitespace().map(str::to_string).collect())
@@ -426,8 +464,24 @@ fn process_info(pid: u32) -> Option<(u32, String)> {
     Some((parent, name))
 }
 
+/// The arguments of a process, its program first; empty when they cannot be read.
+#[cfg(windows)]
+fn process_args(pid: u32) -> Vec<String> {
+    smurg_daemon::os::table::one(pid)
+        .map(|r| r.args)
+        .unwrap_or_default()
+}
+
+/// The parent process id and the name of a process. A process without a parent in the table is its
+/// own parent here (the walk ends there).
+#[cfg(windows)]
+fn process_info(pid: u32) -> Option<(u32, String)> {
+    let row = smurg_daemon::os::table::one(pid)?;
+    Some((row.parent.unwrap_or(pid), row.name))
+}
+
 /// The parent process id and the name of a process.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn process_info(pid: u32) -> Option<(u32, String)> {
     let out = std::process::Command::new("ps")
         .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
@@ -475,7 +529,7 @@ pub fn registered_session() -> Option<ExternalLink> {
             if let Some(link) = agent_link_name(kind, &id).and_then(|n| read_link(&n)) {
                 return Some(link);
             }
-            let pid = agent_process(kind, std::os::unix::process::parent_id(), None)?;
+            let pid = agent_process(kind, smurg_daemon::os::parent_id()?, None)?;
             return read_link(&format!("{pid}.json"));
         }
     }
@@ -557,8 +611,8 @@ pub fn new_request_id() -> String {
 /// op that any session may call sends the session's auth when this process acts as a session, else the
 /// owner token.
 pub struct Client {
-    stream: UnixStream,
-    reader: BufReader<UnixStream>,
+    stream: Stream,
+    reader: BufReader<Stream>,
     /// The session this process acts as.
     session: Option<(SessionId, String)>,
     /// The owner token, read when an op first needs it.
@@ -593,7 +647,7 @@ impl Client {
 
     fn open() -> Result<Client, CliError> {
         let path = socket_path()?;
-        let stream = UnixStream::connect(&path).map_err(|_| CliError::not_running())?;
+        let stream = smurg_daemon::local::connect(&path).map_err(|_| CliError::not_running())?;
         let reader = BufReader::new(stream.try_clone()?);
         Ok(Client {
             stream,
@@ -829,7 +883,7 @@ impl Client {
     }
 
     /// A clone of the socket for a second thread (attach).
-    pub fn try_clone_stream(&self) -> Result<UnixStream, CliError> {
+    pub fn try_clone_stream(&self) -> Result<Stream, CliError> {
         Ok(self.stream.try_clone()?)
     }
 }
@@ -932,6 +986,20 @@ mod tests {
     }
 
     #[test]
+    fn a_program_name_of_windows_has_no_folder_no_ending_and_no_capitals() {
+        assert_eq!(program_name("/usr/local/bin/codex", false), "codex");
+        assert_eq!(program_name("Codex.EXE", false), "Codex.EXE");
+        assert_eq!(program_name("C:\\Tools\\Codex.EXE", true), "codex");
+        assert_eq!(program_name("C:/Tools/agy.cmd", true), "agy");
+        assert_eq!(
+            program_name("codex-x86_64-pc-windows-msvc.exe", true),
+            "codex-x86_64-pc-windows-msvc"
+        );
+        assert_eq!(program_name("bash.exe", true), "bash");
+        assert_eq!(program_name("node", true), "node");
+    }
+
+    #[test]
     fn the_age_of_a_process_as_ps_prints_it() {
         assert_eq!(etime_seconds("00:07"), Some(7));
         assert_eq!(etime_seconds("12:34"), Some(754));
@@ -969,12 +1037,7 @@ mod tests {
         assert_eq!(agent_parent(AgentKind::Antigravity, sleeper), None);
         assert_eq!(agent_parent(AgentKind::Codex, std::process::id()), None);
         // Both are this test's own processes.
-        if let Some(p) = i32::try_from(sleeper)
-            .ok()
-            .and_then(rustix::process::Pid::from_raw)
-        {
-            let _ = rustix::process::kill_process(p, rustix::process::Signal::KILL);
-        }
+        smurg_daemon::os::kill(sleeper);
         let _ = child.kill();
         let _ = child.wait();
     }

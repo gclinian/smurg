@@ -5,6 +5,9 @@
 //!
 //! Every wait is on a condition with a deadline; ports are picked by the system.
 
+// These tests type into terminals, start shell scripts as stand-in programs and signal processes: they
+// run on Unix. What runs on every system is in `smoke.rs`.
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use futures_util::{SinkExt, StreamExt};

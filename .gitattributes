@@ -1,0 +1,3 @@
+# Every text file is checked out with LF line endings on every system: tests compare files byte for byte,
+# and the shell scripts (the installer among them) must not get CRLF on Windows.
+* text=auto eol=lf

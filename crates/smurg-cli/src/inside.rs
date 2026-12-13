@@ -36,7 +36,10 @@ pub fn in_session() -> bool {
 
 #[cfg(target_os = "linux")]
 fn ancestor_in_session() -> bool {
-    let mut pid = std::os::unix::process::parent_id();
+    let mut pid = std::process::id();
+    if let Some(parent) = smurg_daemon::os::parent_id() {
+        pid = parent;
+    }
     for _ in 0..MAX_ANCESTORS {
         if pid <= 1 {
             return false;

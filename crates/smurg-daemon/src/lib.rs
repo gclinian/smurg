@@ -13,6 +13,7 @@
 
 pub mod config;
 pub mod error;
+pub mod local;
 pub mod os;
 pub mod persist;
 pub mod pty;

@@ -12,6 +12,13 @@
 //!
 //! Every other call gets no decision, so Claude Code's own rules and prompt apply: `setup`, and every
 //! command that changes who is trusted or what runs. The hook never answers `deny` or `ask`.
+//!
+//! **Not on Windows yet.** The rules below are made for a POSIX shell (bash, zsh) and POSIX paths. On
+//! Windows an agent may run its commands in PowerShell or `cmd.exe`, where a quoted word means
+//! something else (`cmd.exe` knows no single quotes and expands `%NAME%` and `&` inside them), and a
+//! program is found by other rules (`PATHEXT`, the working folder first). Until those rules are
+//! written and tested there, [`decide`] approves nothing on Windows: the agent's own permission
+//! question applies.
 
 use std::path::{Path, PathBuf};
 
@@ -203,13 +210,15 @@ pub fn approve_messages(state: &Path) -> bool {
 }
 
 fn is_executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    smurg_daemon::os::is_executable(p)
 }
 
 /// True when the hook input `v` is a `Bash` call of one command of this smurg that one of the two
 /// tiers approves.
 pub fn decide(v: &serde_json::Value, ctx: &Ctx) -> bool {
+    if cfg!(windows) {
+        return false;
+    }
     if v.get("tool_name").and_then(|t| t.as_str()) != Some("Bash") {
         return false;
     }
@@ -547,7 +556,9 @@ fn in_git(path: &Path) -> bool {
     path.components().any(|c| smurg_files::is_git_name(c.as_os_str()))
 }
 
+// The rules are those of a POSIX shell and POSIX paths (see the top of this file).
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 

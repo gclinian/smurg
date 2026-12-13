@@ -40,7 +40,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .ok_or_else(|| std::io::Error::other("a state file has no name"))?;
     let tmp = dir.join(format!(".{name}.{}.tmp", random_hex(6)?));
     let result = (|| {
-        let mut f = crate::os::private_file(std::fs::OpenOptions::new().write(true).create_new(true)).open(&tmp)?;
+        let mut f =
+            crate::os::private_file(std::fs::OpenOptions::new().write(true).create_new(true)).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -113,12 +114,16 @@ pub fn holds_home(folder: &Path, home: &Path) -> bool {
     canon(home).starts_with(canon(folder))
 }
 
-/// The home folder: `$HOME` when it is set and not empty.
+/// The home folder: `$HOME` when it is set and not empty; on Windows `%USERPROFILE%` (a `HOME` that a
+/// shell such as Git Bash sets is not looked at there, so that every program finds the same folder).
 pub fn home_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME")
+    std::env::var_os(HOME_VAR)
         .filter(|h| !h.is_empty())
         .map(std::path::PathBuf::from)
 }
+
+/// The variable that names the home folder.
+pub const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
 /// Compares two secrets in time independent of where they differ.
 pub fn secret_eq(a: &str, b: &str) -> bool {

@@ -1641,9 +1641,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 )?),
                 None => None,
             };
-            let (cols, rows) = match rustix::termios::tcgetwinsize(std::io::stdout()) {
-                Ok(w) if w.ws_col > 0 && w.ws_row > 0 => (Some(w.ws_col), Some(w.ws_row)),
-                _ => (None, None),
+            let (cols, rows) = match attach::terminal_size() {
+                Some((cols, rows)) => (Some(cols), Some(rows)),
+                None => (None, None),
             };
             let (kind, agent) = match kind {
                 // The daemon's default agent.
@@ -2104,7 +2104,7 @@ fn cmd_files(cmd: FilesCmd, ws: Option<WorkspaceId>, json: bool) -> Result<(), C
             // they go through the remote terminal filter first: another member may have written the
             // file (no clipboard, title or device control strings reach the terminal).
             let data: &[u8] = r.data.as_ref();
-            let shown = if rustix::termios::isatty(std::io::stdout()) {
+            let shown = if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
                 attach::filter_once(data, true, false)
             } else {
                 data.to_vec()
@@ -2176,7 +2176,7 @@ fn daemon_background(ui_bridge: Option<u16>, json: bool) -> Result<(), CliError>
 fn run_daemon(ui_bridge: Option<u16>, detached_child: bool) -> Result<(), CliError> {
     // The background start's child leaves the session and the process group of the command that
     // started it, so the end of that command (a tool call of Claude Code) does not reach it.
-    if detached_child && let Err(e) = rustix::process::setsid() {
+    if detached_child && let Err(e) = smurg_daemon::os::leave_terminal() {
         esay!("smurg daemon: setsid failed: {e}");
     }
     let mut cfg = smurg_daemon::Config::from_env()?;
@@ -2211,15 +2211,34 @@ fn run_daemon(ui_bridge: Option<u16>, detached_child: bool) -> Result<(), CliErr
         if let Some(a) = handle.bridge_addr() {
             esay!("ui bridge: ws://{a}/?token=<run/owner.token>");
         }
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         let stopper = d.clone();
-        tokio::spawn(async move {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
-            }
-            stopper.stop();
-        });
+        #[cfg(unix)]
+        {
+            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+                stopper.stop();
+            });
+        }
+        // Windows has no `SIGTERM`: Ctrl-C, Ctrl-Break, and the end of the console or of the login.
+        #[cfg(windows)]
+        {
+            let mut ctrl_break = tokio::signal::windows::ctrl_break()?;
+            let mut close = tokio::signal::windows::ctrl_close()?;
+            let mut shutdown = tokio::signal::windows::ctrl_shutdown()?;
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = ctrl_break.recv() => {}
+                    _ = close.recv() => {}
+                    _ = shutdown.recv() => {}
+                }
+                stopper.stop();
+            });
+        }
         handle.wait().await;
         esay!("smurg daemon {} stopped", env!("CARGO_PKG_VERSION"));
         Ok::<(), CliError>(())

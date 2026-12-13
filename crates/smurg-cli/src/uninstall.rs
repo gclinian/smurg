@@ -9,7 +9,6 @@ use serde::Serialize;
 use smurg_proto::ErrorCode;
 use smurg_proto::local::*;
 use smurg_proto::types::AgentKind;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -119,7 +118,7 @@ pub fn stop_daemon(socket: &Path, pid: Option<u32>, then: &str) -> Result<bool, 
     }
     let until = Instant::now() + STOP_WAIT;
     loop {
-        let open = UnixStream::connect(socket).is_ok();
+        let open = smurg_daemon::local::answers(socket);
         let alive = pid.is_some_and(setup::pid_alive);
         if !open && !alive {
             return Ok(true);

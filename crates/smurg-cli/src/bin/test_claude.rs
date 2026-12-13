@@ -305,12 +305,15 @@ fn main() {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
     };
-    let stdin = std::io::stdin();
-    let saved = rustix::termios::tcgetattr(&stdin).ok();
-    if let Some(t) = &saved {
-        let mut raw = t.clone();
-        raw.make_raw();
-        let _ = rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &raw);
+    // Raw mode, as an agent's interface has it. (Not on Windows, where the tests that type into this
+    // stand-in do not run yet.)
+    #[cfg(unix)]
+    {
+        let stdin = std::io::stdin();
+        if let Ok(mut raw) = rustix::termios::tcgetattr(&stdin) {
+            raw.make_raw();
+            let _ = rustix::termios::tcsetattr(&stdin, rustix::termios::OptionalActions::Now, &raw);
+        }
     }
     out("\x1b[?2004h");
     if prompt.as_deref() == Some("da-at-start") {

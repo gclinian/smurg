@@ -246,7 +246,11 @@ pub(crate) fn session_env(
 ) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = base
         .filter(|(k, v)| !crate::config::is_child_env(k, v) && !k.starts_with("SMURG_"))
-        .filter(|(k, _)| k != "PATH" && k != "TERM" && k != "COLORTERM")
+        .filter(|(k, _)| {
+            !["PATH", "TERM", "COLORTERM"]
+                .iter()
+                .any(|n| crate::os::same_variable(k, n))
+        })
         .collect();
     env.push(("PATH".into(), path));
     env.push(("TERM".into(), "xterm-256color".into()));
@@ -440,13 +444,7 @@ impl Daemon {
                 }
                 (self.cfg.claude_bin.clone(), args)
             }
-            (SessionKind::Shell, _) => {
-                let shell = std::env::var("SHELL")
-                    .ok()
-                    .filter(|s| s.starts_with('/'))
-                    .unwrap_or_else(|| "/bin/sh".to_string());
-                (shell, vec!["-l".to_string()])
-            }
+            (SessionKind::Shell, _) => crate::os::login_shell(),
         };
         let spec = SpawnSpec {
             program,
@@ -1221,7 +1219,7 @@ impl Daemon {
         std::env::vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
             .filter(|(k, v)| !crate::config::is_child_env(k, v) && !k.starts_with("SMURG_"))
-            .filter(|(k, _)| k != "PATH")
+            .filter(|(k, _)| !crate::os::same_variable(k, "PATH"))
             .chain(std::iter::once(("PATH".to_string(), self.session_path())))
             .collect()
     }
@@ -1235,8 +1233,10 @@ impl Daemon {
             .parent()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let sep = crate::os::PATH_SEPARATOR;
         match std::env::var("PATH") {
-            Ok(p) if !p.is_empty() => format!("{exe_dir}:{p}"),
+            Ok(p) if !p.is_empty() => format!("{exe_dir}{sep}{p}"),
+            _ if cfg!(windows) => exe_dir,
             _ => format!("{exe_dir}:/usr/local/bin:/usr/bin:/bin"),
         }
     }

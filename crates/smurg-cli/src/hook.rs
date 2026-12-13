@@ -29,7 +29,6 @@ use smurg_proto::local::{
 use smurg_proto::types::AgentKind;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -128,7 +127,7 @@ fn call<P: LocalOp>(
     let line = Request::new(RequestId::Num(1), params, auth)
         .to_line()
         .map_err(|e| CliError::new(ErrorCode::Encode, e.to_string()))?;
-    let mut stream = UnixStream::connect(socket).map_err(|_| CliError::not_running())?;
+    let mut stream = smurg_daemon::local::connect(socket).map_err(|_| CliError::not_running())?;
     stream.set_write_timeout(timeout)?;
     stream.set_read_timeout(timeout)?;
     stream.write_all(line.as_bytes()).map_err(|_| gone())?;
@@ -158,7 +157,7 @@ fn no_daemon(e: &CliError, socket: &Path) -> bool {
         ErrorCode::Unavailable if e.message == CLOSED => {
             let until = Instant::now() + ENDING_FOR;
             loop {
-                if UnixStream::connect(socket).is_err() {
+                if !smurg_daemon::local::answers(socket) {
                     return true;
                 }
                 if Instant::now() >= until {
@@ -687,7 +686,7 @@ fn agent_pid(agent: AgentKind, cwd: Option<&Path>, transcript: Option<&str>) -> 
     {
         return Some(pid);
     }
-    let parent = std::os::unix::process::parent_id();
+    let parent = smurg_daemon::os::parent_id()?;
     match client::agent_parent(agent, parent) {
         Some(pid) => {
             if agent == AgentKind::Codex
