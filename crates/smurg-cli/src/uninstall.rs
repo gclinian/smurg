@@ -2,6 +2,10 @@
 //! (the CLI never asks a question). With `--yes` it stops the daemon, removes the plugin from each
 //! agent (Claude Code, Codex, Antigravity) whose command is found, deletes the state folder and
 //! deletes the command itself, in that order: when the daemon cannot be stopped, nothing is removed.
+//!
+//! On Windows the file of a program that runs cannot be deleted, this command's own least of all. It
+//! is renamed (so that `smurg` is no command any more at once) and a small PowerShell that outlives
+//! this command deletes the renamed file a moment later ([`remove_own_file`]).
 
 use crate::client::{self, CliError, Client};
 use crate::setup;
@@ -34,8 +38,9 @@ struct Report {
     state: &'static str,
     /// The command's file.
     command: PathBuf,
-    /// `removed`, `kept` (`--keep-command`), `left` (see `command_note`), or (without `--yes`)
-    /// `to_remove`.
+    /// `removed`, `removing` (Windows: it is no command any more, and its file is deleted a moment
+    /// after this command ended), `kept` (`--keep-command`), `left` (see `command_note`), or (without
+    /// `--yes`) `to_remove`.
     command_state: &'static str,
     /// Why the command's file was left.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,10 +99,69 @@ pub fn command_kept_because(exe: &Path) -> Option<String> {
     {
         return Some("it runs from an AppImage: delete the AppImage file".into());
     }
-    if real.file_name().is_none_or(|n| n != "smurg") {
+    if !is_named_smurg(&real, cfg!(windows)) {
         return Some("the file is not named smurg: delete it yourself".into());
     }
     None
+}
+
+/// True when `file` has the name the installer gives the command: `smurg`, on Windows `smurg.exe` in
+/// any letter case.
+fn is_named_smurg(file: &Path, windows: bool) -> bool {
+    file.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        if windows {
+            n.eq_ignore_ascii_case("smurg.exe")
+        } else {
+            n == "smurg"
+        }
+    })
+}
+
+/// Deletes the file of this command. `Ok(true)`: it is gone. `Ok(false)` (Windows): it is renamed
+/// and is deleted a moment after this command ended.
+#[cfg(not(windows))]
+fn remove_own_file(exe: &Path) -> std::io::Result<bool> {
+    // A running program's file can be deleted.
+    std::fs::remove_file(exe).map(|()| true)
+}
+
+/// Deletes the file of this command. `Ok(true)`: it is gone. `Ok(false)`: it is renamed
+/// and is deleted a moment after this command ended.
+///
+/// Windows deletes no file of a program that runs, but renames it. The file gets the name the
+/// installer gives a file it sets aside (`smurg.exe.<id>.old`), so `smurg` is no command any more
+/// when this returns; a PowerShell without a window then waits for this process to end and deletes
+/// every such file of the folder. It gets the folder and the process id in its environment, not on
+/// its command line, where a folder's name could be read as code. When it cannot be started, the
+/// renamed file stays (it is of no use to anything, and the next install removes it).
+#[cfg(windows)]
+fn remove_own_file(exe: &Path) -> std::io::Result<bool> {
+    let Some(dir) = exe.parent() else {
+        return Err(std::io::Error::other("the command's folder could not be found"));
+    };
+    let aside = dir.join(format!("smurg.exe.{:08x}.old", std::process::id()));
+    std::fs::rename(exe, &aside)?;
+    let mut shell = smurg_daemon::os::powershell();
+    shell
+        .args([
+            "-Command",
+            // At most 30 tries, one a second: the file can be deleted when this command has ended.
+            "try { Wait-Process -Id $env:SMURG_ENDING -Timeout 20 -ErrorAction SilentlyContinue } catch { }; \
+             for ($i = 0; $i -lt 30; $i++) { \
+             Get-ChildItem -LiteralPath $env:SMURG_FOLDER -Filter 'smurg.exe.*.old' -ErrorAction SilentlyContinue | \
+             Remove-Item -Force -ErrorAction SilentlyContinue; \
+             if (-not (Get-ChildItem -LiteralPath $env:SMURG_FOLDER -Filter 'smurg.exe.*.old' -ErrorAction SilentlyContinue)) { break }; \
+             Start-Sleep -Seconds 1 }",
+        ])
+        .env("SMURG_ENDING", std::process::id().to_string())
+        .env("SMURG_FOLDER", dir)
+        .current_dir(std::env::temp_dir())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // Its outcome is not known here either way: the report says "in a moment".
+    let _ = smurg_daemon::os::spawn_background(&mut shell);
+    Ok(false)
 }
 
 /// Stops the daemon and waits until it ended. `Ok(false)` when none ran. `then` ends the error of a
@@ -334,14 +398,15 @@ pub fn run(yes: bool, keep_command: bool, json: bool) -> Result<(), CliError> {
         other => other,
     };
 
-    // 4. The command itself, last: a running program's file can be deleted.
+    // 4. The command itself, last.
     let (command_state, command_note) = if keep_command {
         ("kept", None)
     } else if let Some(why) = command_note {
         ("left", Some(why))
     } else {
-        match std::fs::remove_file(&exe) {
-            Ok(()) => ("removed", None),
+        match remove_own_file(&exe) {
+            Ok(true) => ("removed", None),
+            Ok(false) => ("removing", None),
             Err(e) => (
                 "left",
                 Some(format!("it could not be deleted ({e}): delete it yourself")),
@@ -403,6 +468,10 @@ pub fn run(yes: bool, keep_command: bool, json: bool) -> Result<(), CliError> {
     }
     match (command_state, &report.command_note) {
         ("removed", _) => say!("  the command {} is deleted", exe.display()),
+        ("removing", _) => say!(
+            "  the command {} is deleted (Windows removes its file a moment after this command ended)",
+            exe.display()
+        ),
         ("kept", _) => say!("  the command {} is kept (--keep-command)", exe.display()),
         (_, why) => say!(
             "  the command {} was left: {}",
@@ -433,11 +502,41 @@ pub fn run(yes: bool, keep_command: bool, json: bool) -> Result<(), CliError> {
 
 /// What `smurg uninstall` never touches.
 fn left_untouched() {
-    say!(
-        "It does not touch: your project folders and their git worktrees, a PATH line in your shell's profile,"
-    );
+    if cfg!(windows) {
+        say!(
+            "It does not touch: your project folders and their git worktrees, the PATH of your account (other"
+        );
+        say!("programs may be in the same folder),");
+    } else {
+        say!(
+            "It does not touch: your project folders and their git worktrees, a PATH line in your shell's profile,"
+        );
+    }
     say!(
         "and what the relay knows (your account, your workspaces and this computer's entry in them: another"
     );
     say!("member's `smurg machine remove` takes the computer out).");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_named_smurg;
+    use std::path::Path;
+
+    #[test]
+    fn the_name_the_installer_gives_the_command() {
+        assert!(is_named_smurg(Path::new("/home/ada/.local/bin/smurg"), false));
+        assert!(!is_named_smurg(
+            Path::new("/home/ada/.local/bin/smurg-dev"),
+            false
+        ));
+        assert!(!is_named_smurg(
+            Path::new("/home/ada/.local/bin/smurg.exe"),
+            false
+        ));
+        assert!(is_named_smurg(Path::new("smurg.exe"), true));
+        assert!(is_named_smurg(Path::new("Smurg.EXE"), true));
+        assert!(!is_named_smurg(Path::new("smurg"), true));
+        assert!(!is_named_smurg(Path::new("smurg.exe.0000abcd.old"), true));
+    }
 }

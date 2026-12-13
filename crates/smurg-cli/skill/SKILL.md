@@ -31,4 +31,5 @@ If your user started you themselves (smurg did not start this session), the guid
 become an agent. If `smurg` is not found, or a command says that the daemon is not running or that
 you are not an agent yet, set smurg up for your user: run
 `smurg skills get smurg --reference references/setup.md` and follow it (when `smurg` is missing,
-install it first with `curl -fsSL https://smurg.ai/install.sh | sh`).
+install it first with `curl -fsSL https://smurg.ai/install.sh | sh`; on Windows, in PowerShell,
+`irm https://smurg.ai/install.ps1 | iex`).

@@ -1,6 +1,6 @@
 # Status: what was and was not verified
 
-For version 0.9.0 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
+For version 0.9.1 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
 whose desktop window somebody used. That test found 18 problems; 0.8.2 fixes 15 of them, and what two more rounds
 in the window found ([CHANGELOG.md](../CHANGELOG.md)). If you have 0.8.0 or 0.8.1, replace it: in 0.8.1 the app's
 buttons that ask for a confirmation do nothing (ending a session, revoking an invite, removing someone).
@@ -14,6 +14,16 @@ Verified
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
+- What 0.9.1 adds: the `smurg` command for 64-bit Windows 10 and 11 (x86-64), its installer
+  (`irm https://smurg.ai/install.ps1 | iex`), and `smurg update` and `smurg uninstall` there
+  ([DESIGN.md](design/v0.8.0/DESIGN.md), section 11a). It was verified only by automated tests on GitHub's
+  `windows-2025` runner; no Windows computer was at hand, so only that runner ran the code. There, `smurg-proto`,
+  `smurg-files`, `smurg-daemon` and `smurg-cli` build, pass clippy and pass their tests (CI's job
+  `Rust (windows-2025)`). Among those tests: a run of the real `smurg.exe` from start to stop (a daemon in the
+  background, a workspace, two stand-in agents that register and send each other mail, the stop); the installer
+  against a release served on 127.0.0.1 (an install, a wrong checksum, a wrong version, update mode, and
+  replacing a command that runs); and `smurg update --check`, a failing `smurg update` and `smurg uninstall
+  --yes` of a copy of the command. What was not verified is listed below.
 - What 0.9.0 adds: the Codex CLI and the Antigravity CLI as agents beside Claude Code
   ([DESIGN.md](design/v0.8.0/DESIGN.md), section 7b). Automated tests in the Rust workspace hold it with stand-ins
   for both programs (the real ones are never run by a test): sessions of each agent start with their own
@@ -275,6 +285,28 @@ Not verified
   reaching smurg's socket (Codex's Linux sandbox does not start on the test machine); conversation files of
   other versions than Codex 0.174.0 and Antigravity 1.5.30 (their form is not promised); Antigravity's app and IDE
   (only its CLI is supported).
+- Of Windows (0.9.1), by anyone: any real agent (Claude Code, Codex, Antigravity) with smurg on Windows; a
+  session that smurg starts on Windows (the tests that start sessions and type into them run on Unix only); the
+  one-line install from smurg.ai on a real Windows computer (not yet run against a published release); Windows
+  on ARM. No Windows computer was used at all: only CI's runner ran the code.
+
+Known limits on Windows (0.9.1)
+
+Each is refused or said by the command itself.
+
+- There is no desktop app for Windows; only the command.
+- `smurg attach` does not run there.
+- smurg's own commands are not approved automatically (the rules are written for a POSIX shell): the agent asks
+  its own permission question for each `smurg` command.
+- smurg does not start a session for an agent whose command is a batch file (`claude.cmd`, `codex.cmd`, as npm
+  installs them; `cmd.exe` would read a prompt as commands). The refusal names `SMURG_CLAUDE_BIN`,
+  `SMURG_CODEX_BIN` and `SMURG_AGY_BIN`, which point smurg at the program's `.exe`.
+- A hook command of Codex or Antigravity whose path has a space runs in Git Bash and `cmd.exe`, not in
+  PowerShell.
+- A workspace inside a folder that OneDrive keeps in sync may not work: smurg refuses every reparse point, and
+  OneDrive's placeholders are reparse points.
+- A terminal that was open before the install does not see the new PATH. `smurg uninstall` leaves the PATH of
+  the account as it is.
 
 Known limits of Codex and Antigravity (0.9.0)
 
@@ -295,4 +327,5 @@ Known limits of Codex and Antigravity (0.9.0)
 - `codex plugin remove` (run by `smurg plugin uninstall` and `smurg uninstall`) leaves Codex's own records of the
   trusted hooks (`[hooks.state…]` entries) in `~/.codex/config.toml`.
 
-Also: smurg runs only on Unix (Linux and macOS); there is no Windows support yet.
+Also: the desktop app runs on Linux and macOS only. The command runs on Linux and macOS, and since 0.9.1 on
+Windows, where it is new and tested only by automated tests (above).

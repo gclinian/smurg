@@ -14,14 +14,16 @@ Three parts make it:
 
 ## Downloads
 
-A release on GitHub holds twelve files whose names carry the version. The pages link each one without it, for
-example `/download/smurg-desktop-darwin-arm64.dmg`, and the Worker answers with a redirect (302) to that file
+A release on GitHub holds thirteen files whose names carry the version (twelve before 0.9.1, which adds the
+command for Windows). The pages link each one without it, for example `/download/smurg-desktop-darwin-arm64.dmg`, and the Worker answers with a redirect (302) to that file
 in the **newest release**. So the download buttons follow a new release by themselves, about five minutes after
 it is published, without a deploy of the site.
 
-- The list of the twelve names is `DOWNLOADS` in `crates/smurg-site/src/downloads.rs`. The generator and the
-  Worker both use it: a page cannot link a download the Worker does not answer, and each home page must link all
-  twelve.
+- The list of the thirteen names is `DOWNLOADS` in `crates/smurg-site/src/downloads.rs`. The generator and the
+  Worker both use it: a page cannot link a download the Worker does not answer, and each home page must link
+  every name that is on the pages. One is not: `/download/smurg-windows-x64.zip` redirects like the others, but
+  the pages do not show the Windows command yet (`on_pages` is false). While the newest release is older than
+  0.9.1, that address redirects to a file GitHub does not have (404).
 - The Worker learns the newest version from where `https://github.com/gclinian/smurg/releases/latest` redirects
   to, and remembers it for five minutes. That request carries nothing about the visitor. When it fails, the
   Worker uses the version it was built from, so a download never fails because of it.
@@ -61,7 +63,8 @@ a Mac gets the Apple silicon file, with the Intel one beside it. Without scripts
   the date at the top. Change the policy **before** the site or a relay starts handling data in a new way.
 - **Addresses of the 0.7 site** that other pages may still name (`/docs/…`, `/license/`, `/github`) are answered
   by `public/_redirects`, without the Worker. `/install.sh` is the installer of the 0.8 command: the generator
-  copies `scripts/install.sh` there, and `public/_headers` serves it as text.
+  copies `scripts/install.sh` there, and `public/_headers` serves it as text. `/install.ps1`, the installer on
+  Windows (`irm https://smurg.ai/install.ps1 | iex`), is `scripts/install.ps1`, copied and served the same way.
 
 ## The diagram
 

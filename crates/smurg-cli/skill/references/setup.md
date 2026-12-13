@@ -8,10 +8,13 @@ command yourself: nothing here needs a terminal of theirs.
 Run each smurg command alone: one plain command in its own shell call, with nothing added. No `;`, `&&`,
 pipe, redirection or `$(…)`, and no `; echo $?` after it: the command's own output says whether it
 worked. Only commands in this form can be approved by smurg's plugin later (never `smurg setup` and the
-commands that change who is trusted), so your user is not asked for each.
+commands that change who is trusted), so your user is not asked for each. On Windows smurg's plugin
+approves nothing yet: your user is asked for each smurg command.
 
-1. If `smurg` is not found, install it: `curl -fsSL https://smurg.ai/install.sh | sh`. It prints where
-   it put `smurg`. While that folder is not on your PATH, run smurg with that full path.
+1. If `smurg` is not found, install it: `curl -fsSL https://smurg.ai/install.sh | sh`. On Windows, in
+   PowerShell: `irm https://smurg.ai/install.ps1 | iex` (no administrator rights; a terminal that was
+   already open does not see the new PATH). It prints where it put `smurg`. While that folder is not on
+   your PATH, run smurg with that full path.
 2. Run `smurg setup`. It does what it can, prints one line per step, `ready: yes` or `ready: no`, and
    one `Next:` line. Do exactly what `Next:` says, then run `smurg setup` again. Stop when it says
    `ready: yes`. It never repeats work that is done.

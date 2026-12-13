@@ -217,6 +217,56 @@ fn resolved(program: &str) -> std::ffi::OsString {
     program.into()
 }
 
+/// What to tell the person about the state folder `state` on Windows when it is not inside their
+/// profile folder; nothing elsewhere. On Unix smurg gives its files a mode that keeps other accounts
+/// out. On Windows it sets no access list (that needs `unsafe` code): the profile folder's own list
+/// keeps others out, and a folder that `SMURG_HOME` names elsewhere has whatever access it was given.
+pub fn open_state_note(state: &Path) -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    // As the system names them (a short name like `ALEXAN~1` or a link in either would not compare).
+    let whole = |p: &Path| canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let home = crate::util::home_dir().map(|h| whole(&h));
+    is_outside(&whole(state), home.as_deref()).then(|| {
+        format!(
+            "note: the state folder {} is not inside your profile folder. Windows may let other accounts of this computer read it (the key of the local connection is in it); smurg sets no access list of its own",
+            state.display()
+        )
+    })
+}
+
+/// True when `folder` is not `home` and not inside it, as Windows compares paths: without regard to
+/// letter case or to which of the two separators is written.
+fn is_outside(folder: &Path, home: Option<&Path>) -> bool {
+    let plain = |p: &Path| {
+        let text = p.to_string_lossy().replace('/', "\\");
+        let text = plain_text(&text).unwrap_or(text);
+        text.trim_end_matches('\\').to_lowercase()
+    };
+    let Some(home) = home else {
+        return true;
+    };
+    let (folder, home) = (plain(folder), plain(home));
+    !(folder == home || folder.starts_with(&format!("{home}\\")))
+}
+
+/// A command that runs Windows PowerShell, the one every Windows has, by its full path in the
+/// system's folder (else as `PATH` finds it), without a console window.
+#[cfg(windows)]
+pub fn powershell() -> std::process::Command {
+    let own = std::env::var_os("SystemRoot")
+        .map(|root| std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .filter(|p| p.is_file());
+    let mut shell = match own {
+        Some(path) => std::process::Command::new(path),
+        None => command("powershell"),
+    };
+    shell.args(["-NoLogo", "-NoProfile", "-NonInteractive"]);
+    no_window(&mut shell);
+    shell
+}
+
 /// Starts the child of `command` so that it outlives this process and its terminal: a daemon in the
 /// background. On Unix the child leaves the terminal itself ([`leave_terminal`]). On Windows it gets a
 /// console of its own that shows no window (what it starts shares that console, so nothing opens on
@@ -725,6 +775,24 @@ mod tests {
         let full = b.join("tool").to_string_lossy().into_owned();
         assert_eq!(find_program(&full, "", &endings), Some(b.join("tool.exe")));
         assert_eq!(find_program(&full, "", &[]), None);
+    }
+
+    #[test]
+    fn a_folder_outside_the_profile_is_told_apart() {
+        let home = Path::new(r"C:\Users\ada");
+        for inside in [
+            r"C:\Users\ada",
+            r"C:\Users\ada\.smurg\node",
+            r"c:\users\ADA\.smurg\node\",
+            r"C:/Users/ada/AppData/Local/Temp/x",
+            r"\\?\C:\Users\ada\.smurg",
+        ] {
+            assert!(!is_outside(Path::new(inside), Some(home)), "{inside}");
+        }
+        for outside in [r"C:\smurg", r"C:\Users\adam\.smurg", r"D:\Users\ada", r"C:\Users"] {
+            assert!(is_outside(Path::new(outside), Some(home)), "{outside}");
+        }
+        assert!(is_outside(Path::new(r"C:\Users\ada"), None));
     }
 
     #[test]

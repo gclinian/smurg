@@ -38,10 +38,17 @@ passes encrypted bytes between the computers and never sees their content.
 curl -fsSL https://smurg.ai/install.sh | sh
 ```
 
-Or paste that line into your agent: it sets smurg up for you. You also need [Claude Code](https://claude.com/product/claude-code), Codex or Antigravity, and git. There is no Windows version.
+Or paste that line into your agent: it sets smurg up for you. You also need [Claude Code](https://claude.com/product/claude-code), Codex or Antigravity, and git.
+
+**The command on Windows** (new, and tested only by automated tests: see [docs/STATUS.md](docs/STATUS.md)), in
+PowerShell; there is no app for Windows:
+
+```powershell
+irm https://smurg.ai/install.ps1 | iex
+```
 
 <details>
-<summary>The first start on macOS, what the one line does, and other ways to get smurg</summary>
+<summary>The first start on macOS, what the one line does, Windows, and other ways to get smurg</summary>
 
 - **macOS.** The app has no Apple signature. After you copy it to Applications, and before you open it for the
   first time, run `xattr -dr com.apple.quarantine /Applications/smurg.app`. If you opened it first: choose
@@ -57,9 +64,19 @@ Or paste that line into your agent: it sets smurg up for you. You also need [Cla
   sudo, and no shell profile is edited. `SMURG_INSTALL_DIR` names another folder and `SMURG_VERSION` another
   version. The Linux command is a static program: it runs on any Linux for x86-64 or 64-bit ARM. Later,
   `smurg update` gets the newest release the same way, and `smurg uninstall` takes smurg off the computer.
+- **Windows.** The PowerShell line runs [scripts/install.ps1](scripts/install.ps1): it downloads the newest
+  release's `smurg-<version>-windows-x64.zip` from GitHub, checks it against the release's `SHA256SUMS`, runs its
+  `version`, puts it at `%USERPROFILE%\.local\bin\smurg.exe` and adds that folder to the PATH of your account
+  (not the computer's) when it is not on it. No administrator rights. `SMURG_VERSION` and `SMURG_INSTALL_DIR` work
+  as above; `SMURG_NO_PATH` leaves the PATH alone. A terminal that is already open does not see the new PATH:
+  open a new one. For 64-bit Windows 10 and 11 (x86-64; Windows on ARM would run it through its emulation, which
+  nobody tried). `smurg update` and `smurg uninstall` work there too. Not on Windows: the app, `smurg attach`,
+  and the automatic approval of smurg's own commands (the agent asks for each). An agent installed by npm as a
+  `.cmd` file (`claude.cmd`, `codex.cmd`) is not started by smurg: `SMURG_CLAUDE_BIN`, `SMURG_CODEX_BIN` or
+  `SMURG_AGY_BIN` names its `.exe`. No real agent was run with smurg on Windows yet.
 - **By hand.** Every file is in the [newest release](https://github.com/gclinian/smurg/releases/latest), with
-  `SHA256SUMS`: the app's packages, and `smurg-<version>-<target>.tar.gz` with only the command. The app carries
-  the command too.
+  `SHA256SUMS`: the app's packages, `smurg-<version>-<target>.tar.gz` with only the command, and
+  `smurg-<version>-windows-x64.zip` with `smurg.exe`. The app carries the command too.
 - **From source.** [docs/TRY-FROM-SOURCE.md](docs/TRY-FROM-SOURCE.md) builds smurg and runs two "computers" and
   a relay on one machine.
 
@@ -125,9 +142,10 @@ Every command: [docs/COMMANDS.md](docs/COMMANDS.md). What agents can do, with ex
 
 ## Status
 
-**Version 0.9.0.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
+**Version 0.9.1.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
 compatible. The shared relay `https://relay.smurg.ai` (login with Google) is running; you can also deploy a relay
-of your own and name it with `smurg login --relay <origin>`. smurg runs on Linux and macOS only.
+of your own and name it with `smurg login --relay <origin>`. The app runs on macOS and Linux. The command runs
+on macOS and Linux, and, new in 0.9.1 and tested only by automated tests, on Windows.
 
 What was verified, and what was not, is listed in [docs/STATUS.md](docs/STATUS.md). Read it before you rely on
 smurg: the released packages were not looked at in a window, and no test ran between two real computers through
@@ -181,7 +199,7 @@ The daemon starts each session in a pseudo-terminal; the smurg plugin (a folder 
 Codex and Antigravity) gives it the smurg skill and hooks. The hooks tell the daemon the session's status. An agent you started yourself joins with
 `smurg setup` or by itself in a workspace folder; the daemon has no terminal of it, and the same plugin's hooks tell its status and wake
 it for mail (a Codex through `codex queue`; an Antigravity at the end of its turn), and let the app show its conversation and hand it your prompts. Machines talk to each other over Noise channels carried by the relay. The app and the `smurg`
-command talk to the daemon over a Unix socket. The design is in
+command talk to the daemon over a Unix socket (on Windows, a port on 127.0.0.1 behind a key in a private file). The design is in
 [docs/design/v0.8.0/DESIGN.md](docs/design/v0.8.0/DESIGN.md).
 
 ## Documents

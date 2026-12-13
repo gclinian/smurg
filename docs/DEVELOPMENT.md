@@ -5,7 +5,12 @@ How to build smurg 0.8.0, run its checks and tests, and the rules for working on
 
 ## Prerequisites
 
-- A Unix computer (Linux or macOS). The daemon uses Unix sockets and Unix file APIs; there is no Windows support.
+- A Unix computer (Linux or macOS) for the whole repository. The command and the daemon (`smurg-proto`,
+  `smurg-files`, `smurg-daemon`, `smurg-cli`) also build and run their tests on Windows; CI's job
+  `Rust (windows-2025)` is what runs those tests on Windows. The tests that type into a terminal, or run shell
+  scripts as stand-in programs, run on Unix only (`#![cfg(unix)]`). Everything that names the operating system
+  lives in `smurg_daemon::os` and `smurg_daemon::local` ([DESIGN.md](design/v0.8.0/DESIGN.md), section 11a); keep it there. The desktop app
+  has no Windows build.
 - **Rust** as `rust-toolchain.toml` says: the stable channel with `rustfmt`, `clippy` and the target
   `wasm32-unknown-unknown`. rustup installs them on first use in this folder (or run `rustup toolchain install`).
 - **git** (worktrees, and the tests make git repositories).
@@ -82,8 +87,10 @@ pnpm --filter @smurg/desktop-e2e test                       # = pnpm check:e2e
 (cd apps/desktop/src-tauri && cargo test)                    # the Tauri shell
 ```
 
-CI (`.github/workflows/ci.yml`) has four jobs: `rust`, the Rust checks on `ubuntu-24.04` and `macos-15`
-(formatting, the WASM check and the TypeScript drift check on Linux only); `ui`, the interface checks on
+CI (`.github/workflows/ci.yml`) has five jobs: `rust`, the Rust checks on `ubuntu-24.04` and `macos-15`
+(formatting, the WASM check and the TypeScript drift check on Linux only); `rust-windows` (shown as
+`Rust (windows-2025)`), clippy and the tests of `smurg-proto`, `smurg-files`, `smurg-daemon` and `smurg-cli` on
+`windows-2025`; `ui`, the interface checks on
 `ubuntu-24.04` (the root `typecheck` script, the interface's tests and its build); `shell`, the Tauri shell on
 `ubuntu-24.04` (apt installs the WebKitGTK libraries, then `cargo fmt -- --check`, `cargo clippy --all-targets --
 -D warnings` and `cargo test` in `apps/desktop/src-tauri`; no window is opened); and `e2e`, the end-to-end tests

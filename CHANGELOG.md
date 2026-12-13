@@ -6,6 +6,51 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.9.1] - 2026-12-13
+
+### Added
+
+- **The `smurg` command for Windows**, new and tested only by automated tests: `smurg.exe` for 64-bit Windows 10
+  and 11 (x86-64), in the release file `smurg-X.Y.Z-windows-x64.zip`. Windows on ARM runs it through the system's
+  emulation; nobody tried that. No real agent (Claude Code, Codex, Antigravity) was run with smurg on Windows
+  yet: [docs/STATUS.md](docs/STATUS.md) says what was verified and what was not.
+- **Install on Windows**, in PowerShell: `irm https://smurg.ai/install.ps1 | iex` (`scripts/install.ps1`). It
+  downloads the newest release's zip from GitHub, checks it against the release's `SHA256SUMS`, runs its
+  `version`, puts it at `%USERPROFILE%\.local\bin\smurg.exe` and adds that folder to the PATH of your account
+  (not the computer's) when it is not on it. No administrator rights. Settings: `SMURG_VERSION`,
+  `SMURG_INSTALL_DIR`, `SMURG_NO_PATH` (leave the PATH alone). A terminal that is already open does not see the
+  new PATH: open a new one.
+- `smurg update` and `smurg uninstall` work on Windows. Windows does not let the file of a running program be
+  written or deleted, only renamed: an update sets the old file aside as `smurg.exe.<id>.old` and the next
+  install removes it; an uninstall renames its own file, which is deleted a moment after the command ended.
+  `smurg uninstall` does not touch the PATH of your account (other programs may be in the same folder).
+- Inside: on Windows the local connection between the app or the command and the daemon is a port on
+  127.0.0.1 behind a key in a private file, and the state folder is `%USERPROFILE%\.smurg\node`
+  ([DESIGN.md](docs/design/v0.8.0/DESIGN.md), section 11a).
+
+### Fixed
+
+- `smurg stop` could end with an internal error on macOS when the daemon closed the connection just before the
+  command set its read timeout.
+- A `login.cancel` sent right after `login.wait` on the same connection could be handled first; the wait then
+  answered "no login in progress" instead of the cancel's error.
+
+### Known limits on Windows
+
+Each is refused or said by the command itself.
+
+- There is no desktop app for Windows; only the command.
+- `smurg attach` does not run there.
+- smurg's own commands are not approved automatically (the rules are written for a POSIX shell): the agent asks
+  its own permission question for each `smurg` command.
+- smurg does not start a session for an agent whose command is a batch file (`claude.cmd`, `codex.cmd`, as npm
+  installs them; `cmd.exe` would read a prompt as commands). The refusal names `SMURG_CLAUDE_BIN`,
+  `SMURG_CODEX_BIN` and `SMURG_AGY_BIN`, which point smurg at the program's `.exe`.
+- A hook command of Codex or Antigravity whose path has a space runs in Git Bash and `cmd.exe`, not in
+  PowerShell.
+- A workspace inside a folder that OneDrive keeps in sync may not work: smurg refuses every reparse point, and
+  OneDrive's placeholders are reparse points.
+
 ## [0.9.0] - 2026-12-13
 
 ### Added

@@ -33,7 +33,8 @@ member started. `smurg session me` says which.
 
 You do not need the app or a session that smurg started:
 
-1. Paste the install line into Claude Code (`curl -fsSL https://smurg.ai/install.sh | sh`), or run `smurg setup`
+1. Paste the install line into Claude Code (`curl -fsSL https://smurg.ai/install.sh | sh`; on Windows, in
+   PowerShell, `irm https://smurg.ai/install.ps1 | iex`, new and little tested: [STATUS.md](STATUS.md)), or run `smurg setup`
    yourself. Claude runs `smurg setup` and does what its `Next:` line says: it starts the daemon in the
    background, installs the smurg plugin in Claude Code for your user (`claude plugin install smurg@smurg`, from
    a folder in smurg's state directory), starts the login and registers itself. You open the login link, say
@@ -133,7 +134,8 @@ What the guide tells the agent:
 - Run each smurg command alone: one plain command in its own shell call, with no `&&`, `;`, pipe, redirection or
   `$(…)`. Only then can smurg's plugin approve its read-only commands and the agent's own `send`, `reply`, `task
   start` and `task done`, so you are not asked for each one (`smurg settings --approve-messages off` makes the
-  agent ask before those four again).
+  agent ask before those four again). On Windows the plugin approves nothing yet: the agent asks for each `smurg`
+  command.
 - Put long text in a file (in the agent's working folder, unless that is your home folder, or in a temporary
   folder) and pass `--body-file` or `--spec-file`. A subject, a title and a short body go in single quotes
   (`'…'`): in double quotes the shell changes `$`, `!` and `` ` ``, and smurg's plugin does not approve them, so

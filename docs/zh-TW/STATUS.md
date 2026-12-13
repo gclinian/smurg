@@ -1,6 +1,6 @@
 # 目前狀態：驗證過和沒驗證過的部分
 
-這裡說的是 0.9.0 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
+這裡說的是 0.9.1 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
 版本。那次測試找到 18 個問題；0.8.2 修了其中 15 個，以及後來兩輪視窗測試找到的問題（[CHANGELOG.md](../../CHANGELOG.md)，
 英文）。如果你裝的是 0.8.0 或 0.8.1，請換成新版：0.8.1 的 app 裡，需要確認的按鈕按了沒反應（結束 session、撤銷邀請、
 移除成員）。
@@ -12,6 +12,14 @@
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
+- 0.9.1 新增的部分：64 位元 Windows 10 和 11（x86-64）上的 `smurg` 指令、它的安裝腳本
+  （`irm https://smurg.ai/install.ps1 | iex`），以及在那裡的 `smurg update` 和 `smurg uninstall`（見
+  [DESIGN.md](../design/v0.8.0/DESIGN.md) 第 11a 節）。只有 GitHub 的 `windows-2025` runner 上的自動測試驗證過；手邊沒有
+  Windows 電腦，所以只有那個 runner 跑過這些程式。在那裡，`smurg-proto`、`smurg-files`、`smurg-daemon` 和 `smurg-cli`
+  都能編譯、通過 clippy 和它們的測試（CI 的 `Rust (windows-2025)` 工作）。這些測試裡有：真正的 `smurg.exe` 從啟動到停止
+  跑一遍（在背景跑的 daemon、一個工作區、兩個替身 agent 註冊並互寄 mail、停止）；安裝腳本對著 127.0.0.1 上提供的 release
+  執行（安裝、檢查碼不符、版本不對、更新模式，以及換掉正在跑的指令）；以及對指令的複本執行 `smurg update --check`、一次
+  失敗的 `smurg update` 和 `smurg uninstall --yes`。沒驗證過的部分列在下面。
 - 0.9.0 新增的部分：除了 Claude Code，Codex CLI 和 Antigravity CLI 也可以當 agent（見
   [DESIGN.md](../design/v0.8.0/DESIGN.md) 第 7b 節）。Rust workspace 的自動測試用兩個程式的替身守住這些功能（測試從不執行
   真正的程式）：每種 agent 的 session 用它自己的指令啟動（`sessions_of_other_agents_start_with_their_command`）；
@@ -203,6 +211,25 @@
   app 自己的視窗搭配它們（介面只對著模擬的 daemon 測過）；兩台真的電腦搭配這些 agent，透過任何 relay；Codex 在它的沙箱裡
   執行的指令能不能連到 smurg 的 socket（Codex 的 Linux 沙箱在測試機上啟動不了）；Codex 0.174.0 和 Antigravity 1.5.30
   以外版本寫的對話紀錄檔（它們的格式沒有保證）；Antigravity 的 app 和 IDE（只支援它的 CLI）。
+- Windows（0.9.1）的部分，沒有任何人驗證過：任何真正的 agent（Claude Code、Codex、Antigravity）在 Windows 上搭配
+  smurg；smurg 在 Windows 上啟動的 session（啟動 session 並在裡面打字的測試只在 Unix 上跑）；在真正的 Windows 電腦上
+  從 smurg.ai 執行一行指令安裝（還沒有對著已發佈的 release 跑過）；Windows on ARM。完全沒有用過 Windows 電腦：只有 CI
+  的 runner 跑過這些程式。
+
+Windows 已知的限制（0.9.1）
+
+每一項都會被指令本身拒絕或說明。
+
+- Windows 沒有桌面 app，只有指令。
+- `smurg attach` 在那裡不能用。
+- smurg 自己的指令不會被自動核准（規則是為 POSIX shell 寫的）：agent 對每個 `smurg` 指令都會問它自己的權限詢問。
+- agent 的指令是批次檔時（npm 裝的 `claude.cmd`、`codex.cmd`），smurg 不會為它啟動 session（`cmd.exe` 會把提示當成
+  指令來讀）。拒絕的訊息會提到 `SMURG_CLAUDE_BIN`、`SMURG_CODEX_BIN` 和 `SMURG_AGY_BIN`，用來讓 smurg 指向程式的
+  `.exe`。
+- Codex 或 Antigravity 的 hook 指令，路徑裡有空格時，在 Git Bash 和 `cmd.exe` 裡能跑，在 PowerShell 裡不行。
+- 放在 OneDrive 同步資料夾裡的工作區可能無法使用：smurg 拒絕所有 reparse point，而 OneDrive 的預留位置檔案就是
+  reparse point。
+- 安裝之前就開著的終端機看不到新的 PATH。`smurg uninstall` 不會改動帳號的 PATH。
 
 Codex 和 Antigravity 已知的限制（0.9.0）
 
@@ -220,4 +247,5 @@ Codex 和 Antigravity 已知的限制（0.9.0）
 - `codex plugin remove`（`smurg plugin uninstall` 和 `smurg uninstall` 會執行它）會把 Codex 自己記錄的信任過的 hook
   （`[hooks.state…]` 項目）留在 `~/.codex/config.toml` 裡。
 
-另外：smurg 只能在 Unix（Linux 和 macOS）上跑，目前還不支援 Windows。
+另外：桌面 app 只能在 Linux 和 macOS 上跑。指令可以在 Linux 和 macOS 上跑，0.9.1 起也能在 Windows 上跑，但在那裡
+是新加入的，只有自動測試驗證過（見上面）。

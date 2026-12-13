@@ -2142,6 +2142,12 @@ fn daemon_background(ui_bridge: Option<u16>, json: bool) -> Result<(), CliError>
             "smurg daemon {} started in the background (pid {pid}); log: {log}",
             env!("CARGO_PKG_VERSION")
         );
+        if let Some(note) = client::daemon_state_dir()
+            .ok()
+            .and_then(|dir| smurg_daemon::os::open_state_note(&dir))
+        {
+            esay!("{note}");
+        }
         return Ok(());
     }
     let mut c = Client::connect()?;
@@ -2192,6 +2198,10 @@ fn run_daemon(ui_bridge: Option<u16>, detached_child: bool) -> Result<(), CliErr
             }
         })?;
         let d = handle.daemon().clone();
+        // The background start says this itself; its child's output goes to the log.
+        if !detached_child && let Some(note) = smurg_daemon::os::open_state_note(&d.paths().root) {
+            esay!("{note}");
+        }
         // A daemon started in a terminal or by the app is no background start: the plugin must not
         // start one again after it ends (a Ctrl-C is no `smurg stop`).
         if !detached_child {

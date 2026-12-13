@@ -86,7 +86,7 @@ pick_target() {
   case "$system" in
     Linux) os=linux ;;
     Darwin) os=darwin ;;
-    *) fail "smurg runs on Linux and macOS only (this is $system). On Windows, use it inside WSL." ;;
+    *) fail "this installer is for Linux and macOS (this is $system). On Windows, run in PowerShell: irm https://smurg.ai/install.ps1 | iex" ;;
   esac
   case "$machine" in
     x86_64 | amd64) arch=x64 ;;

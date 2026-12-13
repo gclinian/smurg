@@ -1028,13 +1028,35 @@ The skill
   grant becomes `viewer` with `mail: ask` (written to `config.json`) until the owner opens it again
   (`smurg grant --default --mail allow`).
 
-## 11a. Windows (in work, after 0.9.0)
+## 11a. Windows (the command since 0.9.1)
 
-The owner asked for Windows on 2026-12-13. It is built in three steps; only the first is in the code so far.
+The owner asked for Windows on 2026-12-13. It is built in three steps; the first two are done and released in
+0.9.1, the third is not.
 
 1. **The command and the daemon** build, pass lint and run their tests on Windows (CI job `Rust (windows-2025)`).
-2. The installer, `smurg update`, `smurg uninstall` and the release files for Windows.
-3. The desktop app.
+   Done.
+2. **The installer, `smurg update`, `smurg uninstall` and the release file** for Windows. Done; see below.
+3. The desktop app. Not done: there is no Windows build, and the home page and the app's download table offer
+   none.
+
+Step 2:
+
+- **The release file** is `smurg-X.Y.Z-windows-x64.zip` with `smurg.exe` for 64-bit Windows 10 and 11 (x86-64).
+  Windows on ARM runs it through the system's emulation.
+- **The installer** is `scripts/install.ps1`, served as `https://smurg.ai/install.ps1` and run in PowerShell as
+  `irm https://smurg.ai/install.ps1 | iex` (its header comment says what it does). It downloads the newest
+  release's zip from GitHub, checks it against the release's `SHA256SUMS`, runs its `version`, puts it at
+  `%USERPROFILE%\.local\bin\smurg.exe` and adds that folder to the PATH of the account (not the computer's) when
+  it is not on it. No administrator rights. Settings: `SMURG_VERSION`, `SMURG_INSTALL_DIR`, `SMURG_NO_PATH`
+  (leave the PATH alone); `smurg update` sets `SMURG_UPDATE` and `SMURG_UPDATE_CHECK`, as with `install.sh`. A
+  terminal that is already open does not see the new PATH.
+- **A running file.** Windows does not let the file of a running program be written or deleted, only renamed.
+  `smurg update` runs `install.ps1`, which sets the old file aside as `smurg.exe.<id>.old`, puts the new one in
+  its place, and removes such old files at the next install. `smurg uninstall` renames its own file (so that
+  `smurg` is no command any more at once), and a small PowerShell that outlives the command deletes the renamed
+  file a moment after the command ended. `smurg uninstall` does not touch the PATH of the account: other
+  programs may be in the same folder.
+- **The state folder** is `%USERPROFILE%\.smurg\node`.
 
 What differs from Unix, and where it lives:
 
@@ -1082,21 +1104,34 @@ What differs from Unix, and where it lives:
   path of `smurg` is written with `/` and stands bare when it holds only plain characters; with a space it is in
   double quotes (Git Bash and `cmd.exe`; PowerShell does not take a quoted first word).
 
-Not on Windows yet, each said by the command itself where it applies:
+Not on Windows yet, each refused or said by the command itself where it applies:
 
 - `smurg attach` (the console would have to pass key presses on as the bytes a Unix terminal sends).
 - The automatic approval of smurg's own commands (section 7, E1): its rules are those of a POSIX shell and POSIX
   paths. Until they are written and tested for PowerShell and `cmd.exe`, the hook approves nothing there and the
-  agent's own permission question applies.
-- An agent whose command is a `.cmd` file is not started by smurg with a prompt as an argument (`cmd.exe` would
-  read the prompt as its own syntax). (Open: type the prompt instead.)
-- `smurg update`, the installer, `smurg uninstall`; the desktop app.
+  agent's own permission question applies to each `smurg` command.
+- A session that smurg starts for an agent whose command is a batch file (`claude.cmd`, `codex.cmd`, as npm
+  installs them): refused, because `cmd.exe` would read the prompt as its own syntax. The refusal names
+  `SMURG_CLAUDE_BIN`, `SMURG_CODEX_BIN` and `SMURG_AGY_BIN`, which point smurg at the program's `.exe`. (Open:
+  type the prompt instead.)
+- A hook command of Codex or Antigravity whose path has a space (above): Git Bash and `cmd.exe`, not PowerShell.
+- A workspace inside a folder that OneDrive keeps in sync may not work (above: every reparse point is refused).
+- The desktop app (step 3).
 - The tests that type into a terminal or run shell scripts as stand-in programs run on Unix only
   (`#![cfg(unix)]`); `crates/smurg-cli/tests/smoke.rs` runs the real executable from start to stop on every
   system.
 
-Not verified by anyone: every real agent (Claude Code, Codex, Antigravity) on Windows. No Windows computer was
-at hand when this was written; only CI's Windows runner ran the code.
+Verified only by automated tests on GitHub's `windows-2025` runner: `smurg-proto`, `smurg-files`,
+`smurg-daemon` and `smurg-cli` build, pass clippy and pass their tests there; a run of the real `smurg.exe` from
+start to stop (a daemon in the background, a workspace, two stand-in agents that register and send each other
+mail, the stop); the installer against a release served on 127.0.0.1 (an install, a wrong checksum, a wrong
+version, update mode, replacing a command that runs); `smurg update --check`, a failing `smurg update`, and
+`smurg uninstall --yes` of a copy of the command.
+
+Not verified by anyone: any real agent (Claude Code, Codex, Antigravity) with smurg on Windows; a session that
+smurg starts on Windows (the tests that start sessions and type into them run on Unix only); the one-line
+install from smurg.ai on a real Windows computer (not yet run against a published release); Windows on ARM. No
+Windows computer was at hand when this was written; only CI's Windows runner ran the code.
 
 ## 12. The desktop app
 
