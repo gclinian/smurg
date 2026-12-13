@@ -217,6 +217,22 @@ fn resolved(program: &str) -> std::ffi::OsString {
     program.into()
 }
 
+/// A command that runs Windows PowerShell, the one every Windows has, by its full path in the
+/// system's folder (else as `PATH` finds it), without a console window.
+#[cfg(windows)]
+pub fn powershell() -> std::process::Command {
+    let own = std::env::var_os("SystemRoot")
+        .map(|root| std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .filter(|p| p.is_file());
+    let mut shell = match own {
+        Some(path) => std::process::Command::new(path),
+        None => command("powershell"),
+    };
+    shell.args(["-NoLogo", "-NoProfile", "-NonInteractive"]);
+    no_window(&mut shell);
+    shell
+}
+
 /// Starts the child of `command` so that it outlives this process and its terminal: a daemon in the
 /// background. On Unix the child leaves the terminal itself ([`leave_terminal`]). On Windows it gets a
 /// console of its own that shows no window (what it starts shares that console, so nothing opens on

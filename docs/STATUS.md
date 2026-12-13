@@ -1,6 +1,6 @@
 # Status: what was and was not verified
 
-For version 0.9.0 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
+For version 0.9.1 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
 whose desktop window somebody used. That test found 18 problems; 0.8.2 fixes 15 of them, and what two more rounds
 in the window found ([CHANGELOG.md](../CHANGELOG.md)). If you have 0.8.0 or 0.8.1, replace it: in 0.8.1 the app's
 buttons that ask for a confirmation do nothing (ending a session, revoking an invite, removing someone).

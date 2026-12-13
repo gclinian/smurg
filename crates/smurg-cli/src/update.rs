@@ -1,8 +1,11 @@
 //! `smurg update`: replaces this command with the newest release. It runs the installer that this
-//! executable carries (`scripts/install.sh`, the one `https://smurg.ai/install.sh` serves): the
-//! download comes from the GitHub release, is checked against its `SHA256SUMS` and must answer
-//! `version` before it replaces the file. Then the daemon is started again with the new command,
-//! unless that would end a session smurg started.
+//! executable carries (`scripts/install.sh`, the one `https://smurg.ai/install.sh` serves; on Windows
+//! `scripts/install.ps1`): the download comes from the GitHub release, is checked against its
+//! `SHA256SUMS` and must answer `version` before it replaces the file. Then the daemon is started
+//! again with the new command, unless that would end a session smurg started.
+//!
+//! On Windows the file of a program that runs cannot be written or deleted, but it can be renamed:
+//! the installer sets the old file aside as `smurg.exe.<id>.old` and removes it at the next install.
 
 use crate::client::{self, CliError, Client};
 use crate::uninstall;
@@ -15,7 +18,30 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 /// The installer, as released with this executable.
+#[cfg(not(windows))]
 const INSTALLER: &str = include_str!("../../../scripts/install.sh");
+/// The installer of Windows. It is read by PowerShell from its input, in the console's code page:
+/// the file holds plain ASCII only (a test says so).
+#[cfg(any(windows, test))]
+const INSTALLER_WINDOWS: &str = include_str!("../../../scripts/install.ps1");
+
+/// The command that reads the installer from its input and runs it.
+#[cfg(not(windows))]
+fn installer_command() -> (Command, &'static str) {
+    let mut sh = Command::new("sh");
+    sh.arg("-s");
+    (sh, INSTALLER)
+}
+
+/// The command that reads the installer from its input and runs it: Windows PowerShell. The text is run as a script block, not as
+/// a file, so the computer's rule for script files (the execution policy) does not stop smurg's own
+/// script, and nothing is written to disk to be run.
+#[cfg(windows)]
+fn installer_command() -> (Command, &'static str) {
+    let mut shell = smurg_daemon::os::powershell();
+    shell.args(["-Command", "& ([ScriptBlock]::Create([Console]::In.ReadToEnd()))"]);
+    (shell, INSTALLER_WINDOWS)
+}
 
 /// What was done.
 #[derive(Serialize)]
@@ -116,12 +142,6 @@ fn newest_in(line: &str) -> Option<String> {
 /// `smurg update [--check]`. `--check` replaces nothing, so it also answers for a command that
 /// `smurg update` would not replace (the one inside the desktop app asks it).
 pub fn run(check: bool, json: bool) -> Result<(), CliError> {
-    if cfg!(windows) {
-        return Err(CliError::new(
-            ErrorCode::BadRequest,
-            "`smurg update` does not work on Windows yet. Get the newest version from https://smurg.ai",
-        ));
-    }
     let from = env!("CARGO_PKG_VERSION");
     // Only an update may restart the daemon; a check does not ask it anything.
     let before = if check { None } else { daemon()? };
@@ -141,9 +161,8 @@ pub fn run(check: bool, json: bool) -> Result<(), CliError> {
         .ok_or_else(|| CliError::new(ErrorCode::Internal, "the command's folder could not be found"))?;
 
     // The installer, read from this executable (nothing is downloaded and run as a script).
-    let mut sh = Command::new("sh");
-    sh.arg("-s")
-        .env("SMURG_INSTALL_DIR", dir)
+    let (mut sh, installer) = installer_command();
+    sh.env("SMURG_INSTALL_DIR", dir)
         .env("SMURG_UPDATE", from)
         .env_remove("SMURG_VERSION")
         .env_remove("SMURG_UPDATE_CHECK")
@@ -153,18 +172,28 @@ pub fn run(check: bool, json: bool) -> Result<(), CliError> {
     if check {
         sh.env("SMURG_UPDATE_CHECK", "1");
     }
-    let mut child = sh
-        .spawn()
-        .map_err(|e| CliError::new(ErrorCode::Internal, format!("sh could not be run: {e}")))?;
+    let mut child = sh.spawn().map_err(|e| {
+        CliError::new(
+            ErrorCode::Internal,
+            format!("{} could not be run: {e}", sh.get_program().to_string_lossy()),
+        )
+    })?;
     if let Some(mut stdin) = child.stdin.take() {
         // A script that stops early may close its input before all of it is written.
-        let _ = stdin.write_all(INSTALLER.as_bytes());
+        let _ = stdin.write_all(installer.as_bytes());
     }
     let mut to = None;
     let mut newest = None;
     let mut updated = false;
     if let Some(out) = child.stdout.take() {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
+        // Read as bytes: a line that is not UTF-8 (a folder's name in another code page) must not end
+        // the reading.
+        let mut out = BufReader::new(out);
+        let mut bytes = Vec::new();
+        while out.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let line = text.trim_end_matches(['\r', '\n']).to_string();
+            bytes.clear();
             if let Some(v) = newest_in(&line) {
                 if line.starts_with("Installed: ") {
                     updated = true;
@@ -299,7 +328,29 @@ pub fn run(check: bool, json: bool) -> Result<(), CliError> {
 
 #[cfg(test)]
 mod tests {
-    use super::newest_in;
+    use super::{INSTALLER_WINDOWS, newest_in};
+
+    /// PowerShell reads the installer from its input in the console's code page, and `smurg update`
+    /// reads the lines it prints: the same three as `install.sh` prints.
+    #[test]
+    fn the_installer_of_windows_is_plain_and_says_what_is_read_here() {
+        assert!(INSTALLER_WINDOWS.is_ascii());
+        for line in [
+            r#"Say "Up to date: smurg $update (the newest release is $version)""#,
+            r#"Say "Available: smurg $version (this is $update). To install it: smurg update""#,
+            r#"Say "Installed: $exe ($said)""#,
+        ] {
+            assert!(INSTALLER_WINDOWS.contains(line), "{line}");
+        }
+        let unix = include_str!("../../../scripts/install.sh");
+        for line in [
+            r#"say "Up to date: smurg $update (the newest release is $version)""#,
+            r#"say "Available: smurg $version (this is $update). To install it: smurg update""#,
+            r#"say "Installed: $dir/smurg ($line)""#,
+        ] {
+            assert!(unix.contains(line), "{line}");
+        }
+    }
 
     #[test]
     fn the_newest_version_in_each_line_of_the_installer() {

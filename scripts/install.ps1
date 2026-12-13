@@ -38,7 +38,21 @@ function Install-Smurg {
   # The progress display of Windows PowerShell makes a download many times slower.
   $ProgressPreference = 'SilentlyContinue'
 
-  function Say([string]$Line) { [Console]::Out.WriteLine($Line) }
+  function Say([string]$Line) { Write-Host $Line }
+  # Runs a program and gives the first line it prints, or nothing when it does not run or fails. (Under
+  # 'Stop', Windows PowerShell would end this script at a program's first line of error output.)
+  function First-Line([string]$Program, [string[]]$Arguments) {
+    $ErrorActionPreference = 'Continue'
+    try { $lines = @(& $Program @Arguments 2>$null) } catch { return $null }
+    if ($LASTEXITCODE -ne 0 -or $lines.Count -eq 0) { return $null }
+    return "$($lines[0])".Trim()
+  }
+  # Runs a program without showing what it prints and gives its exit code (-1 when it does not run).
+  function Exit-Code([string]$Program, [string[]]$Arguments) {
+    $ErrorActionPreference = 'Continue'
+    try { & $Program @Arguments *> $null } catch { return -1 }
+    return $LASTEXITCODE
+  }
   function Is-Version([string]$Text) { return $Text -match '^[0-9]+\.[0-9]+\.[0-9]+$' }
   # True when version $A is above version $B (both X.Y.Z).
   function Is-Newer([string]$A, [string]$B) {
@@ -155,12 +169,10 @@ function Install-Smurg {
     if (-not (Test-Path -LiteralPath $new -PathType Leaf)) { throw "$name.zip has no $name\smurg.exe" }
 
     # The downloaded program must run here and be the version asked for.
-    $said = $null
-    try { $said = & $new version 2>$null | Select-Object -First 1 } catch { $said = $null }
-    if ($LASTEXITCODE -ne 0 -or -not $said) {
+    $said = First-Line $new @('version')
+    if (-not $said) {
       throw 'this build of smurg does not run on this computer: nothing was installed'
     }
-    $said = "$said".Trim()
     if ($said -ne "smurg $version" -and -not $said.StartsWith("smurg $version ")) {
       throw "the downloaded program says `"$said`", not smurg $version`: nothing was installed"
     }
@@ -202,8 +214,7 @@ function Install-Smurg {
     $agent = [bool]$env:CLAUDECODE
     # `smurg status` answers 0 only when a daemon runs (3 when none does).
     if ($had) {
-      & $exe status *> $null
-      if ($LASTEXITCODE -eq 0) {
+      if ((Exit-Code $exe @('status')) -eq 0) {
         Say ''
         if ($agent) {
           Say 'A smurg daemon is running. It stays the version it was started as. Ask your user before'
@@ -268,8 +279,9 @@ function Install-Smurg {
 # script must not end that terminal.
 if ($env:SMURG_UPDATE -or $PSCommandPath) {
   try {
-    # What `smurg update` reads is UTF-8, whatever the console's code page is.
-    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+    # What `smurg update` reads is UTF-8, whatever the console's code page is. (Without a console
+    # there is nothing to set.)
+    try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
     Install-Smurg
     exit 0
   } catch {
