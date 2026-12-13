@@ -72,6 +72,8 @@ struct PeerCaller {
     user: UserId,
     member_name: String,
     grant: Grant,
+    /// Another machine of this machine's own account.
+    own: bool,
 }
 
 enum After {
@@ -94,7 +96,8 @@ impl Daemon {
             .cloned()
             .ok_or_else(|| forbidden("your machine is not in this workspace's roster"))?;
         let user = machine.user_id.clone();
-        let grant = if Some(&user) == w.my_user(&self.machine_id()).as_ref() {
+        let own = Some(&user) == w.my_user(&self.machine_id()).as_ref();
+        let grant = if own {
             Grant::OWN_MACHINE
         } else if w.roster.member(&user).is_some() {
             self.grant_of(w, &user)
@@ -106,6 +109,7 @@ impl Daemon {
             machine,
             user,
             grant,
+            own,
         })
     }
 
@@ -172,6 +176,35 @@ impl Daemon {
         body: &PeerReq,
     ) -> Result<PeerCaller, PeerError> {
         let caller = self.peer_caller(ws, m)?;
+        let conversation = matches!(
+            body,
+            PeerReq::Transcript { .. } | PeerReq::Prompt { .. } | PeerReq::PromptDrop { .. }
+        );
+        // The owner's switch closes the conversations to every other member, whatever their grant; the
+        // owner's own other machines are not affected (section 7a).
+        if conversation && !caller.own && !self.settings().share_conversations {
+            return Err(forbidden(format!(
+                "the owner of {} does not share the conversations of its agents with other members \
+                 (the setting share_conversations is off there; smurg settings --share-conversations on \
+                 opens it)",
+                self.name_in_ws(ws)
+            )));
+        }
+        if let PeerReq::Prompt { .. } = body
+            && !caller.grant.allows(Capability::Type)
+        {
+            let name = self.name_in_ws(ws);
+            let member = if caller.member_name.contains(char::is_whitespace) {
+                format!("\"{}\"", caller.member_name)
+            } else {
+                caller.member_name.clone()
+            };
+            return Err(forbidden(format!(
+                "writing a prompt to an agent on {name} needs the agent role there; you have {}. The owner \
+                 of {name} can allow it with: smurg grant {member} --role agent",
+                role_word(caller.grant.role)
+            )));
+        }
         if let Some(cap) = body.capability()
             && !caller.grant.allows(cap)
         {
@@ -308,6 +341,35 @@ impl Daemon {
                     self.task_final_note(*ws, &task);
                 }
                 Ok(PeerRes::Ok)
+            }
+            PeerReq::Transcript { session, after } => {
+                self.local_session_in(ws, &session)?;
+                let r = self
+                    .session_transcript(smurg_proto::local::SessionTranscriptParams {
+                        workspace: None,
+                        machine: None,
+                        session,
+                        after,
+                    })
+                    .await
+                    .map_err(api)?;
+                Ok(PeerRes::Transcript(r))
+            }
+            PeerReq::Prompt { session, text } => {
+                self.local_session_in(ws, &session)?;
+                // The owner's own other machines write as the owner; another member is named.
+                let from = (!caller.own).then(|| smurg_proto::local::PromptAuthor {
+                    user_id: caller.user.clone(),
+                    name: caller.member_name.clone(),
+                });
+                let r = self.session_prompt(&session, &text, from).map_err(api)?;
+                Ok(PeerRes::Prompts(r))
+            }
+            PeerReq::PromptDrop { session, id } => {
+                self.local_session_in(ws, &session)?;
+                let by = (!caller.own).then_some(&caller.user);
+                let r = self.session_prompt_drop(&session, id, by).map_err(api)?;
+                Ok(PeerRes::Prompts(r))
             }
             PeerReq::WorktreeList => {
                 let folder = self.folder_of(ws).map_err(api)?;

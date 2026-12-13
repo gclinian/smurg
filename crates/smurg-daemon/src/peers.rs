@@ -927,6 +927,8 @@ impl Daemon {
                 machine: self.machine_id(),
                 grant,
                 own,
+                // The owner's own machines read the conversations whatever the setting says.
+                conversations: Some(own || self.settings().share_conversations),
             },
         ))
     }

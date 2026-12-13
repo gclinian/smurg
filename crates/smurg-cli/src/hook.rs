@@ -24,7 +24,7 @@ use smurg_proto::ids::{SessionId, WorkspaceId};
 use smurg_proto::local::{
     API_AGENTS, API_SETTINGS, Auth, HOOK_TIMEOUT_MS, HookEvent, HookParams, HookPayload, HookResult, LocalOp,
     Request, RequestId, ServerMessage, SessionMeParams, SessionRegisterParams, SessionRegisterResult,
-    SessionWaitParams, StatusParams, agent_link_name, approval_output, prompt_note, wake_note,
+    SessionWaitParams, StatusParams, agent_link_name, approval_output, owner_prompts, prompt_note, wake_note,
 };
 use smurg_proto::types::AgentKind;
 use std::ffi::OsString;
@@ -231,18 +231,23 @@ fn wait() -> i32 {
                 SessionWaitParams {
                     prompts: true,
                     transcript_path: transcript_path.clone(),
+                    note: true,
                 },
                 None,
             )
         })();
         match r {
-            Ok(w) if w.unread == 0 && w.prompts.is_empty() => return 0,
+            Ok(w) if w.unread == 0 && w.prompts.is_empty() && w.note.is_none() => return 0,
             Ok(w) => {
-                // What its owner wrote to it in the smurg app is its next prompt; the mail is a count.
-                let note = if w.prompts.is_empty() {
+                // What was written to it in the smurg app is its next prompt, under the sentences the
+                // daemon chose for who wrote it (an older daemon sends only its owner's texts); the mail
+                // is a count.
+                let note = if let Some(note) = w.note {
+                    note
+                } else if w.prompts.is_empty() {
                     wake_note(w.unread as usize)
                 } else {
-                    prompt_note(&w.prompts, w.unread as usize)
+                    prompt_note(&owner_prompts(&w.prompts), w.unread as usize)
                 };
                 let mut stderr = std::io::stderr();
                 let _ = writeln!(stderr, "{note}");

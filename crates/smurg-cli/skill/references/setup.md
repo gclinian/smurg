@@ -47,9 +47,10 @@ approves nothing yet: your user is asked for each smurg command.
    - When `smurg setup` says that Codex asks to trust smurg's hooks ("Hooks need review"), tell your
      user to choose "Trust all and continue" at Codex's next start.
 6. When it says `ready: yes`, tell your user what it says: this computer is set up, your address as
-   an agent, and that members without a grant of their own can send mail and
-   tasks to their agents. `smurg grant --default --mail ask` makes those wait for your user instead;
-   run it only if your user asks.
+   an agent, and its last line as it is. Out of the box, members without a grant of their own can
+   watch and type into the sessions on this computer and send its agents prompts, mail and tasks:
+   they can run commands here as your user. `smurg grant --default --role viewer` closes it (they
+   can then only watch); run it only if your user asks, and tell your user it exists.
 7. A step that fails: tell your user the line as it is. Do not work around it: no other install
    method, no `sudo`, no editing of smurg's files.
 8. If `smurg setup` says that a smurg daemon runs (with its pid) but did not answer, ask your user

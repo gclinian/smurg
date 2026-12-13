@@ -5,15 +5,16 @@ use crate::error::{ApiError, ApiResult};
 use crate::pty::{AttachData, Chunk, ExitInfo, Pty, SpawnSpec};
 use crate::state::{SessionRec, Ws};
 use crate::{Daemon, Save, lock, util, worktree};
-use smurg_proto::ids::{InboxItemId, MailId, SessionId, TaskId, WorkspaceId};
+use smurg_proto::ids::{InboxItemId, MailId, SessionId, TaskId, UserId, WorkspaceId};
 use smurg_proto::local::{
-    AppPrompt, ExternalLink, HookEvent, HookParams, HookResult, PROMPT_KEEP, PROMPT_MAX_BYTES,
-    PROMPT_QUEUE_MAX, SessionPromptResult, SessionRegisterParams, SessionRegisterResult,
+    AppPrompt, ExternalLink, HookEvent, HookParams, HookResult, NotePrompt, PROMPT_KEEP, PROMPT_MAX_BYTES,
+    PROMPT_QUEUE_MAX, PromptAuthor, SessionPromptResult, SessionRegisterParams, SessionRegisterResult,
     SessionTranscriptParams, SessionTranscriptResult, SessionWaitParams, SessionWaitResult, Standing,
     prompt_note, wake_note,
 };
 use smurg_proto::types::{
-    Address, AgentKind, MAX_LINE_CHARS, SessionInfo, SessionKind, SessionStatus, clean_line, validate_name,
+    Address, AgentKind, Capability, MAX_LINE_CHARS, SessionInfo, SessionKind, SessionStatus, clean_line,
+    validate_name,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -110,16 +111,43 @@ pub(crate) struct Waker {
     /// The caller prints prompts ([`SessionWaitParams::prompts`]); one from before them is told about
     /// mail only.
     pub prompts: bool,
+    /// The caller prints the note the daemon made ([`SessionWaitParams::note`]): only such a caller is
+    /// handed another member's prompts.
+    pub note: bool,
+}
+
+/// The text that hands these prompts over ([`prompt_note`]): who wrote each, then the mail note.
+pub(crate) fn note_of(prompts: &[AppPrompt], unread: usize) -> String {
+    let notes: Vec<NotePrompt<'_>> = prompts.iter().map(NotePrompt::from).collect();
+    prompt_note(&notes, unread)
+}
+
+/// The ids of these prompts.
+pub(crate) fn ids_of(prompts: &[AppPrompt]) -> Vec<u64> {
+    prompts.iter().map(|p| p.id).collect()
 }
 
 impl Meta {
-    /// The texts of the prompts that wait, oldest first.
-    pub(crate) fn waiting_prompts(&self) -> Vec<String> {
+    /// The prompts that wait, oldest first. First the waiting prompts of members who may not write
+    /// prompts here now (`may`: they lost the role `agent`, or the owner turned
+    /// `share_conversations` off) are dropped: what the note says of them must be true when it is
+    /// handed over.
+    pub(crate) fn waiting_prompts(&mut self, may: impl Fn(&UserId) -> bool) -> Vec<AppPrompt> {
+        self.prompts
+            .retain(|p| p.delivered_ms.is_some() || p.from.as_ref().is_none_or(|a| may(&a.user_id)));
         self.prompts
             .iter()
             .filter(|p| p.delivered_ms.is_none())
-            .map(|p| p.text.clone())
+            .cloned()
             .collect()
+    }
+
+    /// These prompts were handed to the agent now.
+    pub(crate) fn hand_over(&mut self, ids: &[u64]) {
+        let now = util::now_ms();
+        for p in self.prompts.iter_mut().filter(|p| ids.contains(&p.id)) {
+            p.delivered_ms = Some(now);
+        }
     }
 
     /// The prompts and whether a hook waits for a wake, as `session.prompt` answers them.
@@ -159,14 +187,6 @@ impl Meta {
             agent,
             agent_session: None,
             queue_failed: None,
-        }
-    }
-
-    /// The prompts that wait were handed to the Claude Code now.
-    pub(crate) fn prompts_handed_over(&mut self) {
-        let now = util::now_ms();
-        for p in self.prompts.iter_mut().filter(|p| p.delivered_ms.is_none()) {
-            p.delivered_ms = Some(now);
         }
     }
 }
@@ -1068,6 +1088,7 @@ impl Daemon {
             let new = Waker {
                 tx,
                 prompts: p.prompts,
+                note: p.note,
             };
             if let Some(old) = m.waker.replace(new) {
                 let _ = old.tx.send(SessionWaitResult::default());
@@ -1140,10 +1161,25 @@ impl Daemon {
         Ok(out)
     }
 
-    /// `session.prompt`: a prompt of the owner for a registered session. It is handed over by the wake
-    /// engine when the session is idle (the answer to its `session.wait`), or in the answer to its
-    /// next `Stop` hook; never typed anywhere.
-    pub(crate) fn session_prompt(&self, id: &SessionId, text: &str) -> ApiResult<SessionPromptResult> {
+    /// True when a member (not this machine's owner) may write prompts to the registered sessions of a
+    /// workspace here now: `share_conversations` is on, they are in the roster, and their grant has the
+    /// role `agent` (section 7a).
+    pub(crate) fn may_prompt(&self, w: &Ws, user: &UserId) -> bool {
+        self.settings().share_conversations
+            && w.roster.member(user).is_some()
+            && self.grant_of(w, user).allows(Capability::Type)
+    }
+
+    /// `session.prompt`: a prompt for a registered session, of the owner (`from: None`) or of a member
+    /// a peer request names (checked there). It is handed over by the wake engine when the session is
+    /// idle (the answer to its `session.wait`), or in the answer to its next `Stop` hook; never typed
+    /// anywhere.
+    pub(crate) fn session_prompt(
+        &self,
+        id: &SessionId,
+        text: &str,
+        from: Option<PromptAuthor>,
+    ) -> ApiResult<SessionPromptResult> {
         let s = self.registered(id)?;
         if s.pty.has_exited() {
             return Err(ApiError::conflict("the session has exited"));
@@ -1180,6 +1216,7 @@ impl Daemon {
                 text: text.to_string(),
                 at_ms: util::now_ms(),
                 delivered_ms: None,
+                from,
             });
             // The oldest that were handed over go first; those that wait all stay.
             while m.prompts.len() > PROMPT_KEEP {
@@ -1196,13 +1233,30 @@ impl Daemon {
         Ok(out)
     }
 
-    /// `session.prompt.drop`: takes back a prompt that still waits.
-    pub(crate) fn session_prompt_drop(&self, id: &SessionId, prompt: u64) -> ApiResult<SessionPromptResult> {
+    /// `session.prompt.drop`: takes back a prompt that still waits. `by` is the member who asks over
+    /// the peer channel (`None`: the owner, who may take back any): a member takes back only their own.
+    pub(crate) fn session_prompt_drop(
+        &self,
+        id: &SessionId,
+        prompt: u64,
+        by: Option<&UserId>,
+    ) -> ApiResult<SessionPromptResult> {
         let s = self.registered(id)?;
         let mut m = lock(&s.meta);
         let Some(i) = m.prompts.iter().position(|p| p.id == prompt) else {
             return Err(ApiError::not_found("no such prompt of this session"));
         };
+        if let Some(by) = by
+            && m.prompts
+                .get(i)
+                .and_then(|p| p.from.as_ref())
+                .is_none_or(|a| &a.user_id != by)
+        {
+            return Err(ApiError::new(
+                smurg_proto::ErrorCode::Forbidden,
+                "only who wrote a prompt, or the owner of this computer, can take it back",
+            ));
+        }
         if m.prompts.get(i).is_some_and(|p| p.delivered_ms.is_some()) {
             return Err(ApiError::conflict(format!(
                 "this prompt was handed to the {} already",
@@ -1426,11 +1480,11 @@ impl Daemon {
             let unread: Vec<MailId> = ws.unread(&s.id).iter().map(|m| m.mail.id).collect();
             let mut m = lock(&s.meta);
             let prompts = if s.pty.is_detached() {
-                m.waiting_prompts()
+                m.waiting_prompts(|u| self.may_prompt(ws, u))
             } else {
                 Vec::new()
             };
-            m.prompts_handed_over();
+            m.hand_over(&ids_of(&prompts));
             let told = active && unread.iter().all(|id| m.woken_for.contains_key(id));
             let tell = if unread.is_empty() || told {
                 0
@@ -1451,7 +1505,7 @@ impl Daemon {
             // The turn goes on with the prompt.
             self.set_status(s, SessionStatus::Working);
             return HookResult {
-                stop_context: Some(prompt_note(&prompts, unread)),
+                stop_context: Some(note_of(&prompts, unread)),
             };
         }
         self.set_status(s, SessionStatus::Idle);

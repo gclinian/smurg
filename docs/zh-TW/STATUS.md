@@ -1,17 +1,29 @@
 # 目前狀態：驗證過和沒驗證過的部分
 
-這裡說的是 0.9.2 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
+這裡說的是 0.9.3 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
 版本。那次測試找到 18 個問題；0.8.2 修了其中 15 個，以及後來兩輪視窗測試找到的問題（[CHANGELOG.md](../../CHANGELOG.md)，
 英文）。如果你裝的是 0.8.0 或 0.8.1，請換成新版：0.8.1 的 app 裡，需要確認的按鈕按了沒反應（結束 session、撤銷邀請、
 移除成員）。如果你裝的是 0.9.0 或 0.9.1 的 app，也請換掉：它不接受自己那一版的 `smurg`，不會啟動 daemon。
 
 驗證過
 
-- Rust workspace（`cargo test --workspace`）：414 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
+- Rust workspace（`cargo test --workspace`）：在 Linux 上 482 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
   smoke test）。其中 34 個是網站（smurg.ai：下載連結、頁面產生器和指令的安裝腳本）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
+- 0.9.3 新增的部分：在 app 裡閱讀另一位成員註冊 session 的對話、寫提示給它（`docs/design/v0.8.0/DESIGN.md` 第 7a 節
+  「Other members」）；設定 `share_conversations`；預設授權改成 `agent`。只在 Linux 上用替身程式跑的自動測試驗證過。Rust
+  workspace 裡，用三個 daemon 和開發用 relay（`members_read_and_prompt_a_registered_session`）：沒設任何授權時，成員能在
+  終端機打字；成員讀得到註冊的 session、寫提示給它，它在 `Stop` 時以成員的那句話拿到提示（同一個回答裡主人的提示仍用主人的
+  那句）；第三位成員收不回，寫的人收得回；`viewer` 讀得到，寫提示會被拒絕並附上能允許他的指令；失去 `agent` 的成員，他還在
+  等的提示會被拿掉；`share_conversations` 關閉時兩者都被拒絕，主人自己的電腦仍然讀得到。用主人的第二台電腦和一個惡意的對端
+  （`own_machines_read_and_prompt_and_old_peers_are_not_asked`）：分享關閉時第二台電腦仍能讀、能以主人的那句話寫提示；沒有
+  宣告 `transcript` 的對端絕不會被問。單一 daemon（`default_grant`、`an_earlier_default_is_kept_and_none_follows_the_new_one`）：
+  一開始就是 `agent`、`--role viewer` 會關掉、`config.json` 裡主人設過的預設會保留、沒設過的照新的預設，成員自己的授權不受
+  影響。介面的測試對著模擬的 daemon 驗證窗格（閱讀、寫提示、寫的人的名字、收回、這裡或那裡的 smurg 太舊以及設定關閉時的
+  說明），一個端對端情境則在兩個真的 daemon 之間驗證（見下方）。沒有試過：真正的 Claude Code、Codex 或 Antigravity 拿到成員
+  的提示、真正的桌面視窗、兩台真的電腦。
 - 0.9.2 新增的部分：Windows 上的桌面 app，一個只裝給目前使用者的安裝程式（NSIS），裡面帶著 `smurg.exe`（見
   [DESIGN.md](../design/v0.8.0/DESIGN.md) 第 11a 節第 3 步）。只有 GitHub 的 `windows-2025` runner 上的自動檢查驗證過。
   App 的 shell 在那裡能編譯、通過 clippy 和它的測試（CI 的 `Tauri shell (windows-2025)` 工作），其中包括它這一端的本機
@@ -143,24 +155,27 @@
 - 你自己啟動的 Claude Code 當 agent，不用 app、不用視窗（0.8.3 新增）：在 Linux 上用真的 Claude Code 2.1.333，
   兩個終端機（tmux）裡的兩個 session 聽到白話請求後自己註冊，一個問另一個問題，閒置的那個由 plugin 的 hook 叫醒；
   也試了 daemon 重新啟動、`/clear`、關掉 Claude Code，以及一次 `claude -p`。macOS 上沒有試過。
-- 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：27 個檔案、182 個測試通過。
+- 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：33 個檔案、297 個測試通過。
 - Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：29 個測試通過，clippy 沒有警告。沒有打開過視窗。
-- 端對端（`pnpm check:e2e`，見 [docs/DEVELOPMENT.md](../DEVELOPMENT.md#the-end-to-end-tests)）：11 個情境，對象是
-  一個開發用 relay 和真的 daemon（先兩個，後來三個，都用 Claude Code 替身），以及在無頭（headless）系統 Chrome 裡跑的
-  建置後介面，每個 daemon 一個頁面。全部通過：
+- 端對端（`pnpm check:e2e`，見 [docs/DEVELOPMENT.md](../DEVELOPMENT.md#the-end-to-end-tests)）：15 個情境，對象是
+  一個開發用 relay 和真的 daemon（先兩個，後來三個、四個，都用 Claude Code 替身），以及在無頭（headless）系統 Chrome 裡跑的
+  建置後介面，每個 daemon 一個頁面。全部通過，其中包括：
   1. 初次設定：新的 daemon 顯示歡迎畫面；建立工作區、邀請、加入之後，兩個頁面顯示同樣的成員和機器，都在線上；
-  2. Claude session：從對話框開啟，打一個提示就跑一輪；B 先唯讀觀看，拿到 agent 權限後就能打字；
-  3. mail：B 的 agent 問 A 的 agent；A 在收件匣允許一次；A 的 agent 回覆；兩邊的 mail 面板都看得到這串對話；
-  4. 任務：B 的 agent 派給 A 的機器一個在新 worktree 裡做的任務；A 從收件匣執行；結果出現在 B 的 tasks 面板；
-  5. 程式碼模式：B 以 viewer 身分讀 A 的檔案；有 editor 權限後兩人一起打字、看得到彼此，磁碟上的檔案是合併後的內容；
+  2. Claude session：從對話框開啟，打一個提示就跑一輪；B 先唯讀觀看（A 先用 `smurg grant --default --role viewer` 關掉預設），
+     拿到 agent 權限後就能打字；
+  3. A 自己啟動的 Claude Code：B 在自己的視窗裡讀它的對話、寫提示給它；A 的視窗標出 B 是寫的人；它在 `Stop` 時以成員的
+     那句話拿到提示（0.9.3）；
+  4. mail：B 的 agent 問 A 的 agent；A 在收件匣允許一次；A 的 agent 回覆；兩邊的 mail 面板都看得到這串對話；
+  5. 任務：B 的 agent 派給 A 的機器一個在新 worktree 裡做的任務；A 從收件匣執行；結果出現在 B 的 tasks 面板；
+  6. 程式碼模式：B 以 viewer 身分讀 A 的檔案；有 editor 權限後兩人一起打字、看得到彼此，磁碟上的檔案是合併後的內容；
      直接在磁碟上的修改兩邊都收到；
-  6. A 的 daemon 停掉：B 顯示 A 離線，它的終端機和編輯器變唯讀；重新啟動後恢復，並說明被結束的 session；
-  7. 既有成員的第二台電腦：加入表單會等擁有者核准；擁有者在收件匣看到是誰、哪台電腦和它的金鑰，然後允許；不會用掉
+  7. A 的 daemon 停掉：B 顯示 A 離線，它的終端機和編輯器變唯讀；重新啟動後恢復，並說明被結束的 session；
+  8. 既有成員的第二台電腦：加入表單會等擁有者核准；擁有者在收件匣看到是誰、哪台電腦和它的金鑰，然後允許；不會用掉
      邀請的次數；
-  8. 程式碼模式：editor 可以改一般檔案，但不能改工具設定（`.claude/settings.json`）；頁面會說明原因；
-  9. 被擋下的 mail：沒有 agent 權限的成員最多只能有 16 封信在等；第 17 封會被拒絕，B 的頁面會說明原因；
-  10. 損壞的狀態檔：A 的 daemon 重新啟動後，A 的頁面列出它已被移到一旁、什麼都沒刪除，工作區照常運作；
-  11. 強化：每個頁面都在 `Object.prototype` 凍結的狀態下執行，而且沒有任何頁面出現腳本錯誤。
+  9. 程式碼模式：editor 可以改一般檔案，但不能改工具設定（`.claude/settings.json`）；頁面會說明原因；
+  10. 被擋下的 mail：沒有 agent 權限的成員最多只能有 16 封信在等；第 17 封會被拒絕，B 的頁面會說明原因；
+  11. 損壞的狀態檔：A 的 daemon 重新啟動後，A 的頁面列出它已被移到一旁、什麼都沒刪除，工作區照常運作；
+  12. 強化：每個頁面都在 `Object.prototype` 凍結的狀態下執行，而且沒有任何頁面出現腳本錯誤。
 - Linux x64 的發行版建置，做法和 release workflow 相同：`.deb` 和 `.AppImage` 裡各有一個會回報自己版本的 `smurg`。
   沒有實際安裝這些套件，也沒有啟動裡面的 app。
 - macOS（Apple silicon）的發行版建置：帶 ad hoc 簽章的 `smurg.app` 和 `.dmg`。這個 app 透過 ssh 用暫存的狀態資料夾

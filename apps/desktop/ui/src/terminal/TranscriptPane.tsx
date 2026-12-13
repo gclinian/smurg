@@ -1,11 +1,12 @@
 // A registered session (an agent its person started in a terminal of their own: Claude Code, Codex or Antigravity)
-// in a pane, on the computer it runs on: what it says and does, read from its conversation file (`session.transcript`, followed by
+// in a pane, on the computer it runs on or on another one that serves it (DESIGN.md section 7a): what it says and does, read from its conversation file (`session.transcript`, followed by
 // TranscriptFollower), the prompts written from the app among them, and a field that hands it the next prompt
 // (`session.prompt`; one that still waits can be taken back with `session.prompt.drop`). Nothing is typed into its
-// terminal: permission questions, menus and slash commands are answered there.
+// terminal: permission questions, menus and slash commands are answered there. On another computer the requests name
+// it (`machine`, `workspace`), are asked less often, and the field is open only to who may write prompts there.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { AGENT_NAME, sessionAgent } from '../api/agents.ts';
-import type { AgentKind, AppPrompt, SessionInfo } from '../api/generated/index.ts';
+import type { AgentKind, AppPrompt, MachineId, SessionInfo, UserId } from '../api/generated/index.ts';
 import { PROMPT_MAX_BYTES } from '../api/generated/limits.ts';
 import { explainError } from '../api/refusals.ts';
 import { useApp } from '../app/context.tsx';
@@ -16,12 +17,43 @@ import { useStore } from '../state/store.ts';
 import { formatBytes, formatTime } from '../ui/format.ts';
 import { Button, cx } from '../ui/kit.tsx';
 import { PANE_KEYBOARD_ATTR, keyboardHome, mayTakeKeyboard } from './keyboard.ts';
-import { TranscriptFollower, emptyTranscript, feedRows, isSendKey, promptWaits, utf8Bytes, type TranscriptEntry, type TranscriptState } from './transcript.ts';
+import { FOLLOW_TIMING, REMOTE_FOLLOW_TIMING, TranscriptFollower, emptyTranscript, feedRows, isSendKey, promptWaits, utf8Bytes, type TranscriptEntry, type TranscriptState } from './transcript.ts';
 
 /** How near the end (px) the reader counts as "at the bottom": the feed follows new lines then. */
 const BOTTOM_SLACK = 24;
 /** The prompt field grows up to this many lines. */
 const COMPOSER_LINES = 6;
+
+/** Where a session shown from another computer runs, and what this person may do there. */
+export interface RemoteWhere {
+  readonly machine: MachineId;
+  readonly machineName: string;
+  /** The member whose computer it is. */
+  readonly ownerName: string;
+  /** It is one of this person's own computers. */
+  readonly mine: boolean;
+  /** This person may write it prompts (the agent role there, or their own computer). */
+  readonly mayPrompt: boolean;
+  /** This person's name in the workspace, for the command that would allow it. */
+  readonly youName: string;
+  readonly youId: UserId | null;
+}
+
+/** Who wrote a prompt, as the feed says it: nothing when it was this person; the writer's name otherwise. */
+export function promptAuthor(prompt: AppPrompt, where: RemoteWhere | null): string | null {
+  if (prompt.from) return where && prompt.from.user_id === where.youId ? null : prompt.from.name;
+  // No writer named: the owner of the computer it runs on.
+  return where === null || where.mine ? null : where.ownerName;
+}
+
+/** Whether this person may take a waiting prompt back: the computer's owner any, a member their own. */
+export function mayTakeBack(prompt: AppPrompt, where: RemoteWhere | null): boolean {
+  if (where === null || where.mine) return true;
+  return prompt.from !== undefined && prompt.from !== null && prompt.from.user_id === where.youId;
+}
+
+/** A name as a shell word: quoted when it has a space. */
+const shellWord = (name: string): string => (/\s/.test(name) ? `"${name}"` : name);
 
 export function TranscriptPane({
   session,
@@ -30,6 +62,7 @@ export function TranscriptPane({
   visible,
   focused,
   keyboardRequest,
+  where = null,
 }: {
   session: SessionInfo;
   /** The session's address, for the labels. */
@@ -38,6 +71,8 @@ export function TranscriptPane({
   visible: boolean;
   focused: boolean;
   keyboardRequest: number;
+  /** null: it runs on this computer. */
+  where?: RemoteWhere | null;
 }) {
   const { model } = useApp();
   const t = useT();
@@ -48,14 +83,22 @@ export function TranscriptPane({
   activeRef.current = { visible, connected };
   const composerRef = useRef<HTMLTextAreaElement>(null);
 
+  // On another computer the requests name it; the daemon takes them there.
+  const remote = where?.machine ?? null;
+  const workspace = useStore(model.workspaceId);
+  const target = useMemo(() => (remote ? { machine: remote, ...(workspace ? { workspace } : {}) } : {}), [remote, workspace]);
+
   // One follower per session: answers that come after the session changed or the pane went are never applied.
   useEffect(() => {
-    const follower = new TranscriptFollower({
-      ask: (after) => model.transport.request('session.transcript', { session: session.id, ...(after ? { after } : {}) }),
-      onState: setState,
-      onProblem: setProblem,
-      describe: explainError,
-    });
+    const follower = new TranscriptFollower(
+      {
+        ask: (after) => model.transport.request('session.transcript', { session: session.id, ...target, ...(after ? { after } : {}) }),
+        onState: setState,
+        onProblem: setProblem,
+        describe: explainError,
+      },
+      remote ? REMOTE_FOLLOW_TIMING : FOLLOW_TIMING,
+    );
     followerRef.current = follower;
     setState(emptyTranscript);
     setProblem(null);
@@ -65,7 +108,7 @@ export function TranscriptPane({
       follower.dispose();
       if (followerRef.current === follower) followerRef.current = null;
     };
-  }, [model, session.id]);
+  }, [model, session.id, target, remote]);
 
   useEffect(() => {
     followerRef.current?.setActive(visible, connected);
@@ -101,7 +144,7 @@ export function TranscriptPane({
 
   const send = async (text: string): Promise<boolean> => {
     try {
-      const result = await model.transport.request('session.prompt', { session: session.id, text });
+      const result = await model.transport.request('session.prompt', { session: session.id, text, ...target });
       followerRef.current?.setPrompts(result.prompts, result.listens === true);
       followerRef.current?.poke();
       return true;
@@ -113,7 +156,7 @@ export function TranscriptPane({
 
   const takeBack = (prompt: AppPrompt): void => {
     model.transport
-      .request('session.prompt.drop', { session: session.id, id: prompt.id })
+      .request('session.prompt.drop', { session: session.id, id: prompt.id, ...target })
       .then((result) => followerRef.current?.setPrompts(result.prompts, result.listens === true))
       .catch((error: unknown) => notify(t('transcript.takeBackFailed', { message: explainError(error) }), 'error'))
       .finally(() => followerRef.current?.poke());
@@ -123,12 +166,18 @@ export function TranscriptPane({
   const agentKind = sessionAgent(session) ?? 'claude';
   const agent = AGENT_NAME[agentKind];
   const waiting = state.prompts.some(promptWaits);
-  const offReason: string | null = exited ? t('transcript.offEnded', { agent }) : !connected ? t('transcript.offDisconnected') : null;
+  const offReason: string | null = exited
+    ? t('transcript.offEnded', { agent })
+    : !connected
+      ? t('transcript.offDisconnected')
+      : where && !where.mayPrompt
+        ? t('transcript.offNoAgentRole', { machine: where.machineName, member: where.ownerName, you: shellWord(where.youName) })
+        : null;
   const waitNote: string | null = !waiting || exited ? null : status === 'working' ? t('transcript.waitsTurn') : status === 'waiting' ? t('transcript.waitsAnswer') : status === 'idle' ? idleNote(t, agentKind, state.listens, agent) : null;
 
   return (
     <div className="tr">
-      <Feed state={state} name={name} agent={agent} onTakeBack={takeBack} canTakeBack={connected && !exited} />
+      <Feed state={state} name={name} agent={agent} where={where} onTakeBack={takeBack} canTakeBack={connected && !exited} />
       <div className="tr-foot">
         {problem && !ended && (
           <p className="tr-note tr-note-problem" role="status">
@@ -141,13 +190,27 @@ export function TranscriptPane({
           </p>
         )}
         <Composer inputRef={composerRef} label={t('transcript.composerLabel', { name })} offReason={offReason} onSend={send} />
-        <p className="tr-note tr-about">{t('transcript.about', { agent })}</p>
+        <p className="tr-note tr-about">{where && !where.mine ? t('transcript.aboutRemote', { agent, member: where.ownerName, machine: where.machineName }) : t('transcript.about', { agent })}</p>
       </div>
     </div>
   );
 }
 
-function Feed({ state, name, agent, onTakeBack, canTakeBack }: { state: TranscriptState; name: string; agent: string; onTakeBack: (prompt: AppPrompt) => void; canTakeBack: boolean }) {
+function Feed({
+  state,
+  name,
+  agent,
+  where,
+  onTakeBack,
+  canTakeBack,
+}: {
+  state: TranscriptState;
+  name: string;
+  agent: string;
+  where: RemoteWhere | null;
+  onTakeBack: (prompt: AppPrompt) => void;
+  canTakeBack: boolean;
+}) {
   const t = useT();
   const rows = useMemo(() => feedRows(state.entries, state.prompts), [state.entries, state.prompts]);
   const ref = useRef<HTMLDivElement>(null);
@@ -198,7 +261,14 @@ function Feed({ state, name, agent, onTakeBack, canTakeBack }: { state: Transcri
         row.type === 'item' ? (
           <ItemRow key={row.key} rowKey={row.key} entry={row.entry} agent={agent} />
         ) : (
-          <PromptRow key={row.key} rowKey={row.key} prompt={row.prompt} onTakeBack={onTakeBack} canTakeBack={canTakeBack} />
+          <PromptRow
+            key={row.key}
+            rowKey={row.key}
+            prompt={row.prompt}
+            author={promptAuthor(row.prompt, where)}
+            onTakeBack={onTakeBack}
+            canTakeBack={canTakeBack && mayTakeBack(row.prompt, where)}
+          />
         ),
       )}
     </div>
@@ -267,12 +337,25 @@ function ItemRow({ entry, rowKey, agent }: { entry: TranscriptEntry; rowKey: str
   );
 }
 
-function PromptRow({ prompt, rowKey, onTakeBack, canTakeBack }: { prompt: AppPrompt; rowKey: string; onTakeBack: (prompt: AppPrompt) => void; canTakeBack: boolean }) {
+function PromptRow({
+  prompt,
+  rowKey,
+  author,
+  onTakeBack,
+  canTakeBack,
+}: {
+  prompt: AppPrompt;
+  rowKey: string;
+  /** Who wrote it, when not this person. */
+  author: string | null;
+  onTakeBack: (prompt: AppPrompt) => void;
+  canTakeBack: boolean;
+}) {
   const t = useT();
   const waits = promptWaits(prompt);
   return (
     <div className={cx('tr-row', 'tr-app', waits && 'tr-app-waits')} data-row={rowKey} title={formatTime(prompt.at_ms)}>
-      <span className="tr-label">{t('transcript.fromApp')}</span>
+      <span className="tr-label">{author === null ? t('transcript.fromApp') : t('transcript.fromMember', { member: author })}</span>
       <p className="tr-text transcript-text">{prompt.text}</p>
       <span className="tr-app-state">
         {waits ? (

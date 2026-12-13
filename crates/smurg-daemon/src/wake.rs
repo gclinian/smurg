@@ -29,7 +29,7 @@
 use crate::sessions::{Draft, Session, Woken};
 use crate::{Daemon, lock};
 use smurg_proto::ids::MailId;
-use smurg_proto::local::{HookEvent, prompt_note, wake_note};
+use smurg_proto::local::{HookEvent, wake_note};
 use smurg_proto::types::{AgentKind, SessionKind, SessionStatus};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -159,7 +159,15 @@ fn tell_registered(d: &Arc<Daemon>, s: &Arc<Session>) {
         };
         let unread: Vec<MailId> = ws.unread(&s.id).iter().map(|m| m.mail.id).collect();
         let mut m = lock(&s.meta);
-        let prompts = m.waiting_prompts();
+        let all = m.waiting_prompts(|u| d.may_prompt(ws, u));
+        // A hook from before 0.9.3 prints every prompt under the sentence of the owner's: it is handed
+        // only the owner's; another member's waits for the `Stop` answer, which the daemon writes.
+        let note_hook = m.waker.as_ref().is_some_and(|w| w.note);
+        let prompts: Vec<smurg_proto::local::AppPrompt> = if note_hook {
+            all
+        } else {
+            all.into_iter().filter(|p| p.from.is_none()).collect()
+        };
         let mail_due = !unread.is_empty() && due(&m.woken_for, &unread, grace);
         if blocked(&m, quiet) || (!mail_due && prompts.is_empty()) {
             return;
@@ -168,18 +176,27 @@ fn tell_registered(d: &Arc<Daemon>, s: &Arc<Session>) {
             return;
         };
         let n = u32::try_from(unread.len()).unwrap_or(u32::MAX);
-        let answer = if w.prompts {
+        let unread_told = if mail_due { n } else { 0 };
+        let answer = if w.note {
             smurg_proto::local::SessionWaitResult {
-                unread: if mail_due { n } else { 0 },
-                prompts: prompts.clone(),
+                unread: unread_told,
+                prompts: Vec::new(),
+                note: (!prompts.is_empty()).then(|| crate::sessions::note_of(&prompts, unread_told as usize)),
+            }
+        } else if w.prompts {
+            smurg_proto::local::SessionWaitResult {
+                unread: unread_told,
+                prompts: prompts.iter().map(|p| p.text.clone()).collect(),
+                note: None,
             }
         } else {
             smurg_proto::local::SessionWaitResult {
                 unread: n.max(1),
                 prompts: Vec::new(),
+                note: None,
             }
         };
-        let handed = w.prompts && !prompts.is_empty();
+        let handed = (w.prompts || w.note) && !prompts.is_empty();
         // A caller that went away was told nothing: the mail and the prompts stay due for the next one.
         if w.tx.send(answer).is_err() {
             return;
@@ -190,7 +207,7 @@ fn tell_registered(d: &Arc<Daemon>, s: &Arc<Session>) {
             }
         }
         if handed {
-            m.prompts_handed_over();
+            m.hand_over(&crate::sessions::ids_of(&prompts));
         }
         handed
     };
@@ -229,7 +246,7 @@ fn queue_note(d: &Arc<Daemon>, s: &Arc<Session>) {
             return;
         };
         let prompts = if registered {
-            m.waiting_prompts()
+            m.waiting_prompts(|u| d.may_prompt(ws, u))
         } else {
             Vec::new()
         };
@@ -242,7 +259,7 @@ fn queue_note(d: &Arc<Daemon>, s: &Arc<Session>) {
         let note = if prompts.is_empty() {
             wake_note(n)
         } else {
-            prompt_note(&prompts, if mail_due { n } else { 0 })
+            crate::sessions::note_of(&prompts, if mail_due { n } else { 0 })
         };
         // What was marked before, to undo it when the command fails.
         let mut before: Vec<(MailId, Option<Woken>)> = Vec::new();
@@ -251,14 +268,9 @@ fn queue_note(d: &Arc<Daemon>, s: &Arc<Session>) {
                 before.push((*id, m.woken_for.insert(*id, Woken::Note)));
             }
         }
-        let handed: Vec<u64> = m
-            .prompts
-            .iter()
-            .filter(|p| p.delivered_ms.is_none())
-            .map(|p| p.id)
-            .collect();
+        let handed: Vec<u64> = crate::sessions::ids_of(&prompts);
         if registered && !handed.is_empty() {
-            m.prompts_handed_over();
+            m.hand_over(&handed);
         }
         m.noting = true;
         (thread, note, before, if registered { handed } else { Vec::new() })

@@ -98,11 +98,11 @@
 8. 別的成員寄來的 mail 和任務，預設會直接送達。想試試收件匣，就先在收件的那台機器上讓它們等著，再寄一次：
 
    ```sh
-   smurg grant --default --mail ask         # 沒有自己授權的成員：先問過
+   smurg grant --default --role viewer --mail ask   # 沒有自己授權的成員：只能看、先問過
    smurg inbox
    smurg inbox answer i_… allow             # 也可以是 always、deny、dismiss
-   smurg grant --default --mail allow       # 改回預設
-   smurg grant Bo --role agent              # 讓 Bo 在這台機器上還能打字、開 session
+   smurg grant --default --role agent --mail allow  # 改回預設（他們又能在這裡打字、寫提示）
+   smurg grant Bo --role agent              # 或只讓 Bo 在這台機器上能打字、開 session
    ```
 
 9. 用 `smurg stop` 停掉 daemon（它的 session 會跟著結束），relay 則按 Ctrl-C 停止。

@@ -154,7 +154,8 @@ enum Cmd {
         /// Remove the member's own grant: they follow this machine's default again.
         #[arg(long, conflicts_with_all = ["role", "mail", "default"])]
         reset: bool,
-        /// viewer, editor or agent (the default: viewer or editor).
+        /// viewer, editor or agent. The built-in default is agent; `--default --role viewer` closes
+        /// typing into this computer's sessions for every member without a grant of their own.
         #[arg(long)]
         role: Option<RoleArg>,
         /// ask or allow: the mail setting governs mail and tasks alike.
@@ -171,6 +172,10 @@ enum Cmd {
         /// permission question.
         #[arg(long, value_name = "on|off")]
         approve_messages: Option<OnOff>,
+        /// Other members of the workspaces read the conversations of the agents registered on this
+        /// computer and, with the role agent, write them prompts (on by default).
+        #[arg(long, value_name = "on|off")]
+        share_conversations: Option<OnOff>,
         /// Which other computers logged in to your account may use this one: allow (every one you did
         /// not block), ask (a new one waits for `smurg computers allow`), off (none).
         #[arg(long, value_name = "allow|ask|off")]
@@ -1528,12 +1533,15 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Cmd::Settings {
             auto_register,
             approve_messages,
+            share_conversations,
             own_computers,
             default_agent,
         } => {
             let mut c = Client::connect()?;
             // A daemon that does not know a setting would answer as if it had set it.
-            c.require_api(if default_agent.is_some() {
+            c.require_api(if share_conversations.is_some() {
+                API_SHARED
+            } else if default_agent.is_some() {
                 API_AGENTS
             } else if own_computers.is_some() {
                 API_COMPUTERS
@@ -1542,9 +1550,11 @@ fn run(cli: Cli) -> Result<(), CliError> {
             })?;
             let has_computers = c.daemon_api()? >= API_COMPUTERS;
             let has_agents = c.daemon_api()? >= API_AGENTS;
+            let has_shared = c.daemon_api()? >= API_SHARED;
             let r = c.call(SettingsSetParams {
                 auto_register: auto_register.map(|o| matches!(o, OnOff::On)),
                 approve_messages: approve_messages.map(|o| matches!(o, OnOff::On)),
+                share_conversations: share_conversations.map(|o| matches!(o, OnOff::On)),
                 own_computers: own_computers.map(|o| match o {
                     OwnArg::Allow => OwnPolicy::Allow,
                     OwnArg::Ask => OwnPolicy::Ask,
@@ -1556,7 +1566,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if json {
                 return print_json(&r);
             }
-            render::settings(&r, has_computers, has_agents);
+            render::settings(&r, has_computers, has_agents, has_shared);
             Ok(())
         }
         Cmd::Computers { cmd } => {

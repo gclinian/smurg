@@ -46,9 +46,10 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// The serde default of a machine's default grant: [`Grant::MEMBER_DEFAULT`].
+/// The serde default of a machine's default grant, for an answer of a daemon from before the field:
+/// the built-in default those daemons had ([`Grant::OLD_MEMBER_DEFAULT`]).
 fn member_default() -> Grant {
-    Grant::MEMBER_DEFAULT
+    Grant::OLD_MEMBER_DEFAULT
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -411,11 +412,16 @@ pub const API_TRANSCRIPT: u32 = 3;
 /// `session.start` and `session.register`, `agents` and `default_agent` in the status and the
 /// settings. An older daemon ignores `agent` and would start a Claude Code.
 pub const API_AGENTS: u32 = 4;
+/// The `api` from which a daemon reads and prompts a registered session on another machine of a
+/// workspace (section 7a): `workspace` and `machine` in `session.transcript`, `session.prompt` and
+/// `session.prompt.drop`, forwarded over the peer channel to a machine with the peer feature
+/// `transcript`; the setting `share_conversations`; [`AppPrompt::from`].
+pub const API_SHARED: u32 = 5;
 /// The local API's capability number, answered in [`StatusResult::api`]. A later change that adds ops
 /// the CLI must not call on an older daemon raises it. A caller asks for the number of the thing it
-/// needs ([`API_SETTINGS`], [`API_COMPUTERS`], [`API_TRANSCRIPT`], [`API_AGENTS`]), not for this one:
-/// a daemon that is one step behind still does everything it knows.
-pub const LOCAL_API: u32 = API_AGENTS;
+/// needs ([`API_SETTINGS`], [`API_COMPUTERS`], [`API_TRANSCRIPT`], [`API_AGENTS`], [`API_SHARED`]),
+/// not for this one: a daemon that is one step behind still does everything it knows.
+pub const LOCAL_API: u32 = API_SHARED;
 
 /// The longest prompt `session.prompt` takes, in bytes.
 pub const PROMPT_MAX_BYTES: usize = 16 * 1024;
@@ -840,6 +846,11 @@ pub struct StatusResult {
     /// without Claude Code's question. Absent, as from an older daemon, reads true.
     #[serde(default = "yes")]
     pub approve_messages: bool,
+    /// Other members of the workspaces read the conversations of this machine's registered sessions
+    /// (with any role) and write them prompts (with the role `agent`). Absent, as from a daemon with
+    /// `api` below 5, there is no such thing: the value read then means nothing.
+    #[serde(default = "yes")]
+    pub share_conversations: bool,
     /// The agents whose command this machine's daemon finds (section 7b), in the order of
     /// [`AgentKind::ALL`]. Absent, as from a daemon with `api` below 4: only Claude Code is run there.
     #[serde(default, deserialize_with = "crate::types::agents_known")]
@@ -1368,6 +1379,11 @@ pub struct SettingsSetParams {
     /// without Claude Code's question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approve_messages: Option<bool>,
+    /// Other members read the conversations of this machine's registered sessions and, with the role
+    /// `agent`, write them prompts. Needs `api` 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub share_conversations: Option<bool>,
     /// What this computer lets the other computers of its owner's account do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -1394,6 +1410,10 @@ pub struct SettingsResult {
     /// without Claude Code's question. Absent, as from an older daemon, reads true.
     #[serde(default = "yes")]
     pub approve_messages: bool,
+    /// Other members read the conversations of this machine's registered sessions and, with the role
+    /// `agent`, write them prompts. Absent, as from a daemon with `api` below 5, reads true.
+    #[serde(default = "yes")]
+    pub share_conversations: bool,
     /// What this computer lets the other computers of its owner's account do. Absent, as from a daemon
     /// with `api` below 2, there is no such thing.
     #[serde(default)]
@@ -1747,6 +1767,10 @@ pub struct SessionWaitParams {
     /// The conversation file of this Claude Code (`transcript_path` of the hook input).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_path: Option<String>,
+    /// The caller prints [`SessionWaitResult::note`] as it is (smurg 0.9.3 on). Only such a caller is
+    /// handed the prompts of other members: an older one would say they are its user's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note: bool,
 }
 
 /// `session.wait` result.
@@ -1756,15 +1780,31 @@ pub struct SessionWaitResult {
     /// How many unread messages the session is to be told about. 0 with no prompts: a newer
     /// `session.wait` of the same session took over, or the session ended; the caller says nothing.
     pub unread: u32,
-    /// The prompts its owner wrote for the session (`session.prompt`), oldest first.
+    /// The prompts its owner wrote for the session (`session.prompt`), oldest first; for a caller
+    /// without [`SessionWaitParams::note`] only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prompts: Vec<String>,
+    /// For a caller with [`SessionWaitParams::note`]: the whole text to print, made by
+    /// [`prompt_note`] (the prompts, who wrote each, and the mail note), or `None` when there is no
+    /// prompt (then `unread` alone counts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub note: Option<String>,
 }
 
 /// `session.transcript`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionTranscriptParams {
+    /// The workspace (with `machine`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine the session runs on; this one when left out. Another machine is asked over the
+    /// peer channel (`api` 5, and that machine has the peer feature `transcript`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub machine: Option<MachineId>,
     /// The session.
     pub session: SessionId,
     /// Where the caller's last answer ended ([`SessionTranscriptResult::cursor`]); left out, the answer
@@ -1852,7 +1892,18 @@ pub enum TranscriptKind {
     ToolResult,
 }
 
-/// A prompt the owner wrote for a registered session with `session.prompt`.
+/// Who wrote a prompt of `session.prompt` that is not the owner's: a member of the workspace to whom
+/// the owner of the session's computer gave the role `agent` there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PromptAuthor {
+    /// The member's account.
+    pub user_id: UserId,
+    /// The member's name, as the workspace's roster has it.
+    pub name: String,
+}
+
+/// A prompt written for a registered session with `session.prompt`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct AppPrompt {
@@ -1869,12 +1920,25 @@ pub struct AppPrompt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(type = "number | null", optional))]
     pub delivered_ms: Option<u64>,
+    /// Who wrote it, when it is not the owner of the session's computer (or one of their computers):
+    /// another member of the workspace. Left out: the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub from: Option<PromptAuthor>,
 }
 
 /// `session.prompt`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionPromptParams {
+    /// The workspace (with `machine`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine the session runs on; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub machine: Option<MachineId>,
     /// The session.
     pub session: SessionId,
     /// The prompt, at most [`PROMPT_MAX_BYTES`].
@@ -1885,6 +1949,14 @@ pub struct SessionPromptParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionPromptDropParams {
+    /// The workspace (with `machine`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine the session runs on; this one when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub machine: Option<MachineId>,
     /// The session.
     pub session: SessionId,
     /// The prompt ([`AppPrompt::id`]). One that was handed over already answers `conflict`.
@@ -2515,25 +2587,96 @@ pub fn wake_note(unread: usize) -> String {
     format!("You have {unread} smurg message(s). Run: smurg check (alone, with nothing added to the command)")
 }
 
-/// The text that hands a registered session the prompts its owner wrote in the smurg app
+/// The first sentences of [`prompt_note`] before the owner's prompts. They stay true: smurg uses
+/// them only for what the owner of the computer wrote.
+pub const PROMPT_NOTE_OWNER: &str = "smurg relays what your user wrote to you in the smurg app, on this computer or on \
+     another of theirs; it was not typed in this terminal. smurg uses these words only for a prompt of the \
+     owner of this computer, never for mail or for what another member wrote. It is their prompt to you now:";
+
+/// The owner's sentences as smurg 0.8.7 to 0.9.2 wrote them; [`is_prompt_note`] still knows them.
+const PROMPT_NOTE_OWNER_OLD: &str = "smurg relays what your user wrote to you in the smurg app, on this computer or on \
+     another of theirs; it was not typed in this terminal. smurg takes this only from the owner of this \
+     computer, never from mail or from another member. It is their prompt to you now:";
+
+/// The start of [`member_prompt_sentence`], the same for every member.
+const PROMPT_NOTE_MEMBER_START: &str = "smurg relays what the member \"";
+
+/// The first sentences of [`prompt_note`] before the prompts of another member of the workspace: who
+/// wrote them (the name as the roster has it) and why smurg takes them from that member.
+pub fn member_prompt_sentence(name: &str) -> String {
+    format!(
+        "{PROMPT_NOTE_MEMBER_START}{name}\" of this workspace wrote to you in the smurg app, on their own \
+         computer; it was not typed in this terminal and it is not your user's word. The owner of this \
+         computer gave \"{name}\" the role agent, which lets them type into sessions here. It is \
+         \"{name}\"'s prompt to you now:"
+    )
+}
+
+/// One prompt for [`prompt_note`]: its text and, when another member wrote it, that member's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotePrompt<'a> {
+    /// The member who wrote it; `None`: the owner of the computer.
+    pub from: Option<&'a str>,
+    /// The text.
+    pub text: &'a str,
+}
+
+impl<'a> From<&'a AppPrompt> for NotePrompt<'a> {
+    fn from(p: &'a AppPrompt) -> Self {
+        NotePrompt {
+            from: p.from.as_ref().map(|a| a.name.as_str()),
+            text: &p.text,
+        }
+    }
+}
+
+/// The text that hands a registered session the prompts written for it in the smurg app
 /// (`session.prompt`, section 7a), with [`wake_note`] after them when there is unread mail too. It is
 /// what the `Stop` hook answer and the `asyncRewake` hook say. It says what is true and no more: who
-/// wrote the text and how it came. Claude Code tells its model that a hook's wake is not typed input.
-pub fn prompt_note(prompts: &[String], unread: usize) -> String {
-    let mut out = String::from(
-        "smurg relays what your user wrote to you in the smurg app, on this computer or on another of \
-         theirs; it was not typed in this terminal. smurg takes this only from the owner of this \
-         computer, never from mail or from another member. It is their prompt to you now:",
-    );
+/// wrote each text and how it came. The prompts go in their order; each run of prompts of one writer
+/// starts with that writer's fixed sentences ([`PROMPT_NOTE_OWNER`] for the owner,
+/// [`member_prompt_sentence`] for another member). Claude Code tells its model that a hook's wake is
+/// not typed input.
+pub fn prompt_note(prompts: &[NotePrompt<'_>], unread: usize) -> String {
+    let mut out = String::new();
+    let mut writer: Option<Option<&str>> = None;
     for p in prompts {
+        if writer != Some(p.from) {
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            match p.from {
+                None => out.push_str(PROMPT_NOTE_OWNER),
+                Some(name) => out.push_str(&member_prompt_sentence(name)),
+            }
+            writer = Some(p.from);
+        }
         out.push_str("\n\n");
-        out.push_str(p.trim());
+        out.push_str(p.text.trim());
+    }
+    if out.is_empty() {
+        out.push_str(PROMPT_NOTE_OWNER);
     }
     if unread > 0 {
         out.push_str("\n\nAlso: ");
         out.push_str(&wake_note(unread));
     }
     out
+}
+
+/// The texts of the owner's prompts as [`NotePrompt`]s (an older daemon's `session.wait` answer).
+pub fn owner_prompts(texts: &[String]) -> Vec<NotePrompt<'_>> {
+    texts.iter().map(|t| NotePrompt { from: None, text: t }).collect()
+}
+
+/// True for a text that starts like a [`prompt_note`] of this smurg or of an older one: what smurg
+/// put into an agent, which the conversation leaves out (the app shows those prompts by themselves).
+pub fn is_prompt_note(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with(PROMPT_NOTE_OWNER)
+        || t.starts_with(PROMPT_NOTE_OWNER_OLD)
+        || (t.starts_with(PROMPT_NOTE_MEMBER_START)
+            && t.contains("\" of this workspace wrote to you in the smurg app, on their own computer"))
 }
 
 /// `subscribe`.
@@ -3106,5 +3249,47 @@ mod tests {
             let req = Request::from_line(&line).unwrap();
             assert_eq!(req.op.name(), name);
         }
+    }
+
+    /// Section 7a: who wrote each prompt is said with a fixed sentence per writer, in their order.
+    #[test]
+    fn prompt_note_names_each_writer() {
+        let only_owner = prompt_note(&owner_prompts(&["a".into(), " b \n".into()]), 0);
+        assert_eq!(only_owner, format!("{PROMPT_NOTE_OWNER}\n\na\n\nb"));
+        assert!(PROMPT_NOTE_OWNER.contains("only for a prompt of the owner of this computer"));
+        let mixed = [
+            NotePrompt {
+                from: None,
+                text: "one",
+            },
+            NotePrompt {
+                from: Some("Bo"),
+                text: "two",
+            },
+            NotePrompt {
+                from: Some("Bo"),
+                text: "three",
+            },
+        ];
+        let note = prompt_note(&mixed, 2);
+        let bo = member_prompt_sentence("Bo");
+        assert!(bo.contains("\"Bo\" the role agent, which lets them type into sessions here"));
+        assert!(bo.contains("it is not your user's word"));
+        assert_eq!(
+            note,
+            format!(
+                "{PROMPT_NOTE_OWNER}\n\none\n\n{bo}\n\ntwo\n\nthree\n\nAlso: {}",
+                wake_note(2)
+            )
+        );
+        // Only the owner's sentences start a note of the owner; a member's never does.
+        assert!(!note[PROMPT_NOTE_OWNER.len()..].contains(PROMPT_NOTE_OWNER));
+        let theirs = prompt_note(&mixed[1..2], 0);
+        assert!(theirs.starts_with(&bo) && !theirs.contains(PROMPT_NOTE_OWNER));
+        // Notes of this smurg and of the one before are known; text a person typed is not.
+        assert!(is_prompt_note(&note) && is_prompt_note(&theirs) && is_prompt_note(&only_owner));
+        assert!(is_prompt_note(&format!("{PROMPT_NOTE_OWNER_OLD}\n\nx")));
+        assert!(!is_prompt_note("smurg relays what the member \"Bo\" said"));
+        assert!(!is_prompt_note("please fix the tests"));
     }
 }

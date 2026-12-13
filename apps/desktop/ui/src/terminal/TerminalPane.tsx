@@ -3,14 +3,14 @@
 // resizes the PTY only for sessions on this machine, and for every other one renders at the PTY size the machine
 // announces (SessionInfo.cols/rows, kept current by `sessions` events) and scales the terminal to fit. When the
 // other machine goes offline the pane says so, stays read-only, and attaches again when it is back.
-// A registered session (`external`: an agent started in its person's own terminal) has no terminal: on the
-// computer it runs on the pane shows its conversation instead (TranscriptPane), elsewhere a line that says why not.
+// A registered session (`external`: an agent started in its person's own terminal) has no terminal: the pane shows its
+// conversation instead (TranscriptPane), on the computer it runs on and on every other one of the workspace that it is
+// served to (DESIGN.md section 7a); where it is not, a line that says why and what to do.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { textToBase64 } from '../api/base64.ts';
-import { addressOf, canType, findMachine } from '../api/adapters.ts';
+import { addressOf, canType, conversationAccess, findMachine, mayPrompt, type ConversationAccess } from '../api/adapters.ts';
 import { AGENT_NAME, sessionAgent } from '../api/agents.ts';
 import type { SessionInfo } from '../api/generated/index.ts';
-import { API_TRANSCRIPT } from '../api/generated/limits.ts';
 import { toTransportError } from '../api/transport.ts';
 import { useApp } from '../app/context.tsx';
 import { TERMINAL_SELECTION_ATTR } from '../app/context-menu.ts';
@@ -61,7 +61,7 @@ export function TerminalPane({
   const thisMachine = useStore(model.status, (s) => s?.machine_id ?? null);
   const connected = useStore(model.connection, (c) => c.state === 'connected');
   const local = pane.machine === thisMachine;
-  const readsTranscripts = useStore(model.status, (s) => (s?.api ?? 0) >= API_TRANSCRIPT);
+  const daemonApi = useStore(model.status, (s) => s?.api ?? 0);
   const owner = findMachine(members, pane.machine);
   const machineOnline = local || (owner?.machine.online ?? false);
   // An offline machine lists nothing: show the session as it was last seen.
@@ -85,8 +85,14 @@ export function TerminalPane({
   const [problem, setProblem] = useState<string | null>(null);
   /** An agent its person started and registered: there is no terminal of it to show. */
   const own = session?.external === true;
-  /** Its conversation is shown instead of a terminal (it runs on the computer this view shows, whose smurg reads it). */
-  const conversation = own && local && readsTranscripts;
+  const mine = local || owner?.member.you === true;
+  /** Whether its conversation can be shown here, and why not (this computer's smurg, the other one's, its setting). */
+  const access = conversationAccess({ local, daemonApi, view: owner?.machine.grants_for_you, mine });
+  /** Its conversation is shown instead of a terminal. */
+  const conversation = own && access === 'shown';
+  /** This person may write it prompts: the owner, or the agent role on that machine. */
+  const prompts = local || mayPrompt(members, thisMachine, pane.machine);
+  const you = members.find((m) => m.you);
 
   useEffect(() => {
     const viewer = viewerRef.current;
@@ -352,7 +358,27 @@ export function TerminalPane({
       </header>
       {conversation && session ? (
         <div className="pane-body pane-body-transcript">
-          <TranscriptPane session={session} name={name} connected={connected} visible={visible} focused={focused} keyboardRequest={keyboardRequest} />
+          <TranscriptPane
+            session={session}
+            name={name}
+            connected={connected}
+            visible={visible}
+            focused={focused}
+            keyboardRequest={keyboardRequest}
+            where={
+              local
+                ? null
+                : {
+                    machine: pane.machine,
+                    machineName: owner?.machine.name ?? pane.machine.slice(0, 8),
+                    ownerName: owner?.member.name ?? '',
+                    mine,
+                    mayPrompt: prompts,
+                    youName: you?.name ?? '',
+                    youId: you?.user_id ?? null,
+                  }
+            }
+          />
           {!connected && <div className="pane-overlay pane-overlay-top">{t('terminal.reconnecting')}</div>}
         </div>
       ) : (
@@ -363,7 +389,7 @@ export function TerminalPane({
           {!connected && <div className="pane-overlay">{t('terminal.reconnecting')}</div>}
           {own && connected && !exited && (
             <div className="pane-overlay" role="status">
-              {ownTerminalNote(t, { agent: AGENT_NAME[agent ?? 'claude'], local, readsTranscripts, mine: owner?.member.you === true, member: owner?.member.name ?? '', machine: owner?.machine.name ?? pane.machine.slice(0, 8) })}
+              {ownTerminalNote(t, access, { agent: AGENT_NAME[agent ?? 'claude'], member: owner?.member.name ?? '', machine: owner?.machine.name ?? pane.machine.slice(0, 8) })}
             </div>
           )}
           {problem && !own && connected && machineOnline && !exited && (
@@ -389,16 +415,22 @@ export function TerminalPane({
 }
 
 /**
- * Why a registered session shows no conversation here, and what to do: on this computer, an older smurg (update
- * it); on another computer of the same person, open that computer; a teammate's, only that it has no terminal.
+ * Why a registered session shows no conversation here, and what to do: an older smurg on this computer (update it);
+ * an older smurg on the other one (update it there; on another computer of the same person, open that computer);
+ * the other computer's owner does not share conversations.
  */
-function ownTerminalNote(
-  t: ReturnType<typeof useT>,
-  where: { agent: string; local: boolean; readsTranscripts: boolean; mine: boolean; member: string; machine: string },
-): string {
-  if (!where.local && where.mine) return t('terminal.ownOtherComputer', { agent: where.agent, machine: where.machine });
-  const base = t('terminal.ownTerminal', { agent: where.agent, member: where.member });
-  return where.local && !where.readsTranscripts ? `${base} ${t('terminal.ownUpdate')}` : base;
+function ownTerminalNote(t: ReturnType<typeof useT>, access: ConversationAccess, where: { agent: string; member: string; machine: string }): string {
+  switch (access) {
+    case 'open_computer':
+      return t('terminal.ownOtherComputer', { agent: where.agent, machine: where.machine });
+    case 'update_there':
+      return t('terminal.ownRemoteOld', where);
+    case 'not_shared':
+      return t('terminal.ownNotShared', where);
+    case 'update_here':
+    case 'shown':
+      return `${t('terminal.ownTerminal', { agent: where.agent, member: where.member })} ${t('terminal.ownUpdate')}`;
+  }
 }
 
 function PaneFoot(props: { session: SessionInfo | null; writable: boolean; local: boolean; ownerName: string; machineName: string; machineOnline: boolean; restarted: boolean }) {

@@ -27,6 +27,11 @@ Each person runs Claude Code, Codex or Antigravity on their own computer. With s
 each other work, on one computer or across computers, and the team watches every session live. A small relay
 passes encrypted bytes between the computers and never sees their content.
 
+**By default, any member of a workspace with you can run commands on your computer as you**: type into your
+terminals, write prompts to your agents and start sessions there. Invite only people you would give a shell.
+`smurg grant --default --role viewer` closes it (they can still watch); the setting is per computer, so run it on
+each of yours. Details: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
+
 ## Install
 
 **The app**, for macOS, Linux and Windows (Windows is new, and tested only by automated checks: see
@@ -131,7 +136,7 @@ Set up smurg on this computer: run smurg setup (in ~/.local/bin if the command i
 
 **In the app.** Open smurg and sign in. Start a workspace from a project folder, or join one with the invite link
 a teammate sent you. **New session** starts an agent (Claude Code, Codex or Antigravity) in the workspace; click a teammate's session to watch
-it. Then ask an agent in plain words:
+it or type into it, also one they started in their own terminal (you read its conversation and write it prompts). Then ask an agent in plain words:
 
 > Ask bo-desktop/api which port the API uses.
 
@@ -162,7 +167,7 @@ Every command: [docs/COMMANDS.md](docs/COMMANDS.md). What agents can do, with ex
 
 ## Status
 
-**Version 0.9.2.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
+**Version 0.9.3.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
 compatible. The shared relay `https://relay.smurg.ai` (login with Google) is running; you can also deploy a relay
 of your own and name it with `smurg login --relay <origin>`. The app and the command run on macOS and Linux, and,
 new and tested only by automated tests, on Windows (the command since 0.9.1, the app since 0.9.2).
@@ -175,11 +180,13 @@ the shared relay beyond logins.
 
 - **Each computer decides for itself.** Its daemon checks every request from another machine against the grant
   its owner gave that member. No workspace role lets one member act on another member's computer.
-- **Grants** are per machine and per member: `viewer` (the default: list sessions, watch terminals, read files),
-  `editor` (also edit files), `agent` (also type into terminals and start sessions). Mail is `allow` (the
-  default) or `ask`; it governs tasks too. `smurg grant --default --mail ask` makes mail and tasks from members
-  without a grant of their own wait for you; a member you gave a grant keeps theirs (`smurg grant <member> --mail
-  ask`).
+- **Grants** are per machine and per member: `viewer` (list sessions, watch terminals, read agents'
+  conversations and files), `editor` (also edit files), `agent` (the default since 0.9.3: also type into
+  terminals, write prompts to agents and start sessions). Mail is `allow` (the default) or `ask`; it governs
+  tasks too. `smurg grant --default --role viewer` takes typing and prompts away from members without a grant
+  of their own, `--mail ask` makes their mail and tasks wait for you; per computer. A member you gave a grant
+  keeps theirs (`smurg grant <member> --role viewer --mail ask`). `smurg settings --share-conversations off`
+  keeps your agents' conversations to you.
 - **The workspace owner's key** decides who is a member and which machines are theirs (the signed roster). It
   does not decide what happens on anyone's computer.
 - **The relay** sees workspace ids, machine ids, accounts, sizes and timing, never content.

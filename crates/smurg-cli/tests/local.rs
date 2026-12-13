@@ -1440,8 +1440,11 @@ async fn held_mail_from_another_member() {
     let b = e.start("b", None).await;
     e.wait_status(&b.id, SessionStatus::Idle).await;
 
-    // Ann's grant asks first (viewer, mail: ask): her mail is held
-    let o = e.cli(&["grant", "Ann", "--mail", "ask"]).await;
+    // Ann's grant asks first (viewer, mail: ask; the built-in default, agent, would deliver it): her mail
+    // is held
+    let o = e
+        .cli(&["grant", "Ann", "--role", "viewer", "--mail", "ask"])
+        .await;
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let held =
         e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "1", "reply: hello-ann"))
@@ -1558,7 +1561,9 @@ async fn held_mail_from_another_member() {
     };
     let up = e.d.incoming_task(e.ws, ann_task("t0")).await.unwrap();
     assert_eq!(up.state, TaskState::Running, "{up:?}");
-    let o = e.cli(&["grant", "Ann", "--mail", "ask"]).await;
+    let o = e
+        .cli(&["grant", "Ann", "--role", "viewer", "--mail", "ask"])
+        .await;
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let up = e.d.incoming_task(e.ws, ann_task("t1")).await.unwrap();
     assert_eq!(up.state, TaskState::Held);
@@ -2593,7 +2598,9 @@ async fn inbox_previews_caps_and_clean_text() {
     let e = env().await;
     let (user, member, machine) = ann();
     e.d.admit_member(&e.ws, member, Some(machine)).unwrap();
-    let o = e.cli(&["grant", "Ann", "--mail", "ask"]).await;
+    let o = e
+        .cli(&["grant", "Ann", "--role", "viewer", "--mail", "ask"])
+        .await;
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let b = e.start("b", None).await;
     e.wait_status(&b.id, SessionStatus::Idle).await;
@@ -3421,12 +3428,16 @@ async fn the_owner_reads_and_prompts_a_registered_session() {
     b.register(&e, "b").await;
     let transcript = || {
         e.api(SessionTranscriptParams {
+            workspace: None,
+            machine: None,
             session: sa.id,
             after: None,
         })
     };
     let prompt = |text: &str| {
         e.api(SessionPromptParams {
+            workspace: None,
+            machine: None,
             session: sa.id,
             text: text.to_string(),
         })
@@ -3499,6 +3510,8 @@ async fn the_owner_reads_and_prompts_a_registered_session() {
     .unwrap();
     let next = e
         .api(SessionTranscriptParams {
+            workspace: None,
+            machine: None,
             session: sa.id,
             after: t.cursor.clone(),
         })
@@ -3532,7 +3545,7 @@ async fn the_owner_reads_and_prompts_a_registered_session() {
     let told = context(&a.hook(&e, "Stop", input("Stop")).await);
     assert_eq!(
         told,
-        prompt_note(&["run the tests\nand tell me[0m".to_string()], 1)
+        prompt_note(&owner_prompts(&["run the tests\nand tell me[0m".to_string()]), 1)
     );
     assert!(
         told.starts_with("smurg relays what your user wrote to you in the smurg app"),
@@ -3558,7 +3571,10 @@ async fn the_owner_reads_and_prompts_a_registered_session() {
     prompt("what is the status?").await.unwrap();
     let (code, said) = waiter_ends(waiter, 10).await;
     assert_eq!(code, Some(2));
-    assert_eq!(said.trim(), prompt_note(&["what is the status?".to_string()], 0));
+    assert_eq!(
+        said.trim(),
+        prompt_note(&owner_prompts(&["what is the status?".to_string()]), 0)
+    );
     e.wait_status(&sa.id, SessionStatus::Working).await;
     let t = transcript().await.unwrap();
     assert!(!t.listens && t.prompts.iter().all(|p| p.delivered_ms.is_some()));
@@ -3585,21 +3601,35 @@ async fn the_owner_reads_and_prompts_a_registered_session() {
     assert!(t.prompts.last().unwrap().delivered_ms.is_none());
     assert_eq!(
         context(&a.hook(&e, "Stop", input("Stop")).await),
-        prompt_note(&["third".to_string()], 0)
+        prompt_note(&owner_prompts(&["third".to_string()]), 0)
     );
 
     // taken back while it waits; not after it was handed over
     let r = prompt("never mind").await.unwrap();
     let id = r.prompts.last().unwrap().id;
     let r = e
-        .api(SessionPromptDropParams { session: sa.id, id })
+        .api(SessionPromptDropParams {
+            workspace: None,
+            machine: None,
+            session: sa.id,
+            id,
+        })
         .await
         .unwrap();
     assert!(r.prompts.iter().all(|p| p.id != id));
-    let again = e.api(SessionPromptDropParams { session: sa.id, id }).await;
+    let again = e
+        .api(SessionPromptDropParams {
+            workspace: None,
+            machine: None,
+            session: sa.id,
+            id,
+        })
+        .await;
     assert_eq!(again.unwrap_err().code, ErrorCode::NotFound);
     let late = e
         .api(SessionPromptDropParams {
+            workspace: None,
+            machine: None,
             session: sa.id,
             id: 1,
         })
@@ -3631,6 +3661,8 @@ async fn the_owner_reads_and_prompts_a_registered_session() {
     let refused = c
         .call(
             SessionPromptParams {
+                workspace: None,
+                machine: None,
                 session: sa.id,
                 text: "from an agent".into(),
             },
@@ -3641,6 +3673,8 @@ async fn the_owner_reads_and_prompts_a_registered_session() {
     let refused = c
         .call(
             SessionTranscriptParams {
+                workspace: None,
+                machine: None,
                 session: sa.id,
                 after: None,
             },
@@ -3653,6 +3687,8 @@ async fn the_owner_reads_and_prompts_a_registered_session() {
     let s = e.start("t", None).await;
     let r = e
         .api(SessionPromptParams {
+            workspace: None,
+            machine: None,
             session: s.id,
             text: "hello".into(),
         })
@@ -3660,6 +3696,8 @@ async fn the_owner_reads_and_prompts_a_registered_session() {
     assert_eq!(r.unwrap_err().code, ErrorCode::Conflict);
     let r = e
         .api(SessionTranscriptParams {
+            workspace: None,
+            machine: None,
             session: s.id,
             after: None,
         })
@@ -5494,7 +5532,9 @@ async fn task_to_a_running_agent() {
         "{}",
         out_of(&o)
     );
-    let o = c.cli(&e, &["grant", "Ann", "--mail", "ask"]).await;
+    let o = c
+        .cli(&e, &["grant", "Ann", "--role", "viewer", "--mail", "ask"])
+        .await;
     assert!(o.status.success(), "{}", err_of(&o));
 
     // Ann asks first now: her task waits, then the allow gives it.
@@ -5628,8 +5668,9 @@ fn config_default(home: &Path) -> Option<Grant> {
         .map(|g| serde_json::from_value(g.clone()).unwrap())
 }
 
-/// Section 3 rule 2: the machine's default grant (built in: viewer, mail: allow) lets mail and tasks
-/// from a member without a grant of their own through; `grant --default --mail ask` holds both;
+/// Section 3 rule 2: the machine's default grant (built in since 0.9.3: agent, mail: allow) lets mail and
+/// tasks from a member without a grant of their own through; `grant --default --role viewer` closes
+/// typing and `--mail ask` with it holds both; `--role agent` opens it again;
 /// partial grants fill from the effective grant; `--reset` follows the default again; `always` on a
 /// held task opens the member's mail setting and runs it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5656,10 +5697,10 @@ async fn default_grant() {
     let o = e.cli(&["members"]).await;
     let out = out_of(&o);
     assert!(
-        out.starts_with("default for members without a grant of their own: viewer, mail allow"),
+        out.starts_with("default for members without a grant of their own: agent, mail allow\n  members of your workspaces can watch and type into the sessions on this computer and send its agents prompts (to close it: smurg grant --default --role viewer)"),
         "{out}"
     );
-    assert!(out.contains("viewer, mail allow (default)"), "{out}");
+    assert!(out.contains("agent, mail allow (default)"), "{out}");
     let st = e.api(StatusParams {}).await.unwrap();
     assert_eq!(
         (st.default_grant, st.auto_register),
@@ -5690,7 +5731,7 @@ async fn default_grant() {
     // --reset: Ann follows the default again; --reset with --role or --default is a usage error
     let o = e.cli(&["grant", "Ann", "--reset"]).await;
     assert!(
-        out_of(&o).contains("follows this machine's default again (role viewer, mail allow)"),
+        out_of(&o).contains("follows this machine's default again (role agent, mail allow)"),
         "{}{}",
         out_of(&o),
         err_of(&o)
@@ -5709,15 +5750,34 @@ async fn default_grant() {
             .grant_is_default
     );
 
-    // the default can be closed with one command (and is never agent)
-    let o = e.cli(&["grant", "--default", "--role", "agent"]).await;
-    assert_eq!(o.status.code(), Some(1));
+    // typing is closed with one command, and opened again with one
+    let o = e.cli(&["grant", "--default", "--role", "viewer"]).await;
     assert!(
-        err_of(&o).contains("error: bad_request: the default cannot be agent"),
-        "{}",
+        out_of(&o).contains(
+            "members without a grant of their own now have role viewer and mail allow on this machine (every workspace)"
+        ),
+        "{}{}",
+        out_of(&o),
         err_of(&o)
     );
-    let o = e.cli(&["grant", "--default", "--mail", "ask"]).await;
+    assert_eq!(config_default(&e.home), Some(Grant::OLD_MEMBER_DEFAULT));
+    let o = e.cli(&["status"]).await;
+    assert!(
+        out_of(&o).contains("they can watch the sessions on this computer but not type into them; to open it: smurg grant --default --role agent"),
+        "{}",
+        out_of(&o)
+    );
+    let o = e.cli(&["grant", "--default", "--role", "agent"]).await;
+    assert!(
+        out_of(&o).contains("now have role agent and mail allow"),
+        "{}{}",
+        out_of(&o),
+        err_of(&o)
+    );
+    assert_eq!(config_default(&e.home), Some(Grant::MEMBER_DEFAULT));
+    let o = e
+        .cli(&["grant", "--default", "--role", "viewer", "--mail", "ask"])
+        .await;
     assert!(
         out_of(&o).contains(
             "members without a grant of their own now have role viewer and mail ask on this machine (every workspace)"
@@ -5777,12 +5837,20 @@ async fn default_grant() {
     let ann = m.members.iter().find(|x| x.name == "Ann").unwrap();
     assert_eq!(
         (ann.grant, ann.grant_is_default),
-        (Some(Grant::MEMBER_DEFAULT), false)
+        (
+            Some(Grant {
+                role: Role::Viewer,
+                mail: MailPolicy::Allow
+            }),
+            false
+        )
     );
     assert_eq!(ann_task_state(&e, &user, "d3").await, TaskState::Running);
 
     // a grant stored with mail: ask (as smurg 0.8.3 wrote it) keeps holding under an open default
-    let o = e.cli(&["grant", "--default", "--mail", "allow"]).await;
+    let o = e
+        .cli(&["grant", "--default", "--role", "agent", "--mail", "allow"])
+        .await;
     assert!(o.status.success(), "{}", err_of(&o));
     let ws_dir = e.ws_dir();
     let u = user.to_string();
@@ -5802,6 +5870,47 @@ async fn default_grant() {
             .unwrap()
     );
     assert_eq!(ann_task_state(&e, &user, "d4").await, TaskState::Held);
+}
+
+/// 0.9.3: a machine that already ran smurg follows the new built-in default (`agent`) only where its owner
+/// never set the default: `config.json` keeps no default until `smurg grant --default` writes one, so a
+/// default the owner set (`viewer`, or any other) is kept as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_earlier_default_is_kept_and_none_follows_the_new_one() {
+    let mut e = env().await;
+    let user = admit_ann(&e).await;
+    // A first start writes no default.
+    assert_eq!(config_default(&e.home), None);
+    let st = e.api(StatusParams {}).await.unwrap();
+    assert_eq!(st.default_grant, Grant::MEMBER_DEFAULT);
+    assert_eq!(st.default_grant.role, Role::Agent);
+    // A config.json of an earlier smurg whose owner set `viewer`: kept after the update.
+    let viewer = serde_json::json!({"grant_default": {"role": "viewer", "mail": "allow"}});
+    e.restart_with(|home| std::fs::write(home.join("config.json"), viewer.to_string()).unwrap())
+        .await;
+    let st = e.api(StatusParams {}).await.unwrap();
+    assert_eq!(st.default_grant, Grant::OLD_MEMBER_DEFAULT);
+    let m = e.api(MembersParams::default()).await.unwrap();
+    let ann = m.members.iter().find(|x| x.user_id == user).unwrap();
+    assert_eq!(
+        (ann.grant.map(|g| g.role), ann.grant_is_default),
+        (Some(Role::Viewer), true)
+    );
+    // One without a default: the new one.
+    e.restart_with(|home| std::fs::write(home.join("config.json"), "{}").unwrap())
+        .await;
+    let st = e.api(StatusParams {}).await.unwrap();
+    assert_eq!(st.default_grant, Grant::MEMBER_DEFAULT);
+    // A member's own grant is never touched.
+    let o = e.cli(&["grant", "Ann", "--role", "editor"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    e.restart_with(|_| {}).await;
+    let m = e.api(MembersParams::default()).await.unwrap();
+    let ann = m.members.iter().find(|x| x.user_id == user).unwrap();
+    assert_eq!(
+        (ann.grant.map(|g| g.role), ann.grant_is_default),
+        (Some(Role::Editor), false)
+    );
 }
 
 /// Section 11: a damaged `grants.json` closes the machine's default grant (viewer, mail: ask), written
@@ -5841,9 +5950,11 @@ async fn damaged_grants_close_the_machine_default() {
             .unwrap(),
         "held after a restart"
     );
+    // Opening the mail keeps the role the closed default has (viewer): a deliberate `viewer` is never
+    // opened behind the owner's back.
     let o = e.cli(&["grant", "--default", "--mail", "allow"]).await;
     assert!(o.status.success(), "{}", err_of(&o));
-    assert_eq!(config_default(&e.home), Some(Grant::MEMBER_DEFAULT));
+    assert_eq!(config_default(&e.home), Some(Grant::OLD_MEMBER_DEFAULT));
     assert!(
         !e.d.incoming_mail(&e.ws, mail_from_ann(&e, &user, "g3", "delivered"))
             .unwrap(),
@@ -7684,6 +7795,8 @@ async fn a_registered_codex_is_woken_by_codex_queue() {
     // The owner's prompt from the app takes the same road; its conversation is read from the rollout.
     let t = e
         .api(SessionTranscriptParams {
+            workspace: None,
+            machine: None,
             session: s.id,
             after: None,
         })
@@ -7693,6 +7806,8 @@ async fn a_registered_codex_is_woken_by_codex_queue() {
     let said: Vec<&str> = t.items.iter().map(|i| i.text.as_str()).collect();
     assert_eq!(said, ["run the tests", "All green."]);
     e.api(SessionPromptParams {
+        workspace: None,
+        machine: None,
         session: s.id,
         text: "what is left?".into(),
     })
@@ -7701,11 +7816,16 @@ async fn a_registered_codex_is_woken_by_codex_queue() {
     wait_for("codex queue with the prompt", 10, || codex_calls(&bin).len() == 2).await;
     assert_eq!(
         codex_calls(&bin)[1],
-        queue_call(thread, &prompt_note(&["what is left?".to_string()], 0))
+        queue_call(
+            thread,
+            &prompt_note(&owner_prompts(&["what is left?".to_string()]), 0)
+        )
     );
     e.wait_status(&s.id, SessionStatus::Working).await;
     wait_for("the prompt to count as handed over", 5, || {
         futures_block(e.api(SessionTranscriptParams {
+            workspace: None,
+            machine: None,
             session: s.id,
             after: None,
         }))
@@ -7888,6 +8008,8 @@ async fn a_registered_antigravity_waits_for_its_stop() {
     // The owner's prompt waits too: nothing listens.
     let r = e
         .api(SessionPromptParams {
+            workspace: None,
+            machine: None,
             session: s.id,
             text: "and the docs".into(),
         })
@@ -7904,7 +8026,7 @@ async fn a_registered_antigravity_waits_for_its_stop() {
     assert_eq!(
         g.hook(&e, "Stop", stop()).await,
         serde_json::json!({"decision": "continue",
-            "reason": prompt_note(&["and the docs".to_string()], 1)})
+            "reason": prompt_note(&owner_prompts(&["and the docs".to_string()]), 1)})
     );
     let o = g.cli(&e, &["check"]).await;
     assert!(out_of(&o).contains("| hi"), "{}{}", out_of(&o), err_of(&o));
@@ -7945,7 +8067,7 @@ async fn sessions_of_other_agents_start_with_their_command() {
     })
     .await;
     let st = e.api(StatusParams {}).await.unwrap();
-    assert_eq!(st.api, API_AGENTS);
+    assert_eq!(st.api, LOCAL_API);
     assert_eq!(
         st.agents,
         [AgentKind::Claude, AgentKind::Codex, AgentKind::Antigravity]

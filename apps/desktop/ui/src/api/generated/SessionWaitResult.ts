@@ -10,6 +10,13 @@ export type SessionWaitResult = {
  */
 unread: number, 
 /**
- * The prompts its owner wrote for the session (`session.prompt`), oldest first.
+ * The prompts its owner wrote for the session (`session.prompt`), oldest first; for a caller
+ * without [`SessionWaitParams::note`] only.
  */
-prompts?: Array<string>, };
+prompts?: Array<string>, 
+/**
+ * For a caller with [`SessionWaitParams::note`]: the whole text to print, made by
+ * [`prompt_note`] (the prompts, who wrote each, and the mail note), or `None` when there is no
+ * prompt (then `unread` alone counts).
+ */
+note?: string, };

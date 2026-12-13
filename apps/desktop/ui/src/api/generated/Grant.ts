@@ -4,7 +4,7 @@ import type { Role } from "./Role";
 
 /**
  * A grant: per machine, per other member. A member without one has the machine's default grant (built
- * in: `viewer` with `mail: allow`).
+ * in since 0.9.3: `agent` with `mail: allow`).
  */
 export type Grant = { 
 /**

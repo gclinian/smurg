@@ -9,7 +9,7 @@ use smurg_proto::local::{
     InboxListResult, InboxShowParams, InboxShowResult, MachineView, MemberView, MembersResult,
     RemovedMachineView, SettingsResult, SettingsSetParams,
 };
-use smurg_proto::types::{Grant, GrantView, InboxAnswer, MailPolicy, Role};
+use smurg_proto::types::{Grant, GrantView, InboxAnswer, MailPolicy};
 use std::sync::Arc;
 
 enum After {
@@ -237,6 +237,7 @@ impl Daemon {
             machine: self.machine_id(),
             grant,
             own: false,
+            conversations: Some(self.settings().share_conversations),
         }));
         for h in self.peer_handles(ws) {
             if theirs.contains(&h.machine) && h.out.try_send(ev.clone()).is_err() {
@@ -288,14 +289,9 @@ impl Daemon {
     }
 
     /// `grant.default`: the machine's default grant for members without a grant of their own, in every
-    /// workspace (stored in `config.json`). It is never `agent`. Every peer is told its grant again.
+    /// workspace (stored in `config.json`; left out there, [`Grant::MEMBER_DEFAULT`], which is `agent`
+    /// since 0.9.3). Every peer is told its grant again.
     pub(crate) fn grant_default(&self, p: GrantDefaultParams) -> ApiResult<GrantDefaultResult> {
-        if p.role == Some(Role::Agent) {
-            return Err(ApiError::bad(
-                "the default cannot be agent: typing into your terminals needs a grant per member \
-                 (smurg grant <member> --role agent)",
-            ));
-        }
         if p.role.is_none() && p.mail.is_none() {
             return Ok(GrantDefaultResult {
                 grant: self.settings().grant_default,
@@ -332,6 +328,7 @@ impl Daemon {
         let before = self.settings();
         let s = if p.auto_register.is_some()
             || p.approve_messages.is_some()
+            || p.share_conversations.is_some()
             || p.own_computers.is_some()
             || p.default_agent.is_some()
             || p.default_agent_auto
@@ -342,6 +339,9 @@ impl Daemon {
                 }
                 if let Some(on) = p.approve_messages {
                     cfg.approve_messages = Some(on);
+                }
+                if let Some(on) = p.share_conversations {
+                    cfg.share_conversations = Some(on);
                 }
                 if let Some(policy) = p.own_computers {
                     cfg.own_computers = Some(policy);
@@ -360,10 +360,20 @@ impl Daemon {
             self.own_changed();
             self.computers_changed();
         }
+        if s.share_conversations != before.share_conversations {
+            // Every member's machines learn whether they may read the conversations here (their grant
+            // view says it); a member's prompt that waits is not handed over while it is off.
+            for ws in self.workspace_ids() {
+                for h in self.peer_handles(&ws) {
+                    h.mark_dirty(crate::peers::Dirty::Grants);
+                }
+            }
+        }
         Ok(SettingsResult {
             default_grant: s.grant_default,
             auto_register: s.auto_register,
             approve_messages: s.approve_messages,
+            share_conversations: s.share_conversations,
             own_computers: s.own_computers,
             default_agent: s.default_agent,
         })

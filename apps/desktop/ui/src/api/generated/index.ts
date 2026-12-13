@@ -113,6 +113,7 @@ export type * from "./OwnPolicy";
 export type * from "./OwnWorkspace";
 export type * from "./Presence";
 export type * from "./PresenceEvent";
+export type * from "./PromptAuthor";
 export type * from "./RemovedMachineView";
 export type * from "./Request";
 export type * from "./RequestId";

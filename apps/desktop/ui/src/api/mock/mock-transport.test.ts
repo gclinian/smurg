@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { base64ToText, fromBase64, textToBase64, toBase64 } from '../base64.ts';
 import { TransportError } from '../transport.ts';
-import { M } from './fixtures.ts';
+import { M, OWN_SESSION } from './fixtures.ts';
 import { MockTransport } from './mock-transport.ts';
 
 const connected = async () => {
@@ -85,11 +85,10 @@ describe('the mock daemon applies the rules the screens depend on', () => {
     expect(mock.tasks.find((t) => t.id === 't_00000000000000a3')?.state).toBe('running');
   });
 
-  it('keeps a default grant for members without their own, never agent; a reset follows it again', async () => {
+  it('keeps a default grant for members without their own, agent out of the box; a reset follows it again', async () => {
     const mock = await connected();
-    expect((await mock.request('members', {})).default_grant).toEqual({ role: 'viewer', mail: 'allow' });
-    await expect(mock.request('grant.default', { role: 'agent' })).rejects.toMatchObject({ code: 'bad_request' });
-    expect(await mock.request('grant.default', { mail: 'ask' })).toEqual({ grant: { role: 'viewer', mail: 'ask' } });
+    expect((await mock.request('members', {})).default_grant).toEqual({ role: 'agent', mail: 'allow' });
+    expect(await mock.request('grant.default', { role: 'viewer', mail: 'ask' })).toEqual({ grant: { role: 'viewer', mail: 'ask' } });
     const sofia = () => mock.roster.find((m) => m.user_id === 'u_sofia')!;
     expect(sofia()).toMatchObject({ grant: { role: 'viewer', mail: 'ask' }, grant_is_default: true });
     // A partial set fills the other field from the effective grant, and the grant is her own from then on.
@@ -106,7 +105,7 @@ describe('the mock daemon applies the rules the screens depend on', () => {
     const mock = await connected();
     const status = await mock.request('status', {});
     expect([status.auto_register, status.approve_messages]).toEqual([true, true]);
-    expect(await mock.request('settings.set', { approve_messages: false })).toEqual({ default_grant: { role: 'viewer', mail: 'allow' }, auto_register: true, approve_messages: false, own_computers: 'allow' });
+    expect(await mock.request('settings.set', { approve_messages: false })).toEqual({ default_grant: { role: 'agent', mail: 'allow' }, auto_register: true, approve_messages: false, share_conversations: true, own_computers: 'allow' });
     expect(await mock.request('settings.set', {})).toMatchObject({ auto_register: true, approve_messages: false });
     expect((await mock.request('status', {})).approve_messages).toBe(false);
   });
@@ -168,5 +167,15 @@ describe('the mock daemon applies the rules the screens depend on', () => {
     expect(list.entries.map((e) => e.path)).not.toContain('src/util');
     await expect(mock.request('files.create', { machine: M.ravi, file: { path: 'x.ts' } })).rejects.toMatchObject({ code: 'forbidden' });
     await expect(mock.request('files.create', { file: { path: '../x.ts' } })).rejects.toMatchObject({ code: 'bad_request' });
+  });
+
+  it('serves another computer’s conversation by what its hello says: read with any role, prompts with agent', async () => {
+    const mock = await connected();
+    mock.sessions[M.ravi] = [{ ...mock.sessions[M.ianLaptop]!.find((x) => x.id === OWN_SESSION)!, id: 's_3c00000000000002', machine: M.ravi }];
+    const at = { session: 's_3c00000000000002', machine: M.ravi };
+    expect((await mock.request('session.transcript', at)).prompts).toEqual([]);
+    await expect(mock.request('session.prompt', { ...at, text: 'hi' })).rejects.toMatchObject({ code: 'forbidden', message: expect.stringMatching(/smurg grant Ian --role agent$/) });
+    mock.roster.find((m) => m.name === 'Ravi')!.machines[0]!.grants_for_you!.conversations = false;
+    await expect(mock.request('session.transcript', at)).rejects.toMatchObject({ code: 'forbidden', message: expect.stringMatching(/share_conversations is off/) });
   });
 });

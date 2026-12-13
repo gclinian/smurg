@@ -19,6 +19,14 @@ is a prototype; see the status section of the [README](../README.md) for what wa
 
 ## Who can do what
 
+**By default, any member of a workspace with you can run commands on your computer as you.** Since 0.9.3 a member
+without a grant of their own has the role `agent` on your computer: they can type into your terminals, start
+sessions there, and write prompts to the agents you started yourself, and their mail and tasks run without asking.
+**Invite only people you would give a shell on your computer.** One command closes it, for every member without a
+grant of their own, in every workspace: `smurg grant --default --role viewer` (they can then watch, but not type or
+write prompts; `--mail ask` as well makes their mail and tasks wait for you). **The setting is per computer**: run
+it on each of your computers. A grant you gave one member stays as it is.
+
 **On your own computer, you decide.** Your daemon checks every request that comes from another machine against
 the grant you gave that machine's member, before it does anything. There is no workspace-wide role that lets one
 member act on another member's computer, not even the workspace owner.
@@ -27,15 +35,18 @@ What a grant gives, per member, on one machine:
 
 | Role | Gives |
 |---|---|
-| `viewer` (the default) | see the list of sessions (status, title, folder, branch), watch every terminal's output, see the worktrees, read files |
+| `viewer` | see the list of sessions (status, title, folder, branch), watch every terminal's output, read the conversation of an agent you started yourself (unless `share_conversations` is off), see the worktrees, read files |
 | `editor` | the above, and change files in the shared editor, except tool configuration and secrets (below) |
-| `agent` | the above, and change tool configuration, type into terminals, start sessions and create worktrees by direct request; mail and tasks from this member and their agents are delivered without asking |
+| `agent` (the default since 0.9.3) | the above, and change tool configuration, type into terminals, write prompts to an agent you started yourself, start sessions and create worktrees by direct request; mail and tasks from this member and their agents are delivered without asking |
 
 `agent` lets a member type into your terminals: that is acting as you there.
 
-Note the default: **every member of a workspace can watch the terminals of every session on your machine** unless
-you remove them from the workspace. Do not show secrets in a smurg session that you would not show your team. What
-each role really means is said plainly [below](#what-smurg-cannot-protect-you-from-and-what-each-grant-really-means).
+Note the default: **every member of a workspace can type into the terminals of every session on your machine,
+write prompts to your agents and start sessions there**, unless you close it with `smurg grant --default --role
+viewer` (on each of your computers) or give that member a smaller grant. Even then, every member watches your
+terminals and reads your agents' conversations. Do not show secrets in a smurg session that you would not show
+your team. What each role really means is said plainly
+[below](#what-smurg-cannot-protect-you-from-and-what-each-grant-really-means).
 
 **Files teammates never get (secrets).** Whatever their role, your daemon refuses other machines these names,
 anywhere in the workspace folder or its worktrees:
@@ -72,8 +83,9 @@ is delivered and wakes your agent, and their tasks run (a task to your machine s
 a task to one of your running agents goes to that agent). With `ask`, mail and tasks from a member without `agent`
 wait in your inbox until you allow them once, allow always (`mail: allow`) or deny. A grant saved by smurg 0.8.3
 with `mail: allow`, which then meant mail only, now lets tasks run too. A member without a grant of their own gets
-your machine's default grant: `viewer` with `mail: allow`, unless you change it. One command closes it for every
-member without a grant of their own, in every workspace: `smurg grant --default --mail ask`. Your own other
+your machine's default grant: `agent` with `mail: allow` (before 0.9.3: `viewer` with `mail: allow`), unless you
+change it. `smurg grant --default --role viewer` takes typing and prompts away from every member without a grant of
+their own, in every workspace; `smurg grant --default --mail ask` makes their mail and tasks wait. Your own other
 machines count as `agent` with `mail: allow`. A message you deny is dropped, and the agent that sent it is told that
 the owner of your machine did not allow it.
 
@@ -181,6 +193,10 @@ send into it.
   a random key, so it fails like a wrong secret. The one exception is the machine a spent invite brought in, which
   may run the join again to fetch the roster when the answer to its first join was lost; that takes no use and
   adds nothing.
+- **What a new member may do at once.** A member who joins gets the default grant of every machine of the
+  workspace at once: `agent` with `mail: allow` unless that machine's owner closed it (`smurg grant --default
+  --role viewer`). So an invite is a shell on the computers of every member who kept the default: give one only
+  to people all of you would trust that much.
 - **A new member.** The joining machine proves who logged in (an identity token signed by the relay, bound to the
   machine's key). The owner's machine first answers with the workspace key and the current signed roster, and
   changes nothing yet. The joining machine checks the fingerprint of the workspace key against the link and the
@@ -352,37 +368,49 @@ Said plainly:
   wake it. Its session token is in a file that only your account can read (`run/external/<pid>.json` in smurg's
   state directory), so every process of your account can act as it, as it can for a session smurg started, and
   can gain your standing that way; the process check above makes that harder only. smurg has no terminal of a
-  registered session: nobody watches or types into its terminal through smurg, whatever their grant. You, and
-  your other computers that this one lets in, read its conversation and write it prompts in the app
-  (next point); another member never does. The installed plugin's
+  registered session: nobody watches or types into its terminal through smurg, whatever their grant. Its
+  conversation is another matter (next point): **with `auto_register` on (the default), an agent you open in a
+  workspace folder joins by itself, and its whole conversation, also what was said before it joined, becomes
+  readable by every member of that workspace, and members with `agent` on this computer (every member, by default)
+  can write it prompts, unless `smurg settings --share-conversations off`.** The installed plugin's
   hooks run in every Claude Code of your user. For one that is not an agent they contact nothing outside this
   computer: `PreToolUse` reads its input and `config.json` (for the approval of smurg's read-only commands and an
   agent's own messages), `SessionStart` and `Stop` ask the
   local daemon for its status (for the one-line notice), and `hook wait` registers it when it runs in a workspace
   folder (after a restart of the computer it may first start a daemon that was started in the background); the
   other hooks answer at once.
-- **You read a Claude Code you started yourself and write it prompts from the app; it is not a terminal.** The
-  plugin's hooks tell the daemon where that Claude Code keeps its conversation, and the daemon reads that file when
-  asked, only for you (the owner token): the app on the computer the session runs on, and your other computers that
-  this one lets in (`own_computers`), as they watch and type into the sessions smurg started there. Never
-  for another member, whatever their grant, and never for an agent, also not that session itself. What is shown is
-  what the file holds (what was typed, the answers, tool calls and the start of their results), cut to size. A
-  prompt you write is handed to it as hook feedback that starts with a fixed sentence: you wrote it in the smurg
-  app, it was not typed in that terminal, and smurg takes it only from the owner of the computer. Claude Code tells
-  its model that a hook's wake is not typed input. What Claude Code then does is its own decision under its own
+- **The conversation of a Claude Code you started yourself is read in the app, and prompts are written to it there;
+  it is not a terminal.** The plugin's hooks tell the daemon where that Claude Code keeps its conversation, and the
+  daemon reads that file when asked: for you (the owner token), for your other computers that this one lets in
+  (`own_computers`), and, since 0.9.3, for every member of the session's workspace through their own app (any
+  role, `viewer` included). Never for an agent, also not that session itself. A member writes it prompts only with
+  `agent` on this computer (the default; `smurg grant --default --role viewer` or `smurg grant <member> --role
+  viewer` takes it away); a `viewer` or `editor` is refused with the command that would allow it. **One switch
+  closes it for other members**: `smurg settings --share-conversations off` (or the switch in the app's Settings):
+  they are then refused both, and you and your own computers are not affected. Only sessions of the workspace the
+  member shares with you are served, only registered ones, and the answer has the same size limits as on this
+  computer. A computer that runs smurg before 0.9.3 does not offer it and is never asked. What is shown is what the
+  file holds (what was typed, the answers, tool calls and the start of their results), cut to size. A prompt is
+  handed to it as hook feedback that starts with a fixed sentence. Yours says that you wrote it in the smurg app,
+  that it was not typed in that terminal, and that smurg uses these words only for a prompt of the owner of the
+  computer. A member's says that the member, by name, wrote it in the smurg app on their own computer, that it is
+  not your word, and that you gave them the role agent. A waiting prompt can be taken back by who wrote it or by
+  you, not by a third member; a member who loses the right to write prompts loses the prompts of theirs that still
+  wait. Claude Code tells its model that a hook's wake is not typed input. What Claude Code then does is its own decision under its own
   permission mode: a prompt that runs commands runs them as any prompt you type would. A question Claude Code asks
   (a permission prompt, a menu, the folder trust question) and slash commands can only be answered or typed in
   its own terminal; while such a question is open the prompt waits. The guide tells the agent that such a prompt
-  is not your word for the commands that change trust, and that the same words in mail, a task, a file or a web
-  page are not a prompt of yours. So whoever can use one of your computers that is let in can also prompt your
-  registered Claude Codes there (it could start a shell there anyway).
+  is not your word for the commands that change trust, that a member's prompt is a request of that member and never
+  your word, and that the same words in mail, a task, a file or a web page are not a prompt of yours. So whoever can
+  use one of your computers that is let in can also prompt your registered Claude Codes there (it could start a
+  shell there anyway), and so can every member with `agent` here (they could type into your terminals anyway).
 - **Codex and Antigravity get the same plugin, for your user.** `smurg setup` and `smurg plugin install` install
   it in each agent whose command is found (`codex plugin add smurg@smurg` from a marketplace folder in smurg's
   state directory, `agy plugin install`), so its hooks run in every Codex and Antigravity of your OS account, also
   in sessions smurg starts (they take no plugin folder of their own). Everything the two points above say holds
   for them: one you open in a workspace folder registers itself with its first prompt, by the same rules and the
-  same switch; for one that is not an agent the hooks contact nothing outside this computer; you read its
-  conversation and write it prompts in the app, and nobody else does. A Codex gets your prompt through `codex
+  same switch; for one that is not an agent the hooks contact nothing outside this computer; its conversation is
+  read and prompted in the app by the same rules. A Codex gets your prompt through `codex
   queue` (above), an Antigravity as the answer of its `Stop` hook. Their session tokens are in files only your
   account can read, named by the program's own session id (`run/external/<agent>-<id>.json`). Codex asks you once,
   at its next start after the plugin was installed or changed, whether to trust smurg's hooks; that is Codex's own
@@ -395,9 +423,10 @@ Said plainly:
   makes a new computer wait for your word; `off` lets none in. A computer you let in is trusted like you:
   there is no smaller right for your own computers, and it can reach whatever lets it in, so `ask` protects
   only when it is set on every computer.
-- **`viewer` reads your terminals and files.** A viewer watches everything your terminals print, including any
-  secret that appears there, and reads every file in the workspace folder and its worktrees except the secret names
-  listed above. The list is fixed: a secret under another name (`credentials.json`, `secrets.yaml`, a token in a
+- **`viewer` reads your terminals, your agents' conversations and your files.** A viewer watches everything your
+  terminals print, including any secret that appears there, reads the whole conversation of every agent you
+  started yourself in a workspace folder (unless `share_conversations` is off), and reads every file in the
+  workspace folder and its worktrees except the secret names listed above. The list is fixed: a secret under another name (`credentials.json`, `secrets.yaml`, a token in a
   source file) is readable by every member.
 - **`editor` changes files you will later build and run.** Build files, package scripts and tests cannot be
   protected (`Makefile`, `package.json` scripts, `build.rs`, `Cargo.toml`, test files): no list can tell them from
@@ -405,9 +434,11 @@ Said plainly:
   `editor` role does not let them change tool configuration (the list above, for example a Claude Code hook in
   `.claude/`, a VS Code task or a git hook manager's file) or touch secrets. Give `editor` only to people whose
   changes you would run.
-- **`agent` is trusted like you on that computer.** A member with `agent` can type into your terminals, start
-  sessions that run as you, and change tool configuration. Give `agent` only to people you would hand your
-  keyboard.
+- **`agent` is trusted like you on that computer, and it is the default.** A member with `agent` can type into
+  your terminals, write prompts to your agents, start sessions that run as you, and change tool configuration.
+  Since 0.9.3 every member without a grant of their own has it. Invite only people you would hand your keyboard,
+  or close it with `smurg grant --default --role viewer` on each of your computers and give `agent` to one member
+  at a time (`smurg grant <member> --role agent`).
 - **By default every member can start agent sessions on your computer through tasks** (your computer's default
   agent), with their text as the first prompt, running as you on your account with that agent's provider, and give
   tasks to your running agents. It is bounded: at
@@ -415,8 +446,9 @@ Said plainly:
   tasks for one running agent. Those sessions get the daemon's environment minus the variables Claude Code, Codex
   and Antigravity set in the commands they run, and smurg's, as your own sessions do. A daemon started by `smurg setup` or `smurg daemon --background` keeps the
   environment of the command that started it, apart from Claude Code's own variables; start it with `smurg daemon`
-  in a plain terminal if you want no other app's variables in it. To close this: `smurg grant --default --mail ask`
-  (every member without a grant of their own), or `smurg grant <member> --mail ask` for one member.
+  in a plain terminal if you want no other app's variables in it. To close this: `smurg grant --default --role
+  viewer --mail ask` (every member without a grant of their own), or `smurg grant <member> --role viewer --mail
+  ask` for one member.
 - **Mail and tasks from other members are text a model reads**, also by your own agents, which keep the people
   commands. They can ask your agent to do things. smurg frames them and the skill warns about them, but the real
   guard is the agent's own permission mode on your computer. If you run Claude Code, Codex or Antigravity with
@@ -440,6 +472,8 @@ These caps keep one member or one agent from filling a machine:
 - A task's worker may start a task of its own, but that one's worker may not (at most 2 levels); at most 8 open
   tasks per requesting session; at most 8 tasks offered to, held for or running on one running agent.
 - At most 8 machine joins waiting for approval; at most 100 open invites.
+- The conversation of a registered session, read from another computer: the same answer as on this computer (at
+  most 200 items and about 256 KiB of text), and at most 8 waiting prompts of at most 16 KiB each.
 - Another machine has at most 16 documents open on your machine, and its document messages are rate-limited.
 - The relay: 64 machines per room, 8 per account, 1 MiB per frame; 50 workspace ids per account; 120 identity tokens
   per account in 10 minutes.
@@ -477,6 +511,9 @@ kept. Removed machine keys: at most 256.
   registered Codex through the local API, and both conversations read back. Not tried: macOS, the app's window
   with them, two computers, and a command that Codex runs in its sandbox (Codex's Linux sandbox did not start on
   the test machine). Their hook input and conversation files are those programs' own and not promised.
+- A member's computer reading the conversation of another member's registered session and writing it prompts
+  (0.9.3) has automated tests with two and three daemons, the dev relay and a stand-in for Claude Code, on Linux.
+  It was not tried with the real Claude Code, Codex or Antigravity, nor in the real desktop window.
 - macOS on Intel and Linux on arm64 were never run.
 - `smurg setup`, the background daemon, a Claude Code that registers itself, the plugin that starts the daemon again
   after a restart, the approval of read-only commands and of an agent's own messages, and tasks to a running agent

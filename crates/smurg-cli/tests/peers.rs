@@ -470,10 +470,14 @@ async fn team(r: &RelayHandle) -> (Node, Node) {
     (a, b)
 }
 
-/// `owner` sets `mail: ask` for `member` (whose machine is `theirs`): mail and tasks from them wait in
-/// the inbox again; returns once their machine knows it (the `Grants` push).
+/// `owner` gives `member` (whose machine is `theirs`) the role `viewer` with `mail: ask`: mail and tasks
+/// from them wait in the inbox again, and they may watch but not type (the built-in default is `agent`
+/// since 0.9.3, and `agent` delivers mail whatever the mail setting); returns once their machine knows it
+/// (the `Grants` push).
 async fn ask_first(owner: &Node, member: &str, theirs: &Node) {
-    owner.grant(member, None, Some(MailPolicy::Ask)).await;
+    owner
+        .grant(member, Some(Role::Viewer), Some(MailPolicy::Ask))
+        .await;
     let m = owner.d.machine_id();
     wait_for("the member's machine knows it is asked first", 20, || {
         futures_block(theirs.api(MembersParams::default()))
@@ -481,7 +485,16 @@ async fn ask_first(owner: &Node, member: &str, theirs: &Node) {
             .members
             .iter()
             .flat_map(|x| &x.machines)
-            .any(|x| x.machine_id == m && x.grants_for_you.is_some_and(|g| g.grant.mail == MailPolicy::Ask))
+            .any(|x| {
+                x.machine_id == m
+                    && x.grants_for_you.is_some_and(|g| {
+                        g.grant
+                            == Grant {
+                                role: Role::Viewer,
+                                mail: MailPolicy::Ask,
+                            }
+                    })
+            })
     })
     .await;
 }
@@ -1321,7 +1334,13 @@ async fn tasks_across_machines() {
     .unwrap();
     let m = a.api(MembersParams::default()).await.unwrap();
     let bob = m.members.iter().find(|x| x.name == "Bob").unwrap();
-    assert_eq!(bob.grant, Some(Grant::MEMBER_DEFAULT));
+    assert_eq!(
+        bob.grant,
+        Some(Grant {
+            role: Role::Viewer,
+            mail: MailPolicy::Allow
+        })
+    );
     assert!(!bob.grant_is_default, "always stores Bob's own grant");
     b.wait_output(&b1.id, "Task succeeded: fix-it").await;
     b.wait_output(&b1.id, "all-good-here").await;
@@ -1740,6 +1759,7 @@ async fn hostile_peer_is_refused_and_others_are_unaffected() {
         machine: am,
         grant: Grant::default(),
         own: false,
+        conversations: None,
     };
     m.send_msg(&mut ch, am, &PeerMsg::Hello(Hello::new(fake_roster, gv)))
         .await;
@@ -1767,6 +1787,8 @@ async fn hostile_peer_is_refused_and_others_are_unaffected() {
         }),
     )
     .unwrap();
+    // Eve may watch, not type (the built-in default would let her type: `agent` since 0.9.3).
+    a.grant("Eve", Some(Role::Viewer), None).await;
     e.presence().await;
     let mut ch = e.handshake(am).await;
     // Alice knows the key: her hello comes first
@@ -1775,11 +1797,19 @@ async fn hostile_peer_is_refused_and_others_are_unaffected() {
             break h;
         }
     };
-    assert_eq!(hello.grants_for_you.grant, Grant::MEMBER_DEFAULT);
+    assert_eq!(
+        hello.grants_for_you.grant,
+        Grant {
+            role: Role::Viewer,
+            mail: MailPolicy::Allow
+        }
+    );
+    assert_eq!(hello.grants_for_you.conversations, Some(true));
     let gv = GrantView {
         machine: e.me,
         grant: Grant::default(),
         own: false,
+        conversations: None,
     };
     e.send_msg(&mut ch, am, &PeerMsg::Hello(Hello::new(hello.roster.clone(), gv)))
         .await;
@@ -1841,7 +1871,7 @@ async fn hostile_peer_is_refused_and_others_are_unaffected() {
     };
     let res = ask(&mut e, &mut ch, PeerReq::TaskUpdate(up)).await;
     assert_eq!(res.unwrap_err().code, smurg_proto::ErrorCode::Forbidden);
-    // typing without the grant
+    // typing with the role viewer
     let res = ask(
         &mut e,
         &mut ch,
@@ -1853,7 +1883,7 @@ async fn hostile_peer_is_refused_and_others_are_unaffected() {
     .await;
     assert_eq!(res.unwrap_err().code, smurg_proto::ErrorCode::Forbidden);
     // honest mail from Eve's own agent is taken (and held: Alice set Eve to mail: ask)
-    a.grant("Eve", None, Some(MailPolicy::Ask)).await;
+    a.grant("Eve", Some(Role::Viewer), Some(MailPolicy::Ask)).await;
     let res = ask(
         &mut e,
         &mut ch,
@@ -2253,7 +2283,9 @@ async fn files_and_shared_documents_across_machines() {
     .await
     .unwrap();
 
-    // Bob (viewer, the default) lists and reads Alice's files; the secret rule hides .env and .ssh
+    // Bob (viewer, as Alice set it: the built-in default is agent) lists and reads Alice's files; the
+    // secret rule hides .env and .ssh
+    a.grant("Bob", Some(Role::Viewer), None).await;
     let list = bc
         .call(
             FilesListParams {
@@ -2722,6 +2754,7 @@ impl Raw {
             machine: self.me,
             grant: Grant::default(),
             own: false,
+            conversations: None,
         };
         let mut mine = Hello::new(hello.roster.clone(), gv);
         if !features {
@@ -2775,7 +2808,7 @@ async fn eve(r: &RelayHandle, a: &Node) -> (Raw, Channel, UserId) {
 async fn eve_with(r: &RelayHandle, a: &Node, features: bool) -> (Raw, Channel, UserId) {
     let mut e = Raw::connect(r, &dev_token(r, "Eve").await, a.ws()).await;
     let user = admit_eve(a, &e);
-    a.grant("Eve", None, Some(MailPolicy::Ask)).await;
+    a.grant("Eve", Some(Role::Viewer), Some(MailPolicy::Ask)).await;
     e.presence().await;
     let (ch, _) = e.up_with(a.d.machine_id(), features).await;
     let em = e.me;
@@ -3677,7 +3710,8 @@ async fn owner_chain_across_own_machines() {
 }
 
 /// Section 3 rule 2: a change of the machine's default grant reaches every peer (`Grants`): Bob's
-/// `agents` then says that mail to Alice's agents is held; `always` opens it for Bob again.
+/// `agents` then says that mail to Alice's agents is held; `always` opens it for Bob again (his own grant
+/// keeps the role `viewer` it had from the default then, and gets `mail: allow`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn default_grant_reaches_the_peer() {
     let r = relay().await;
@@ -3694,9 +3728,11 @@ async fn default_grant_reaches_the_peer() {
     };
     wait_for("Alice's agent, delivered", 30, || held_on_b() == Some(false)).await;
 
+    // The one command that closes the default (`smurg grant --default --role viewer`), with mail held
+    // too: with the role `agent` (the built-in default) mail is delivered whatever the mail setting.
     let g = a
         .api(GrantDefaultParams {
-            role: None,
+            role: Some(Role::Viewer),
             mail: Some(MailPolicy::Ask),
         })
         .await
@@ -4711,15 +4747,13 @@ async fn setup_from_nothing() {
     line(&said, "todo workspace: none on this computer");
     line(&said, "skip agent: not inside an agent");
     line(&said, "skip wake: not inside an agent");
-    // It speaks to the person who runs it, not to an agent.
+    // It says plainly what members may do here (the built-in default, `agent`) and the one command that
+    // closes it.
     let default = line(
         &said,
-        "ok default: members without a grant of their own: viewer, mail allow",
+        "ok default: members of your workspaces can watch and type into the sessions on this computer and send its agents prompts (to close it: ",
     );
-    assert!(
-        default.contains("(to make them wait for you: ") && default.ends_with(" grant --default --mail ask)"),
-        "{default}"
-    );
+    assert!(default.ends_with(" grant --default --role viewer)"), "{default}");
     line(&said, "ready: no");
     let next = line(&said, "Next: ");
     assert!(next.contains(&format!("confirm the code {code}")), "{next}");
@@ -4776,7 +4810,10 @@ async fn setup_from_nothing() {
     line(&said, "note workspace: p (");
     line(&said, "done agent: s-box/sam");
     line(&said, "note wake: checked on the next smurg setup");
-    assert!(said.contains("(to make them wait for your user: "), "{said}");
+    assert!(
+        said.contains("ok default: members of your user's workspaces can watch and type into the sessions on this computer"),
+        "{said}"
+    );
     // Not ready yet: whether smurg can wake it shows on the next run, which the `Next:` line asks for.
     line(&said, "ready: no");
     assert!(line(&said, "Next: ").ends_with("setup"), "{said}");
@@ -5605,6 +5642,7 @@ impl Node {
             .api(SettingsSetParams {
                 auto_register: None,
                 approve_messages: None,
+                share_conversations: None,
                 own_computers: Some(policy),
                 default_agent: None,
                 default_agent_auto: false,
@@ -5948,6 +5986,8 @@ async fn one_computer_uses_another_of_its_account() {
         .call_via(
             bm,
             SessionTranscriptParams {
+                workspace: None,
+                machine: None,
                 session: reg.id,
                 after: None,
             },
@@ -5961,6 +6001,8 @@ async fn one_computer_uses_another_of_its_account() {
         .call_via(
             bm,
             SessionPromptParams {
+                workspace: None,
+                machine: None,
                 session: reg.id,
                 text: "written on a".into(),
             },
@@ -5972,7 +6014,7 @@ async fn one_computer_uses_another_of_its_account() {
     let told = hook(HookEvent::Stop).await;
     assert_eq!(
         told.stop_context,
-        Some(prompt_note(&["written on a".to_string()], 0))
+        Some(prompt_note(&owner_prompts(&["written on a".to_string()]), 0))
     );
     drop(own);
 
@@ -6694,5 +6736,382 @@ async fn a_socket_in_the_accounts_room_must_show_whose_computer_it_is() {
 
     drop(x);
     drop(a);
+    r.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Section 7a: the conversation of a registered session, for the other members of the workspace
+
+/// An agent its person started on a machine and registered there (a stand-in process), with a
+/// conversation file its hooks name.
+struct Registered {
+    _process: KillOnDrop,
+    id: smurg_proto::ids::SessionId,
+    link: ExternalLink,
+    conv: PathBuf,
+    sock: PathBuf,
+}
+
+impl Registered {
+    /// Registers a stand-in process on `n` as the agent `name`, writes one line it said, and sends
+    /// one hook that names the conversation file.
+    async fn on(n: &Node, name: &str, said: &str) -> Registered {
+        let process = KillOnDrop(std::process::Command::new("sleep").arg("600").spawn().unwrap());
+        let id = n
+            .api(SessionRegisterParams {
+                workspace: None,
+                cwd: n.proj.to_string_lossy().into_owned(),
+                name: Some(name.into()),
+                title: None,
+                claude_pid: process.0.id(),
+                agent: None,
+                agent_session: None,
+                auto: false,
+            })
+            .await
+            .unwrap()
+            .session
+            .id;
+        let conv = n.home.join(format!("{name}.jsonl"));
+        std::fs::write(
+            &conv,
+            format!(
+                "{}\n",
+                serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": said}]}})
+            ),
+        )
+        .unwrap();
+        let link: ExternalLink = serde_json::from_slice(
+            &std::fs::read(n.home.join(format!("run/external/{}.json", process.0.id()))).unwrap(),
+        )
+        .unwrap();
+        let reg = Registered {
+            _process: process,
+            id,
+            link,
+            conv,
+            sock: n.home.join("run/daemon.sock"),
+        };
+        reg.hook(HookEvent::UserPromptSubmit).await;
+        reg
+    }
+
+    /// One hook of the agent, as its plugin sends it.
+    async fn hook(&self, event: HookEvent) -> HookResult {
+        Client::connect(&self.sock)
+            .await
+            .call(
+                HookParams {
+                    event,
+                    payload: HookPayload {
+                        transcript_path: Some(self.conv.to_string_lossy().into_owned()),
+                        ..Default::default()
+                    },
+                },
+                Auth::Session {
+                    session: self.link.session,
+                    token: self.link.token.clone(),
+                },
+            )
+            .await
+            .unwrap()
+    }
+}
+
+impl Node {
+    /// `session.transcript` of a session on machine `m`.
+    async fn read_on(
+        &self,
+        m: MachineId,
+        s: smurg_proto::ids::SessionId,
+    ) -> Result<SessionTranscriptResult, ErrorBody> {
+        self.api(SessionTranscriptParams {
+            workspace: None,
+            machine: Some(m),
+            session: s,
+            after: None,
+        })
+        .await
+    }
+
+    /// `session.prompt` for a session on machine `m`.
+    async fn prompt_on(
+        &self,
+        m: MachineId,
+        s: smurg_proto::ids::SessionId,
+        text: &str,
+    ) -> Result<SessionPromptResult, ErrorBody> {
+        self.api(SessionPromptParams {
+            workspace: None,
+            machine: Some(m),
+            session: s,
+            text: text.into(),
+        })
+        .await
+    }
+
+    /// `session.prompt.drop` for a session on machine `m`.
+    async fn drop_on(
+        &self,
+        m: MachineId,
+        s: smurg_proto::ids::SessionId,
+        id: u64,
+    ) -> Result<SessionPromptResult, ErrorBody> {
+        self.api(SessionPromptDropParams {
+            workspace: None,
+            machine: Some(m),
+            session: s,
+            id,
+        })
+        .await
+    }
+
+    /// Waits until this machine knows what machine `m` lets it do (the grant view of its hello or of
+    /// a `Grants` push).
+    async fn wait_view(&self, m: MachineId, what: &str, f: impl Fn(&GrantView) -> bool) {
+        wait_for(what, 20, || {
+            futures_block(self.api(MembersParams::default()))
+                .unwrap()
+                .members
+                .iter()
+                .flat_map(|x| &x.machines)
+                .any(|x| x.machine_id == m && x.grants_for_you.as_ref().is_some_and(&f))
+        })
+        .await;
+    }
+}
+
+/// Section 7a: another member reads the conversation of a registered session with any role (the default
+/// `agent` included), writes it a prompt with the role `agent` only, and the prompt is handed over under
+/// the sentence that names that member; only its writer or the computer's owner takes it back; a prompt
+/// of a member who lost the role is not handed over; `share_conversations` off closes both and the owner
+/// still reads. The built-in default lets a new member type into a terminal too, without any grant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn members_read_and_prompt_a_registered_session() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let c = node("c-box").await;
+    c.login(&r, "Carol").await;
+    let inv = a.invite(1).await;
+    c.join(&inv.link).await.unwrap();
+    connected(&a, &c).await;
+    let am = a.d.machine_id();
+    let reg = Registered::on(&a, "own", "said on a").await;
+
+    // Out of the box Bob has the role agent on Alice's machine and is told that it shares conversations.
+    b.wait_view(am, "b learns what a lets it do", |g| {
+        g.grant == Grant::MEMBER_DEFAULT && g.conversations == Some(true) && !g.own
+    })
+    .await;
+    // He types into Alice's terminal without any grant command.
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+    b.api(SessionInputParams {
+        workspace: None,
+        machine: Some(am),
+        session: a1.id,
+        data: Base64Bytes::new(b"run: echo typed-by-$((6*7))-bob\r".to_vec()),
+    })
+    .await
+    .unwrap();
+    a.wait_output(&a1.id, "typed-by-42-bob").await;
+
+    // He reads the conversation and writes a prompt; it says who wrote it.
+    let t = b.read_on(am, reg.id).await.unwrap();
+    assert_eq!(t.items.len(), 1, "{t:?}");
+    assert_eq!(t.items[0].text, "said on a");
+    let p = b.prompt_on(am, reg.id, "from bob").await.unwrap();
+    let bob_prompt = p.prompts.last().unwrap().clone();
+    let from = bob_prompt
+        .from
+        .clone()
+        .expect("a member's prompt names its writer");
+    assert_eq!(from.name, "Bob");
+    // Carol, another member, cannot take Bob's prompt back; Bob can.
+    let e = c.drop_on(am, reg.id, bob_prompt.id).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden, "{e:?}");
+    assert!(e.message.contains("only who wrote a prompt"), "{e:?}");
+    let left = b.drop_on(am, reg.id, bob_prompt.id).await.unwrap();
+    assert!(left.prompts.is_empty(), "{left:?}");
+
+    // Bob writes again, Alice writes on her own machine; the end of the agent's turn hands both over, each
+    // under the sentence of its writer.
+    b.prompt_on(am, reg.id, "and the tests").await.unwrap();
+    a.api(SessionPromptParams {
+        workspace: None,
+        machine: None,
+        session: reg.id,
+        text: "and the docs".into(),
+    })
+    .await
+    .unwrap();
+    let told = reg.hook(HookEvent::Stop).await;
+    let want = prompt_note(
+        &[
+            NotePrompt {
+                from: Some("Bob"),
+                text: "and the tests",
+            },
+            NotePrompt {
+                from: None,
+                text: "and the docs",
+            },
+        ],
+        0,
+    );
+    assert_eq!(told.stop_context.as_deref(), Some(want.as_str()));
+    assert!(want.contains(&member_prompt_sentence("Bob")) && want.contains(PROMPT_NOTE_OWNER));
+    // Bob's app sees both handed over, and who wrote each.
+    let t = b.read_on(am, reg.id).await.unwrap();
+    let by: Vec<(Option<&str>, bool)> = t
+        .prompts
+        .iter()
+        .map(|p| (p.from.as_ref().map(|a| a.name.as_str()), p.delivered_ms.is_some()))
+        .collect();
+    assert_eq!(by, vec![(Some("Bob"), true), (None, true)]);
+
+    // As a viewer Bob still reads, but his prompt is refused with what lets it.
+    a.grant("Bob", Some(Role::Viewer), None).await;
+    b.wait_view(am, "b learns it is a viewer on a", |g| {
+        g.grant.role == Role::Viewer
+    })
+    .await;
+    assert!(b.read_on(am, reg.id).await.is_ok());
+    let e = b.prompt_on(am, reg.id, "as a viewer").await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Forbidden, "{e:?}");
+    assert!(e.message.contains("smurg grant Bob --role agent"), "{e:?}");
+
+    // A prompt that waits is not handed over once its writer lost the role: the sentence would not be true.
+    a.grant("Bob", Some(Role::Agent), None).await;
+    b.prompt_on(am, reg.id, "too late").await.unwrap();
+    a.grant("Bob", Some(Role::Viewer), None).await;
+    let told = reg.hook(HookEvent::Stop).await;
+    assert_eq!(told.stop_context, None);
+    let t = a
+        .api(SessionTranscriptParams {
+            workspace: None,
+            machine: None,
+            session: reg.id,
+            after: None,
+        })
+        .await
+        .unwrap();
+    assert!(t.prompts.iter().all(|p| p.text != "too late"), "{t:?}");
+
+    // `share_conversations` off: Bob neither reads nor writes, whatever his role; Alice still reads.
+    a.grant("Bob", Some(Role::Agent), None).await;
+    let s = a
+        .api(SettingsSetParams {
+            share_conversations: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!s.share_conversations);
+    b.wait_view(am, "b learns that a does not share conversations", |g| {
+        g.conversations == Some(false) && g.grant.role == Role::Agent
+    })
+    .await;
+    for e in [
+        b.read_on(am, reg.id).await.map(|_| ()).unwrap_err(),
+        b.prompt_on(am, reg.id, "closed").await.map(|_| ()).unwrap_err(),
+    ] {
+        assert_eq!(e.code, ErrorCode::Forbidden, "{e:?}");
+        assert!(e.message.contains("share_conversations"), "{e:?}");
+    }
+    let t = a
+        .api(SessionTranscriptParams {
+            workspace: None,
+            machine: None,
+            session: reg.id,
+            after: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(t.items[0].text, "said on a");
+    let o = smurg_at(&a.home, &a.home, &["settings"], &[]).await;
+    assert!(text(&o).contains("share conversations: off"), "{}", text(&o));
+    drop((a, b, c));
+    r.shutdown().await;
+}
+
+/// Section 7a: the person's own other machine in the workspace reads and prompts as the owner, also with
+/// `share_conversations` off, and its prompt is handed over under the owner's sentence; a machine whose
+/// smurg does not announce the peer feature `transcript` is never sent the requests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn own_machines_read_and_prompt_and_old_peers_are_not_asked() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let a2 = node("a2-box").await;
+    a2.login(&r, "Alice").await;
+    let inv = a.invite(1).await;
+    let mut conn = a2.conn().await;
+    let pending = conn
+        .send(
+            JoinParams {
+                link: inv.link.clone(),
+                folder: a2.proj.to_string_lossy().into_owned(),
+                machine_name: None,
+            },
+            a2.owner(),
+        )
+        .await;
+    let item = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::MachineJoin { .. }))
+        .await;
+    a.api(InboxAnswerParams {
+        workspace: None,
+        item: item.id,
+        answer: InboxAnswer::Allow,
+    })
+    .await
+    .unwrap();
+    let _: WorkspaceResult = conn.response(&pending).await.into_result().unwrap();
+    connected(&a, &a2).await;
+    let am = a.d.machine_id();
+    let reg = Registered::on(&a, "own", "said on a").await;
+    a.api(SettingsSetParams {
+        share_conversations: Some(false),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    a2.wait_view(am, "a2 learns that a shares with it", |g| {
+        g.own && g.conversations == Some(true)
+    })
+    .await;
+    let t = a2.read_on(am, reg.id).await.unwrap();
+    assert_eq!(t.items[0].text, "said on a");
+    let p = a2.prompt_on(am, reg.id, "from my laptop").await.unwrap();
+    assert_eq!(p.prompts.last().unwrap().from, None, "the owner's own");
+    let told = reg.hook(HookEvent::Stop).await;
+    assert_eq!(
+        told.stop_context,
+        Some(prompt_note(&owner_prompts(&["from my laptop".to_string()]), 0))
+    );
+
+    // A machine of the workspace whose hello names no features (an older smurg) is not asked.
+    let (mut e, mut ch, _eve) = eve_with(&r, &a, false).await;
+    let em = e.me;
+    let s = smurg_proto::ids::SessionId::from_random_bytes([9; 8]);
+    let err = a.read_on(em, s).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unavailable, "{err:?}");
+    assert!(err.message.contains("older smurg"), "{err:?}");
+    let err = a.prompt_on(em, s, "hello").await.unwrap_err();
+    assert!(err.message.contains("older smurg"), "{err:?}");
+    // Everything Eve's machine gets until it has been quiet for 2 s: none of these requests.
+    while let Ok(m) = e.recv(&mut ch, am, 2).await {
+        assert!(
+            !matches!(
+                m,
+                PeerMsg::Req {
+                    body: PeerReq::Transcript { .. } | PeerReq::Prompt { .. } | PeerReq::PromptDrop { .. },
+                    ..
+                }
+            ),
+            "{m:?}"
+        );
+    }
+    drop((a, b, a2));
     r.shutdown().await;
 }

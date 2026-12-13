@@ -117,6 +117,39 @@ fn unexpected() -> ApiError {
 }
 
 impl Daemon {
+    /// The other machine a `session.transcript`, `session.prompt` or `session.prompt.drop` names, with
+    /// its workspace: `None` for this machine (or when left out). A machine whose smurg does not
+    /// announce the peer feature `transcript` is never asked: it could not read the request.
+    fn conversation_target(
+        &self,
+        caller: &Caller,
+        workspace: Option<WorkspaceId>,
+        machine: Option<MachineId>,
+    ) -> ApiResult<Option<(WorkspaceId, MachineId)>> {
+        if machine.is_none_or(|m| m == self.machine_id()) {
+            return Ok(None);
+        }
+        let ws = self.resolve_ws(caller, workspace)?;
+        let Some(m) = self.remote_target(&ws, machine)? else {
+            return Ok(None);
+        };
+        let h = self
+            .peer_handle(&ws, &m)
+            .ok_or_else(|| self.offline_error(&ws, &m))?;
+        if !h
+            .features
+            .iter()
+            .any(|f| f == smurg_proto::peer::FEATURE_TRANSCRIPT)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Unavailable,
+                "that machine runs an older smurg that does not show its agents' conversations to other \
+                 members: update smurg there (smurg 0.9.3 or later)",
+            ));
+        }
+        Ok(Some((ws, m)))
+    }
+
     /// The other machine an op names: `None` for this machine (or when left out). A machine the
     /// roster does not list is `not_found`.
     pub(crate) fn remote_target(
@@ -879,9 +912,45 @@ impl Daemon {
                 empty()
             }
             Op::SessionRegister(p) => ok(&self.register_external(p).await?),
-            Op::SessionTranscript(p) => ok(&self.session_transcript(p).await?),
-            Op::SessionPrompt(p) => ok(&self.session_prompt(&p.session, &p.text)?),
-            Op::SessionPromptDrop(p) => ok(&self.session_prompt_drop(&p.session, p.id)?),
+            Op::SessionTranscript(p) => {
+                if let Some((ws, m)) = self.conversation_target(caller, p.workspace, p.machine)? {
+                    let req = PeerReq::Transcript {
+                        session: p.session,
+                        after: p.after,
+                    };
+                    return match self.peer_call(&ws, &m, req, FORWARD_TIMEOUT).await? {
+                        PeerRes::Transcript(r) => ok(&crate::transcript::checked_remote(r)),
+                        _ => Err(unexpected()),
+                    };
+                }
+                ok(&self.session_transcript(p).await?)
+            }
+            Op::SessionPrompt(p) => {
+                if let Some((ws, m)) = self.conversation_target(caller, p.workspace, p.machine)? {
+                    let req = PeerReq::Prompt {
+                        session: p.session,
+                        text: p.text,
+                    };
+                    return match self.peer_call(&ws, &m, req, FORWARD_TIMEOUT).await? {
+                        PeerRes::Prompts(r) => ok(&crate::transcript::checked_prompts(r)),
+                        _ => Err(unexpected()),
+                    };
+                }
+                ok(&self.session_prompt(&p.session, &p.text, None)?)
+            }
+            Op::SessionPromptDrop(p) => {
+                if let Some((ws, m)) = self.conversation_target(caller, p.workspace, p.machine)? {
+                    let req = PeerReq::PromptDrop {
+                        session: p.session,
+                        id: p.id,
+                    };
+                    return match self.peer_call(&ws, &m, req, FORWARD_TIMEOUT).await? {
+                        PeerRes::Prompts(r) => ok(&crate::transcript::checked_prompts(r)),
+                        _ => Err(unexpected()),
+                    };
+                }
+                ok(&self.session_prompt_drop(&p.session, p.id, None)?)
+            }
             Op::SessionMe(_) => {
                 let Caller::Session(s) = caller else {
                     return Err(session_only("session.me"));
@@ -1084,6 +1153,7 @@ impl Daemon {
             default_grant: settings.grant_default,
             auto_register: settings.auto_register,
             approve_messages: settings.approve_messages,
+            share_conversations: settings.share_conversations,
             agents: self.agents_found(),
             default_agent: settings.default_agent,
             login: self.login_pending(),

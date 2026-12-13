@@ -123,6 +123,8 @@ export interface FollowerTiming {
 }
 
 export const FOLLOW_TIMING: FollowerTiming = { everyMs: 1500, hiddenMs: 15_000, backoffMs: [3000, 6000, 15_000, 30_000] };
+/** A conversation on another computer: every request goes through the relay to it, so less often. */
+export const REMOTE_FOLLOW_TIMING: FollowerTiming = { everyMs: 3000, hiddenMs: 60_000, backoffMs: [6000, 15_000, 30_000, 60_000] };
 
 export interface FollowerHost {
   readonly ask: (after: TranscriptCursor | null) => Promise<SessionTranscriptResult>;

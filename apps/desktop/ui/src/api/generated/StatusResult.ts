@@ -60,6 +60,12 @@ auto_register: boolean,
  */
 approve_messages: boolean, 
 /**
+ * Other members of the workspaces read the conversations of this machine's registered sessions
+ * (with any role) and write them prompts (with the role `agent`). Absent, as from a daemon with
+ * `api` below 5, there is no such thing: the value read then means nothing.
+ */
+share_conversations: boolean, 
+/**
  * The agents whose command this machine's daemon finds (section 7b), in the order of
  * [`AgentKind::ALL`]. Absent, as from a daemon with `api` below 4: only Claude Code is run there.
  */

@@ -479,7 +479,7 @@ export class AppModel {
       if (!s) return s;
       const { default_agent: _was, ...rest } = s;
       const agent = result.default_agent ? { default_agent: result.default_agent } : {};
-      return { ...rest, auto_register: result.auto_register, approve_messages: result.approve_messages, ...agent };
+      return { ...rest, auto_register: result.auto_register, approve_messages: result.approve_messages, share_conversations: result.share_conversations ?? true, ...agent };
     });
   }
 

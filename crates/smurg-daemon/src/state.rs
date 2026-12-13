@@ -1024,6 +1024,10 @@ pub struct NodeConfig {
     /// without Claude Code's question; `None` is on. The plugin's hook reads it from the file itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approve_messages: Option<bool>,
+    /// Other members read the conversations of this machine's registered sessions and, with the
+    /// role `agent`, write them prompts (section 7a); `None` is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_conversations: Option<bool>,
     /// What this computer lets the other computers of its owner's account do (section 6a); `None` is
     /// [`OwnPolicy::Allow`].
     #[serde(default, skip_serializing_if = "Option::is_none")]

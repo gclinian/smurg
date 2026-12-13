@@ -268,7 +268,7 @@ export const en = {
   'settings.grantsLead': 'Each computer decides for itself. These choices apply only to {machine}; your teammates decide what you may do on theirs.',
   'settings.grantsNobody': 'Nobody else is in this workspace yet. Invite someone first.',
   'settings.defaultGrantTitle': 'Everyone else in the workspace',
-  'settings.defaultGrantLead': 'Members you did not set a grant for get this on {machine}, in every workspace. It is never the agent role: give that to one member at a time.',
+  'settings.defaultGrantLead': 'Members you did not set a grant for get this on {machine}, in every workspace. Out of the box it is the agent role: every member can type into your terminals and write prompts to your agents. Choose viewer to close that.',
   'settings.agentsTitle': 'Agents on {machine}',
   'settings.autoRegisterLabel': 'A Claude Code, Codex or Antigravity opened in a workspace folder becomes an agent by itself',
   'settings.autoRegisterHelp': "Other members' mail and tasks can then wake it. smurg session leave stops it for one of them.",
@@ -623,6 +623,14 @@ export const en = {
   'transcript.waitsAnswer': 'It waits for an answer in its own terminal first (a permission question or a menu). That can only be given there.',
   'transcript.waitsNoHook': 'No smurg hook of this {agent} is waiting, so it gets the prompt at the end of its next turn. Type anything in its own terminal once, and check that the smurg plugin is loaded there.',
   'transcript.waitsNoWake': 'Antigravity cannot be woken while it is idle: it gets your prompt when its next turn ends. Type anything in its own terminal to start one.',
+  'terminal.ownNotShared': '{member} started this {agent} in a terminal of their own. {member} does not share the conversations of the agents on {machine} with other members (the setting share_conversations is off there).',
+  'terminal.ownRemoteOld': '{member} started this {agent} in a terminal of their own. {machine} runs an older smurg that does not show its conversation to other members: smurg must be updated there.',
+  'transcript.fromMember': '{member}, in the smurg app',
+  'transcript.offNoAgentRole': 'Only members with the agent role on {machine} can write to it. {member} can allow it with: smurg grant {you} --role agent',
+  'transcript.aboutRemote': 'What this {agent} of {member} says and does, read from its conversation record on {machine}. What you write here is handed to it as a prompt from you, with your name. Permission questions, menus and slash commands stay in its own terminal.',
+  'settings.shareConversationsLabel': 'Let other members read the conversations of the agents you start in your own terminals',
+  'settings.shareConversationsHelp': 'They see what these agents say and do, also what was said before an agent joined. Members with the agent role can also write them prompts. Off: only you, on your own computers.',
+  'grant.defaultAgentExplain': 'Everything an editor can, and they can type into your terminals, write prompts to your agents and start sessions on {machine}. Their mail and tasks are delivered without asking. Invite only people you would let use this computer as you.',
 } as const;
 
 export type Key = keyof typeof en;

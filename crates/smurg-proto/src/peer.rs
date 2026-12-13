@@ -58,7 +58,9 @@ pub struct Hello {
 
 /// The features this smurg names in its [`Hello`]. `task_to_agent`: it takes a task for a running
 /// agent ([`TaskSpec::to_agent`]). `agents`: it starts the agent [`PeerReq::StartSession`] names.
-pub const FEATURES: &[&str] = &[FEATURE_TASK_TO_AGENT, FEATURE_AGENTS];
+/// `transcript`: it serves the conversations of its registered sessions and takes prompts for them
+/// ([`PeerReq::Transcript`], [`PeerReq::Prompt`], [`PeerReq::PromptDrop`]).
+pub const FEATURES: &[&str] = &[FEATURE_TASK_TO_AGENT, FEATURE_AGENTS, FEATURE_TRANSCRIPT];
 
 /// The feature of a machine that takes a task for a running agent.
 pub const FEATURE_TASK_TO_AGENT: &str = "task_to_agent";
@@ -67,6 +69,11 @@ pub const FEATURE_TASK_TO_AGENT: &str = "task_to_agent";
 /// `agent` of [`PeerReq::StartSession`]. A machine without it ignores that field and would start a
 /// Claude Code.
 pub const FEATURE_AGENTS: &str = "agents";
+
+/// The feature of a machine that serves the conversations of its registered sessions to the members
+/// of a workspace and takes their prompts (section 7a, smurg 0.9.3). A machine without it cannot
+/// decode those requests (the channel would close), so it is never sent one.
+pub const FEATURE_TRANSCRIPT: &str = "transcript";
 
 impl Hello {
     /// A hello with this crate's protocol number and [`FEATURES`].
@@ -393,6 +400,31 @@ pub enum PeerReq {
         /// Remove even with uncommitted changes.
         force: bool,
     },
+    /// What a registered session of the workspace said and did (`viewer` role, and the machine's
+    /// `share_conversations` on unless the caller is its owner). Only to a machine with
+    /// [`FEATURE_TRANSCRIPT`]. → [`PeerRes::Transcript`]
+    Transcript {
+        /// The session.
+        session: SessionId,
+        /// Where the caller's last answer ended.
+        after: Option<crate::local::TranscriptCursor>,
+    },
+    /// Write a prompt to a registered session (`agent` role, and `share_conversations` on unless the
+    /// caller is its owner). → [`PeerRes::Prompts`]
+    Prompt {
+        /// The session.
+        session: SessionId,
+        /// The prompt, at most [`crate::local::PROMPT_MAX_BYTES`].
+        text: String,
+    },
+    /// Take back a prompt that still waits: only its writer, or the machine's owner (`viewer` role).
+    /// → [`PeerRes::Prompts`]
+    PromptDrop {
+        /// The session.
+        session: SessionId,
+        /// The prompt ([`crate::local::AppPrompt::id`]).
+        id: u64,
+    },
 }
 
 impl PeerReq {
@@ -403,8 +435,11 @@ impl PeerReq {
     pub fn capability(&self) -> Option<Capability> {
         Some(match self {
             PeerReq::ListSessions => Capability::ListSessions,
-            PeerReq::Attach { .. } | PeerReq::Detach { .. } => Capability::Watch,
-            PeerReq::Input { .. } => Capability::Type,
+            PeerReq::Attach { .. }
+            | PeerReq::Detach { .. }
+            | PeerReq::Transcript { .. }
+            | PeerReq::PromptDrop { .. } => Capability::Watch,
+            PeerReq::Input { .. } | PeerReq::Prompt { .. } => Capability::Type,
             PeerReq::StartSession { .. } => Capability::StartSession,
             PeerReq::Mail(_) | PeerReq::TaskOffer(_) | PeerReq::TaskUpdate(_) => return None,
             PeerReq::FilesList { .. }
@@ -505,6 +540,12 @@ pub enum PeerRes {
     Worktrees(Vec<WorktreeInfo>),
     /// `WorktreeCreate`.
     Worktree(WorktreeInfo),
+    /// `Transcript`: at most [`crate::local::TRANSCRIPT_ITEMS_MAX`] items and about 256 KiB of text,
+    /// with at most [`crate::local::PROMPT_KEEP`] prompts of at most 16 KiB: far below one message
+    /// on a channel (6 MiB).
+    Transcript(crate::local::SessionTranscriptResult),
+    /// `Prompt` and `PromptDrop`: the session's prompts now.
+    Prompts(crate::local::SessionPromptResult),
 }
 
 /// An event from a machine.
@@ -732,6 +773,7 @@ mod tests {
             machine: MachineId::from_bytes([1; 16]),
             grant: Grant::default(),
             own: false,
+            conversations: None,
         };
         round_trip(PeerMsg::Hello(Hello::new(roster.clone(), gv)));
         let s = SessionId::from_random_bytes([3; 8]);
@@ -905,6 +947,7 @@ mod tests {
             machine: MachineId::from_bytes([1; 16]),
             grant: Grant::default(),
             own: false,
+            conversations: None,
         };
         let mut h = Hello::new(roster.clone(), gv);
         assert!(h.check_protocol().is_ok());
@@ -1150,6 +1193,86 @@ mod tests {
         assert!(FEATURES.contains(&FEATURE_AGENTS));
     }
 
+    /// Section 7a: the requests for a registered session's conversation and prompts, their answers, and
+    /// what they need.
+    #[test]
+    fn transcript_messages() {
+        use crate::local::{
+            AppPrompt, PromptAuthor, SessionPromptResult, SessionTranscriptResult, TranscriptCursor,
+        };
+        let s = SessionId::from_random_bytes([4; 8]);
+        let read = PeerReq::Transcript {
+            session: s,
+            after: Some(TranscriptCursor {
+                conversation: "c.jsonl".into(),
+                offset: 12,
+            }),
+        };
+        let write = PeerReq::Prompt {
+            session: s,
+            text: "look at the tests".into(),
+        };
+        let drop = PeerReq::PromptDrop { session: s, id: 3 };
+        // Reading and taking back follow watching (`viewer`); writing follows typing (`agent`).
+        assert_eq!(read.capability(), Some(Capability::Watch));
+        assert_eq!(drop.capability(), Some(Capability::Watch));
+        assert_eq!(write.capability(), Some(Capability::Type));
+        for (id, body) in [(1, read), (2, write), (3, drop)] {
+            round_trip(PeerMsg::Req { id, body });
+        }
+        let prompts = vec![
+            AppPrompt {
+                id: 1,
+                text: "mine".into(),
+                at_ms: 5,
+                delivered_ms: Some(6),
+                from: None,
+            },
+            AppPrompt {
+                id: 2,
+                text: "theirs".into(),
+                at_ms: 7,
+                delivered_ms: None,
+                from: Some(PromptAuthor {
+                    user_id: UserId::new("u2").unwrap(),
+                    name: "Bo".into(),
+                }),
+            },
+        ];
+        round_trip(PeerMsg::Res {
+            id: 1,
+            result: Ok(PeerRes::Transcript(SessionTranscriptResult {
+                items: vec![],
+                cursor: None,
+                reset: true,
+                more: false,
+                earlier: false,
+                prompts: prompts.clone(),
+                listens: true,
+            })),
+        });
+        round_trip(PeerMsg::Res {
+            id: 2,
+            result: Ok(PeerRes::Prompts(SessionPromptResult {
+                prompts,
+                listens: false,
+            })),
+        });
+        assert!(FEATURES.contains(&FEATURE_TRANSCRIPT));
+        // A grant view from a machine before the feature says nothing about conversations.
+        let gv = GrantView {
+            machine: MachineId::from_bytes([1; 16]),
+            grant: Grant::default(),
+            own: false,
+            conversations: Some(false),
+        };
+        let mut v: serde_json::Value = rmp_serde::from_slice(&rmp_serde::to_vec_named(&gv).unwrap()).unwrap();
+        assert_eq!(v["conversations"], false);
+        v.as_object_mut().unwrap().remove("conversations");
+        let old: GrantView = rmp_serde::from_slice(&rmp_serde::to_vec_named(&v).unwrap()).unwrap();
+        assert_eq!(old.conversations, None);
+    }
+
     /// `Hello` as smurg 0.8.3 had it.
     #[derive(Debug, serde::Serialize, serde::Deserialize)]
     struct OldHello {
@@ -1180,11 +1303,16 @@ mod tests {
             machine: MachineId::from_bytes([1; 16]),
             grant: Grant::default(),
             own: false,
+            conversations: None,
         };
         let hello = Hello::new(roster.clone(), gv);
         assert_eq!(
             hello.features,
-            vec!["task_to_agent".to_string(), "agents".to_string()]
+            vec![
+                "task_to_agent".to_string(),
+                "agents".to_string(),
+                "transcript".to_string()
+            ]
         );
         // A 0.8.3 machine decodes the new hello and ignores the features.
         let b = rmp_serde::to_vec_named(&hello).unwrap();

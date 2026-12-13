@@ -21,6 +21,11 @@ auto_register: boolean,
  */
 approve_messages: boolean, 
 /**
+ * Other members read the conversations of this machine's registered sessions and, with the role
+ * `agent`, write them prompts. Absent, as from a daemon with `api` below 5, reads true.
+ */
+share_conversations: boolean, 
+/**
  * What this computer lets the other computers of its owner's account do. Absent, as from a daemon
  * with `api` below 2, there is no such thing.
  */

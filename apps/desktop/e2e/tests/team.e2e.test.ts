@@ -160,6 +160,8 @@ describe('the desktop interface against two real daemons', () => {
 
   it('a Claude session: started from the dialog, a typed prompt runs a turn; B watches read-only, then types with the agent role', () =>
     step(async () => {
+      // Out of the box every member has the agent role here; Ann closes that with the one command first.
+      await stack.a.cli(['grant', '--default', '--role', 'viewer']);
       await view(A, 'Terminals');
       await A.locator('.sidebar-new').click();
       const dialog = A.locator('dialog');
@@ -194,6 +196,50 @@ describe('the desktop interface against two real daemons', () => {
       await view(A, 'Terminals');
       await termShows(paneA, '$ echo from-bo-42', 'A sees what B typed');
       await termShows(paneA, '[idle]', 'A');
+    }));
+
+  it('a Claude Code Ann started herself: Bo reads its conversation in his own window and writes it a prompt, which it gets under Bo’s name', () =>
+    step(async () => {
+      const own = spawn('sleep', ['600'], { stdio: 'ignore' });
+      try {
+        const asOwn = (args: string[], input = ''): string =>
+          execFileSync(SMURG, args, { cwd: stack.projectA, env: { ...stack.a.env(), CLAUDECODE: '1', CLAUDE_PID: String(own.pid) }, input, encoding: 'utf8', timeout: 30_000 });
+        asOwn(['session', 'register', '--name', 'ann-own']);
+        const conversation = join(stack.a.home, 'ann-conversation.jsonl');
+        const line = (type: string, content: unknown): string => JSON.stringify({ type, timestamp: new Date().toISOString(), message: { content } });
+        writeFileSync(conversation, `${line('user', 'where is the login form?')}\n${line('assistant', [{ type: 'text', text: 'In src/login.tsx.' }])}\n`);
+        const hookInput = (event: string): string => JSON.stringify({ hook_event_name: event, stop_hook_active: false, transcript_path: conversation });
+        asOwn(['hook', 'UserPromptSubmit'], hookInput('UserPromptSubmit'));
+        // Bo, on his own computer, with the agent role on Ann's: the conversation, through the relay.
+        await view(B, 'Terminals');
+        const button = sessionButton(B, aName, 'ann-own');
+        await visible(button, 'Ann’s own Claude Code in Bo’s tree');
+        await button.click();
+        const ownPane = pane(B, `${aName}/ann-own`);
+        await visible(ownPane.getByText('In src/login.tsx.'), 'what it answered, in Bo’s window', 30_000);
+        const field = ownPane.getByRole('textbox', { name: /^Next prompt for / });
+        await field.fill('add a test for the login form');
+        await field.press('Enter');
+        await visible(ownPane.locator('.tr-app', { hasText: 'add a test for the login form' }).getByText('Waits to be handed over'), 'Bo’s prompt waits');
+        // Ann's window names who wrote it.
+        await view(A, 'Terminals');
+        await sessionButton(A, aName, 'ann-own').click();
+        await visible(pane(A, `${aName}/ann-own`).locator('.tr-app', { hasText: 'add a test for the login form' }).getByText(`${BO.name}, in the smurg app`), 'Ann’s window names Bo');
+        // Its turn ends: it gets the prompt under the sentence for a member, never as Ann's word.
+        const told = JSON.parse(asOwn(['hook', 'Stop'], hookInput('Stop'))) as { hookSpecificOutput?: { additionalContext?: string } };
+        const note = told.hookSpecificOutput?.additionalContext ?? '';
+        expect(note).toContain(`smurg relays what the member "${BO.name}" of this workspace wrote to you`);
+        expect(note).toContain('add a test for the login form');
+        await visible(ownPane.locator('.tr-app', { hasText: 'add a test for the login form' }).getByText(/^Handed over /), 'Bo’s window says it was handed over');
+      } finally {
+        own.kill();
+      }
+      // The scenarios below start from the terminal of A's session web in both windows.
+      for (const page of [A, B]) {
+        await view(page, 'Terminals');
+        await sessionButton(page, aName, 'web').click();
+        await visible(pane(page, `${aName}/web`).locator('.xterm-rows'), 'the session web in the pane again');
+      }
     }));
 
   it('mail: B’s agent asks A’s agent; A allows it once from the inbox; A’s agent answers; both mail panels show the thread', () =>

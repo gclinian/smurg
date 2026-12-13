@@ -1222,12 +1222,7 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
         (Some(st), None) => steps.push(step(
             "default",
             "ok",
-            format!(
-                "members without a grant of their own: {}, mail {} (to make them wait for {}: {cmd} grant --default --mail ask)",
-                render::role(st.default_grant.role),
-                render::policy(st.default_grant.mail),
-                if person { "you" } else { "your user" }
-            ),
+            render::default_sentence(st.default_grant, &cmd, person),
         )),
         _ => steps.push(step(
             "default",

@@ -52,11 +52,30 @@ pub fn grant(g: Grant) -> String {
     format!("{}, mail {}", role(g.role), policy(g.mail))
 }
 
+/// What members without a grant of their own may do on this computer, in one sentence that names the
+/// one command which changes it (`cmd`: how to run smurg). Since 0.9.3 the built-in default is
+/// `agent`: whoever is a member of a workspace may type into the sessions here. `person`: said to the
+/// person in their own terminal ("your workspaces"), else to their agent ("your user's workspaces").
+pub fn default_sentence(g: Grant, cmd: &str, person: bool) -> String {
+    let whose = if person { "your" } else { "your user's" };
+    match g.role {
+        Role::Agent => format!(
+            "members of {whose} workspaces can watch and type into the sessions on this computer and send its agents prompts (to close it: {cmd} grant --default --role viewer)"
+        ),
+        Role::Editor | Role::Viewer => format!(
+            "members without a grant of their own: {}, mail {} (they can watch the sessions on this computer but not type into them; to open it: {cmd} grant --default --role agent)",
+            role(g.role),
+            policy(g.mail)
+        ),
+    }
+}
+
 /// `smurg settings`.
 /// `has_computers`: the daemon knows the setting `own_computers` (its `api`); `has_agents`: it knows
 /// `default_agent`.
-pub fn settings(r: &SettingsResult, has_computers: bool, has_agents: bool) {
+pub fn settings(r: &SettingsResult, has_computers: bool, has_agents: bool, has_shared: bool) {
     say!("default grant: {}", grant(r.default_grant));
+    say!("  {}", default_sentence(r.default_grant, "smurg", true));
     say!(
         "auto-register: {} (a Claude Code, Codex or Antigravity with smurg's plugin that is opened in a workspace folder becomes an agent by itself)",
         if r.auto_register { "on" } else { "off" }
@@ -69,6 +88,17 @@ pub fn settings(r: &SettingsResult, has_computers: bool, has_agents: bool) {
         say!(
             "approve messages: off (an agent asks before each send, reply, task start and task done; on: smurg settings --approve-messages on)"
         );
+    }
+    if has_shared {
+        if r.share_conversations {
+            say!(
+                "share conversations: on (other members read what your registered agents say and do; with the role agent they write them prompts; off: smurg settings --share-conversations off)"
+            );
+        } else {
+            say!(
+                "share conversations: off (other members neither read your registered agents' conversations nor write them prompts; on: smurg settings --share-conversations on)"
+            );
+        }
     }
     if has_computers {
         say!("own computers: {}", own_policy(r.own_computers));
@@ -237,6 +267,12 @@ pub fn status_lines(r: &StatusResult) {
     }
     if r.api >= smurg_proto::local::API_SETTINGS {
         say!("default grant: {}", grant(r.default_grant));
+        say!("  {}", default_sentence(r.default_grant, "smurg", true));
+    }
+    if r.api >= smurg_proto::local::API_SHARED && !r.share_conversations {
+        say!(
+            "share conversations: off (other members do not read your registered agents' conversations; on: smurg settings --share-conversations on)"
+        );
     }
     if r.api >= smurg_proto::local::API_AGENTS {
         let found: Vec<&str> = r.agents.iter().map(|a| a.as_str()).collect();
@@ -395,6 +431,7 @@ pub fn members(r: &MembersResult, current: bool) {
             "default for members without a grant of their own: {}",
             grant(r.default_grant)
         );
+        say!("  {}", default_sentence(r.default_grant, "smurg", true));
     } else {
         say!("default for members without a grant of their own: unknown (the daemon runs an older smurg)");
     }
@@ -1160,6 +1197,7 @@ mod tests {
             default_grant: Grant::MEMBER_DEFAULT,
             auto_register: true,
             approve_messages: true,
+            share_conversations: true,
             agents: Vec::new(),
             default_agent: None,
             login: None,
@@ -1310,9 +1348,16 @@ mod tests {
     #[test]
     fn guide_shows_the_sentence_of_a_prompt_from_the_app() {
         let head = smurg_proto::local::prompt_note(&[], 0);
+        assert_eq!(head, smurg_proto::local::PROMPT_NOTE_OWNER);
         let guide = include_str!("../skill/guide.md");
         assert!(guide.contains(&format!("\n> {head}\n")), "{head}");
-        let two = smurg_proto::local::prompt_note(&["a".into(), " b \n".into()], 2);
+        // A member's prompt: the guide shows the sentence with a stand-in for the name.
+        let member = smurg_proto::local::member_prompt_sentence("<name>");
+        assert!(guide.contains(&format!("\n> {member}\n")), "{member}");
+        let two = smurg_proto::local::prompt_note(
+            &smurg_proto::local::owner_prompts(&["a".into(), " b \n".into()]),
+            2,
+        );
         assert_eq!(
             two,
             format!("{head}\n\na\n\nb\n\nAlso: {}", smurg_proto::local::wake_note(2))
