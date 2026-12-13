@@ -644,6 +644,82 @@ or `claude -p`) and that made itself an agent.
 - **Not done.** A registered session is not kept across a daemon restart: it is a new session under the same
   name; its unread mail went to the inbox, its tasks were lost and the owner's prompts that waited are gone.
 
+### 7b. Other agents: Codex and Antigravity (added in 0.9.0)
+
+The owner asked (2026-12-13) that smurg also supports the Codex CLI (`codex`) and the Antigravity CLI (`agy`)
+as agents. Everything in sections 7 and 7a holds for them unless this section says otherwise. What follows was
+checked with Codex CLI 0.174.0 and Antigravity CLI 1.5.30.
+
+- **Which agent.** `AgentKind` is `claude`, `codex` or `antigravity`. A session's `kind` stays `claude` on the
+  wire for every agent session (it means "an agent", and an older daemon, peer or app keeps reading it), and
+  the new field `agent` of `SessionInfo`, `session.start`, `session.register` and the peer's `StartSession`
+  says which; left out, it is `claude`. `smurg session start --kind codex|antigravity` and the app's new
+  session dialog set it. The default agent of a machine (a task's worker, a session started without a kind) is
+  the machine setting `default_agent`, else the first of `claude`, `codex`, `agy` found on the `PATH`. The
+  local API level is 4 (`API_AGENTS`); the status result lists the agents whose command is found
+  (`agents`). A daemon asks another machine for a Codex or Antigravity session only when that machine's API
+  level is 4 or more, else it refuses with a clear text (an older machine would start a Claude Code).
+- **The command.** `codex -- <first prompt>` and `agy --prompt-interactive <first prompt>` (no prompt: the bare
+  command), found through `SMURG_CODEX_BIN` and `SMURG_AGY_BIN` or the `PATH`. Neither takes a plugin folder
+  or a session name on its command line: their hooks come from the installed plugin (below), so `smurg session
+  start` refuses these kinds with a text that names `smurg setup` while the plugin is not installed for that
+  agent.
+- **The plugin.** The daemon writes two more folders at each start: `codex-marketplace/` (a Codex
+  marketplace: `.agents/plugins/marketplace.json` and `plugins/smurg/` with `.codex-plugin/plugin.json`,
+  `hooks/hooks.json` and `skills/smurg/SKILL.md`) and `agy-plugin/` (`plugin.json`, `hooks.json` at its root,
+  `skills/smurg/SKILL.md`). `smurg setup` and `smurg plugin install` install for every agent whose command is
+  found: `codex plugin marketplace add <dir>` and `codex plugin add smurg@smurg`; `agy plugin install <dir>`.
+  `smurg plugin uninstall` and `smurg uninstall` run `codex plugin remove smurg@smurg`, `codex plugin
+  marketplace remove smurg` and `agy plugin uninstall smurg`. Both agents copy the plugin, so it is installed
+  again after each update of smurg (the marker file holds the version, one line per agent). Codex asks its
+  person once, at its next start, to trust the new hooks ("Hooks need review"): setup says so. Neither plugin
+  holds `bin/smurg`: the skill's first lines give the full path of this smurg for an agent whose `PATH` does
+  not hold it.
+- **Hooks.** One command for all: `smurg hook <event> --agent codex|antigravity`. It translates the agent's
+  input to the reduced payload of section 7 and the daemon's answer to the agent's output:
+
+  | | Codex | Antigravity |
+  |---|---|---|
+  | events | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, `SessionEnd` (the same names and fields as Claude Code) | `SessionStart` (fires with the first prompt), `PreInvocation` (the first of a turn is `UserPromptSubmit`, the others are not sent), `PreToolUse`, `PostToolUse`, `Stop` |
+  | its own session id | `session_id` (the thread id) | `conversationId` |
+  | conversation file | `transcript_path` | `transcriptPath` |
+  | answer with mail or a prompt at `Stop` | `{"decision":"block","reason":<note>}` | `{"decision":"continue","reason":<note>}` |
+  | no answer | `{}` | `{}` |
+  | approval of smurg's own commands (section 7) | at `PermissionRequest`, tool `Bash`, `tool_input.command`: `hookSpecificOutput.decision.behavior: "allow"` | at `PreToolUse`, tool `run_command`, `toolCall.args.CommandLine`: `{"decision":"auto_approve"}` |
+  | no permission event | | none: `waiting` is never set, the fallbacks of section 7 apply |
+
+  Neither has a hook like `asyncRewake`, so there is no `hook wait`: a Codex or Antigravity its person started
+  registers itself (`auto`, the rules of section 7a) in its `SessionStart`, `UserPromptSubmit` and `Stop` hooks,
+  and after a daemon restart at the next of these.
+- **Finding its session.** A hook of Codex has no variable of Codex but its parent process is `codex`; a
+  command Codex runs has `CODEX_THREAD_ID`. Hooks and commands of Antigravity have
+  `ANTIGRAVITY_CONVERSATION_ID`; a hook's parent is a shell whose parent is `agy`. A registered session of
+  these agents is therefore found by the agent's own session id: its link file is
+  `run/external/<agent>-<id>.json` (the id cleaned to `A-Z a-z 0-9 -`), written beside `<pid>.json`. The
+  process id of `session.register` is the nearest parent process named `codex` or `agy` (the hook's parent
+  when none is found); the session ends when it does. A new conversation in the same process (`/new`, a
+  resume) is the same smurg session: the daemon learns the new id from the next hook and writes its link.
+- **Waking.** The fixed note of section 8 c, never message text.
+  - Codex, registered or started by smurg: the daemon runs `codex queue --thread <id> --message <note>`
+    (its environment as for a session, at most 10 s), which puts the note into the open Codex as its next
+    prompt. The rules of the wake engine hold (idle, quiet, nothing waiting, not twice for the same mail).
+    When the command fails, a session smurg started gets the note typed (as for Claude Code), and a
+    registered one gets it at its next `Stop`.
+  - Antigravity started by smurg: typed into its terminal, as for Claude Code; its empty input box is a `>`
+    between two rule lines.
+  - Antigravity registered: it cannot be woken while idle. Its mail is announced at the `Stop` that ends
+    its next turn and when it runs `smurg check`. `cannot_wake` says so to the sender, and the list of
+    agents marks it.
+  - A prompt its owner wrote in the app (`session.prompt`) takes the same road: `codex queue` with the
+    prompt note, or the `Stop` answer; `listens` is true for a Codex whose thread id is known.
+- **The conversation.** `session.transcript` reads Codex's rollout file (`response_item` lines: `message` of
+  role `user` and `assistant`, `function_call`, `function_call_output`; `developer` messages, reasoning and
+  everything else are left out) and Antigravity's `transcript.jsonl` (`USER_INPUT`, `PLANNER_RESPONSE`, tool
+  steps), into the same items.
+- **Not done.** A title for these sessions on their command line. The screen checks of a draft for Codex
+  (it is woken by `codex queue`, not by typing, except as the fallback, which then waits for an empty `›`
+  box). Antigravity's app and IDE (only its CLI).
+
 ## 8. Mail and tasks
 
 Addresses

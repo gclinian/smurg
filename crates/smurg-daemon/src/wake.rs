@@ -234,7 +234,8 @@ fn queue_note(d: &Arc<Daemon>, s: &Arc<Session>) {
             Vec::new()
         };
         let mail_due = !unread.is_empty() && due(&m.woken_for, &unread, grace);
-        if blocked(&m, quiet) || (!mail_due && prompts.is_empty()) {
+        // A draft in its input box does not matter here: the note is not typed into it.
+        if blocked_but_for_a_draft(&m, quiet) || (!mail_due && prompts.is_empty()) {
             return;
         }
         let n = unread.len();
