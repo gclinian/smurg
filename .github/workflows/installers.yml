@@ -1,0 +1,92 @@
+# Runs the one-line installs of smurg.ai on new runners, the way a person runs them, against the newest
+# published release: `irm https://smurg.ai/install.ps1 | iex` on Windows (under the execution policy
+# "Restricted", which a new Windows has) and `curl -fsSL https://smurg.ai/install.sh | sh` on Linux and macOS.
+# Then the installed command says its version, finds itself up to date, starts and stops a daemon, and
+# removes itself.
+#
+# It builds nothing and reads nothing of the repository: it checks what is published. Run it by hand after a
+# release and a deploy of the site (Actions, Published installers, Run workflow; docs/RELEASING.md). It also
+# runs for a pull request that changes this file.
+name: Published installers
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/installers.yml
+
+permissions: {}
+
+jobs:
+  windows:
+    name: Windows (irm | iex)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        # Windows PowerShell 5.1, the one every Windows has.
+        shell: powershell
+    steps:
+      - name: Install with the line of the site
+        run: |
+          powershell -NoLogo -NoProfile -ExecutionPolicy Restricted -Command "irm https://smurg.ai/install.ps1 | iex"
+          if ($LASTEXITCODE -ne 0) { throw "the installer ended with $LASTEXITCODE" }
+      - name: The command, as a new terminal finds it
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = Join-Path $env:USERPROFILE '.local\bin'
+          $account = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (($account -split ';') -notcontains $folder) { throw "$folder is not on the PATH of the account: $account" }
+          # What a terminal opened now would have (this step has the PATH the runner started with).
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $account
+          $found = (Get-Command smurg -CommandType Application | Select-Object -First 1).Source
+          if ($found -ne (Join-Path $folder 'smurg.exe')) { throw "smurg is $found" }
+          function Run([string[]]$Arguments) {
+            Write-Host "> smurg $Arguments"
+            & smurg @Arguments
+            if ($LASTEXITCODE -ne 0) { throw "smurg $Arguments ended with $LASTEXITCODE" }
+          }
+          Run @('version')
+          $check = "$(& smurg update --check)"
+          Write-Host $check
+          if (-not $check.StartsWith('Up to date: ')) { throw 'the newest release is not the one installed' }
+          Run @('daemon', '--background')
+          Run @('status')
+          Run @('stop')
+          Run @('uninstall', '--yes')
+          # Its file goes a moment after the command ended.
+          $until = (Get-Date).AddSeconds(60)
+          while ((Get-ChildItem -LiteralPath $folder -Filter 'smurg.exe*') -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 500 }
+          $left = @(Get-ChildItem -LiteralPath $folder -Filter 'smurg.exe*' | ForEach-Object { $_.Name })
+          if ($left.Count) { throw "left behind: $left" }
+
+  unix:
+    name: ${{ matrix.os }} (curl | sh)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install with the line of the site
+        run: curl -fsSL https://smurg.ai/install.sh | sh
+      - name: The installed command
+        run: |
+          set -eu
+          smurg="$HOME/.local/bin/smurg"
+          "$smurg" version
+          check="$("$smurg" update --check)"
+          printf '%s\n' "$check"
+          case "$check" in
+            "Up to date: "*) ;;
+            *) echo "the newest release is not the one installed" >&2; exit 1 ;;
+          esac
+          "$smurg" daemon --background
+          "$smurg" status
+          "$smurg" stop
+          "$smurg" uninstall --yes
+          if [ -e "$smurg" ]; then echo "left behind: $smurg" >&2; exit 1; fi

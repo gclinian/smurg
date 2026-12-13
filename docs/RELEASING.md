@@ -56,6 +56,10 @@ are deployed by a person:
 7. The site's download links follow the release by themselves, within about five minutes:
    `curl -sI https://smurg.ai/download/SHA256SUMS` then names the new version in its `location`. Deploy the site
    (section 4) when its pages, its pictures or the list of release files changed.
+8. Run the workflow `Published installers` (Actions, Run workflow; `.github/workflows/installers.yml`): on a new
+   runner of each system it runs the one-line install of the site as a person does, and the installed command
+   says its version, finds itself up to date, starts and stops a daemon and removes itself. It checks what is
+   published, so run it after the release is out and the site serves the installers that go with it.
 
 A dry run builds and checks everything and publishes nothing: Actions, Release, Run workflow, with the version
 and the branch. Its files are kept as workflow artifacts for 30 days: one per target
