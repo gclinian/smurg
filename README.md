@@ -51,6 +51,13 @@ Or paste that line into your agent: it sets smurg up for you. You also need [Cla
 irm https://smurg.ai/install.ps1 | iex
 ```
 
+**Then open your agent and paste this prompt.** It does the rest of the setup with you: you only open a login
+link and answer its questions.
+
+```text
+Set up smurg on this computer: run smurg setup (in ~/.local/bin if the command is not found) and do what its Next: line says, again after each step, until it says ready: yes.
+```
+
 <details>
 <summary>The first start on macOS and Windows, what the one line does, Windows, and other ways to get smurg</summary>
 

@@ -378,6 +378,26 @@ html:lang(zh-Hant) .cli-label {
   content: '> ';
 }
 
+/* the prompt for an agent: sentences, not a command, so it wraps and has no sign in front */
+
+.cmd.cmd-big.cmd-prompt pre {
+  font: 500 16px/1.55 var(--font-ui);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+html:lang(zh-Hant) .cmd.cmd-big.cmd-prompt pre {
+  font-family: var(--font-zh);
+}
+
+.cmd.cmd-big.cmd-prompt code {
+  font: inherit;
+}
+
+.cmd.cmd-big.cmd-prompt pre::before {
+  content: none;
+}
+
 .cmd-big .copy {
   min-width: 92px;
   padding: 12px 18px;

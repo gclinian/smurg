@@ -50,6 +50,12 @@ curl -fsSL https://smurg.ai/install.sh | sh
 irm https://smurg.ai/install.ps1 | iex
 ```
 
+**接著打開你的 agent，把這段 prompt 貼給它。** 剩下的設定它會陪你做完：你只要打開登入連結、回答它的問題。
+
+```text
+幫我把這台電腦的 smurg 設定好：執行 smurg setup（找不到指令的話，它在 ~/.local/bin），照它 Next: 那一行說的做，每做完一步就再執行一次，直到它顯示 ready: yes。
+```
+
 <details>
 <summary>macOS 和 Windows 第一次打開、這一行做了什麼、Windows，以及其他取得 smurg 的方式</summary>
 
