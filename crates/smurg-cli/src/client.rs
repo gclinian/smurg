@@ -832,8 +832,10 @@ impl Client {
         timeout: Duration,
     ) -> Result<P::Result, CliError> {
         let timeout = self.bounded(timeout)?;
-        self.write(Request::new(id.clone(), params, auth))?;
+        // Set before the request goes out: macOS refuses an option on a socket whose other end has
+        // closed (EINVAL), and a daemon that stops closes right after its answer.
         self.stream.set_read_timeout(Some(timeout))?;
+        self.write(Request::new(id.clone(), params, auth))?;
         loop {
             let msg = self.read_message()?;
             if let ServerMessage::Response(r) = msg

@@ -1060,8 +1060,17 @@ What differs from Unix, and where it lives:
   an agent's process, command lines and working folders for the Codex-in-a-terminal lookup of section 7b.
 - **Sessions** use ConPTY through `portable-pty`. Closing a session ends the whole process tree at once (there
   is no `SIGHUP`, `SIGTERM`).
-- **Files** (`smurg-files`): the path guard walks with folder handles through `cap-std` on Windows and refuses
-  reparse points (links, junctions), stream names, device names and short 8.3 names.
+- **Files** (`smurg-files`, `src/sys/windows.rs`): the standard library opens no name relative to a folder
+  handle on Windows, so every call names a full path, and the guard keeps a handle of the folder and of every
+  folder above it open without `FILE_SHARE_DELETE` (none of them can then be renamed, moved or deleted). Every
+  open uses `FILE_FLAG_OPEN_REPARSE_POINT`, and any reparse point counts as a link and is refused: a symbolic
+  link, a junction, a mount point, a cloud placeholder (a workspace inside a folder that OneDrive keeps in sync
+  may therefore not work). Stream names (`a:b`), device names (`NUL`, `COM1`), names that end in a dot or a
+  space and short 8.3 names are refused. An empty held folder can still be made a junction in place by a program
+  of the same account; the guard checks its held handles before and after each call and refuses then. What is
+  left, and what Unix does not have: a program of the same account that makes that change and undoes it inside
+  one call. The identity of a file is the volume serial number and the file index (`winapi-util`); there is no
+  change time, so a file written in the last 2 s is read again instead of trusted by its fingerprint.
 - **Hooks of Codex and Antigravity** are one command line that Git Bash, `cmd.exe` or PowerShell may read: the
   path of `smurg` is written with `/` and stands bare when it holds only plain characters; with a space it is in
   double quotes (Git Bash and `cmd.exe`; PowerShell does not take a quoted first word).
