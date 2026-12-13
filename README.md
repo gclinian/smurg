@@ -61,7 +61,8 @@ irm https://smurg.ai/install.ps1 | iex
   needs WebView2, which Windows 10 and 11 have; when it is missing, the installer fetches Microsoft's installer
   for it. Installing a new version while the daemon runs works: the running `smurg.exe` is set aside as
   `smurg.exe.<n>.old` and removed by the next install. The app finds the daemon the command started, and the
-  other way round: both use `%USERPROFILE%\.smurg\node`. Nobody opened the app's window on Windows yet.
+  other way round: both use `%USERPROFILE%\.smurg\node`. The window was opened only on CI's runner, by a
+  script; no person has used the app on Windows yet.
 - **New versions of the app.** The app asks GitHub for the newest release about once a day, through the `smurg`
   command it carries (the same lookup as `smurg update --check`), and says when there is a newer one. The switch
   in Settings, Account turns that off. To update, download the app again and install it over the old one (on

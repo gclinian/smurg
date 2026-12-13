@@ -24,7 +24,9 @@ Verified
   asks `status`, subscribes and stops it. The release workflow's dry run builds the installer and checks it:
   unpacked, it holds an x86-64 program with a window that needs no Visual C++ runtime and the `smurg.exe` that
   was checked; it installs silently, installs again while a daemon runs from the installed `smurg.exe`, and
-  uninstalls. The app's window was never opened on Windows.
+  uninstalls. Then it opens the app's window once (`scripts/windows-window-check.sh`): the window is titled
+  smurg, the app starts its own daemon, which answers `smurg status`, and the picture of the screen kept with the
+  job shows the Welcome page connected to that daemon. No person has used the window on Windows.
 - What 0.9.1 adds: the `smurg` command for 64-bit Windows 10 and 11 (x86-64), its installer
   (`irm https://smurg.ai/install.ps1 | iex`), and `smurg update` and `smurg uninstall` there
   ([DESIGN.md](design/v0.8.0/DESIGN.md), section 11a). It was verified only by automated tests on GitHub's
@@ -299,8 +301,8 @@ Not verified
 - Of Windows (0.9.1 and 0.9.2), by anyone: any real agent (Claude Code, Codex, Antigravity) with smurg on
   Windows; a session that smurg starts on Windows (the tests that start sessions and type into them run on Unix
   only); the one-line install from smurg.ai on a real Windows computer (not yet run against a published
-  release); Windows on ARM. Of the app: its window (it was never opened on Windows, not even on CI's runner: the
-  interface is tested in Chrome on Linux), the installer's own pages and SmartScreen's warning (the test runs it
+  release); Windows on ARM. Of the app: its window beyond one picture (a script opened it on CI's runner; nobody
+  clicked or typed in it; the interface is tested in Chrome on Linux), the installer's own pages and SmartScreen's warning (the test runs it
   silently), the Start menu entry, a `smurg://` link from a browser, the update check against GitHub, the
   WebView2 bootstrapper on a computer without WebView2, and the app on a real Windows computer. No Windows
   computer was used at all: only CI's runner ran the code.

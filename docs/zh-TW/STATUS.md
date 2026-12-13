@@ -18,8 +18,9 @@
   連線對著 Windows 傳輸方式的替身 daemon，以及 `tests/real_daemon.rs`：shell 用 app 的方式詢問這份程式碼編出來的真正
   `smurg.exe` 的版本、把它當成 daemon 啟動、透過位址檔、port 和交握連上去、詢問 `status`、訂閱，再把它停掉。release
   workflow 的試跑會編譯安裝程式並檢查：解開後裡面是一個不需要 Visual C++ runtime、有視窗的 x86-64 程式，以及檢查過的
-  那個 `smurg.exe`；它能安靜地安裝、在已安裝的 `smurg.exe` 有 daemon 在跑時再安裝一次，然後解除安裝。在 Windows 上從來
-  沒有打開過 app 的視窗。
+  那個 `smurg.exe`；它能安靜地安裝、在已安裝的 `smurg.exe` 有 daemon 在跑時再安裝一次，然後解除安裝。接著它打開 app 的
+  視窗一次（`scripts/windows-window-check.sh`）：視窗標題是 smurg，app 啟動了自己的 daemon，`smurg status` 有回應，
+  工作留下的螢幕截圖顯示歡迎頁已連上那個 daemon。還沒有人在 Windows 上實際用過這個視窗。
 - 0.9.1 新增的部分：64 位元 Windows 10 和 11（x86-64）上的 `smurg` 指令、它的安裝腳本
   （`irm https://smurg.ai/install.ps1 | iex`），以及在那裡的 `smurg update` 和 `smurg uninstall`（見
   [DESIGN.md](../design/v0.8.0/DESIGN.md) 第 11a 節）。只有 GitHub 的 `windows-2025` runner 上的自動測試驗證過；手邊沒有
@@ -221,8 +222,8 @@
   以外版本寫的對話紀錄檔（它們的格式沒有保證）；Antigravity 的 app 和 IDE（只支援它的 CLI）。
 - Windows（0.9.1 和 0.9.2）的部分，沒有任何人驗證過：任何真正的 agent（Claude Code、Codex、Antigravity）在 Windows
   上搭配 smurg；smurg 在 Windows 上啟動的 session（啟動 session 並在裡面打字的測試只在 Unix 上跑）；在真正的 Windows
-  電腦上從 smurg.ai 執行一行指令安裝（還沒有對著已發佈的 release 跑過）；Windows on ARM。App 的部分：它的視窗（在
-  Windows 上從來沒有打開過，CI 的 runner 上也沒有：介面是在 Linux 的 Chrome 裡測試的）、安裝程式自己的畫面和
+  電腦上從 smurg.ai 執行一行指令安裝（還沒有對著已發佈的 release 跑過）；Windows on ARM。App 的部分：除了一張截圖以外
+  的視窗（腳本在 CI 的 runner 上打開過它，沒有人在裡面點過或打過字；介面是在 Linux 的 Chrome 裡測試的）、安裝程式自己的畫面和
   SmartScreen 的警告（測試是安靜地執行它）、「開始」功能表的項目、從瀏覽器打開 `smurg://` 連結、對 GitHub 的更新
   檢查、在沒有 WebView2 的電腦上的 WebView2 安裝程式，以及在真正的 Windows 電腦上的 app。完全沒有用過 Windows 電腦：
   只有 CI 的 runner 跑過這些程式。

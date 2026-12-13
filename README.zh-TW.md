@@ -58,7 +58,7 @@ irm https://smurg.ai/install.ps1 | iex
   **「其他資訊」**，再按**「仍要執行」**。App 需要 WebView2，Windows 10 和 11 都有；沒有的話，安裝程式會下載
   Microsoft 的 WebView2 安裝程式。daemon 還在跑的時候也能安裝新版：執行中的 `smurg.exe` 會改名成
   `smurg.exe.<n>.old` 放在一旁，下一次安裝時刪掉。App 和指令用的是同一個 `%USERPROFILE%\.smurg\node`，所以找得到
-  彼此啟動的 daemon。還沒有人在 Windows 上打開過 app 的視窗。
+  彼此啟動的 daemon。視窗只在 CI 的 runner 上由腳本打開過，還沒有人在 Windows 上實際用過 app。
 - **App 的新版本。** App 大約每天一次，透過它自己帶的 `smurg` 指令向 GitHub 查詢最新版（和 `smurg update --check`
   查的方式相同），有新版時會告訴你。在「設定」的「帳號」裡可以關掉這個檢查。要更新時，再下載一次 app，安裝在舊版上
   （在 macOS 上，新的那一份也要執行上面的 `xattr` 指令）。

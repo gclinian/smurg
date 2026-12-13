@@ -1167,12 +1167,14 @@ version, update mode, replacing a command that runs); `smurg update --check`, a 
 `smurg uninstall --yes` of a copy of the command. The app's shell builds, passes clippy and passes its tests
 there, among them `tests/real_daemon.rs` (the shell starts the real `smurg.exe` as its daemon and talks to it
 through the address file, the port and the handshake); the release workflow's Windows job unpacks the installer,
-checks what it carries, installs it silently, installs it again over a running daemon and uninstalls it.
+checks what it carries, installs it silently, installs it again over a running daemon and uninstalls it, then
+opens the app's window once (`scripts/windows-window-check.sh`: the title, the daemon the app starts, a picture
+of the screen).
 
 Not verified by anyone: any real agent (Claude Code, Codex, Antigravity) with smurg on Windows; a session that
 smurg starts on Windows (the tests that start sessions and type into them run on Unix only); the one-line
 install from smurg.ai on a real Windows computer (not yet run against a published release); Windows on ARM; the
-app's window on Windows (never opened, not even on the runner), its installer's pages and SmartScreen, a
+app's window on Windows beyond the runner's one picture (nobody clicked or typed in it), its installer's pages and SmartScreen, a
 `smurg://` link from a browser, the update check against GitHub, and the WebView2 bootstrapper. No Windows
 computer was at hand when this was written; only CI's Windows runner ran the code.
 

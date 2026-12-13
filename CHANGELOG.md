@@ -14,8 +14,9 @@ at the tag `v0.7.0`.
   `smurg-desktop-X.Y.Z-windows-x64-setup.exe` for 64-bit Windows 10 and 11 (x86-64). It installs the app for
   your account only (no administrator rights) and carries `smurg.exe`, which the app starts as the daemon, as
   the other apps carry `smurg`. WebView2 comes with Windows 10 and 11; when it is missing, the installer fetches
-  Microsoft's installer for it. The app registers `smurg://` links. Nobody opened the app's window on Windows
-  yet: [docs/STATUS.md](docs/STATUS.md) says what was verified and what was not.
+  Microsoft's installer for it. The app registers `smurg://` links. On CI's runner the window opened once and
+  started its own daemon; no person has used the app on Windows yet: [docs/STATUS.md](docs/STATUS.md) says what
+  was verified and what was not.
 - The installer and the app are not signed: Windows SmartScreen warns before the first run ("More info", then
   "Run anyway").
 - Installing a new version while the daemon runs from the app's `smurg.exe` works: the installer sets the
