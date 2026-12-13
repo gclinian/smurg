@@ -4,6 +4,10 @@
 # Then the installed command says its version, finds itself up to date, starts and stops a daemon, and
 # removes itself.
 #
+# The desktop app as the site offers it is checked on Windows and macOS: the download has the SHA-256 the
+# release lists, the app starts, shows a window (Windows) and starts a daemon from the `smurg` it carries.
+# (The apps 0.9.0 and 0.9.1 refused the smurg of their own release; nothing ran a published app then.)
+#
 # It builds nothing and reads nothing of the repository: it checks what is published. Run it by hand after a
 # release and a deploy of the site (Actions, Published installers, Run workflow; docs/RELEASING.md). It also
 # runs for a pull request that changes this file.
@@ -59,6 +63,143 @@ jobs:
           while ((Get-ChildItem -LiteralPath $folder -Filter 'smurg.exe*') -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 500 }
           $left = @(Get-ChildItem -LiteralPath $folder -Filter 'smurg.exe*' | ForEach-Object { $_.Name })
           if ($left.Count) { throw "left behind: $left" }
+
+  windows-app:
+    name: Windows (the app's installer)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Download the installer through the site and check it against the release
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $dir = Join-Path $env:RUNNER_TEMP 'smurg-app'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          Invoke-WebRequest -UseBasicParsing -Uri https://smurg.ai/download/SHA256SUMS -OutFile "$dir\SHA256SUMS"
+          $listed = $null
+          foreach ($line in Get-Content "$dir\SHA256SUMS") {
+            if ($line -match '^([0-9a-f]{64})\s+\*?smurg-desktop-([0-9.]+)-windows-x64-setup\.exe$') {
+              $listed = $Matches[1]
+              $version = $Matches[2]
+            }
+          }
+          if (-not $listed) { throw 'SHA256SUMS of the newest release lists no installer for Windows' }
+          Invoke-WebRequest -UseBasicParsing -Uri https://smurg.ai/download/smurg-desktop-windows-x64-setup.exe -OutFile "$dir\setup.exe"
+          $found = (Get-FileHash -Algorithm SHA256 -LiteralPath "$dir\setup.exe").Hash.ToLowerInvariant()
+          if ($found -ne $listed) { throw "the installer's checksum is $found, the release lists $listed" }
+          Write-Host "the installer of $version has the listed checksum"
+          "SMURG_APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Install it, start the app, and see its window and its daemon
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP 'smurg-app\setup.exe'
+          $done = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($done.ExitCode -ne 0) { throw "the installer ended with $($done.ExitCode)" }
+          $folder = Join-Path $env:LOCALAPPDATA 'smurg'
+          $smurg = Join-Path $folder 'smurg.exe'
+          $app = Join-Path $folder 'smurg-desktop.exe'
+          foreach ($file in $smurg, $app) { if (-not (Test-Path -LiteralPath $file)) { throw "$file is missing; the folder holds: $(Get-ChildItem $folder -Name)" } }
+          $said = "$(& $smurg version)"
+          Write-Host $said
+          if (-not $said.StartsWith("smurg $env:SMURG_APP_VERSION ")) { throw "the app carries $said, not smurg $env:SMURG_APP_VERSION" }
+          $running = Start-Process -FilePath $app -PassThru
+          try {
+            $title = ''
+            for ($n = 0; $n -lt 120 -and -not $title; $n++) {
+              Start-Sleep -Milliseconds 500
+              $p = Get-Process -Id $running.Id -ErrorAction SilentlyContinue
+              if (-not $p) { throw 'the app ended before it showed a window' }
+              $title = $p.MainWindowTitle
+            }
+            if ($title -ne 'smurg') { throw "the app's window is titled '$title', not smurg" }
+            Write-Host 'the app shows its window'
+            $ErrorActionPreference = 'Continue'
+            $status = ''
+            for ($n = 0; $n -lt 120 -and -not $status; $n++) {
+              Start-Sleep -Milliseconds 500
+              $lines = @(& $smurg status 2>$null)
+              if ($LASTEXITCODE -eq 0) { $status = "$($lines[0])" }
+            }
+            $ErrorActionPreference = 'Stop'
+            if (-not $status) { throw 'the app started no daemon in 60 s' }
+            Write-Host "the app started its daemon: $status"
+            if (-not $status.StartsWith("smurg $env:SMURG_APP_VERSION ")) { throw "the daemon is not smurg $env:SMURG_APP_VERSION" }
+          } finally {
+            Stop-Process -Id $running.Id -Force -ErrorAction SilentlyContinue
+            $ErrorActionPreference = 'Continue'
+            & $smurg stop *> $null
+          }
+      - name: Uninstall it
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = Join-Path $env:LOCALAPPDATA 'smurg'
+          Start-Sleep -Seconds 2
+          $done = Start-Process -FilePath (Join-Path $folder 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($done.ExitCode -ne 0) { throw "the uninstaller ended with $($done.ExitCode)" }
+          # The uninstaller goes on in a copy of itself for a moment.
+          $until = (Get-Date).AddSeconds(60)
+          while ((Test-Path -LiteralPath (Join-Path $folder 'smurg-desktop.exe')) -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 500 }
+          foreach ($name in 'smurg-desktop.exe', 'smurg.exe') {
+            if (Test-Path -LiteralPath (Join-Path $folder $name)) { throw "the uninstaller left $name" }
+          }
+
+  macos-app:
+    name: ${{ matrix.os }} (the app's disk image)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            file: smurg-desktop-darwin-arm64.dmg
+            listed: darwin-arm64.dmg
+          - os: macos-15-intel
+            file: smurg-desktop-darwin-x64.dmg
+            listed: darwin-x64.dmg
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Download the disk image through the site and check it against the release
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o SHA256SUMS https://smurg.ai/download/SHA256SUMS
+          line="$(grep -E "  smurg-desktop-[0-9.]+-${{ matrix.listed }}\$" SHA256SUMS || true)"
+          [ -n "$line" ] || { echo "SHA256SUMS of the newest release lists no ${{ matrix.listed }}" >&2; exit 1; }
+          version="$(printf '%s' "$line" | sed -E 's/.*smurg-desktop-([0-9.]+)-.*/\1/')"
+          curl -fsSL -o smurg.dmg "https://smurg.ai/download/${{ matrix.file }}"
+          found="$(shasum -a 256 smurg.dmg | cut -d' ' -f1)"
+          [ "$found" = "${line%% *}" ] || { echo "the disk image's checksum is $found, the release lists ${line%% *}" >&2; exit 1; }
+          echo "the disk image of $version has the listed checksum"
+          echo "SMURG_APP_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Start the app from the disk image and see its daemon
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/image" smurg.dmg >/dev/null
+          cp -R image/smurg.app ./smurg.app
+          hdiutil detach "$RUNNER_TEMP/image" >/dev/null
+          smurg="$RUNNER_TEMP/smurg.app/Contents/MacOS/smurg"
+          said="$("$smurg" version)"
+          echo "$said"
+          case "$said" in "smurg $SMURG_APP_VERSION "*) ;; *) echo "the app carries $said, not smurg $SMURG_APP_VERSION" >&2; exit 1 ;; esac
+          open -n "$RUNNER_TEMP/smurg.app"
+          status=""
+          for _ in $(seq 1 120); do
+            if status="$("$smurg" status 2>/dev/null | head -n 1)" && [ -n "$status" ]; then break; fi
+            status=""
+            sleep 0.5
+          done
+          pkill -x smurg-desktop || true
+          [ -n "$status" ] || { echo "the app started no daemon in 60 s" >&2; exit 1; }
+          echo "the app started its daemon: $status"
+          "$smurg" stop
+          case "$status" in "smurg $SMURG_APP_VERSION "*) ;; *) echo "the daemon is not smurg $SMURG_APP_VERSION" >&2; exit 1 ;; esac
 
   unix:
     name: ${{ matrix.os }} (curl | sh)
