@@ -118,8 +118,13 @@ fn the_site_of_this_checkout_builds() {
 
     // What the pages must say plainly, whatever else changes.
     assert!(en.contains("not affiliated with Anthropic"));
-    assert!(en.contains("There is no Windows version"));
-    assert!(zh.contains("與 Anthropic 沒有關係") && zh.contains("沒有 Windows 版"));
+    // Windows has the command only, and both pages say that it is new there.
+    assert!(en.contains("Windows has only the command, new and little tested"));
+    assert!(!en.contains("There is no Windows version"));
+    assert!(zh.contains("與 Anthropic 沒有關係") && zh.contains("Windows 上只有指令"));
+    for page in [&en, &zh] {
+        assert_eq!(page.matches("install.ps1 | iex</code>").count(), 2);
+    }
     // The home page is short on purpose: the warnings are in the security model, which each page links.
     let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
     for (page, doc, warning) in [

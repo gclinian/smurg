@@ -396,7 +396,11 @@ fn what_cannot_be_installed_is_said_before_anything_is_downloaded() {
 
     // Another system, another processor: a `uname` that says so, first on the PATH.
     for (system, machine, words) in [
-        ("MINGW64_NT-10.0", "x86_64", "Linux and macOS only"),
+        (
+            "MINGW64_NT-10.0",
+            "x86_64",
+            "On Windows, run in PowerShell: irm https://smurg.ai/install.ps1 | iex",
+        ),
         ("Linux", "riscv64", "no smurg for this processor (riscv64)"),
     ] {
         let fake = tempfile::tempdir().unwrap();

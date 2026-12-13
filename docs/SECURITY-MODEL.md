@@ -285,6 +285,12 @@ send into it.
 
 - The local API is a Unix socket under smurg's state directory, mode 0600. State files are written with mode 0600.
   They are not encrypted on disk.
+- On Windows (the command, since 0.9.1) there is no such socket and no file mode. The local API is a port on
+  `127.0.0.1`, and a connection is let in only after it proved, without sending it, a key that the daemon wrote
+  into a file of the state directory when it started. What keeps other accounts of the computer out is the access
+  list of your profile folder, which holds the state directory (`%USERPROFILE%\.smurg\node`). A state directory
+  that `SMURG_HOME` puts outside your profile has whatever access its folder has: smurg does not set one, and the
+  daemon says so when it starts.
 - One daemon per state directory: a second one exits without changing anything.
 - The development WebSocket bridge (`smurg daemon --ui-bridge <port>`) listens on 127.0.0.1 only, requires the
   owner token, and refuses pages from other origins than this computer's.
