@@ -25,7 +25,7 @@ fn raw(p: Pid) -> u32 {
 
 /// True when process `pid` belongs to a session whose program has one of `session_pids`. Fails
 /// closed: a process that cannot be looked up counts as a session's.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn belongs_to_session(pid: i32, session_pids: &[u32]) -> bool {
     let sessions: Vec<((), u32)> = session_pids.iter().map(|p| ((), *p)).collect();
     which_session(pid, &sessions).is_some()

@@ -393,7 +393,7 @@ fn is_text_busy(e: &std::io::Error) -> bool {
 }
 
 /// [`run_agent`] for Claude Code with a time limit of its own.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn run_claude_for(claude: &str, args: &[&str], limit: Duration) -> Result<(bool, Vec<String>), String> {
     run_program_for(AgentKind::Claude, claude, args, limit)
 }
