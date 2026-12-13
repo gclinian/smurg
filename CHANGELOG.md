@@ -6,6 +6,68 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.9.0] - 2026-12-13
+
+### Added
+
+- **Two more agents: Codex and Antigravity.** Beside Claude Code, smurg now runs the OpenAI Codex CLI (`codex`)
+  and Google's Antigravity CLI (`agy`) as agents. They send and get mail, give and take tasks, and are watched
+  like a Claude Code. `smurg session start --kind codex|antigravity` starts one, and the app's New session dialog
+  offers the agents found on that computer. Only the command-line programs are supported: not Codex's app, a
+  Codex in an editor, or Antigravity's app and IDE.
+- **The default agent of a computer.** A task's worker and a session started without a kind run the computer's
+  default agent: the setting `default_agent` (`smurg settings --default-agent claude|codex|antigravity`, or
+  `auto` to take the choice back), else the first of `claude`, `codex` and `agy` found on the computer. The app's
+  Settings have the same choice ("Agent for new sessions and tasks"). `smurg status` lists the agents found and
+  the default.
+- **The plugin for every agent found.** `smurg setup` and `smurg plugin install` install smurg's plugin in each
+  agent whose command is found: in Claude Code as before, in Codex as a local marketplace (`codex plugin
+  marketplace add`, `codex plugin add smurg@smurg`), in Antigravity with `agy plugin install`. `--agent
+  claude|codex|antigravity` limits `smurg plugin install`, `uninstall` and `path` to one of them. `smurg plugin
+  uninstall` and `smurg uninstall` remove it from each. Codex and Antigravity keep a copy of the plugin, so after
+  `smurg update` run `smurg setup` once to install it again (the update says so); until then smurg refuses to
+  start a Codex or Antigravity session and names `smurg setup`. Codex and Antigravity load the plugin only when
+  they start, and Codex then asks once to trust smurg's hooks ("Hooks need review": choose "Trust all and
+  continue"); `smurg setup` says so.
+- **A Codex or Antigravity you started yourself becomes an agent by itself**, with its first prompt, by the same
+  rules and the same switch (`auto_register`) as a Claude Code: in a workspace folder, not in your home folder,
+  not after `smurg session leave`. A Codex shows one line when it joined; an Antigravity shows nothing. Asked to,
+  each runs `smurg session register` elsewhere, and `smurg session leave` stops it. Its default name follows its
+  program (`codex-1`, `agy-1`).
+- **Mail wakes them.** A Codex (started by smurg or by you) is woken through `codex queue`, which puts smurg's
+  fixed line into the open Codex as its next prompt, by the same rules as the line typed for Claude Code (idle,
+  nothing waiting, not twice for the same mail). When `codex queue` fails, a session smurg started gets the line
+  typed and a Codex you started gets it at the end of its next turn. An Antigravity smurg started gets the line
+  typed into its terminal. An Antigravity you started cannot be woken while it is idle: it hears of its mail at
+  the end of its next turn or when it runs `smurg check`. Its sender is told (`smurg cannot wake it`), and `smurg
+  agents` says when it will read the mail.
+- **The app shows the conversation of a Codex or Antigravity you started yourself and takes your prompts for
+  it**, as 0.8.7 did for Claude Code, read from the conversation file each program keeps. A Codex gets your
+  prompt through `codex queue`: at once while it is idle. An Antigravity gets it at the end of its next turn.
+- **smurg's own commands are approved in both**, by the same rules as in Claude Code: its read-only commands and
+  an agent's own `send`, `reply`, `task start` and `task done`, one plain command at a time. Codex asks smurg's
+  hook at `PermissionRequest`, Antigravity at `PreToolUse`.
+- The guide built into `smurg` and its setup guide speak to all three agents: how each loads the plugin, and
+  which can be woken while idle.
+- The protocol: a session keeps `kind: claude` on the wire for every agent and carries a new optional field
+  `agent` (`claude`, `codex`, `antigravity`; left out, Claude Code). The local API number is 4 (`API_AGENTS`):
+  `status` answers `agents` and `default_agent`, `settings.set` takes `default_agent` and `default_agent_auto`,
+  `session.start` and `session.register` take `agent`. Machines announce the peer feature `agents`. A computer
+  with an older smurg is never asked to start a Codex or Antigravity: the request is refused with a text that
+  says to update smurg there. An older app shows these sessions as agent sessions.
+
+### Changed
+
+- `smurg session start` without `--kind` starts the computer's default agent, which is Claude Code unless you
+  chose another or Claude Code is not found. A session's `--title` is passed only to Claude Code (`claude
+  --name`).
+- The texts of the command, the app and the guide say "agent" where they said "Claude Code" and mean any of the
+  three: the settings `auto_register` and `approve_messages`, the answer `smurg cannot wake it` (it has not loaded
+  smurg's plugin, or it is an Antigravity its user started), the panes of a registered session, and `smurg session
+  list`, which shows `codex`, `antigravity` and `(registered)` in its kind column.
+- After `smurg update`, the `Next:` line asks for `smurg setup` also when only the copy in Codex or Antigravity is
+  of the older version.
+
 ## [0.8.7] - 2026-12-12
 
 ### Added

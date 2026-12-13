@@ -3,6 +3,7 @@
 export type * from "./Account";
 export type * from "./Address";
 export type * from "./AgentInfo";
+export type * from "./AgentKind";
 export type * from "./AgentsParams";
 export type * from "./AgentsResult";
 export type * from "./AppPrompt";

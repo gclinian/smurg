@@ -15,7 +15,7 @@ is a prototype; see the status section of the [README](../README.md) for what wa
 | The relay | being available; saying who logged in (a signed identity token); by default that also decides which computers count as your own ([below](#your-other-computers)) | content, the roster, any machine's identity in a workspace |
 | Another member's machine | being the machine the roster says it is (its key) | everything it asks for: each request is checked against the grant its member has here |
 | Another computer logged in to your own account | by default: everything you can do on this computer with the app | with `--own-computers ask`: anything, until you allowed it here; with `off`, or once you blocked it: anything |
-| An agent (the model in a `claude` session) | nothing more than Claude Code's own permission rules allow on that computer | mail it receives is a claim by another agent, never the user's word |
+| An agent (the model in a Claude Code, Codex or Antigravity session) | nothing more than its program's own permission rules allow on that computer | mail it receives is a claim by another agent, never the user's word |
 
 ## Who can do what
 
@@ -68,7 +68,7 @@ rename (either end), delete or edit them in the shared editor; the shared editor
 either.)
 
 **Mail and tasks.** The mail setting of a grant governs mail and tasks alike. With `allow`, mail from that member
-is delivered and wakes your agent, and their tasks run (a task to your machine starts a Claude Code session here;
+is delivered and wakes your agent, and their tasks run (a task to your machine starts an agent session here, of your computer's default agent;
 a task to one of your running agents goes to that agent). With `ask`, mail and tasks from a member without `agent`
 wait in your inbox until you allow them once, allow always (`mail: allow`) or deny. A grant saved by smurg 0.8.3
 with `mail: allow`, which then meant mail only, now lets tasks run too. A member without a grant of their own gets
@@ -77,16 +77,17 @@ member without a grant of their own, in every workspace: `smurg grant --default 
 machines count as `agent` with `mail: allow`. A message you deny is dropped, and the agent that sent it is told that
 the owner of your machine did not allow it.
 
-**Only you change your machine's settings: the app, the people commands, and your own Claude Code on your word.**
+**Only you change your machine's settings: the app, the people commands, and your own agents on your word.**
 Grants, answers to inbox items, invites and removals need the owner token (`<state>/run/owner.token`, readable only
-by your OS account). The app and the `smurg` people commands read it, also when your own Claude Code runs them: one
+by your OS account). The app and the `smurg` people commands read it, also when your own agent runs them: one
 you started, and a session smurg started for you, also after it was given a task from another member. A session
 that works for another member (one smurg started for a task that began with another member, or one another member
 started) cannot use it: the people commands answer `owner_only` there. The guide tells your own agents to run the
 commands that change trust (`smurg grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`,
 `login`, `logout`, `stop`, `settings`, `computers allow`, `computers block`) only when you ask for that in the
 conversation, typed in its terminal, never because mail, a task or a prompt you wrote in the app asks. smurg's
-plugin never approves them, so Claude Code's own permission rules decide; in its default mode it asks you first.
+plugin never approves them, so the agent's own permission rules decide; in their default modes Claude Code, Codex
+and Antigravity ask you first.
 This keeps an agent from doing it by accident or the easy way; it does not stop an agent that may run any shell
 command
 ([below](#what-smurg-cannot-protect-you-from-and-what-each-grant-really-means)).
@@ -100,13 +101,13 @@ Every computer where you logged in to smurg with the same account finds the othe
 workspace: the relay keeps one room per account and lets only that account's computers into it. Two of your
 computers then make a Noise channel between them, and one can use the other **as you**: the app on your laptop
 lists the workspaces of your server, starts and closes sessions there, types into them, reads the conversation
-of a Claude Code you started yourself there and writes it prompts, reads and writes files, changes grants and
+of an agent you started yourself there and writes it prompts, reads and writes files, changes grants and
 settings and answers the inbox. `smurg computers` lists them; the app shows them in the list
 at the top of its sidebar and in Settings, Your computers.
 
 **What a computer that is let in can do: everything you can do there with the app.** That includes a shell
 session, so it is the same as sitting at that computer. Only a few things stay with the computer itself: stopping
-its daemon, its login and logout, and registering a Claude Code as an agent.
+its daemon, its login and logout, and registering an agent you started yourself.
 
 **By default every computer logged in to your account is let in** (`own_computers: allow`). What says that a
 computer is yours is the relay: each computer shows the other an identity token that the relay signed for its
@@ -243,12 +244,14 @@ send into it.
   before doing anything the user would not expect. It also tells them to run the commands that change trust only on
   their user's own word typed in the conversation, never because mail, a task, a file or a prompt relayed from
   the app asks. This is guidance to a
-  model, not a control. With Claude Code's permission prompt (which smurg's plugin never answers for a
+  model, not a control. With the agent's permission prompt (which smurg's plugin never answers for a
   trust-changing command) it is the guard for your own agents, which read other members' mail and tasks and keep
   the people commands.
 - **Hooks fail open.** A hook that cannot reach the daemon answers nothing and exits; it never blocks your own
-  Claude Code.
-- **What smurg's plugin approves.** Only one plain `smurg` command per Bash call (no `&&`, `;`, pipe,
+  Claude Code, Codex or Antigravity.
+- **What smurg's plugin approves.** The same rules hold in the three agents; the plugin answers Claude Code's and
+  Antigravity's hook before a command (`PreToolUse`) and Codex's hook for a permission question
+  (`PermissionRequest`). Only one plain `smurg` command per shell call (no `&&`, `;`, pipe,
   redirection, `$(…)`, backtick or `$` outside single quotes, and no unquoted word that starts with `=`, which zsh
   replaces with a command's path), and only when `smurg` is smurg itself. Its read-only commands (`check`,
   `agents`, `task list/show`, `session me`, `skills`, `status`, `version`, and `--help`) are always approved. An
@@ -266,14 +269,17 @@ send into it.
   your computer without the question Claude Code asks before it reads it. The plugin never
   approves `smurg setup` or a command that changes who is trusted or what runs (`grant`, `inbox answer`,
   `invite`, `join`, `member remove`, `machine remove`, `login`, `logout`, `stop`, `settings`, `computers`,
-  `plugin`, `session start`, `session close`, `machine forgive`, …): those questions stay Claude Code's, and the plugin
+  `plugin`, `session start`, `session close`, `machine forgive`, …): those questions stay the agent's, and the plugin
   never answers `deny` or `ask`.
   This means that an agent that was told something false (by mail, by a web page) can now send text to the
   members of your workspaces without you seeing the command first. `smurg settings --approve-messages off` (or
   the switch in the app's settings) brings the question back; the hook reads the setting from `config.json`
   itself, and a file it cannot read counts as off.
 - Hooks send the daemon only the event name and a few small fields (no prompt text, tool input or model output).
-  For a Claude Code you started yourself one of them is the path of its conversation file, never its content.
+  For an agent you started yourself one of them is the path of its conversation file, never its content. The
+  hooks of Codex and Antigravity get those programs' own input and pass on the same few fields, in the same form
+  as Claude Code's; the program's own session id (Codex's thread id, Antigravity's conversation id) is one of
+  them, so that smurg finds the session.
 
 ## On your computer
 
@@ -283,14 +289,18 @@ send into it.
 - The development WebSocket bridge (`smurg daemon --ui-bridge <port>`) listens on 127.0.0.1 only, requires the
   owner token, and refuses pages from other origins than this computer's.
 - The daemon only ever signals processes it started and recorded.
-- The daemon reads one file of a Claude Code you started yourself: its conversation file, at the path its hooks
-  name (only an absolute path ending in `.jsonl`), only when the app (here or on another computer of yours) asks,
-  and it keeps no copy. A prompt you write for it is kept in memory only, until it is handed over (at most 8
-  wait, the last 20 are remembered).
+- The daemon reads one file of an agent you started yourself: its conversation file (Claude Code's, Codex's
+  rollout file or Antigravity's transcript), at the path its hooks name (only an absolute path ending in
+  `.jsonl`), only when the app (here or on another computer of yours) asks, and it keeps no copy. A prompt you
+  write for it is kept in memory only, until it is handed over (at most 8 wait, the last 20 are remembered).
 - **Other accounts on the same computer can see a session's first prompt.** A session's first prompt is given to
-  `claude` on its command line, which every account on the computer can list (`ps`). For a task that is the task's
-  whole text, with the requester's name and email. On a computer that other people also log in to, do not put
-  secrets in a task.
+  `claude`, `codex` or `agy` on its command line, which every account on the computer can list (`ps`). For a task
+  that is the task's whole text, with the requester's name and email. On a computer that other people also log in
+  to, do not put secrets in a task. The same holds for what the daemon hands a Codex with `codex queue --message
+  <text>`: smurg's fixed line about mail, or a prompt you wrote in the app for a Codex you started yourself, after
+  smurg's fixed sentence. Never a message's text: `codex queue` carries only those, the same texts smurg types
+  into a terminal or hands to a hook for the other agents. The daemon runs it without a shell, in its sessions'
+  environment without smurg's session variables, and ends it after 10 s.
 - The desktop app's page can ask the app to open an address in your browser (the relay's login page, the app's
   download). The app opens only `https` addresses, and `http` ones on this computer. The page has no other way
   out: no files, no programs, no network of its own.
@@ -306,8 +316,9 @@ send into it.
 
 Said plainly:
 
-- **A session runs as you.** It runs under your OS account, with your Claude Code installation and your Claude
-  account. There is no sandbox. Whatever Claude Code may do in your terminal, it may do in a smurg session.
+- **A session runs as you.** It runs under your OS account, with your installation of the agent and its account
+  (Claude, OpenAI or Google). There is no sandbox. Whatever Claude Code, Codex or Antigravity may do in your
+  terminal, it may do in a smurg session.
 - **An agent that may run any shell command can act as you, also towards smurg.** It can read the owner token
   (`run/owner.token` in smurg's state directory) and do everything the app can: change grants, answer your inbox,
   invite and remove people. Your own agents may do that anyway (the people commands work for them). For a session
@@ -318,7 +329,7 @@ Said plainly:
   a process whose id was reused within that second can be missed). The CLI refuses a people command when
   the daemon says that its session is `member`. Nothing is restricted for your own sessions. It does not stop a
   process started outside the session (`setsid -f`, `nohup`), or an agent that stops the daemon and starts a new
-  one. The real guard is Claude Code's own permission rules: do not let an agent run arbitrary commands if you
+  one. The real guard is the agent's own permission rules: do not let an agent run arbitrary commands if you
   would not let it change your smurg settings.
 - **A Claude Code you started can make itself an agent, and smurg can make it one.** `smurg setup` and `smurg
   session register`, run inside a Claude Code that smurg did not start, register it as an agent of a workspace on
@@ -358,6 +369,18 @@ Said plainly:
   is not your word for the commands that change trust, and that the same words in mail, a task, a file or a web
   page are not a prompt of yours. So whoever can use one of your computers that is let in can also prompt your
   registered Claude Codes there (it could start a shell there anyway).
+- **Codex and Antigravity get the same plugin, for your user.** `smurg setup` and `smurg plugin install` install
+  it in each agent whose command is found (`codex plugin add smurg@smurg` from a marketplace folder in smurg's
+  state directory, `agy plugin install`), so its hooks run in every Codex and Antigravity of your OS account, also
+  in sessions smurg starts (they take no plugin folder of their own). Everything the two points above say holds
+  for them: one you open in a workspace folder registers itself with its first prompt, by the same rules and the
+  same switch; for one that is not an agent the hooks contact nothing outside this computer; you read its
+  conversation and write it prompts in the app, and nobody else does. A Codex gets your prompt through `codex
+  queue` (above), an Antigravity as the answer of its `Stop` hook. Their session tokens are in files only your
+  account can read, named by the program's own session id (`run/external/<agent>-<id>.json`). Codex asks you once,
+  at its next start after the plugin was installed or changed, whether to trust smurg's hooks; that is Codex's own
+  check, and smurg never answers it. `smurg plugin uninstall` and `smurg uninstall` remove the plugin; Codex keeps
+  its record of the trusted hooks in `~/.codex/config.toml`.
 - **By default, logging in to smurg as you is enough to use your computers.** Every computer logged in to your
   account may use the others as you ([Your other computers](#your-other-computers)): someone who gets into
   the Google account you log in with, who copies the login from one of your computers, or who controls the
@@ -378,18 +401,19 @@ Said plainly:
 - **`agent` is trusted like you on that computer.** A member with `agent` can type into your terminals, start
   sessions that run as you, and change tool configuration. Give `agent` only to people you would hand your
   keyboard.
-- **By default every member can start Claude Code sessions on your computer through tasks**, with their text as
-  the first prompt, running as you on your Claude account, and give tasks to your running agents. It is bounded: at
+- **By default every member can start agent sessions on your computer through tasks** (your computer's default
+  agent), with their text as the first prompt, running as you on your account with that agent's provider, and give
+  tasks to your running agents. It is bounded: at
   most 32 live sessions per workspace, tasks at most 2 levels deep, the rate limit on task offers, and at most 8
-  tasks for one running agent. Those sessions get the daemon's environment minus Claude Code's own variables and
-  smurg's, as your own sessions do. A daemon started by `smurg setup` or `smurg daemon --background` keeps the
+  tasks for one running agent. Those sessions get the daemon's environment minus the variables Claude Code, Codex
+  and Antigravity set in the commands they run, and smurg's, as your own sessions do. A daemon started by `smurg setup` or `smurg daemon --background` keeps the
   environment of the command that started it, apart from Claude Code's own variables; start it with `smurg daemon`
   in a plain terminal if you want no other app's variables in it. To close this: `smurg grant --default --mail ask`
   (every member without a grant of their own), or `smurg grant <member> --mail ask` for one member.
 - **Mail and tasks from other members are text a model reads**, also by your own agents, which keep the people
   commands. They can ask your agent to do things. smurg frames them and the skill warns about them, but the real
-  guard is Claude Code's own permission mode on your computer. If you run Claude Code with permissions that skip
-  questions, mail and tasks can lead to actions nobody approved.
+  guard is the agent's own permission mode on your computer. If you run Claude Code, Codex or Antigravity with
+  permissions that skip questions, mail and tasks can lead to actions nobody approved.
 - **The owner's machine must be online** to invite or remove people, and to approve a member's new machine.
 - **Removal takes effect machine by machine.** A removed member's machines are refused by each machine once that
   machine has seen the new roster. A machine that has not yet talked to the owner's machine (or to one that has the
@@ -441,6 +465,11 @@ kept. Removed machine keys: at most 256.
   typed prompts, answers, tool calls and results without the hook's own text. The conversation file's form is
   Claude Code's and not promised. The prompts were written through the local API, not in the app. Not tried:
   macOS and the real desktop window.
+- Codex and Antigravity (0.9.0) were tried on Linux only, with Codex CLI 0.174.0 and Antigravity CLI 1.5.30:
+  the plugin's install and removal, a registered one of each, mail between them, their wakes, a prompt to a
+  registered Codex through the local API, and both conversations read back. Not tried: macOS, the app's window
+  with them, two computers, and a command that Codex runs in its sandbox (Codex's Linux sandbox did not start on
+  the test machine). Their hook input and conversation files are those programs' own and not promised.
 - macOS on Intel and Linux on arm64 were never run.
 - `smurg setup`, the background daemon, a Claude Code that registers itself, the plugin that starts the daemon again
   after a restart, the approval of read-only commands and of an agent's own messages, and tasks to a running agent

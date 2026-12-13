@@ -29,8 +29,8 @@ use crate::ids::{InviteId, SessionId, WorkspaceId};
 use crate::invite::Invite;
 use crate::roster::{Roster, SignedRoster};
 use crate::types::{
-    Capability, FileEntry, FileRef, GrantView, Mail, Presence, SessionInfo, SessionKind, TaskSpec, TaskState,
-    TaskUpdate, WorktreeInfo,
+    AgentKind, Capability, FileEntry, FileRef, GrantView, Mail, Presence, SessionInfo, SessionKind, TaskSpec,
+    TaskState, TaskUpdate, WorktreeInfo,
 };
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
@@ -57,11 +57,16 @@ pub struct Hello {
 }
 
 /// The features this smurg names in its [`Hello`]. `task_to_agent`: it takes a task for a running
-/// agent ([`TaskSpec::to_agent`]).
-pub const FEATURES: &[&str] = &[FEATURE_TASK_TO_AGENT];
+/// agent ([`TaskSpec::to_agent`]). `agents`: it starts the agent [`PeerReq::StartSession`] names.
+pub const FEATURES: &[&str] = &[FEATURE_TASK_TO_AGENT, FEATURE_AGENTS];
 
 /// The feature of a machine that takes a task for a running agent.
 pub const FEATURE_TASK_TO_AGENT: &str = "task_to_agent";
+
+/// The feature of a machine that starts other agents than Claude Code (section 7b): it reads
+/// `agent` of [`PeerReq::StartSession`]. A machine without it ignores that field and would start a
+/// Claude Code.
+pub const FEATURE_AGENTS: &str = "agents";
 
 impl Hello {
     /// A hello with this crate's protocol number and [`FEATURES`].
@@ -279,8 +284,12 @@ pub enum PeerReq {
     },
     /// Start a session (`agent` role). → [`PeerRes::Session`]
     StartSession {
-        /// Claude or shell.
+        /// An agent or a shell.
         kind: SessionKind,
+        /// The agent of kind `claude` (section 7b); left out, the machine's default agent. Sent only to
+        /// a machine with [`FEATURE_AGENTS`] when it is not Claude Code.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentKind>,
         /// A worktree name; `None` for the workspace folder.
         cwd_worktree: Option<String>,
         /// The title.
@@ -1095,6 +1104,52 @@ mod tests {
         assert!(!old.cannot_wake);
     }
 
+    /// `StartSession` as smurg 0.8.7 had it.
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    enum OldStart {
+        StartSession {
+            kind: SessionKind,
+            cwd_worktree: Option<String>,
+            title: Option<String>,
+            name: Option<String>,
+        },
+    }
+
+    /// Section 7b: the agent of a started session is a field an older machine passes over, and a
+    /// request without it is Claude Code (or the default agent) as before.
+    #[test]
+    fn start_session_agent_is_compatible() {
+        let new = PeerReq::StartSession {
+            kind: SessionKind::Claude,
+            agent: Some(AgentKind::Codex),
+            cwd_worktree: None,
+            title: Some("t".into()),
+            name: None,
+        };
+        let b = rmp_serde::to_vec_named(&new).unwrap();
+        assert_eq!(rmp_serde::from_slice::<PeerReq>(&b).unwrap(), new);
+        let old: OldStart = rmp_serde::from_slice(&b).unwrap();
+        assert!(matches!(
+            old,
+            OldStart::StartSession {
+                kind: SessionKind::Claude,
+                ..
+            }
+        ));
+        let b = rmp_serde::to_vec_named(&OldStart::StartSession {
+            kind: SessionKind::Claude,
+            cwd_worktree: None,
+            title: None,
+            name: Some("x".into()),
+        })
+        .unwrap();
+        assert!(matches!(
+            rmp_serde::from_slice::<PeerReq>(&b).unwrap(),
+            PeerReq::StartSession { agent: None, .. }
+        ));
+        assert!(FEATURES.contains(&FEATURE_AGENTS));
+    }
+
     /// `Hello` as smurg 0.8.3 had it.
     #[derive(Debug, serde::Serialize, serde::Deserialize)]
     struct OldHello {
@@ -1127,7 +1182,10 @@ mod tests {
             own: false,
         };
         let hello = Hello::new(roster.clone(), gv);
-        assert_eq!(hello.features, vec!["task_to_agent".to_string()]);
+        assert_eq!(
+            hello.features,
+            vec!["task_to_agent".to_string(), "agents".to_string()]
+        );
         // A 0.8.3 machine decodes the new hello and ignores the features.
         let b = rmp_serde::to_vec_named(&hello).unwrap();
         let old: OldHello = rmp_serde::from_slice(&b).unwrap();
@@ -1142,7 +1200,7 @@ mod tests {
         odd.features.push("something_later".into());
         let b = rmp_serde::to_vec_named(&odd).unwrap();
         let back: Hello = rmp_serde::from_slice(&b).unwrap();
-        assert_eq!(back.features.len(), 2);
+        assert_eq!(back.features.len(), FEATURES.len() + 1);
 
         let spec = TaskSpec {
             id: TaskId::derive("s", "2"),

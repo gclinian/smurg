@@ -468,10 +468,19 @@ export class AppModel {
     this.roster.set((r) => ({ ...r, defaultGrant: grant, members: r.members.map((m) => (m.grant_is_default && !m.you ? { ...m, grant } : m)) }));
   }
 
-  /** Sets this machine's switches (`settings.set`): self-registration and the plugin's approval of agents' messages. */
+  /**
+   * Sets this machine's switches (`settings.set`): self-registration, the plugin's approval of agents' messages and
+   * the default agent.
+   */
   async setSettings(change: Params<'settings.set'>): Promise<void> {
     const result = await this.transport.request('settings.set', change);
-    this.status.set((s) => (s ? { ...s, auto_register: result.auto_register, approve_messages: result.approve_messages } : s));
+    // The answer holds every setting: no `default_agent` in it means none is set (the first agent found).
+    this.status.set((s) => {
+      if (!s) return s;
+      const { default_agent: _was, ...rest } = s;
+      const agent = result.default_agent ? { default_agent: result.default_agent } : {};
+      return { ...rest, auto_register: result.auto_register, approve_messages: result.approve_messages, ...agent };
+    });
   }
 
   /** Lets another computer of the account use this one (also one that was blocked). */

@@ -8,13 +8,16 @@ use smurg_proto::ErrorCode;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// The variables that mark a session (smurg's) or a Claude Code process.
-const MARKERS: [&str; 5] = [
+/// The variables that mark a session (smurg's) or an agent's process: Claude Code's, and those Codex
+/// and Antigravity give the commands they run (section 7b).
+const MARKERS: [&str; 7] = [
     "SMURG_SESSION",
     "SMURG_SESSION_TOKEN",
     "SMURG_SOCKET",
     "CLAUDECODE",
     "CLAUDE_PID",
+    "CODEX_THREAD_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
 ];
 
 /// How far up the process tree to look at most.

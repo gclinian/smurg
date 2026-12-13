@@ -1,8 +1,10 @@
-// New session: Claude Code or a shell, on this machine or on a machine where this person has the `agent` role, with
-// an optional name, title and worktree (an existing one, or a new one made first).
+// New session: an agent (Claude Code, Codex or Antigravity, the ones the computer has) or a shell, on this machine or
+// on a machine where this person has the `agent` role, with an optional name, title (Claude Code only) and worktree
+// (an existing one, or a new one made first).
 import { useEffect, useState, type FormEvent } from 'react';
 import { machinesOf, roleOn } from '../api/adapters.ts';
-import type { MachineId, SessionInfo, SessionKind, WorktreeInfo } from '../api/generated/index.ts';
+import { AGENTS, AGENT_COMMAND, AGENT_NAME, agentsOf, defaultAgentOf, hasAgents } from '../api/agents.ts';
+import type { AgentKind, MachineId, SessionInfo, WorktreeInfo } from '../api/generated/index.ts';
 import { toTransportError } from '../api/transport.ts';
 import { useApp } from '../app/context.tsx';
 import { useT } from '../i18n/i18n.ts';
@@ -12,12 +14,15 @@ import { Button, Dialog, Field, Segmented, Select, TextInput } from '../ui/kit.t
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 
+/** What the new session runs: an agent or a shell. */
+export type SessionChoice = AgentKind | 'shell';
+
 /**
- * The name the daemon gives a session started without one: `claude-` or `shell-` and one more than the highest
- * number of that form among the machine's sessions, ended ones too (smurg-daemon sessions.rs).
+ * The name the daemon gives a session started without one: `claude-`, `codex-`, `agy-` or `shell-` and one more than
+ * the highest number of that form among the machine's sessions, ended ones too (smurg-daemon sessions.rs).
  */
-export function defaultName(kind: SessionKind, sessions: readonly SessionInfo[]): string {
-  const prefix = kind === 'claude' ? 'claude-' : 'shell-';
+export function defaultName(choice: SessionChoice, sessions: readonly SessionInfo[]): string {
+  const prefix = `${choice === 'shell' ? 'shell' : AGENT_COMMAND[choice]}-`;
   let max = 0;
   for (const s of sessions) {
     if (!s.name.startsWith(prefix)) continue;
@@ -40,10 +45,18 @@ function NewSessionForm({ initialMachine, onClose }: { initialMachine: MachineId
   const t = useT();
   const members = useStore(model.roster, (r) => r.members);
   const thisMachine = useStore(model.status, (s) => s?.machine_id ?? null);
+  const status = useStore(model.status);
   const targets = machinesOf(members).filter(({ machine }) => machine.online && roleOn(members, thisMachine, machine.machine_id) === 'agent');
   const [machine, setMachine] = useState<MachineId>(initialMachine ?? thisMachine ?? targets[0]?.machine.machine_id ?? '');
   const machineSessions = useStore(model.sessions, (all) => all[machine]);
-  const [kind, setKind] = useState<SessionKind>('claude');
+  // The agents offered: this computer's (its status says which it found); another machine's are not known here, so
+  // all three when this daemon can ask for them (that machine says so when it lacks one), else only Claude Code.
+  const local = machine === thisMachine;
+  const offered: readonly AgentKind[] = local ? agentsOf(status) : hasAgents(status) ? AGENTS : ['claude'];
+  const preselect: AgentKind = local ? defaultAgentOf(status) : 'claude';
+  const [picked, setPicked] = useState<SessionChoice>(preselect);
+  const choice: SessionChoice = picked === 'shell' || offered.includes(picked) ? picked : preselect;
+  const agent = choice === 'shell' ? null : choice;
   const [name, setName] = useState('');
   const [title, setTitle] = useState('');
   const [worktree, setWorktree] = useState('');
@@ -81,10 +94,13 @@ function NewSessionForm({ initialMachine, onClose }: { initialMachine: MachineId
       }
       const session = await model.startSession({
         ...model.machineParam(machine),
-        kind,
+        kind: agent ? 'claude' : 'shell',
+        // Left out, a daemon with agents starts its default agent, which may not be the one picked; an older daemon
+        // knows only Claude Code and is never sent the field.
+        ...(agent && hasAgents(status) ? { agent } : {}),
         ...(name ? { name } : {}),
         ...(tree ? { worktree: tree } : {}),
-        ...(title && kind === 'claude' ? { title } : {}),
+        ...(title && agent === 'claude' ? { title } : {}),
       });
       ui.set((s) => openSession(s, { machine: session.machine, session: session.id }, { beside: s.panes.length > 0 && s.panes.length < 4 }));
       onClose();
@@ -114,14 +130,11 @@ function NewSessionForm({ initialMachine, onClose }: { initialMachine: MachineId
       <form id="new-session" className="form" onSubmit={(e) => void submit(e)}>
         <Segmented
           label={t('session.kind')}
-          value={kind}
-          onChange={setKind}
-          options={[
-            { value: 'claude', label: t('session.kindClaude') },
-            { value: 'shell', label: t('session.kindShell') },
-          ]}
+          value={choice}
+          onChange={setPicked}
+          options={[...offered.map((a): { value: SessionChoice; label: string } => ({ value: a, label: AGENT_NAME[a] })), { value: 'shell', label: t('session.kindShell') }]}
         />
-        <p className="form-note">{kind === 'claude' ? t('session.kindClaudeHint') : t('session.kindShellHint')}</p>
+        <p className="form-note">{agent ? t('session.kindAgentHint', { command: AGENT_COMMAND[agent] }) : t('session.kindShellHint')}</p>
         <Field label={t('session.machine')} hint={machine !== thisMachine ? t('session.machineRemoteHint') : undefined}>
           {(id, describedBy) => (
             <Select id={id} aria-describedby={describedBy} value={machine} onChange={(e) => setMachine(e.target.value)}>
@@ -134,9 +147,10 @@ function NewSessionForm({ initialMachine, onClose }: { initialMachine: MachineId
           )}
         </Field>
         <Field label={t('session.name')} hint={t('session.nameHint')} error={nameError}>
-          {(id, describedBy) => <TextInput id={id} aria-describedby={describedBy} value={name} placeholder={defaultName(kind, machineSessions ?? [])} onChange={(e) => setName(e.target.value)} />}
+          {(id, describedBy) => <TextInput id={id} aria-describedby={describedBy} value={name} placeholder={defaultName(choice, machineSessions ?? [])} onChange={(e) => setName(e.target.value)} />}
         </Field>
-        {kind === 'claude' && (
+        {/* Codex and Antigravity take no session name on their command line. */}
+        {agent === 'claude' && (
           <Field label={t('session.title')} hint={t('session.titleHint')}>
             {(id, describedBy) => <TextInput id={id} aria-describedby={describedBy} value={title} onChange={(e) => setTitle(e.target.value)} />}
           </Field>

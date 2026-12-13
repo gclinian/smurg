@@ -268,7 +268,7 @@ pub fn run(check: bool, json: bool) -> Result<(), CliError> {
     }
     match (daemon, &daemon_note) {
         ("restarted", _) => {
-            say!("The daemon was started again with the new command. A Claude Code that is an agent joins");
+            say!("The daemon was started again with the new command. An agent you started yourself joins");
             say!("again by itself at its next prompt.");
         }
         ("left", Some(why)) => {
@@ -276,10 +276,15 @@ pub fn run(check: bool, json: bool) -> Result<(), CliError> {
         }
         _ => {}
     }
-    // The plugin's files name the version that installed them; `smurg setup` renews them.
-    if std::fs::read_to_string(paths.plugin_installed()).is_ok_and(|t| t.lines().next() != to.as_deref()) {
+    // The plugin's markers name the version that installed them; `smurg setup` renews them (Codex
+    // and Antigravity hold a copy of the old plugin until then).
+    let stale = smurg_proto::types::AgentKind::ALL.into_iter().any(|a| {
+        std::fs::read_to_string(crate::setup::marker(&paths, a))
+            .is_ok_and(|t| t.lines().next() != to.as_deref())
+    });
+    if stale {
         say!(
-            "Next: {} setup   (it renews the plugin in Claude Code and says what is left)",
+            "Next: {} setup   (it renews the plugin in your agents and says what is left)",
             exe.display()
         );
     }

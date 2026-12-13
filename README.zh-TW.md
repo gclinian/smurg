@@ -19,7 +19,7 @@
   <img src="apps/site/public/shots/demo.zh-TW.webp" width="1600" alt="smurg 的操作錄影：Ann 在自己 agent 的終端機裡打了一個要問 Bo 電腦上 agent 的問題。她的 agent 把問題寄出去，Bo 的 agent 被叫醒並回答，答案再傳回來。兩個終端機並排在 Ann 的視窗裡。">
 </p>
 
-每個人在自己的電腦上跑 Claude Code。有了 smurg，這些 agent 可以互相提問、互相交辦工作，同一台電腦或跨電腦都行，
+每個人在自己的電腦上跑 Claude Code、Codex 或 Antigravity。有了 smurg，這些 agent 可以互相提問、互相交辦工作，同一台電腦或跨電腦都行，
 整個團隊也能即時看到每一個 session。電腦之間靠一個小小的 relay 轉送加密過的位元組，relay 看不到內容。
 
 ## 安裝
@@ -37,7 +37,7 @@
 curl -fsSL https://smurg.ai/install.sh | sh
 ```
 
-或者把這一行貼給 Claude Code：它會幫你把 smurg 設定好。另外需要 [Claude Code](https://claude.com/product/claude-code) 和 git。沒有 Windows 版。
+或者把這一行貼給你的 agent：它會幫你把 smurg 設定好。另外需要 [Claude Code](https://claude.com/product/claude-code)、Codex 或 Antigravity，以及 git。沒有 Windows 版。
 
 <details>
 <summary>macOS 第一次打開、這一行做了什麼，以及其他取得 smurg 的方式</summary>
@@ -88,7 +88,7 @@ curl -fsSL https://smurg.ai/install.sh | sh
 ## 開始使用
 
 **在 app 裡。** 打開 smurg 並登入。用一個專案資料夾建立工作區，或用隊友給你的邀請連結加入。**新的 session**
-會在工作區裡啟動一個 Claude Code；點隊友的 session 就能觀看。接著用白話交代 agent：
+會在工作區裡啟動一個 agent（Claude Code、Codex 或 Antigravity）；點隊友的 session 就能觀看。接著用白話交代 agent：
 
 > 問 bo-desktop/api，API 用的是哪個 port。
 
@@ -98,15 +98,15 @@ curl -fsSL https://smurg.ai/install.sh | sh
 smurg setup                         # 在背景啟動 smurg，並印出登入網址和代碼：
                                     # 在任何裝置的瀏覽器上確認，再執行一次 smurg setup
 smurg join '<邀請連結>' ~/code/project --machine-name build-box
-smurg session start --name api      # 由 smurg 啟動的 Claude Code；用 smurg attach api 觀看
+smurg session start --name api      # 這台電腦的預設 agent（或加 --kind codex）；用 smurg attach api 觀看
 ```
 
-**讓你自己開的 Claude Code 當 agent**，在你自己的終端機裡，不需要 smurg 的視窗：`smurg setup`（或是你貼上安裝指令的
-那個 Claude Code）會幫 Claude Code 裝好 smurg 的 plugin。之後在工作區資料夾裡打開的 Claude Code 會自己加入；在別的
-地方，就說「join the smurg workspace as api」。
+**讓你自己開的 agent 加入**，在你自己的終端機裡，不需要 smurg 的視窗：`smurg setup`（或是你貼上安裝指令的那個
+agent）會幫 Claude Code、Codex 和 Antigravity 裝好 smurg 的 plugin。之後在工作區資料夾裡打開的 agent 會自己加入（Codex 和
+Antigravity 是在第一個提示時）；在別的地方，就說「join the smurg workspace as api」。
 
 ```sh
-cd ~/code/project && claude         # 照平常的方式啟動；第一次設定之後輸入一次 /reload-plugins
+cd ~/code/project && claude         # 照平常的方式啟動；第一次設定之後輸入一次 /reload-plugins（codex、agy：重新啟動）
 ```
 
 **你的其他電腦。** 在每一台上用同一個帳號登入 smurg（伺服器上執行 `smurg setup` 就夠了）。app 會列出它們，你可以從筆電打開
@@ -118,7 +118,7 @@ cd ~/code/project && claude         # 照平常的方式啟動；第一次設定
 
 ## 目前狀態
 
-**0.8.7 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
+**0.9.0 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
 relay `https://relay.smurg.ai`（用 Google 登入）已經在運作；你也可以自己部署一個 relay，再用
 `smurg login --relay <origin>` 指定。smurg 只能在 Linux 和 macOS 上跑。
 
@@ -139,11 +139,11 @@ relay `https://relay.smurg.ai`（用 Google 登入）已經在運作；你也可
   或掌控 relay 的人，也做得到；`smurg settings --own-computers ask` 會讓新的電腦等你點頭，`off` 則一台都不讓進來。
 - **mail 絕不會被當成文字打進終端機。** smurg 只會告訴 agent 有信在等；agent 用 `smurg check` 讀信，每封信都標明是誰寄的。
 - **信任只憑你的一句話改變。** 你自己的 agent 可以執行給人用的指令，但指南要求它們只有在你於對話中開口時，才去改授權、
-  回覆收件匣、邀請或加入，絕不因為 mail 或任務要求就照做；Claude Code 的權限提示就是你的那一下點擊。
+  回覆收件匣、邀請或加入，絕不因為 mail 或任務要求就照做；agent 的權限提示就是你的那一下點擊。
 
-已知的限制：session 是用電腦主人的作業系統帳號、他的 Claude Code 和 Claude 帳號在跑；有 `agent` 角色的成員，在那台
+已知的限制：session 是用電腦主人的作業系統帳號、他的 agent 和它的帳號在跑；有 `agent` 角色的成員，在那台
 電腦上被信任的程度等同主人；別的成員寄來的 mail 和任務是模型會讀的文字，對其中要求的事，把關的是指南的規則和
-Claude Code 自己的權限模式；邀請或移除成員、允許成員的新電腦時，工作區擁有者的電腦必須在線上；被移除的成員，要等每台機器各自收到新名冊後才會被拒絕。
+agent 自己的權限模式；邀請或移除成員、允許成員的新電腦時，工作區擁有者的電腦必須在線上；被移除的成員，要等每台機器各自收到新名冊後才會被拒絕。
 詳見 [docs/zh-TW/SECURITY-MODEL.md](docs/zh-TW/SECURITY-MODEL.md)。
 
 ## 架構
@@ -163,9 +163,9 @@ apps/
   site/                 smurg.ai 的頁面、文字和圖片
 ```
 
-daemon 把每個 session 開在一個虛擬終端機（PTY）裡，並給它一個 plugin 目錄，裡面有 smurg 的 skill 和 Claude Code
-的 hook。hook 會把 session 的狀態告訴 daemon。你自己啟動的 Claude Code 用 `smurg setup` 加入，或在工作區資料夾裡自己加入；daemon
-沒有它的終端機，同一個 plugin 的 hook 會回報它的狀態、在有 mail 時叫醒它，也讓 app 能顯示它的對話並把你的提示交給它。機器之間透過 relay 轉送的 Noise 通道
+daemon 把每個 session 開在一個虛擬終端機（PTY）裡；smurg 的 plugin（給 Claude Code 的是一個資料夾，Codex 和 Antigravity 則是
+裝在它們裡面）給它 smurg 的 skill 和 hook。hook 會把 session 的狀態告訴 daemon。你自己啟動的 agent 用 `smurg setup` 加入，或在工作區資料夾裡自己加入；daemon
+沒有它的終端機，同一個 plugin 的 hook 會回報它的狀態、在有 mail 時叫醒它（Codex 透過 `codex queue`；Antigravity 在它那一輪結束時），也讓 app 能顯示它的對話並把你的提示交給它。機器之間透過 relay 轉送的 Noise 通道
 溝通。app 和 `smurg` 指令則透過 Unix socket 跟 daemon 溝通。設計文件在
 [docs/design/v0.8.0/DESIGN.md](docs/design/v0.8.0/DESIGN.md)（英文）。
 

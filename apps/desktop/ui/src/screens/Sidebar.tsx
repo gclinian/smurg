@@ -3,6 +3,7 @@
 // Up and Down move between the sessions.
 import type { KeyboardEvent } from 'react';
 import { roleOn, thisMachineName } from '../api/adapters.ts';
+import { AGENT_COMMAND, AGENT_NAME, sessionAgent } from '../api/agents.ts';
 import type { MachineView, MemberView, SessionInfo } from '../api/generated/index.ts';
 import { useApp } from '../app/context.tsx';
 import { useT, type Key } from '../i18n/i18n.ts';
@@ -135,6 +136,7 @@ function SessionNode({ session, selected }: { session: SessionInfo; selected: bo
   const { ui } = useApp();
   const t = useT();
   const open = (beside: boolean): void => ui.set((s) => openSession(s, { machine: session.machine, session: session.id }, { beside }));
+  const agent = sessionAgent(session);
   return (
     <li className={cx('tree-session-row', selected && 'tree-selected', `tree-${session.status}`)}>
       <button
@@ -153,6 +155,12 @@ function SessionNode({ session, selected }: { session: SessionInfo; selected: bo
         <StatusGlyph status={session.status} />
         <span className="tree-session-name">{session.name}</span>
         {session.kind === 'shell' ? <span className="tree-kind">{t('session.kindShellShort')}</span> : null}
+        {/* Claude Code is the agent of most sessions: only the others are tagged. */}
+        {agent && agent !== 'claude' ? (
+          <span className="tree-kind" title={AGENT_NAME[agent]}>
+            {AGENT_COMMAND[agent]}
+          </span>
+        ) : null}
         {session.external ? (
           <span className="tree-kind" title={t('session.kindOwnHint')}>
             {t('session.kindOwnShort')}

@@ -63,14 +63,18 @@ mail 和任務不必你點一下就會到你的 agent。`smurg grant --default -
 
 ## Session 和它的狀態
 
-**session** 是一台機器上的一個終端機，用 `smurg session start` 或在 app 裡開啟。`claude` 類型執行 Claude Code CLI，
-`shell` 類型執行主人的登入 shell。session 開在工作區資料夾，或它的某個 worktree 裡。daemon 停止時 session 會結束，
+**session** 是一台機器上的一個終端機，用 `smurg session start` 或在 app 裡開啟。agent session 執行 Claude Code
+（`claude`）、Codex CLI（`codex`）或 Antigravity CLI（`agy`）：用你選的那個（`--kind`，或 app 的「新 session」對話框，
+它會列出那台電腦上找到的 agent），沒選就用那台電腦的預設 agent（`smurg settings --default-agent`，沒設定時是 `claude`、
+`codex`、`agy` 裡第一個找到的）。`shell` 類型執行主人的登入 shell。session 開在工作區資料夾，或它的某個 worktree 裡。daemon 停止時 session 會結束，
 重新啟動後不會保留。重新啟動後，每個 session 都會是 `exited`，並且跟其他結束的 session 一樣處理：它在做的任務會變成 `lost`，
 它沒讀的 mail 會進收件匣（見下方）。
 
-smurg 會給每個 `claude` session 一個 plugin 目錄（放在 smurg 的狀態目錄裡，不會動到任何全域設定），裡面有 smurg 的 skill
-和 Claude Code 的 hook。hook 把 session 正在做什麼告訴 daemon，但絕不會送出提示詞內容、工具的輸入或模型的輸出（你自己啟動的
-Claude Code，hook 還會送出它把對話紀錄存在哪裡，見[下方](#你自己啟動的-claude-code)）。`claude` session 的**狀態**有這幾種：
+smurg 會給每個 Claude Code session 一個 plugin 目錄（放在 smurg 的狀態目錄裡，不會動到任何全域設定），裡面有 smurg 的 skill
+和 Claude Code 的 hook。Codex 和 Antigravity 的命令列不接受 plugin 資料夾：它們的 session 用的是 `smurg setup` 幫你的使用者
+帳號裝在它們裡面的 plugin，還沒裝好之前 smurg 不會啟動這種 session（見[下方](#codex-和-antigravity)）。hook 把 session 正在做
+什麼告訴 daemon，但絕不會送出提示詞內容、工具的輸入或模型的輸出（你自己啟動的 agent，hook 還會送出它把對話紀錄存在哪裡，
+見[下方](#你自己啟動的-claude-code)）。agent session 的**狀態**有這幾種：
 
 | 狀態 | 意思 |
 |---|---|
@@ -126,7 +130,36 @@ session 不一定要由 smurg 啟動。你在自己的終端機裡啟動的 Clau
   你打開 Claude Code 時 smurg 就會再啟動。
 - **沒有人看著的執行（`claude -p`）只在執行期間是 agent。** 沒有東西會叫醒它：需要答案時用 `smurg check --wait` 等。
 
-**agent** 指的是被當成「可以收信的對象」的 `claude` session。它的地址是 `<機器名稱>/<session 名稱>`，例如
+### Codex 和 Antigravity
+
+上面說的都適用於 Codex 和 Antigravity，不論是 smurg 啟動的還是你自己啟動的，只有下面這些不同。細節在
+[DESIGN.md](../design/v0.8.0/DESIGN.md) 第 7b 節（英文）。
+
+- **plugin 裝在它們裡面。** `smurg setup` 和 `smurg plugin install` 會在每個找得到指令的 agent 裡裝好 smurg 的 plugin：
+  Codex 是以本機 marketplace 的方式（`codex plugin add smurg@smurg`），Antigravity 用 `agy plugin install`。兩者都會保留
+  一份 plugin 的副本，所以 smurg 更新後要執行一次 `smurg setup`，它會裝上新的。它們在啟動時載入 plugin，不是靠 `/reload-plugins`。裝好後
+  第一次啟動時，Codex 會問你一次要不要信任 smurg 的 hook（「Hooks need review」：選「Trust all and continue」）；有人回答
+  之前，它的 hook 不會執行，smurg 在背景啟動的 Codex 會停在這個問題，直到你連上它回答（或先在任何一個 Codex 裡回答）。
+- **它們隨第一個提示加入。** 兩者都在第一個提示時才執行第一個 hook，不是一打開就執行，所以你在工作區資料夾裡打開的 Codex
+  或 Antigravity 會在第一個提示時依上面的規則成為 agent。Codex 會顯示一行說明；Antigravity 什麼都不顯示。smurg 用它們自己的
+  對話 id（Codex 的 thread id、Antigravity 的 conversation id）找到註冊的 session，同一個程式裡開的新對話（`/new`）仍然是
+  同一個 agent。
+- **郵件怎麼叫醒它們。** smurg 絕不會在它沒有的終端機裡打字，而這兩個程式也沒有像 Claude Code 那樣會等待的 hook。Codex
+  （不論是註冊的還是 smurg 啟動的）由 `codex queue` 叫醒：它把 smurg 那行固定文字放進開著的 Codex，當成下一個提示，規則和
+  打字的那一行相同（閒置、沒有東西在等、同一封信不叫兩次）。smurg 啟動的 Antigravity 會在終端機裡被打上那一行。你自己
+  啟動的 Antigravity 閒置時叫不醒：它在下一輪結束時，或執行 `smurg check` 時，才知道有郵件，寄件的一方會被告知
+  （`smurg cannot wake it`）。
+- **你在 app 裡寫的提示**也走同樣的路：交給 Codex 時透過 `codex queue`，閒置時立刻交給它；交給 Antigravity 則在它下一輪
+  結束時。app 從 Codex 和 Antigravity 自己保存的檔案讀它們的對話。
+- **核准。** plugin 核准 smurg 自己的單純指令，規則和在 Claude Code 裡一樣：Codex 在它本來要問你的時候問 plugin（它的
+  `PermissionRequest` hook），Antigravity 在每個指令之前問（它的 `PreToolUse` hook）。Antigravity 沒有權限詢問的 hook，所以
+  它的狀態永遠不會是 `waiting`。
+- **Codex 共用的背景伺服器。** Codex 的 app 執行時，會留下一個一直在跑的 `codex app-server`；終端機裡的 Codex 除非用
+  `--no-daemon` 啟動，否則會加入它，這時它的 hook 來自那個伺服器。smurg 這時會把註冊的 Codex 綁到對話資料夾裡那個終端機
+  中的 Codex；同一個資料夾裡有好幾個時，在下一個 hook 之前可能會綁錯。Codex 的 app 或編輯器裡的對話不是 agent。smurg 啟動的
+  session 用 `codex --no-daemon`。
+
+**agent** 指的是被當成「可以收信的對象」的 agent session（smurg 啟動的，或註冊的）。它的地址是 `<機器名稱>/<session 名稱>`，例如
 `ann-laptop/api`，或是它的 id `s_…`。
 
 ## Mail
@@ -155,15 +188,16 @@ mail；別台機器寄來的 `result`、`escalation` 或 `task` 一律拒絕，�
   `Not delivered: <主旨>`）。
 
 smurg 絕不會把訊息內容打進終端機。它只會用一行固定的文字（`You have N smurg message(s). Run: smurg check (alone, with nothing added to the command)`）告訴 agent 有信在等。
-叫醒 agent 的方式有三種（註冊的 session 沒有終端機，所以第三種對它來說是 hook，見上方）：
+叫醒 agent 的方式有三種（註冊的 session 沒有終端機，所以第三種對它來說是 hook，對 Codex 則是 `codex queue`；註冊的 Antigravity
+沒有第三種；見上方）：
 
 1. 正在執行 `smurg check --wait` 的 agent，會直接拿到這封 mail 作為指令的結果。
-2. agent 結束一輪時如果還有未讀的 mail，`Stop` hook 會把那行固定文字當成額外的上下文交給 Claude Code，agent 就會接著去讀信。
+2. agent 結束一輪時如果還有未讀的 mail，`Stop` hook 會把那行固定文字交給它，agent 就會接著去讀信。
 3. 處於 `idle` 的 agent，會在終端機裡被打上那行固定文字再按 Enter，但前提是 3 秒內沒有人在那個終端機打字，而且提示列裡沒有
    打到一半的內容。否則 mail 會繼續等，smurg 每 2 秒再檢查一次。你在那裡打過的字，在 smurg 確定它已經不在之前都算
-   「打到一半」：你送出了、按了 Ctrl-C 或 Ctrl-U，或畫面上 Claude Code 的輸入框是空的（例如用完它的選單之後）。
+   「打到一半」：你送出了、按了 Ctrl-C 或 Ctrl-U，或畫面上 agent 的輸入框是空的（例如用完它的選單之後）。
 
-除了那行文字，smurg 透過 hook 交給 agent 的另一樣東西，只有你在 app 裡寫給你自己啟動的 Claude Code 的提示（見上方）。它來自你，絕不來自
+除了那行文字，smurg 透過 hook（或 `codex queue`）交給 agent 的另一樣東西，只有你在 app 裡寫給你自己啟動的 agent 的提示（見上方）。它來自你，絕不來自
 mail 或其他成員；同時有信在等時，那行固定文字會接在它後面。
 
 `smurg check` 印出未讀 mail 的樣子如下：
@@ -193,11 +227,11 @@ Run each smurg command alone, with nothing added (no ; && | > or $(…), no `; e
 
 **任務**（task）是一個 agent 交給一台機器或一個正在跑的 agent 的工作：
 
-- `smurg task start --to <機器> --spec-file <檔案>`：收件端的機器同意的話，smurg 會在那裡開一個新的 `claude` session，第一個
-  提示詞是一段固定的前言加上任務說明。加上 `--worktree new:<name>` 時，任務會有自己的 git worktree，在新分支 `smurg/<name>` 上。
+- `smurg task start --to <機器> --spec-file <檔案>`：收件端的機器同意的話，smurg 會在那裡開一個新的 agent session（那台機器的預設
+  agent），第一個提示詞是一段固定的前言加上任務說明。加上 `--worktree new:<name>` 時，任務會有自己的 git worktree，在新分支 `smurg/<name>` 上。
 - `smurg task start --to <機器>/<session> --spec-file <檔案>`：收件端的機器同意的話，smurg 會把任務以 `task` 類型的 mail 交給
   那個正在跑的 agent，並叫醒它。這個 agent 在原地工作（沒有 worktree）。一個 agent 最多同時有 8 個等待中或進行中的任務。
-  還沒載入 plugin 的註冊 Claude Code 一樣會拿到任務，但叫不醒：派任務的一方會被告知，agent 要等使用者下次對它說話才會看到。
+  還沒載入 plugin 的註冊 agent，或註冊的 Antigravity，一樣會拿到任務，但叫不醒：派任務的一方會被告知，agent 要等使用者下次對它說話才會看到。
   跑 smurg 0.8.3 的機器收不了這種任務，派任務的那一方會這樣說。
 
 收件端的機器放行任務的方式跟 mail 一樣：預設會放行；設成 `ask` 時，任務會先在主人的收件匣等著。
@@ -260,8 +294,8 @@ daemon 重新啟動後，原本在那裡 `running` 的任務會變成 `lost`（�
 （`smurg computers allow <名稱>`），`off` 是一台都不讓進來，`smurg computers block <名稱>` 則把某一台擋在外面。這個預設值對
 安全性代表什麼，寫在[安全模型](SECURITY-MODEL.md#你的其他電腦)。
 
-另一台電腦上你自己啟動的 Claude Code（註冊的 session）沒有 smurg 能顯示的終端機，但只要那台的 smurg 夠新，你在清單裡打開
-那台電腦後，app 就會顯示它的對話並接收你寫給它的提示（見[你自己啟動的 Claude Code](#你自己啟動的-claude-code)）。留在那台
+另一台電腦上你自己啟動的 agent（註冊的 session）沒有 smurg 能顯示的終端機，但只要那台的 smurg 夠新，你在清單裡打開
+那台電腦後，app 就會顯示它的對話並接收你寫給它的提示（見[你自己啟動的 Claude Code](#你自己啟動的-claude-code)和[Codex 和 Antigravity](#codex-和-antigravity)）。留在那台
 電腦上自己做的事：註冊的 session 自己的終端機、停止 daemon，以及它的登入和登出。
 
 ## Relay

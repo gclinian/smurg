@@ -22,8 +22,9 @@
    SMURG_HOME=/tmp/sm-ann smurg daemon
    ```
 
-   `claude` 類型的 session 會執行你 `PATH` 上的 `claude`，用的是你自己的 Claude Code 登入。不想用它的話，啟動
-   daemon 時加上 `SMURG_CLAUDE_BIN=$PWD/target/debug/smurg-test-claude`（測試用的替身，不會連到任何模型）。
+   沒加 `--kind` 開的 agent session，會執行你 `PATH` 上 `claude`、`codex`、`agy` 裡第一個找到的，用的是你自己在那個程式
+   的登入。不想用它們的話，啟動 daemon 時加上 `SMURG_CLAUDE_BIN=$PWD/target/debug/smurg-test-claude`（Claude Code 的測試
+   替身，不會連到任何模型）。
 
 4. 登入、建立工作區、產生邀請連結（終端機 3）：
 

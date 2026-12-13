@@ -1,5 +1,5 @@
-//! Sessions (section 7): starting `claude` and shell sessions on a PTY, their environment, the hook
-//! status machine, input, resize, close and exit.
+//! Sessions (section 7): starting agent (`claude`, `codex`, `agy`: section 7b) and shell sessions on a
+//! PTY, their environment, the hook status machine, input, resize, close and exit.
 
 use crate::error::{ApiError, ApiResult};
 use crate::pty::{AttachData, Chunk, ExitInfo, Pty, SpawnSpec};
@@ -13,7 +13,7 @@ use smurg_proto::local::{
     prompt_note, wake_note,
 };
 use smurg_proto::types::{
-    Address, MAX_LINE_CHARS, SessionInfo, SessionKind, SessionStatus, clean_line, validate_name,
+    Address, AgentKind, MAX_LINE_CHARS, SessionInfo, SessionKind, SessionStatus, clean_line, validate_name,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -43,8 +43,10 @@ pub struct Session {
     /// The workspace.
     pub workspace: WorkspaceId,
     pub(crate) token: String,
-    /// Claude or shell.
+    /// An agent or a shell.
     pub kind: SessionKind,
+    /// The agent of a session of kind `claude` (Claude Code for a shell, where it means nothing).
+    pub agent: AgentKind,
     /// The terminal.
     pub pty: Arc<Pty>,
     /// The standing (section 3 rule 5), set when the session is made and never changed.
@@ -91,6 +93,15 @@ pub(crate) struct Meta {
     pub prompts: Vec<AppPrompt>,
     /// The number of the last prompt.
     pub last_prompt: u64,
+    /// The agent (as [`Session::agent`]).
+    pub agent: AgentKind,
+    /// The agent's own session id (Codex's thread id, Antigravity's conversation id), from the
+    /// `claude_session_id` of its last hook or its register. A Codex is woken by it (`codex queue
+    /// --thread`); a registered Codex or Antigravity is found by it (its second link file).
+    pub agent_session: Option<String>,
+    /// A Codex only: when `codex queue` last failed to hand it a note. The next one is tried a minute
+    /// later; meanwhile a session smurg started gets the note typed, and a registered one at its `Stop`.
+    pub queue_failed: Option<Instant>,
 }
 
 /// The pending `session.wait` of a registered session.
@@ -119,9 +130,36 @@ impl Meta {
         }
     }
 
-    /// A `session.wait` of the session is pending.
+    /// A prompt reaches the session while it is idle: a `session.wait` of it is pending (Claude Code),
+    /// or it is a Codex whose thread id is known (`codex queue`, section 7b).
     pub(crate) fn listens(&self) -> bool {
         self.waker.as_ref().is_some_and(|w| !w.tx.is_closed())
+            || (self.agent == AgentKind::Codex && self.agent_session.is_some())
+    }
+
+    /// A new `Meta` for a session that starts now.
+    pub(crate) fn new(info: SessionInfo, agent: AgentKind) -> Meta {
+        Meta {
+            info,
+            last_hook: None,
+            started: Instant::now(),
+            last_input: None,
+            woken_for: BTreeMap::new(),
+            waiters: 0,
+            noting: false,
+            status_item: None,
+            draft: Draft::None,
+            enter_last: false,
+            last_active: Instant::now(),
+            waker: None,
+            waited: false,
+            transcript: None,
+            prompts: Vec::new(),
+            last_prompt: 0,
+            agent,
+            agent_session: None,
+            queue_failed: None,
+        }
     }
 
     /// The prompts that wait were handed to the Claude Code now.
@@ -182,6 +220,8 @@ impl Session {
 pub(crate) struct StartReq {
     pub ws: WorkspaceId,
     pub kind: SessionKind,
+    /// The agent of kind `claude`; `None`: the machine's default agent ([`Daemon::default_agent`]).
+    pub agent: Option<AgentKind>,
     pub name: Option<String>,
     pub worktree: Option<String>,
     pub title: Option<String>,
@@ -285,15 +325,31 @@ impl Daemon {
                 ))
             })?;
         }
+        let agent = match req.kind {
+            SessionKind::Claude => req.agent.unwrap_or_else(|| self.default_agent()),
+            SessionKind::Shell => AgentKind::Claude,
+        };
         // Said before anything is made (a worktree, a record): a daemon started by a desktop app or a service
         // may not have the `PATH` of the person's terminal.
         if req.kind == SessionKind::Claude {
             let path = self.session_path();
-            if find_program(&self.cfg.claude_bin, &path).is_none() {
+            let bin = self.cfg.agent_bin(agent);
+            if find_program(bin, &path).is_none() {
                 return Err(ApiError::not_found(format!(
-                    "Claude Code ({:?}) was not found; this daemon's PATH is {path:?}. Install Claude Code, or \
-                     restart the daemon where `claude` is on PATH, or with SMURG_CLAUDE_BIN set to its full path",
-                    self.cfg.claude_bin
+                    "{} ({bin:?}) was not found; this daemon's PATH is {path:?}. Install {}, or \
+                     restart the daemon where `{}` is on PATH, or with {} set to its full path",
+                    agent.label(),
+                    agent.label(),
+                    agent.command(),
+                    crate::config::Config::agent_bin_var(agent),
+                )));
+            }
+            // Codex and Antigravity take no plugin folder on their command line: smurg's hooks come
+            // only from the plugin installed in them (section 7b).
+            if !crate::config::agent_plugin_installed(&self.paths, agent) {
+                return Err(ApiError::conflict(format!(
+                    "the smurg plugin is not installed in {} on this machine (or is of another smurg version): run `smurg setup` first",
+                    agent.label()
                 )));
             }
         }
@@ -346,7 +402,11 @@ impl Daemon {
         let id = SessionId::from_random_bytes(util::random8()?);
         let token = util::random_hex(32)?;
 
-        let name = self.pick_name(req.kind, req.name.as_deref())?;
+        let prefix = match req.kind {
+            SessionKind::Claude => agent.name_prefix(),
+            SessionKind::Shell => "shell-",
+        };
+        let name = self.pick_name(prefix, req.name.as_deref())?;
 
         let env = session_env(
             std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
@@ -356,8 +416,27 @@ impl Daemon {
             &token,
             &req.ws,
         );
-        let (program, args) = match req.kind {
-            SessionKind::Claude => {
+        let (program, args) = match (req.kind, agent) {
+            // `codex [--no-daemon] [-c …] -- <prompt>`: Codex has its hooks from its installed plugin,
+            // and no name option.
+            (SessionKind::Claude, AgentKind::Codex) => {
+                let mut args = crate::wake::codex_start_options(self).await;
+                if let Some(p) = &req.prompt {
+                    args.push("--".into());
+                    args.push(p.clone());
+                }
+                (self.cfg.codex_bin.clone(), args)
+            }
+            // `agy --prompt-interactive <prompt>`: the prompt is one argument after the option.
+            (SessionKind::Claude, AgentKind::Antigravity) => {
+                let mut args = Vec::new();
+                if let Some(p) = &req.prompt {
+                    args.push("--prompt-interactive".into());
+                    args.push(p.clone());
+                }
+                (self.cfg.agy_bin.clone(), args)
+            }
+            (SessionKind::Claude, AgentKind::Claude) => {
                 let mut args = vec![
                     "--plugin-dir".to_string(),
                     self.paths.plugin().to_string_lossy().into_owned(),
@@ -372,7 +451,7 @@ impl Daemon {
                 }
                 (self.cfg.claude_bin.clone(), args)
             }
-            SessionKind::Shell => {
+            (SessionKind::Shell, _) => {
                 let shell = std::env::var("SHELL")
                     .ok()
                     .filter(|s| s.starts_with('/'))
@@ -422,6 +501,10 @@ impl Daemon {
             cols: 0,
             rows: 0,
             external: false,
+            agent: match req.kind {
+                SessionKind::Claude => agent.wire(),
+                SessionKind::Shell => None,
+            },
         };
         let (cols, rows) = pty.size();
         let info = SessionInfo { cols, rows, ..info };
@@ -430,26 +513,10 @@ impl Daemon {
             workspace: req.ws,
             token,
             kind: req.kind,
+            agent,
             pty,
             standing: req.standing,
-            meta: Mutex::new(Meta {
-                info: info.clone(),
-                last_hook: None,
-                started: Instant::now(),
-                last_input: None,
-                woken_for: BTreeMap::new(),
-                waiters: 0,
-                noting: false,
-                status_item: None,
-                draft: Draft::None,
-                enter_last: false,
-                last_active: Instant::now(),
-                waker: None,
-                waited: false,
-                transcript: None,
-                prompts: Vec::new(),
-                last_prompt: 0,
-            }),
+            meta: Mutex::new(Meta::new(info.clone(), agent)),
             mail_notify: Notify::new(),
         });
         {
@@ -487,8 +554,9 @@ impl Daemon {
         Ok(session)
     }
 
-    /// A session name: unique among this machine's sessions; automatic names are never reused.
-    fn pick_name(&self, kind: SessionKind, wanted: Option<&str>) -> ApiResult<String> {
+    /// A session name: unique among this machine's sessions; automatic names (`<prefix><n>`) are never
+    /// reused.
+    fn pick_name(&self, prefix: &str, wanted: Option<&str>) -> ApiResult<String> {
         let st = self.state();
         let all: Vec<&SessionRec> = st.workspaces.values().flat_map(|w| w.sessions.iter()).collect();
         match wanted {
@@ -504,10 +572,6 @@ impl Daemon {
                 Ok(n.to_string())
             }
             None => {
-                let prefix = match kind {
-                    SessionKind::Claude => "claude-",
-                    SessionKind::Shell => "shell-",
-                };
                 let max = all
                     .iter()
                     .filter_map(|r| r.info.name.strip_prefix(prefix)?.parse::<u64>().ok())
@@ -612,9 +676,29 @@ impl Daemon {
         if let Some(t) = &p.title {
             clean_line("the title", t, MAX_LINE_CHARS)?;
         }
+        let agent = AgentKind::or_claude(p.agent);
         if p.claude_pid <= 1 {
-            return Err(ApiError::bad("not the process id of a Claude Code"));
+            return Err(ApiError::bad(format!(
+                "not the process id of a {}",
+                agent.label()
+            )));
         }
+        // The agent's own session id names its second link file (Codex, Antigravity): one that names
+        // no file is refused, so a link is never written somewhere else. Claude Code is found by its
+        // process id alone.
+        let agent_session = match (agent, p.agent_session.as_deref()) {
+            (AgentKind::Claude, _) | (_, None) => None,
+            (_, Some(id)) => {
+                if smurg_proto::local::agent_link_name(agent, id).is_none() {
+                    return Err(ApiError::bad(format!(
+                        "{:?} is not a session id of {}",
+                        crate::util::first_line(id, 80),
+                        agent.label()
+                    )));
+                }
+                Some(id.to_string())
+            }
+        };
         let cwd = std::fs::canonicalize(&p.cwd)
             .ok()
             .filter(|c| c.is_dir())
@@ -623,7 +707,10 @@ impl Daemon {
         // Two registers of one Claude Code at the same time (the plugin and `smurg setup`) give one
         // session: the second waits until the first is done, then finds its session below.
         let _guard = self.registering_guard(p.claude_pid).await.ok_or_else(|| {
-            ApiError::unavailable("this Claude Code is being registered right now: try again")
+            ApiError::unavailable(format!(
+                "this {} is being registered right now: try again",
+                agent.label()
+            ))
         })?;
         if !self.cfg.timings.register_hold.is_zero() {
             tokio::time::sleep(self.cfg.timings.register_hold).await;
@@ -639,9 +726,15 @@ impl Daemon {
                 || p.workspace.is_some_and(|w| w != s.workspace)
             {
                 return Err(ApiError::conflict(format!(
-                    "this Claude Code is registered already as {:?}: run `smurg session leave` first",
+                    "this {} is registered already as {:?}: run `smurg session leave` first",
+                    s.agent.label(),
                     info.name
                 )));
+            }
+            // The same process in another conversation of its own (`/new`, a resume): the same smurg
+            // session, found by the new id from now on.
+            if let Some(id) = &agent_session {
+                self.learn_agent_session(&s, id);
             }
             return Ok(SessionRegisterResult {
                 address: self.address_text(&s.workspace, &info.name),
@@ -651,11 +744,24 @@ impl Daemon {
             });
         }
 
+        // The process of a session smurg started is that session, never a second one (a conversation of
+        // Codex's shared background server could be taken for it, section 7b).
+        if self
+            .all_sessions()
+            .iter()
+            .any(|s| !s.pty.is_detached() && !s.pty.has_exited() && s.pty.pid() == Some(p.claude_pid))
+        {
+            return Err(ApiError::conflict(format!(
+                "the process {} is a session smurg started: it is an agent already",
+                p.claude_pid
+            )));
+        }
         let (pty, exit_rx) = Pty::detached(p.claude_pid);
         if !pty.detached_process_lives() {
             return Err(ApiError::bad(format!(
-                "no process {} of this user runs: `smurg session register` is run inside a Claude Code",
-                p.claude_pid
+                "no process {} of this user runs: `smurg session register` is run inside a {}",
+                p.claude_pid,
+                agent.label()
             )));
         }
         // Registered before by this Claude Code (the daemon restarted since, which emptied the link
@@ -689,7 +795,7 @@ impl Daemon {
         let branch = worktree::current_branch(&cwd).await;
         let id = SessionId::from_random_bytes(util::random8()?);
         let token = util::random_hex(32)?;
-        let name = self.pick_name(SessionKind::Claude, p.name.as_deref().or(again.as_deref()))?;
+        let name = self.pick_name(agent.name_prefix(), p.name.as_deref().or(again.as_deref()))?;
         let info = SessionInfo {
             id,
             name: name.clone(),
@@ -709,6 +815,7 @@ impl Daemon {
             cols: 80,
             rows: 24,
             external: true,
+            agent: agent.wire(),
         };
         let link = ExternalLink {
             session: id,
@@ -717,37 +824,30 @@ impl Daemon {
         };
         let mut bytes = serde_json::to_vec(&link).map_err(|e| ApiError::internal(e.to_string()))?;
         bytes.push(b'\n');
-        self.persist
-            .write_now(self.paths.external_link(p.claude_pid), bytes)
-            .await
-            .map_err(|e| ApiError::internal(format!("cannot write the session's link file: {e}")))?;
+        let agent_link = agent_session
+            .as_deref()
+            .and_then(|id| self.paths.agent_link(agent, id));
+        for path in std::iter::once(self.paths.external_link(p.claude_pid)).chain(agent_link.clone()) {
+            self.persist
+                .write_now(path, bytes.clone())
+                .await
+                .map_err(|e| ApiError::internal(format!("cannot write the session's link file: {e}")))?;
+        }
+        let mut meta = Meta::new(info.clone(), agent);
+        // Only the plugin's hooks register with `auto`: Claude Code's `hook wait` waits next; Codex
+        // and Antigravity register from a hook between or at the start of turns.
+        meta.waited = p.auto;
+        meta.agent_session = agent_session;
         let session = Arc::new(Session {
             id,
             workspace: ws_id,
             token,
             kind: SessionKind::Claude,
+            agent,
             pty,
-            // A registered Claude Code is the owner's own; nothing is carried over from earlier records.
+            // A registered agent is the owner's own; nothing is carried over from earlier records.
             standing: Standing::Owner,
-            meta: Mutex::new(Meta {
-                info: info.clone(),
-                last_hook: None,
-                started: Instant::now(),
-                last_input: None,
-                woken_for: BTreeMap::new(),
-                waiters: 0,
-                noting: false,
-                status_item: None,
-                draft: Draft::None,
-                enter_last: false,
-                last_active: Instant::now(),
-                waker: None,
-                // Only the plugin's `hook wait` registers with `auto`, and it waits next.
-                waited: p.auto,
-                transcript: None,
-                prompts: Vec::new(),
-                last_prompt: 0,
-            }),
+            meta: Mutex::new(meta),
             mail_notify: Notify::new(),
         });
         let registered = {
@@ -774,6 +874,9 @@ impl Daemon {
         };
         if !registered {
             let _ = std::fs::remove_file(self.paths.external_link(p.claude_pid));
+            if let Some(l) = &agent_link {
+                let _ = std::fs::remove_file(l);
+            }
             return Err(ApiError::not_found("no such workspace"));
         }
         // It joined again (only an explicit register gets here after a leave).
@@ -833,9 +936,10 @@ impl Daemon {
         // The file system is read without the state lock. The mark of `run/left/` stays while that
         // Claude Code runs, also when its record was trimmed away or the daemon restarted.
         if left || self.paths.left_marker(p.claude_pid).exists() {
-            return Err(ApiError::conflict(
-                "this Claude Code left the workspace: smurg session register joins it again",
-            ));
+            return Err(ApiError::conflict(format!(
+                "this {} left the workspace: smurg session register joins it again",
+                AgentKind::or_claude(p.agent).label()
+            )));
         }
         if p.workspace.is_none() {
             let home = self.cfg.home_dir.clone().or_else(crate::util::home_dir);
@@ -868,11 +972,58 @@ impl Daemon {
     /// the note into) from which no hook and no `session.wait` ever came (it has not loaded the
     /// plugin). A Claude Code registered by the plugin's `hook wait`, or registered again after a
     /// restart, has sent only `session.wait` so far: that is the part that wakes it.
+    ///
+    /// Section 7b: a registered Antigravity is never woken while it is idle (no hook waits and no
+    /// command reaches it from outside), and a registered Codex only by its thread id (`codex queue`).
     pub(crate) fn cannot_wake(&self, sid: &SessionId) -> bool {
         self.session(sid).is_some_and(|s| {
             let m = lock(&s.meta);
-            s.pty.is_detached() && !s.pty.has_exited() && m.last_hook.is_none() && !m.waited
+            if !s.pty.is_detached() || s.pty.has_exited() {
+                return false;
+            }
+            match s.agent {
+                AgentKind::Claude => m.last_hook.is_none() && !m.waited,
+                AgentKind::Codex => m.agent_session.is_none(),
+                AgentKind::Antigravity => true,
+            }
         })
+    }
+
+    /// The agent's own session id that a hook or a register named (Codex, Antigravity): kept for the
+    /// wake (`codex queue --thread`), and for a registered session its second link file is written
+    /// under the new id and the old one removed. The same id, an id that names no file, or Claude Code:
+    /// nothing changes.
+    pub(crate) fn learn_agent_session(&self, s: &Session, id: &str) {
+        if s.agent == AgentKind::Claude || s.pty.has_exited() {
+            return;
+        }
+        let Some(new_link) = self.paths.agent_link(s.agent, id) else {
+            return;
+        };
+        let old = {
+            let mut m = lock(&s.meta);
+            if m.agent_session.as_deref() == Some(id) {
+                return;
+            }
+            // A new conversation knows nothing of a note that failed in the old one.
+            m.queue_failed = None;
+            m.agent_session.replace(id.to_string())
+        };
+        if !s.pty.is_detached() {
+            return;
+        }
+        if let Some(old) = old.as_deref().and_then(|o| self.paths.agent_link(s.agent, o)) {
+            self.persist.remove(old);
+        }
+        let link = ExternalLink {
+            session: s.id,
+            token: s.token.clone(),
+            workspace: s.workspace,
+        };
+        if let Ok(mut bytes) = serde_json::to_vec(&link) {
+            bytes.push(b'\n');
+            self.persist.write(new_link, bytes);
+        }
     }
 
     /// `<machine>/<session>` of a local session, as text.
@@ -954,6 +1105,7 @@ impl Daemon {
         p: SessionTranscriptParams,
     ) -> ApiResult<SessionTranscriptResult> {
         let s = self.registered(&p.session)?;
+        let agent = s.agent;
         let (path, prompts, listens) = {
             let m = lock(&s.meta);
             (m.transcript.clone(), m.prompts.clone(), m.listens())
@@ -962,13 +1114,15 @@ impl Daemon {
             None => SessionTranscriptResult::default(),
             Some(path) => {
                 let after = p.after;
-                let read =
-                    tokio::task::spawn_blocking(move || crate::transcript::read(&path, after.as_ref()))
-                        .await
-                        .map_err(|e| ApiError::internal(e.to_string()))?;
+                let read = tokio::task::spawn_blocking(move || {
+                    crate::transcript::read(agent, &path, after.as_ref())
+                })
+                .await
+                .map_err(|e| ApiError::internal(e.to_string()))?;
                 read.map_err(|e| {
                     ApiError::unavailable(format!(
-                        "the conversation file of this Claude Code cannot be read ({})",
+                        "the conversation file of this {} cannot be read ({})",
+                        agent.label(),
                         e.kind()
                     ))
                 })?
@@ -1008,7 +1162,8 @@ impl Daemon {
             let waiting = m.prompts.iter().filter(|p| p.delivered_ms.is_none()).count();
             if waiting >= PROMPT_QUEUE_MAX {
                 return Err(ApiError::conflict(format!(
-                    "{waiting} prompts wait for this Claude Code already (at most {PROMPT_QUEUE_MAX}): it takes them when its turn ends"
+                    "{waiting} prompts wait for this {} already (at most {PROMPT_QUEUE_MAX}): it takes them when its turn ends",
+                    s.agent.label()
                 )));
             }
             m.last_prompt += 1;
@@ -1042,12 +1197,44 @@ impl Daemon {
             return Err(ApiError::not_found("no such prompt of this session"));
         };
         if m.prompts.get(i).is_some_and(|p| p.delivered_ms.is_some()) {
-            return Err(ApiError::conflict(
-                "this prompt was handed to the Claude Code already",
-            ));
+            return Err(ApiError::conflict(format!(
+                "this prompt was handed to the {} already",
+                s.agent.label()
+            )));
         }
         m.prompts.remove(i);
         Ok(m.prompts_now())
+    }
+
+    /// The agents whose command this daemon finds (section 7b), in the order of [`AgentKind::ALL`].
+    pub(crate) fn agents_found(&self) -> Vec<AgentKind> {
+        let path = self.session_path();
+        AgentKind::ALL
+            .into_iter()
+            .filter(|a| find_program(self.cfg.agent_bin(*a), &path).is_some())
+            .collect()
+    }
+
+    /// The agent a session starts with when none is asked for (section 7b): the machine's
+    /// `default_agent`, else the first found of Claude Code, Codex and Antigravity, else Claude Code
+    /// (whose start then says that it is not found).
+    pub(crate) fn default_agent(&self) -> AgentKind {
+        if let Some(a) = self.settings().default_agent {
+            return a;
+        }
+        self.agents_found().first().copied().unwrap_or(AgentKind::Claude)
+    }
+
+    /// The environment of a command the daemon runs for an agent (`codex queue`): what a session gets
+    /// ([`session_env`]) without smurg's session variables. `CODEX_HOME` and the provider settings come
+    /// from the daemon's own environment.
+    pub(crate) fn agent_command_env(&self) -> Vec<(String, String)> {
+        std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .filter(|(k, v)| !crate::config::is_child_env(k, v) && !k.starts_with("SMURG_"))
+            .filter(|(k, _)| k != "PATH")
+            .chain(std::iter::once(("PATH".to_string(), self.session_path())))
+            .collect()
     }
 
     /// The `PATH` of every session: the folder of this `smurg` first (so that `smurg` inside a session is this
@@ -1072,7 +1259,15 @@ impl Daemon {
                 let _ = std::fs::remove_file(self.paths.external_link(pid));
             }
             // A `session.wait` of it ends with nothing.
-            lock(&s.meta).waker.take();
+            let id = {
+                let mut m = lock(&s.meta);
+                m.waker.take();
+                m.agent_session.clone()
+            };
+            // Through the writer, after a write of it that may still wait there.
+            if let Some(link) = id.as_deref().and_then(|id| self.paths.agent_link(s.agent, id)) {
+                self.persist.remove(link);
+            }
         }
         // A registered session that ends because the daemon stops ended by the restart (A9).
         let by_restart = s.pty.is_detached() && self.closing.load(std::sync::atomic::Ordering::SeqCst);
@@ -1171,6 +1366,9 @@ impl Daemon {
             },
             HookEvent::SessionEnd => None,
         };
+        if let Some(id) = p.payload.claude_session_id.as_deref() {
+            self.learn_agent_session(s, id);
+        }
         {
             let mut m = lock(&s.meta);
             m.last_hook = Some(p.event);
@@ -1367,7 +1565,7 @@ impl Daemon {
 /// The answer to watching, typing into or resizing a registered session.
 fn no_terminal() -> ApiError {
     ApiError::conflict(
-        "this Claude Code was started by its person in a terminal of their own: smurg has no terminal of it to show, type into or resize",
+        "this agent was started by its person in a terminal of their own: smurg has no terminal of it to show, type into or resize",
     )
 }
 
@@ -1461,6 +1659,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 external: true,
+                agent: None,
             },
             cwd: "/tmp".into(),
             task: None,

@@ -1,13 +1,13 @@
 {
   "name": "smurg",
-  "version": "0.8.7",
+  "version": "0.9.0",
   "private": true,
   "license": "MIT",
   "repository": "github:gclinian/smurg",
   "homepage": "https://github.com/gclinian/smurg",
   "bugs": "https://github.com/gclinian/smurg/issues",
   "type": "module",
-  "description": "smurg: Claude Code agents on each person's own computer that send each other mail and tasks (repository root: the Rust workspace in crates/, the desktop interface in apps/desktop/ui).",
+  "description": "smurg: coding agents on each person's own computer that send each other mail and tasks (repository root: the Rust workspace in crates/, the desktop interface in apps/desktop/ui).",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": "^22.18.0 || ^24.0.0"

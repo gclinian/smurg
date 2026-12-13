@@ -741,6 +741,23 @@ impl Daemon {
             Ok(h) => h,
             Err(e) => return Some(respond(id, Err(e))),
         };
+        // A computer of an older smurg ignores `agent` and would start a Claude Code (section 7b).
+        if let smurg_proto::local::Op::SessionStart(p) = &op
+            && p.kind == smurg_proto::types::SessionKind::Claude
+            && p.agent
+                .is_some_and(|a| a != smurg_proto::types::AgentKind::Claude)
+            && h.api < smurg_proto::local::API_AGENTS
+        {
+            return Some(respond(
+                id,
+                Err(ApiError::bad(format!(
+                    "{} runs smurg {}, which starts only Claude Code: update smurg there to start {} on it",
+                    h.name,
+                    h.version,
+                    smurg_proto::types::AgentKind::or_claude(p.agent).label()
+                ))),
+            ));
+        }
         let number = match conn.links.get(&machine) {
             Some(l)
                 if l.handle.upgrade().is_some_and(|x| Arc::ptr_eq(&x, &h))

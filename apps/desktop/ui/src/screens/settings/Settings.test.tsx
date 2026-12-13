@@ -160,7 +160,7 @@ describe('settings: the agents on this computer', () => {
     const { renderApp, mock, services } = await withApp();
     renderApp(<Settings />);
     expect(screen.getByText('Agents on ian-laptop')).toBeTruthy();
-    const auto = screen.getByRole('switch', { name: 'A Claude Code opened in a workspace folder becomes an agent by itself' });
+    const auto = screen.getByRole('switch', { name: 'A Claude Code, Codex or Antigravity opened in a workspace folder becomes an agent by itself' });
     const approve = screen.getByRole('switch', { name: 'Let agents send their messages without asking' });
     expect(screen.getByText(/Commands that change who is trusted always ask/)).toBeTruthy();
     expect(auto).toHaveProperty('checked', true);
@@ -177,6 +177,31 @@ describe('settings: the agents on this computer', () => {
     await waitFor(() => expect(approve).toHaveProperty('checked', true));
     expect(mock.approveMessages).toBe(true);
     expect(mock.autoRegister).toBe(false);
+  });
+
+  it('sets the agent for new sessions and tasks: automatic or one of the agents found', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp(new MockTransport({ agents: ['codex', 'antigravity'] }));
+    renderApp(<Settings />);
+    const select = screen.getByRole('combobox', { name: 'Agent for new sessions and tasks' }) as HTMLSelectElement;
+    expect([...select.options].map((o) => o.text)).toEqual(['Automatic (Codex, the first found)', 'Codex', 'Antigravity']);
+    expect(select.value).toBe('');
+    await user.selectOptions(select, 'Antigravity');
+    await waitFor(() => expect(mock.log.filter((l) => l.op === 'settings.set').at(-1)?.params).toEqual({ default_agent: 'antigravity' }));
+    await waitFor(() => expect(services.model.status.get()?.default_agent).toBe('antigravity'));
+    expect(select.value).toBe('antigravity');
+    // Back to automatic: the first agent found is the default again.
+    await user.selectOptions(select, 'Automatic (Codex, the first found)');
+    await waitFor(() => expect(mock.log.filter((l) => l.op === 'settings.set').at(-1)?.params).toEqual({ default_agent_auto: true }));
+    await waitFor(() => expect(services.model.status.get()?.default_agent).toBeUndefined());
+    expect(select.value).toBe('');
+  });
+
+  it('shows no agent choice for a daemon that runs only Claude Code', async () => {
+    const { renderApp } = await withApp(new MockTransport({ api3: true }));
+    renderApp(<Settings />);
+    expect(screen.getByText('Agents on ian-laptop')).toBeTruthy();
+    expect(screen.queryByRole('combobox', { name: 'Agent for new sessions and tasks' })).toBeNull();
   });
 });
 

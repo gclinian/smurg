@@ -1,15 +1,16 @@
-// A registered session (a Claude Code its person started in a terminal of their own) in a pane, on the computer it
-// runs on: what it says and does, read from its conversation file (`session.transcript`, followed by
+// A registered session (an agent its person started in a terminal of their own: Claude Code, Codex or Antigravity)
+// in a pane, on the computer it runs on: what it says and does, read from its conversation file (`session.transcript`, followed by
 // TranscriptFollower), the prompts written from the app among them, and a field that hands it the next prompt
 // (`session.prompt`; one that still waits can be taken back with `session.prompt.drop`). Nothing is typed into its
 // terminal: permission questions, menus and slash commands are answered there.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
-import type { AppPrompt, SessionInfo } from '../api/generated/index.ts';
+import { AGENT_NAME, sessionAgent } from '../api/agents.ts';
+import type { AgentKind, AppPrompt, SessionInfo } from '../api/generated/index.ts';
 import { PROMPT_MAX_BYTES } from '../api/generated/limits.ts';
 import { explainError } from '../api/refusals.ts';
 import { useApp } from '../app/context.tsx';
 import { isAppShortcut } from '../app/shortcuts.ts';
-import { useT, type Key } from '../i18n/i18n.ts';
+import { useT } from '../i18n/i18n.ts';
 import { notify } from '../state/notices.ts';
 import { useStore } from '../state/store.ts';
 import { formatBytes, formatTime } from '../ui/format.ts';
@@ -119,13 +120,15 @@ export function TranscriptPane({
   };
 
   const exited = status === 'exited';
+  const agentKind = sessionAgent(session) ?? 'claude';
+  const agent = AGENT_NAME[agentKind];
   const waiting = state.prompts.some(promptWaits);
-  const offReason: Key | null = exited ? 'transcript.offEnded' : !connected ? 'transcript.offDisconnected' : null;
-  const waitNote: Key | null = !waiting || exited ? null : status === 'working' ? 'transcript.waitsTurn' : status === 'waiting' ? 'transcript.waitsAnswer' : status === 'idle' && !state.listens ? 'transcript.waitsNoHook' : null;
+  const offReason: string | null = exited ? t('transcript.offEnded', { agent }) : !connected ? t('transcript.offDisconnected') : null;
+  const waitNote: string | null = !waiting || exited ? null : status === 'working' ? t('transcript.waitsTurn') : status === 'waiting' ? t('transcript.waitsAnswer') : status === 'idle' ? idleNote(t, agentKind, state.listens, agent) : null;
 
   return (
     <div className="tr">
-      <Feed state={state} name={name} onTakeBack={takeBack} canTakeBack={connected && !exited} />
+      <Feed state={state} name={name} agent={agent} onTakeBack={takeBack} canTakeBack={connected && !exited} />
       <div className="tr-foot">
         {problem && !ended && (
           <p className="tr-note tr-note-problem" role="status">
@@ -134,17 +137,17 @@ export function TranscriptPane({
         )}
         {waitNote && (
           <p className="tr-note tr-note-attn" role="status">
-            {t(waitNote)}
+            {waitNote}
           </p>
         )}
-        <Composer inputRef={composerRef} label={t('transcript.composerLabel', { name })} offReason={offReason ? t(offReason) : null} onSend={send} />
-        <p className="tr-note tr-about">{t('transcript.about')}</p>
+        <Composer inputRef={composerRef} label={t('transcript.composerLabel', { name })} offReason={offReason} onSend={send} />
+        <p className="tr-note tr-about">{t('transcript.about', { agent })}</p>
       </div>
     </div>
   );
 }
 
-function Feed({ state, name, onTakeBack, canTakeBack }: { state: TranscriptState; name: string; onTakeBack: (prompt: AppPrompt) => void; canTakeBack: boolean }) {
+function Feed({ state, name, agent, onTakeBack, canTakeBack }: { state: TranscriptState; name: string; agent: string; onTakeBack: (prompt: AppPrompt) => void; canTakeBack: boolean }) {
   const t = useT();
   const rows = useMemo(() => feedRows(state.entries, state.prompts), [state.entries, state.prompts]);
   const ref = useRef<HTMLDivElement>(null);
@@ -183,23 +186,32 @@ function Feed({ state, name, onTakeBack, canTakeBack }: { state: TranscriptState
 
   let empty: string | null = null;
   if (!state.loaded) empty = t('transcript.loading');
-  else if (state.cursor === null && rows.length === 0) empty = t('transcript.unknownFile');
+  else if (state.cursor === null && rows.length === 0) empty = t('transcript.unknownFile', { agent });
   else if (rows.length === 0) empty = t('transcript.nothingYet');
 
   return (
     <div className="tr-feed" ref={ref} onScroll={onScroll} role="log" aria-label={t('transcript.feedLabel', { name })} tabIndex={-1}>
       {state.earlier && <p className="tr-note tr-earlier">{t('transcript.earlier')}</p>}
       {empty && <p className="tr-note tr-empty">{empty}</p>}
-      {state.loaded && state.cursor === null && rows.length > 0 && <p className="tr-note">{t('transcript.unknownFile')}</p>}
+      {state.loaded && state.cursor === null && rows.length > 0 && <p className="tr-note">{t('transcript.unknownFile', { agent })}</p>}
       {rows.map((row) =>
         row.type === 'item' ? (
-          <ItemRow key={row.key} rowKey={row.key} entry={row.entry} />
+          <ItemRow key={row.key} rowKey={row.key} entry={row.entry} agent={agent} />
         ) : (
           <PromptRow key={row.key} rowKey={row.key} prompt={row.prompt} onTakeBack={onTakeBack} canTakeBack={canTakeBack} />
         ),
       )}
     </div>
   );
+}
+
+/**
+ * Why a prompt waits while the session is idle: a registered Antigravity cannot be woken (it takes it when its next
+ * turn ends); another agent with no hook that waits (`listens` false) takes it at the end of its next turn too.
+ */
+function idleNote(t: ReturnType<typeof useT>, kind: AgentKind, listens: boolean, agent: string): string | null {
+  if (kind === 'antigravity') return t('transcript.waitsNoWake');
+  return listens ? null : t('transcript.waitsNoHook', { agent });
 }
 
 function timeTitle(time: string | null | undefined): string | undefined {
@@ -217,7 +229,7 @@ function Cut() {
   );
 }
 
-function ItemRow({ entry, rowKey }: { entry: TranscriptEntry; rowKey: string }) {
+function ItemRow({ entry, rowKey, agent }: { entry: TranscriptEntry; rowKey: string; agent: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const { item } = entry;
@@ -225,7 +237,7 @@ function ItemRow({ entry, rowKey }: { entry: TranscriptEntry; rowKey: string }) 
   if (item.kind === 'user' || item.kind === 'assistant') {
     return (
       <div className={cx('tr-row', 'tr-msg', `tr-${item.kind}`)} data-row={rowKey} title={title}>
-        <span className="tr-label">{item.kind === 'user' ? t('transcript.user') : t('transcript.assistant')}</span>
+        <span className="tr-label">{item.kind === 'user' ? t('transcript.user') : t('transcript.assistant', { agent })}</span>
         <p className="tr-text transcript-text">
           {item.text}
           {item.cut && <Cut />}

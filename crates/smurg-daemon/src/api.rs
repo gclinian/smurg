@@ -74,7 +74,7 @@ impl Drop for Conn {
 /// The answer to the owner's auth on an op that is about the caller's own session.
 fn session_only(op: &str) -> ApiError {
     ApiError::bad(format!(
-        "{op} is called by a session about itself (inside a session smurg started, or a Claude Code that registered itself)"
+        "{op} is called by a session about itself (inside a session smurg started, or an agent that registered itself)"
     ))
 }
 
@@ -768,8 +768,24 @@ impl Daemon {
                             "a first prompt is for sessions on this machine only",
                         ));
                     }
+                    // An older machine would start a Claude Code in the place of another agent.
+                    let other_agent = p.kind == SessionKind::Claude
+                        && p.agent
+                            .is_some_and(|a| a != smurg_proto::types::AgentKind::Claude);
+                    let knows_agents = self
+                        .peer_handle(&ws, &m)
+                        .is_some_and(|h| h.features.iter().any(|f| f == smurg_proto::peer::FEATURE_AGENTS));
+                    if other_agent && !knows_agents {
+                        return Err(ApiError::bad(format!(
+                            "that machine runs an older smurg that starts only Claude Code: update smurg there to start {} on it",
+                            smurg_proto::types::AgentKind::or_claude(p.agent).label()
+                        )));
+                    }
                     let req = PeerReq::StartSession {
                         kind: p.kind,
+                        // As asked: a Claude Code that is named is one there too, and no agent named
+                        // is that machine's default. An older machine knows no agent but Claude Code.
+                        agent: p.agent.filter(|_| knows_agents),
                         cwd_worktree: p.worktree,
                         title: p.title,
                         name: p.name,
@@ -785,6 +801,7 @@ impl Daemon {
                     .start_session(StartReq {
                         ws,
                         kind: p.kind,
+                        agent: p.agent,
                         name: p.name,
                         worktree: p.worktree,
                         title: p.title,
@@ -895,7 +912,7 @@ impl Daemon {
                 };
                 if !s.pty.is_detached() {
                     return Err(ApiError::forbidden(
-                        "smurg started this session: it ends when its program exits; only a Claude Code that registered itself leaves",
+                        "smurg started this session: it ends when its program exits; only an agent that registered itself leaves",
                     ));
                 }
                 // The plugin does not register this Claude Code again by itself, and its notice does
@@ -1066,6 +1083,8 @@ impl Daemon {
             default_grant: settings.grant_default,
             auto_register: settings.auto_register,
             approve_messages: settings.approve_messages,
+            agents: self.agents_found(),
+            default_agent: settings.default_agent,
             login: self.login_pending(),
             login_error: self.login_error(),
             joins: self.joins_pending(),

@@ -666,7 +666,7 @@ impl Daemon {
             });
         };
         if sess.kind != SessionKind::Claude {
-            return Err(ApiError::bad(format!("{addr} is not a Claude Code agent")));
+            return Err(ApiError::bad(format!("{addr} is not an agent (it is a shell)")));
         }
         if requester == Some(agent.session) {
             return Err(ApiError::bad("you cannot give a task to yourself"));
@@ -883,6 +883,8 @@ impl Daemon {
             .start_session(StartReq {
                 ws,
                 kind: SessionKind::Claude,
+                // The machine's default agent (section 7b).
+                agent: None,
                 name: Some(format!("task-{short}")),
                 worktree,
                 title: Some(task.title.clone()),

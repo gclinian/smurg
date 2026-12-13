@@ -1,6 +1,6 @@
 # Status: what was and was not verified
 
-For version 0.8.7 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
+For version 0.9.0 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
 whose desktop window somebody used. That test found 18 problems; 0.8.2 fixes 15 of them, and what two more rounds
 in the window found ([CHANGELOG.md](../CHANGELOG.md)). If you have 0.8.0 or 0.8.1, replace it: in 0.8.1 the app's
 buttons that ask for a confirmation do nothing (ending a session, revoking an invite, removing someone).
@@ -14,6 +14,30 @@ Verified
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
+- What 0.9.0 adds: the Codex CLI and the Antigravity CLI as agents beside Claude Code
+  ([DESIGN.md](design/v0.8.0/DESIGN.md), section 7b). Automated tests in the Rust workspace hold it with stand-ins
+  for both programs (the real ones are never run by a test): sessions of each agent start with their own
+  command (`sessions_of_other_agents_start_with_their_command`); `smurg setup` installs the plugin in every
+  agent found (`setup_installs_the_plugin_in_every_agent_found`) and a Codex session needs it
+  (`plugin_install_makes_codex_sessions_possible`); the hooks of each agent are read and answered in its own
+  form (`codex_hooks_have_codex_shape`, `agy_hooks_have_antigravity_shape`, `hook_output_per_agent`); a Codex its
+  person started registers itself, is woken by `codex queue` with the fixed line and with its owner's prompts,
+  gets its mail at its next `Stop` when `codex queue` fails, has its smurg commands approved at
+  `PermissionRequest`, and leaves (`a_registered_codex_is_woken_by_codex_queue`); a new conversation of the same
+  Codex is the same session (`a_new_codex_conversation_is_the_same_session`); an Antigravity its person started
+  is never woken while idle and gets its mail at its `Stop` (`a_registered_antigravity_waits_for_its_stop`); the
+  conversation files of both are read (`a_codex_rollout_file`, `an_antigravity_transcript`); an older peer reads
+  the new fields as before (`start_session_agent_is_compatible`). The interface's unit tests hold the New session
+  dialog with the agents found and the default agent in Settings, against the mock daemon. On 2026-12-13, on
+  Linux, with the real Codex CLI 0.174.0 and Antigravity CLI 1.5.30 (a branch build, a state folder of its own):
+  `smurg setup` installed the plugin in both; each registered itself with its first prompt in a workspace
+  folder; mail went between a Codex and an Antigravity in both directions; a Codex (registered, and one smurg
+  started) was woken by `codex queue`, an Antigravity smurg started by the typed line, and a registered
+  Antigravity at the end of its turn; a prompt written through the local API (`session.prompt`, not in the app's
+  window) reached a registered Codex; `session.transcript` read the conversation of both; a registered Codex that
+  ran under Codex's shared background server registered, took a prompt and ended when its terminal closed; and
+  `smurg plugin uninstall` removed the plugin from both. What was not tried, and what is known not to work, is
+  listed below.
 - What 0.8.7 adds: the app shows the conversation of a Claude Code its person started (a registered session)
   and takes prompts for it ([DESIGN.md](design/v0.8.0/DESIGN.md), section 7a). In one run of `pnpm check` on the
   branch of its pull request on 2026-12-12, 414 Rust tests pass, none fail and one is ignored; 271 unit tests of
@@ -245,5 +269,30 @@ Not verified
   macOS job runs the Rust tests, nothing else did); the new screens in the app's own window (they ran in headless
   Chrome over the UI bridge and against the mock daemon); more than one other computer of an account in the
   app; and a computer that sleeps or changes networks while another one shows it.
+- Of Codex and Antigravity (0.9.0): macOS (the Mac's way to find a Codex in a terminal, through `ps` and
+  `lsof`, has run nowhere); the app's own window with them (the interface is tested against the mock daemon
+  only); two real computers with these agents, through any relay; a command that Codex runs in its sandbox
+  reaching smurg's socket (Codex's Linux sandbox does not start on the test machine); conversation files of
+  other versions than Codex 0.174.0 and Antigravity 1.5.30 (their form is not promised); Antigravity's app and IDE
+  (only its CLI is supported).
 
-Also: smurg runs only on Unix (Linux and macOS); there is no Windows support.
+Known limits of Codex and Antigravity (0.9.0)
+
+- Codex asks its person once, at its first start after the plugin was installed or changed, to trust smurg's
+  hooks ("Hooks need review", then "Trust all and continue"). Until someone answers, its hooks do not run. A Codex
+  that smurg starts in the background waits at that question until someone answers it: attach to it once
+  (`smurg attach`, or open it in the app), or answer the question in any Codex first.
+- Both run their first hook with the first prompt, not when the program opens: a Codex or Antigravity that you
+  opened is not an agent before its first prompt.
+- An Antigravity you started yourself cannot be woken while it is idle. It hears of its mail at the end of its
+  next turn or when it runs `smurg check`, and gets a prompt from the app at the end of its next turn.
+- Codex's shared background server (`codex app-server`, which Codex's app starts and which stays): a Codex in a
+  terminal joins it unless it was started with `--no-daemon`, and then its hooks come from the server, not from
+  the terminal. smurg then ties the session to the Codex in a terminal in the conversation's folder. With several
+  Codex terminals in one folder it may pick the wrong one; the session then ends with that one, and the
+  conversation registers again at its next hook. A conversation in Codex's app or in an editor is not an agent.
+  Sessions that smurg starts use `codex --no-daemon` and are not affected.
+- `codex plugin remove` (run by `smurg plugin uninstall` and `smurg uninstall`) leaves Codex's own records of the
+  trusted hooks (`[hooks.state…]` entries) in `~/.codex/config.toml`.
+
+Also: smurg runs only on Unix (Linux and macOS); there is no Windows support yet.

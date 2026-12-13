@@ -18,14 +18,26 @@
 //! A registered session (a Claude Code its person started, `session.register`) has no terminal: its
 //! note is the answer to its `session.wait` ([`tell_registered`]), the time since its last hook or
 //! `smurg` command stands in for the terminal's silence, and it ends when its process is gone.
+//!
+//! The other agents (section 7b): a Codex, registered or started by smurg, gets the note (and a
+//! registered one its owner's prompts) through `codex queue --thread <id> --message <note>` under the
+//! same rules ([`queue_note`]); when that fails, a started one gets the note typed and a registered one
+//! at its next `Stop`, and the queue is tried again a minute later at the earliest. An Antigravity smurg
+//! started gets the note typed; a registered one is never woken while it is idle (its `Stop` answer
+//! and `smurg check` tell it).
 
 use crate::sessions::{Draft, Session, Woken};
 use crate::{Daemon, lock};
 use smurg_proto::ids::MailId;
-use smurg_proto::local::{HookEvent, wake_note};
-use smurg_proto::types::{SessionKind, SessionStatus};
+use smurg_proto::local::{HookEvent, prompt_note, wake_note};
+use smurg_proto::types::{AgentKind, SessionKind, SessionStatus};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// The longest a `codex queue` may run.
+const QUEUE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long after a failed `codex queue` the next one is tried.
+const QUEUE_RETRY: Duration = Duration::from_secs(60);
 
 pub(crate) async fn run(d: Arc<Daemon>) {
     let mut stop = d.shutdown_rx();
@@ -127,6 +139,17 @@ fn due(
 /// Code ran) cannot print one: it is told that there is a message, its Claude Code runs `smurg check`,
 /// and the prompt is in the answer to the `Stop` that ends that turn.
 fn tell_registered(d: &Arc<Daemon>, s: &Arc<Session>) {
+    match s.agent {
+        AgentKind::Claude => {}
+        AgentKind::Codex => {
+            if queue_ready(&lock(&s.meta)) {
+                queue_note(d, s);
+            }
+            return;
+        }
+        // No hook waits and no command reaches it from outside: its `Stop` answer tells it.
+        AgentKind::Antigravity => return,
+    }
     let quiet = d.cfg.timings.typing_quiet;
     let grace = d.cfg.timings.stop_grace;
     let handed = {
@@ -177,9 +200,205 @@ fn tell_registered(d: &Arc<Daemon>, s: &Arc<Session>) {
     }
 }
 
+/// True when a Codex can be handed a note by `codex queue` now: its thread id is known and the last
+/// `codex queue` did not fail within [`QUEUE_RETRY`].
+fn queue_ready(m: &crate::sessions::Meta) -> bool {
+    m.agent == AgentKind::Codex
+        && m.agent_session.is_some()
+        && m.queue_failed.is_none_or(|t| t.elapsed() >= QUEUE_RETRY)
+}
+
+/// The wake of a Codex (section 7b): under the rules of the typed note (idle, quiet, no dialog, no
+/// draft, not twice for the same mail, the grace of a `Stop` answer), `codex queue --thread <id>
+/// --message <note>` puts the note into the open Codex as its next prompt; for a registered one the
+/// note also hands over its owner's prompts ([`prompt_note`]). When the command fails (it cannot be
+/// started, exits with an error or runs out of [`QUEUE_TIMEOUT`]), the mail and the prompts count as
+/// not told, and [`Meta::queue_failed`](crate::sessions::Meta::queue_failed) holds the next try back.
+fn queue_note(d: &Arc<Daemon>, s: &Arc<Session>) {
+    let quiet = d.cfg.timings.typing_quiet;
+    let grace = d.cfg.timings.stop_grace;
+    let registered = s.pty.is_detached();
+    let (thread, note, before, handed) = {
+        let st = d.state();
+        let Some(ws) = st.workspaces.get(&s.workspace) else {
+            return;
+        };
+        let unread: Vec<MailId> = ws.unread(&s.id).iter().map(|m| m.mail.id).collect();
+        let mut m = lock(&s.meta);
+        let Some(thread) = m.agent_session.clone() else {
+            return;
+        };
+        let prompts = if registered {
+            m.waiting_prompts()
+        } else {
+            Vec::new()
+        };
+        let mail_due = !unread.is_empty() && due(&m.woken_for, &unread, grace);
+        // A draft in its input box does not matter here: the note is not typed into it.
+        if blocked_but_for_a_draft(&m, quiet) || (!mail_due && prompts.is_empty()) {
+            return;
+        }
+        let n = unread.len();
+        let note = if prompts.is_empty() {
+            wake_note(n)
+        } else {
+            prompt_note(&prompts, if mail_due { n } else { 0 })
+        };
+        // What was marked before, to undo it when the command fails.
+        let mut before: Vec<(MailId, Option<Woken>)> = Vec::new();
+        if mail_due {
+            for id in &unread {
+                before.push((*id, m.woken_for.insert(*id, Woken::Note)));
+            }
+        }
+        let handed: Vec<u64> = m
+            .prompts
+            .iter()
+            .filter(|p| p.delivered_ms.is_none())
+            .map(|p| p.id)
+            .collect();
+        if registered && !handed.is_empty() {
+            m.prompts_handed_over();
+        }
+        m.noting = true;
+        (thread, note, before, if registered { handed } else { Vec::new() })
+    };
+    let d = d.clone();
+    let s = s.clone();
+    tokio::spawn(async move {
+        let ok = codex_queue(&d, &thread, &note).await;
+        {
+            let mut m = lock(&s.meta);
+            m.noting = false;
+            if ok {
+                m.queue_failed = None;
+            } else {
+                m.queue_failed = Some(Instant::now());
+                for (id, was) in &before {
+                    match was {
+                        Some(w) => {
+                            m.woken_for.insert(*id, *w);
+                        }
+                        None => {
+                            m.woken_for.remove(id);
+                        }
+                    }
+                }
+                for p in m.prompts.iter_mut().filter(|p| handed.contains(&p.id)) {
+                    p.delivered_ms = None;
+                }
+            }
+        }
+        if ok && !handed.is_empty() {
+            // Its turn starts with the prompt.
+            d.set_status(&s, SessionStatus::Working);
+        }
+        if !ok {
+            eprintln!("smurg daemon: `codex queue` did not hand {} its note", s.name());
+            // A session smurg started gets the note typed now.
+            d.poke_wake();
+        }
+    });
+}
+
+/// Runs `codex queue --thread <thread> --message <note>`: no shell, stdin closed, the environment of
+/// [`Daemon::agent_command_env`], in a process group of its own that is killed after
+/// [`QUEUE_TIMEOUT`]. True when it exits with 0 in time.
+async fn codex_queue(d: &Daemon, thread: &str, note: &str) -> bool {
+    // A thread id is letters, digits and `-`, and no option.
+    if thread.is_empty()
+        || thread.starts_with('-')
+        || !thread.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return false;
+    }
+    let mut c = tokio::process::Command::new(&d.cfg.codex_bin);
+    c.arg("queue")
+        .arg("--thread")
+        .arg(thread)
+        .arg("--message")
+        .arg(note)
+        .env_clear()
+        .envs(d.agent_command_env())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true);
+    let Ok(mut child) = c.spawn() else {
+        return false;
+    };
+    match tokio::time::timeout(QUEUE_TIMEOUT, child.wait()).await {
+        Ok(Ok(status)) => status.success(),
+        _ => {
+            if let Some(pid) = child.id().and_then(|p| rustix::process::Pid::from_raw(p as i32)) {
+                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+            }
+            let _ = child.kill().await;
+            false
+        }
+    }
+}
+
+/// How long `codex --help` may take ([`codex_start_options`]).
+const HELP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The options smurg starts a Codex with, each only when this machine's Codex knows it (its
+/// `--help` names it; an option it does not know would end it at once):
+///
+/// - `--no-daemon`: without it a Codex joins Codex's shared background server when one runs, and
+///   that server, not the Codex in smurg's terminal, runs the conversation's hooks and commands. They
+///   would lack the session's variables (`SMURG_SESSION`, the socket), so the agent could not act as
+///   its session.
+/// - `-c check_for_update_on_startup=false`: no "Update available" menu, which would wait for a key
+///   before the first prompt is read, in a terminal nobody may be watching.
+pub(crate) async fn codex_start_options(d: &Daemon) -> Vec<String> {
+    let mut c = tokio::process::Command::new(&d.cfg.codex_bin);
+    c.arg("--help")
+        .env_clear()
+        .envs(d.agent_command_env())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true);
+    let help = match tokio::time::timeout(HELP_TIMEOUT, c.output()).await {
+        Ok(Ok(o)) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        _ => String::new(),
+    };
+    codex_options_of(&help)
+}
+
+/// [`codex_start_options`] from the text of `codex --help`.
+fn codex_options_of(help: &str) -> Vec<String> {
+    let names = |option: &str| {
+        help.lines().any(|l| {
+            l.trim_start()
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .take_while(|w| w.is_empty() || w.starts_with('-'))
+                .any(|w| w == option)
+        })
+    };
+    let mut out = Vec::new();
+    if names("--no-daemon") {
+        out.push("--no-daemon".to_string());
+    }
+    if names("--config") {
+        out.push("-c".to_string());
+        out.push("check_for_update_on_startup=false".to_string());
+    }
+    out
+}
+
 fn note_if_due(d: &Arc<Daemon>, s: &Arc<Session>) {
     if s.pty.is_detached() {
         tell_registered(d, s);
+        return;
+    }
+    // A Codex smurg started is woken through `codex queue`; it gets the note typed only while that
+    // fails (section 7b).
+    if queue_ready(&lock(&s.meta)) {
+        queue_note(d, s);
         return;
     }
     let quiet = d.cfg.timings.typing_quiet;
@@ -198,7 +417,7 @@ fn note_if_due(d: &Arc<Daemon>, s: &Arc<Session>) {
         // when the screen proves that the input box is there and empty. The screen never does more:
         // a look it does not know leaves the draft, and the note waits for the next turn's `Stop`.
         if m.draft.is_set() {
-            if blocked_but_for_a_draft(&m, quiet) || !s.pty.prompt_is_empty() {
+            if blocked_but_for_a_draft(&m, quiet) || !s.pty.prompt_is_empty(s.agent) {
                 return;
             }
             m.draft = Draft::None;
@@ -243,7 +462,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use std::collections::BTreeMap;
-    use std::time::Duration;
 
     #[test]
     fn a_stop_answer_does_not_suppress_the_note_for_good() {
@@ -280,6 +498,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 external: false,
+                agent: None,
             },
             last_hook: Some(HookEvent::Stop),
             started: Instant::now(),
@@ -296,6 +515,9 @@ mod tests {
             transcript: None,
             prompts: Vec::new(),
             last_prompt: 0,
+            agent: AgentKind::Claude,
+            agent_session: None,
+            queue_failed: None,
         };
         let q = Duration::from_secs(3);
         assert!(!blocked(&m, q));
@@ -307,5 +529,22 @@ mod tests {
         m.info.status = SessionStatus::Idle;
         m.last_input = Some(Instant::now());
         assert!(blocked(&m, q), "a person typed");
+    }
+
+    #[test]
+    fn the_options_a_codex_is_started_with_are_those_its_help_names() {
+        let help = "Usage: codex [OPTIONS] [PROMPT]\n\nOptions:\n  -c, --config <key=value>\n          Override a value\n\
+                    \n      --no-daemon\n          Run without the shared background server\n  -h, --help\n";
+        assert_eq!(
+            codex_options_of(help),
+            ["--no-daemon", "-c", "check_for_update_on_startup=false"]
+        );
+        // An older Codex: neither is passed. A word in a description names no option.
+        assert_eq!(codex_options_of(""), Vec::<String>::new());
+        assert_eq!(
+            codex_options_of("Options:\n  -m, --model <MODEL>\n          See --config and --no-daemon\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(codex_options_of("      --no-daemon\n"), ["--no-daemon"]);
     }
 }

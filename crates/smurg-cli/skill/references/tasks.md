@@ -1,8 +1,8 @@
 # smurg tasks
 
 A task is work you give to a machine or to a running agent. For a machine, smurg starts a new
-Claude Code session there, in the workspace folder or in a new worktree, with a fixed preamble and
-your spec as its first prompt. For a running agent (`--to <machine>/<session>`), smurg gives it the
+agent there (that machine's default: Claude Code, Codex or Antigravity), in the workspace folder or
+in a new worktree, with a fixed preamble and your spec as its first prompt. For a running agent (`--to <machine>/<session>`), smurg gives it the
 task as mail of kind `task` and wakes it. The result comes back to you as mail.
 
 ## Before you start one
@@ -37,8 +37,7 @@ every other agent there: use it for work that does not change files, or when you
 ## After you start it
 
 `task t_… is running as <machine>/task-…` means the worker started. `task t_… was given to
-<machine>/<session>, which works on it now` means that agent got it. `… smurg cannot wake it (its
-Claude Code has not loaded the plugin)` means that agent got it too, but sees it only when its user
+<machine>/<session>, which works on it now` means that agent got it. `… smurg cannot wake it (it has not loaded smurg's plugin, or it is an Antigravity its user started)` means that agent got it too, but sees it only when its user
 next writes to it. `task t_… is held` means the machine's owner must allow it first. End your turn.
 smurg wakes you with one of these mails, each with `Task: t_…` in its header:
 

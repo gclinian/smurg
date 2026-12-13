@@ -60,7 +60,7 @@ export function applyAnswer(
   };
 }
 
-/** The prompts (and whether a hook of the Claude Code waits) as `session.prompt` or `session.prompt.drop` answered them. */
+/** The prompts (and whether a hook of the agent waits) as `session.prompt` or `session.prompt.drop` answered them. */
 export function withPrompts(state: TranscriptState, prompts: readonly AppPrompt[], listens: boolean = state.listens): TranscriptState {
   return { ...state, prompts, listens };
 }
@@ -70,12 +70,12 @@ export const promptWaits = (prompt: AppPrompt): boolean => prompt.delivered_ms =
 
 export type FeedRow = { readonly type: 'item'; readonly key: string; readonly entry: TranscriptEntry } | { readonly type: 'prompt'; readonly key: string; readonly prompt: AppPrompt };
 
-/** Where a prompt from the app stands in the conversation: when the Claude Code got it; one that waits comes last. */
+/** Where a prompt from the app stands in the conversation: when the agent got it; one that waits comes last. */
 const promptTime = (prompt: AppPrompt): number => prompt.delivered_ms ?? Number.POSITIVE_INFINITY;
 
 /**
  * The feed, oldest first: the items in their order, and each prompt from the app that was handed over before the
- * first item with a later time (`delivered_ms` against the item's `time`: what the Claude Code did because of it
+ * first item with a later time (`delivered_ms` against the item's `time`: what the agent did because of it
  * follows it). Items without a time that can be read keep their place; prompts that wait, and prompts later than
  * every timed item, come last.
  */

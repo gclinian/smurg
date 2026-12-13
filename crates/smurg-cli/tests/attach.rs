@@ -113,6 +113,9 @@ async fn attach_gives_the_terminal_back_and_keeps_the_clipboard() {
     std::fs::create_dir_all(&proj).unwrap();
     let mut cfg = Config::new(&home, SMURG);
     cfg.claude_bin = FAKE.to_string();
+    // Never a real Codex or Antigravity: a test that needs one sets a stand-in.
+    cfg.codex_bin = "smurg-test-no-such-codex".to_string();
+    cfg.agy_bin = "smurg-test-no-such-agy".to_string();
     cfg.machine_name = Some("attachbox".into());
     cfg.skill_stub = include_str!("../skill/SKILL.md").to_string();
     cfg.timings = Timings::default();

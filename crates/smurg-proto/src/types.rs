@@ -143,10 +143,118 @@ pub fn validate_rel_path(path: &str) -> Result<()> {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SessionKind {
-    /// The Claude Code CLI (`claude`): an agent.
+    /// An agent. Until smurg 0.9 this was always the Claude Code CLI (`claude`); since 0.9 it is any
+    /// agent, and [`SessionInfo::agent`] says which (left out: Claude Code). The wire value stays
+    /// `claude`, so an older daemon, peer or app keeps reading it.
     Claude,
     /// The owner's login shell.
     Shell,
+}
+
+/// Which coding agent runs in an agent session (section 7b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    /// The Claude Code CLI (`claude`).
+    Claude,
+    /// The OpenAI Codex CLI (`codex`).
+    Codex,
+    /// Google's Antigravity CLI (`agy`).
+    Antigravity,
+}
+
+/// An agent's name as another smurg wrote it: one this version knows, or anything else.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum NamedAgent {
+    Known(AgentKind),
+    Other(serde::de::IgnoredAny),
+}
+
+/// Reads an optional agent that another smurg wrote (a session in a list, a machine's default): an
+/// agent this version does not know reads as none, so a later smurg that knows more agents does not
+/// make its whole answer unreadable. (A request to start or register one is read strictly.)
+pub fn agent_if_known<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<AgentKind>, D::Error> {
+    Ok(match Option::<NamedAgent>::deserialize(d)? {
+        Some(NamedAgent::Known(a)) => Some(a),
+        _ => None,
+    })
+}
+
+/// Reads a list of agents that another smurg wrote, without those this version does not know
+/// ([`agent_if_known`]).
+pub fn agents_known<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<AgentKind>, D::Error> {
+    Ok(Vec::<NamedAgent>::deserialize(d)?
+        .into_iter()
+        .filter_map(|a| match a {
+            NamedAgent::Known(a) => Some(a),
+            NamedAgent::Other(_) => None,
+        })
+        .collect())
+}
+
+impl AgentKind {
+    /// Every agent, in the order a machine's default agent is looked for.
+    pub const ALL: [AgentKind; 3] = [AgentKind::Claude, AgentKind::Codex, AgentKind::Antigravity];
+
+    /// The wire name: `claude`, `codex`, `antigravity`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentKind::Claude => "claude",
+            AgentKind::Codex => "codex",
+            AgentKind::Antigravity => "antigravity",
+        }
+    }
+
+    /// The agent of a wire name.
+    pub fn parse(s: &str) -> Option<AgentKind> {
+        AgentKind::ALL.into_iter().find(|a| a.as_str() == s)
+    }
+
+    /// The name people know it by.
+    pub fn label(self) -> &'static str {
+        match self {
+            AgentKind::Claude => "Claude Code",
+            AgentKind::Codex => "Codex",
+            AgentKind::Antigravity => "Antigravity",
+        }
+    }
+
+    /// The command that runs it when nothing else is configured: `claude`, `codex`, `agy`.
+    pub fn command(self) -> &'static str {
+        match self {
+            AgentKind::Claude => "claude",
+            AgentKind::Codex => "codex",
+            AgentKind::Antigravity => "agy",
+        }
+    }
+
+    /// The prefix of the names smurg makes for its sessions: `claude-`, `codex-`, `agy-`.
+    pub fn name_prefix(self) -> &'static str {
+        match self {
+            AgentKind::Claude => "claude-",
+            AgentKind::Codex => "codex-",
+            AgentKind::Antigravity => "agy-",
+        }
+    }
+
+    /// The value of an optional `agent` field: Claude Code is left out, so that an older reader sees
+    /// no change.
+    pub fn wire(self) -> Option<AgentKind> {
+        (self != AgentKind::Claude).then_some(self)
+    }
+
+    /// The agent an optional `agent` field names: left out, Claude Code.
+    pub fn or_claude(agent: Option<AgentKind>) -> AgentKind {
+        agent.unwrap_or(AgentKind::Claude)
+    }
+}
+
+impl fmt::Display for AgentKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// The status of a session (section 7).
@@ -203,6 +311,23 @@ pub struct SessionInfo {
     /// or resized (`cols` and `rows` say nothing), and closing it only takes it off the list.
     #[serde(default, skip_serializing_if = "is_false")]
     pub external: bool,
+    /// Which agent runs in a session of kind `claude` (section 7b). Left out for Claude Code (and by
+    /// smurg before 0.9), so an older reader sees no change. An agent this version does not know reads
+    /// as left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "agent_if_known"
+    )]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agent: Option<AgentKind>,
+}
+
+impl SessionInfo {
+    /// The agent of an agent session (Claude Code when `agent` is left out); `None` for a shell.
+    pub fn agent_kind(&self) -> Option<AgentKind> {
+        (self.kind == SessionKind::Claude).then(|| AgentKind::or_claude(self.agent))
+    }
 }
 
 /// The longest folder display name and branch in a [`SessionInfo`], in characters.
@@ -1257,6 +1382,7 @@ mod tests {
             cols: 80,
             rows: 24,
             external: false,
+            agent: None,
         };
         assert!(s.check().is_ok());
         s.title = Some("t\nsmurg: NOTE".into());
@@ -1264,6 +1390,62 @@ mod tests {
         s.title = None;
         s.name = "bad name".into();
         assert!(s.check().is_err());
+    }
+
+    /// Section 7b: the agent of a session is a new optional field; a Claude Code session looks as it
+    /// did before 0.9, and a reader of that time reads any agent session as kind `claude`.
+    #[test]
+    fn the_agent_of_a_session_is_optional_on_the_wire() {
+        for a in AgentKind::ALL {
+            assert_eq!(AgentKind::parse(a.as_str()), Some(a));
+            assert_eq!(serde_json::to_value(a).unwrap(), a.as_str());
+            assert_eq!(AgentKind::or_claude(a.wire()), a);
+        }
+        assert_eq!(AgentKind::parse("agy"), None);
+        assert_eq!(AgentKind::Antigravity.command(), "agy");
+        assert_eq!(AgentKind::Codex.name_prefix(), "codex-");
+        assert_eq!(AgentKind::Claude.wire(), None);
+        let mut s = SessionInfo {
+            id: SessionId::from_random_bytes([2; 8]),
+            name: "codex-1".into(),
+            machine: MachineId::from_bytes([3; 16]),
+            kind: SessionKind::Claude,
+            status: SessionStatus::Idle,
+            title: None,
+            folder: "app".into(),
+            branch: None,
+            created_at: 1,
+            cols: 80,
+            rows: 24,
+            external: false,
+            agent: None,
+        };
+        let v = serde_json::to_value(&s).unwrap();
+        assert!(v.get("agent").is_none(), "{v}");
+        assert_eq!(s.agent_kind(), Some(AgentKind::Claude));
+        s.agent = Some(AgentKind::Codex);
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["agent"], "codex");
+        assert_eq!(v["kind"], "claude");
+        let back: SessionInfo = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(back.agent_kind(), Some(AgentKind::Codex));
+        // MessagePack with names, as peers send it, both ways.
+        let b = rmp_serde::to_vec_named(&s).unwrap();
+        let back: SessionInfo = rmp_serde::from_slice(&b).unwrap();
+        assert_eq!(back, s);
+        // An agent a later smurg knows and this one does not: the session is read, as an agent session.
+        let mut later = v.clone();
+        later["agent"] = "an-agent-of-later".into();
+        let back: SessionInfo = serde_json::from_value(later.clone()).unwrap();
+        assert_eq!((back.kind, back.agent), (SessionKind::Claude, None));
+        let back: SessionInfo = rmp_serde::from_slice(&rmp_serde::to_vec_named(&later).unwrap()).unwrap();
+        assert_eq!((back.kind, back.agent), (SessionKind::Claude, None));
+        let mut old = v;
+        old.as_object_mut().unwrap().remove("agent");
+        let back: SessionInfo = serde_json::from_value(old).unwrap();
+        assert_eq!(back.agent_kind(), Some(AgentKind::Claude));
+        s.kind = SessionKind::Shell;
+        assert_eq!(s.agent_kind(), None);
     }
 
     #[test]
@@ -1286,6 +1468,7 @@ mod tests {
                     cols: 120,
                     rows: 32,
                     external: false,
+                    agent: None,
                 },
             },
             truncated: false,

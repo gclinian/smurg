@@ -76,16 +76,21 @@ grant of their own follow the default again. The default is never `agent`.
 
 ## Sessions and their status
 
-A **session** is a terminal on a machine, started with `smurg session start` or in the app. Kind `claude` runs the
-Claude Code CLI; kind `shell` runs the owner's login shell. A session runs in the workspace folder or in one of its
+A **session** is a terminal on a machine, started with `smurg session start` or in the app. An agent session runs
+Claude Code (`claude`), the Codex CLI (`codex`) or the Antigravity CLI (`agy`): the one you pick (`--kind`, or the
+app's New session dialog, which offers the agents found on that computer), else the computer's default agent
+(`smurg settings --default-agent`, else the first of `claude`, `codex` and `agy` found). Kind `shell` runs the
+owner's login shell. A session runs in the workspace folder or in one of its
 worktrees. Sessions end when the daemon stops; they are not kept across a restart. After a restart each one is
 `exited` and handled like any session that ended: a task it worked on becomes `lost`, and its unread mail goes to
 the inbox (below).
 
-smurg gives every `claude` session a plugin directory (inside smurg's state directory, nothing global is changed)
-with the smurg skill and Claude Code hooks. The hooks tell the daemon what the session is doing. They never send
-prompt text, tool input or model output (for a Claude Code you started yourself they also send where it keeps its
-conversation, [below](#a-claude-code-you-started-yourself)). The **status** of a `claude` session is:
+smurg gives every Claude Code session a plugin directory (inside smurg's state directory, nothing global is changed)
+with the smurg skill and Claude Code hooks. Codex and Antigravity take no plugin folder on their command line: a
+session of theirs uses the plugin that `smurg setup` installed in them for your user, and smurg refuses to start one
+until it is installed (see [below](#codex-and-antigravity)). The hooks tell the daemon what the session is doing. They never send
+prompt text, tool input or model output (for an agent you started yourself they also send where it keeps its
+conversation, [below](#a-claude-code-you-started-yourself)). The **status** of an agent session is:
 
 | Status | Meaning |
 |---|---|
@@ -156,8 +161,43 @@ and gets mail and gives tasks like every agent. What is different:
 - **A run nobody attends (`claude -p`) is an agent only while it runs.** Nothing wakes it: it waits for an answer
   it needs with `smurg check --wait`.
 
-An **agent** is a `claude` session seen as something that can get mail. Its address is
-`<machine name>/<session name>`, for example `ann-laptop/api`, or its id `s_…`.
+### Codex and Antigravity
+
+Everything above holds for a Codex or an Antigravity, started by smurg or by you, except what follows. The
+details are in [DESIGN.md](design/v0.8.0/DESIGN.md), section 7b.
+
+- **The plugin is installed in them.** `smurg setup` and `smurg plugin install` install smurg's plugin in each
+  agent whose command is found: in Codex as a local marketplace (`codex plugin add smurg@smurg`), in Antigravity
+  with `agy plugin install`. Both keep a copy of it, so run `smurg setup` once after an update of smurg: it installs the new one.
+  They load it when they start, not on `/reload-plugins`. At its first start after that, Codex asks you once to
+  trust smurg's hooks ("Hooks need review": choose "Trust all and continue"); until someone answers, its hooks
+  do not run, and a Codex that smurg started in the background waits at that question until you attach to it
+  and answer (or answer it in any Codex first).
+- **They join with their first prompt.** Both run their first hook with the first prompt, not when they open, so
+  a Codex or Antigravity you opened in a workspace folder becomes an agent with its first prompt, by the rules
+  above. A Codex says so in one line; an Antigravity shows nothing. smurg finds a registered one by its own
+  conversation id (Codex's thread id, Antigravity's conversation id), and a new conversation in the same program
+  (`/new`) stays the same agent.
+- **How mail wakes them.** smurg never types into a terminal it does not have, and these programs have no
+  waiting hook like Claude Code's. A Codex, registered or started by smurg, is woken by `codex queue`, which puts
+  smurg's fixed line into the open Codex as its next prompt, by the same rules as the typed line (idle, nothing
+  waiting, not twice for the same mail). An Antigravity that smurg started gets the line typed into its terminal.
+  An Antigravity you started cannot be woken while it is idle: it hears of its mail at the end of its next turn,
+  or when it runs `smurg check`, and its sender is told (`smurg cannot wake it`).
+- **Your prompts from the app** go the same way: to a Codex through `codex queue`, at once while it is idle; to
+  an Antigravity at the end of its next turn. The app reads their conversations from the files Codex and
+  Antigravity keep.
+- **Approval.** The plugin approves smurg's own plain commands by the same rules as in Claude Code: Codex asks it
+  when it would ask you (its `PermissionRequest` hook), Antigravity before each command (its `PreToolUse` hook).
+  Antigravity has no hook for a permission question, so its status is never `waiting`.
+- **Codex's shared background server.** When Codex's app runs, it leaves a `codex app-server` running, and a
+  Codex in a terminal joins it unless started with `--no-daemon`; its hooks then come from that server. smurg
+  then ties a registered Codex to the Codex in a terminal in the conversation's folder; with several in one folder
+  it may pick the wrong one until the next hook. A conversation in Codex's app or an editor is not an agent.
+  Sessions that smurg starts use `codex --no-daemon`.
+
+An **agent** is an agent session (one that smurg started or one that registered) seen as something that can get
+mail. Its address is `<machine name>/<session name>`, for example `ann-laptop/api`, or its id `s_…`.
 
 ## Mail
 
@@ -194,18 +234,19 @@ What happens to mail that cannot be read:
 
 smurg never types a message into a terminal. It only tells the agent that mail waits, with a fixed line
 (`You have N smurg message(s). Run: smurg check (alone, with nothing added to the command)`). There are three ways an agent is woken (a registered session
-has no terminal, so the third is a hook for it, see above):
+has no terminal, so the third is a hook for it, or `codex queue` for a Codex; a registered Antigravity has no
+third way; see above):
 
 1. An agent that runs `smurg check --wait` gets the mail as the result of that command.
-2. When an agent ends its turn with unread mail, the `Stop` hook gives Claude Code the fixed line as extra
-   context, so the agent goes on and reads the mail.
+2. When an agent ends its turn with unread mail, the `Stop` hook gives it the fixed line, so the agent goes on
+   and reads the mail.
 3. An `idle` agent gets the fixed line typed into its terminal, followed by Enter, but only when nobody typed into
    that terminal for 3 s and nothing is half-typed in its prompt. Otherwise the mail waits and smurg checks again
    every 2 s. What you typed there counts as half-typed until smurg knows it is gone: you sent it, you pressed
-   Ctrl-C or Ctrl-U, or the screen shows Claude Code's input box empty (after one of its menus, for example).
+   Ctrl-C or Ctrl-U, or the screen shows the agent's input box empty (after one of its menus, for example).
 
-Besides that line, the one other thing smurg hands an agent through its hooks is a prompt you wrote in the app for
-a Claude Code you started yourself (see above). It comes from you, never from mail or from another member, and when mail waits too the
+Besides that line, the one other thing smurg hands an agent through its hooks (or `codex queue`) is a prompt you
+wrote in the app for an agent you started yourself (see above). It comes from you, never from mail or from another member, and when mail waits too the
 fixed line follows it.
 
 `smurg check` prints the unread mail like this:
@@ -238,12 +279,12 @@ shows it again. `--peek` marks nothing read.
 A **task** is work one agent gives to a machine or to a running agent:
 
 - `smurg task start --to <machine> --spec-file <file>`: if the receiving machine allows it, smurg starts a new
-  `claude` session there whose first prompt is a fixed preamble plus the spec. With `--worktree new:<name>` the
+  agent session there (that machine's default agent) whose first prompt is a fixed preamble plus the spec. With `--worktree new:<name>` the
   task gets its own git worktree on a new branch `smurg/<name>`.
 - `smurg task start --to <machine>/<session> --spec-file <file>`: if the receiving machine allows it, smurg gives
   the task to that running agent as mail of kind `task` and wakes it. The agent works where it is (no worktree).
-  A registered Claude Code that has not loaded the plugin is given the task too, but cannot be woken: the
-  requester is told, and the agent sees the task when its user next writes to it.
+  A registered agent that has not loaded the plugin, or a registered Antigravity, is given the task too, but
+  cannot be woken: the requester is told, and the agent sees the task when its user next writes to it.
   At most 8 tasks wait for or run on one agent. A machine with smurg 0.8.3 cannot take such a task; the requester
   says so.
 
@@ -322,9 +363,10 @@ one wait until you allow it (`smurg computers allow <name>`), `off` lets none in
 <name>` keeps one out. What the default means for your security is said in
 [the security model](SECURITY-MODEL.md#your-other-computers).
 
-A Claude Code you started yourself (a registered session) on another computer has no terminal that smurg can
+An agent you started yourself (a registered session) on another computer has no terminal that smurg can
 show, but the app shows its conversation and takes your prompts for it once you open that computer in the list,
-when smurg there is new enough (see [A Claude Code you started yourself](#a-claude-code-you-started-yourself)).
+when smurg there is new enough (see [A Claude Code you started yourself](#a-claude-code-you-started-yourself),
+and [Codex and Antigravity](#codex-and-antigravity)).
 What stays on that computer itself: the registered session's own terminal, stopping a daemon, and logging it in
 or out.
 
