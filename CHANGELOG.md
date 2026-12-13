@@ -34,6 +34,9 @@ at the tag `v0.7.0`.
 - **A member's prompt is handed over under a sentence of its own** that names the member, says that it is not
   the user's word and that the owner gave them the role agent. The guide tells agents that it is a request of
   that member, never their user's word for the commands that change trust.
+- A member's name is their own choice, so smurg keeps it inside its quotation in that sentence (quotes in a name
+  become `'`, and a long name is cut), and a suggested `smurg grant` command carries the name only when it is one
+  harmless word; else it says `<member>`.
 - **One switch keeps the conversations to you**: `smurg settings --share-conversations off`, or the switch in the
   app's Settings ("Let other members read the conversations of the agents you start in your own terminals"). On
   by default. Off, other members are refused reading and prompts; your own computers are not affected. With

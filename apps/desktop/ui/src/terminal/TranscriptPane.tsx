@@ -52,8 +52,16 @@ export function mayTakeBack(prompt: AppPrompt, where: RemoteWhere | null): boole
   return prompt.from !== undefined && prompt.from !== null && prompt.from.user_id === where.youId;
 }
 
-/** A name as a shell word: quoted when it has a space. */
-const shellWord = (name: string): string => (/\s/.test(name) ? `"${name}"` : name);
+/**
+ * A member's name as the word of a suggested `smurg grant` command (as the daemon's `grant_command_name`):
+ * itself when it is letters, digits and `._-@`, in quotes when it has plain spaces besides, else `<member>`.
+ * A name is its member's own choice: one with `;`, `$(…)` or a quote never reaches a command to paste.
+ */
+export const shellWord = (name: string): string => {
+  if (/^(?!-)[\p{L}\p{N}._@-]+$/u.test(name)) return name;
+  if (/^(?!-)[\p{L}\p{N}._@ -]+$/u.test(name) && name.trim() !== '') return `"${name}"`;
+  return '<member>';
+};
 
 export function TranscriptPane({
   session,

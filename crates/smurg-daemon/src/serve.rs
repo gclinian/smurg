@@ -194,11 +194,8 @@ impl Daemon {
             && !caller.grant.allows(Capability::Type)
         {
             let name = self.name_in_ws(ws);
-            let member = if caller.member_name.contains(char::is_whitespace) {
-                format!("\"{}\"", caller.member_name)
-            } else {
-                caller.member_name.clone()
-            };
+            // The name is the caller's own choice: only a harmless one goes into the command.
+            let member = smurg_proto::local::grant_command_name(&caller.member_name);
             return Err(forbidden(format!(
                 "writing a prompt to an agent on {name} needs the agent role there; you have {}. The owner \
                  of {name} can allow it with: smurg grant {member} --role agent",

@@ -10,6 +10,7 @@ import { MockTransport } from '../api/mock/mock-transport.ts';
 import { notices } from '../state/notices.ts';
 import { withApp } from '../testing/render.tsx';
 import { TerminalPane } from './TerminalPane.tsx';
+import { shellWord } from './TranscriptPane.tsx';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -308,5 +309,16 @@ describe('where its conversation cannot be shown', () => {
     await openPane(mock, M.mei, id);
     const note = await screen.findByText(/^Mei started this Claude Code in a terminal of their own/);
     expect(note.textContent).toMatch(/Update smurg on this computer/);
+  });
+});
+
+describe('a member name in a suggested command', () => {
+  it('goes in only as one harmless word', () => {
+    expect(shellWord('Bo')).toBe('Bo');
+    expect(shellWord('王小明')).toBe('王小明');
+    expect(shellWord('Bo Lee')).toBe('"Bo Lee"');
+    for (const bad of ['Bo; rm -rf ~', '$(id)', 'Bo"x', 'a`b`', '-reset', 'Bo\tLee', '', '  ', 'a|b', 'a&b', 'a>b']) {
+      expect(shellWord(bad), bad).toBe('<member>');
+    }
   });
 });
