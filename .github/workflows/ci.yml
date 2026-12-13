@@ -108,7 +108,7 @@ jobs:
         run: cargo clippy -p smurg-proto -p smurg-files -p smurg-daemon -p smurg-cli --all-targets -- -D warnings
 
       - name: cargo test
-        run: cargo test -p smurg-proto -p smurg-files -p smurg-daemon -p smurg-cli
+        run: cargo test --no-fail-fast -p smurg-proto -p smurg-files -p smurg-daemon -p smurg-cli
 
   ui:
     name: Desktop interface

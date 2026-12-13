@@ -486,6 +486,15 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    /// `path` as the command line of a hook names it on this system.
+    fn word(path: &str) -> String {
+        if cfg!(windows) {
+            windows_word(path)
+        } else {
+            sh_quote(path)
+        }
+    }
+
     #[test]
     fn hooks_shape() {
         let v = hooks_json("/opt/smurg/bin/smurg");
@@ -540,7 +549,7 @@ mod tests {
                 ev.to_string(),
                 json!([{ "hooks": [{
                     "type": "command",
-                    "command": format!("'/opt/smurg/bin/smurg' hook {ev} --agent codex"),
+                    "command": format!("{} hook {ev} --agent codex", word("/opt/smurg/bin/smurg")),
                     "timeout": timeout,
                 }] }]),
             );
@@ -556,7 +565,7 @@ mod tests {
         let h = |ev: &str| {
             json!({
                 "type": "command",
-                "command": format!("'/opt/smurg' hook {ev} --agent antigravity"),
+                "command": format!("{} hook {ev} --agent antigravity", word("/opt/smurg")),
                 "timeout": if ev == "SessionStart" { 20 } else { 5 },
             })
         };
@@ -690,9 +699,17 @@ mod tests {
             codex_hooks_json("/opt/my smurg/smurg", home)
         );
         let skill = std::fs::read_to_string(paths.codex_plugin().join("skills/smurg/SKILL.md")).unwrap();
+        // A path with a space: single quotes for a POSIX shell, double quotes on Windows.
+        let named = if cfg!(windows) {
+            "\"/opt/my smurg/smurg\""
+        } else {
+            "'/opt/my smurg/smurg'"
+        };
         assert_eq!(
             skill,
-            "---\nname: smurg\ndescription: >-\n  d\n---\n\nThis computer's smurg is `'/opt/my smurg/smurg'`: where the command `smurg` is not found, run that full path in its place.\n\n# smurg\n\nbody\n"
+            format!(
+                "---\nname: smurg\ndescription: >-\n  d\n---\n\nThis computer's smurg is `{named}`: where the command `smurg` is not found, run that full path in its place.\n\n# smurg\n\nbody\n"
+            )
         );
         assert!(!paths.codex_plugin().join("bin").exists());
 
@@ -704,7 +721,7 @@ mod tests {
         );
         assert_eq!(read(agy.join("hooks.json")), agy_hooks_json("/opt/smurg", home));
         assert_eq!(
-            hook_command("/opt/smurg", "Stop", AgentKind::Codex, Some("/s/it's")),
+            hook_command_for(false, "/opt/smurg", "Stop", AgentKind::Codex, Some("/s/it's")),
             "env SMURG_HOME='/s/it'\\''s' '/opt/smurg' hook Stop --agent codex"
         );
         assert!(!agy.join("hooks/hooks.json").exists());

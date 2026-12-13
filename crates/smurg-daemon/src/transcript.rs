@@ -1025,11 +1025,23 @@ mod tests {
 
     #[test]
     fn a_path_must_look_like_a_conversation_file() {
-        assert!(acceptable("/home/alex/.claude/projects/p/abc.jsonl").is_some());
+        // What is a full path differs: Windows wants a drive.
+        let home = if cfg!(windows) {
+            r"C:\Users\alex"
+        } else {
+            "/home/alex"
+        };
+        assert!(acceptable(&format!("{home}/.claude/projects/p/abc.jsonl")).is_some());
         assert!(acceptable("relative/abc.jsonl").is_none());
-        assert!(acceptable("/home/alex/.ssh/id_ed25519").is_none());
-        assert!(acceptable("/home/alex/notes.json").is_none());
+        assert!(acceptable(&format!("{home}/.ssh/id_ed25519")).is_none());
+        assert!(acceptable(&format!("{home}/notes.json")).is_none());
         assert!(acceptable("").is_none());
+        #[cfg(windows)]
+        {
+            assert!(acceptable(r"C:\Users\alex\.claude\projects\p\abc.jsonl").is_some());
+            // No drive: the folder depends on where the daemon runs.
+            assert!(acceptable("/home/alex/.claude/projects/p/abc.jsonl").is_none());
+        }
     }
 
     #[test]
