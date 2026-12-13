@@ -1,9 +1,9 @@
 # 目前狀態：驗證過和沒驗證過的部分
 
-這裡說的是 0.9.1 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
+這裡說的是 0.9.2 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
 版本。那次測試找到 18 個問題；0.8.2 修了其中 15 個，以及後來兩輪視窗測試找到的問題（[CHANGELOG.md](../../CHANGELOG.md)，
 英文）。如果你裝的是 0.8.0 或 0.8.1，請換成新版：0.8.1 的 app 裡，需要確認的按鈕按了沒反應（結束 session、撤銷邀請、
-移除成員）。
+移除成員）。如果你裝的是 0.9.0 或 0.9.1 的 app，也請換掉：它不接受自己那一版的 `smurg`，不會啟動 daemon。
 
 驗證過
 
@@ -12,6 +12,15 @@
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
+- 0.9.2 新增的部分：Windows 上的桌面 app，一個只裝給目前使用者的安裝程式（NSIS），裡面帶著 `smurg.exe`（見
+  [DESIGN.md](../design/v0.8.0/DESIGN.md) 第 11a 節第 3 步）。只有 GitHub 的 `windows-2025` runner 上的自動檢查驗證過。
+  App 的 shell 在那裡能編譯、通過 clippy 和它的測試（CI 的 `Tauri shell (windows-2025)` 工作），其中包括它這一端的本機
+  連線對著 Windows 傳輸方式的替身 daemon，以及 `tests/real_daemon.rs`：shell 用 app 的方式詢問這份程式碼編出來的真正
+  `smurg.exe` 的版本、把它當成 daemon 啟動、透過位址檔、port 和交握連上去、詢問 `status`、訂閱，再把它停掉。release
+  workflow 的試跑會編譯安裝程式並檢查：解開後裡面是一個不需要 Visual C++ runtime、有視窗的 x86-64 程式，以及檢查過的
+  那個 `smurg.exe`；它能安靜地安裝、在已安裝的 `smurg.exe` 有 daemon 在跑時再安裝一次，然後解除安裝。接著它打開 app 的
+  視窗一次（`scripts/windows-window-check.sh`）：視窗標題是 smurg，app 啟動了自己的 daemon，`smurg status` 有回應，
+  工作留下的螢幕截圖顯示歡迎頁已連上那個 daemon。還沒有人在 Windows 上實際用過這個視窗。
 - 0.9.1 新增的部分：64 位元 Windows 10 和 11（x86-64）上的 `smurg` 指令、它的安裝腳本
   （`irm https://smurg.ai/install.ps1 | iex`），以及在那裡的 `smurg update` 和 `smurg uninstall`（見
   [DESIGN.md](../design/v0.8.0/DESIGN.md) 第 11a 節）。只有 GitHub 的 `windows-2025` runner 上的自動測試驗證過；手邊沒有
@@ -211,16 +220,19 @@
   app 自己的視窗搭配它們（介面只對著模擬的 daemon 測過）；兩台真的電腦搭配這些 agent，透過任何 relay；Codex 在它的沙箱裡
   執行的指令能不能連到 smurg 的 socket（Codex 的 Linux 沙箱在測試機上啟動不了）；Codex 0.174.0 和 Antigravity 1.5.30
   以外版本寫的對話紀錄檔（它們的格式沒有保證）；Antigravity 的 app 和 IDE（只支援它的 CLI）。
-- Windows（0.9.1）的部分，沒有任何人驗證過：任何真正的 agent（Claude Code、Codex、Antigravity）在 Windows 上搭配
-  smurg；smurg 在 Windows 上啟動的 session（啟動 session 並在裡面打字的測試只在 Unix 上跑）；在真正的 Windows 電腦上
-  從 smurg.ai 執行一行指令安裝（還沒有對著已發佈的 release 跑過）；Windows on ARM。完全沒有用過 Windows 電腦：只有 CI
-  的 runner 跑過這些程式。
+- Windows（0.9.1 和 0.9.2）的部分，沒有任何人驗證過：任何真正的 agent（Claude Code、Codex、Antigravity）在 Windows
+  上搭配 smurg；smurg 在 Windows 上啟動的 session（啟動 session 並在裡面打字的測試只在 Unix 上跑）；在真正的 Windows
+  電腦上從 smurg.ai 執行一行指令安裝（還沒有對著已發佈的 release 跑過）；Windows on ARM。App 的部分：除了一張截圖以外
+  的視窗（腳本在 CI 的 runner 上打開過它，沒有人在裡面點過或打過字；介面是在 Linux 的 Chrome 裡測試的）、安裝程式自己的畫面和
+  SmartScreen 的警告（測試是安靜地執行它）、「開始」功能表的項目、從瀏覽器打開 `smurg://` 連結、對 GitHub 的更新
+  檢查、在沒有 WebView2 的電腦上的 WebView2 安裝程式，以及在真正的 Windows 電腦上的 app。完全沒有用過 Windows 電腦：
+  只有 CI 的 runner 跑過這些程式。
 
-Windows 已知的限制（0.9.1）
+Windows 已知的限制（0.9.2）
 
 每一項都會被指令本身拒絕或說明。
 
-- Windows 沒有桌面 app，只有指令。
+- 安裝程式和 app 都沒有簽章：安裝程式執行前 SmartScreen 會警告（按「其他資訊」，再按「仍要執行」）。
 - `smurg attach` 在那裡不能用。
 - smurg 自己的指令不會被自動核准（規則是為 POSIX shell 寫的）：agent 對每個 `smurg` 指令都會問它自己的權限詢問。
 - agent 的指令是批次檔時（npm 裝的 `claude.cmd`、`codex.cmd`），smurg 不會為它啟動 session（`cmd.exe` 會把提示當成
@@ -247,5 +259,5 @@ Codex 和 Antigravity 已知的限制（0.9.0）
 - `codex plugin remove`（`smurg plugin uninstall` 和 `smurg uninstall` 會執行它）會把 Codex 自己記錄的信任過的 hook
   （`[hooks.state…]` 項目）留在 `~/.codex/config.toml` 裡。
 
-另外：桌面 app 只能在 Linux 和 macOS 上跑。指令可以在 Linux 和 macOS 上跑，0.9.1 起也能在 Windows 上跑，但在那裡
-是新加入的，只有自動測試驗證過（見上面）。
+另外：桌面 app 和指令都可以在 Linux 和 macOS 上跑，也能在 Windows 上跑（指令從 0.9.1 起，app 從 0.9.2 起），但在
+那裡是新加入的，只有自動檢查驗證過（見上面）。

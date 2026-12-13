@@ -1,14 +1,15 @@
 //! The files of a smurg release and the site's addresses for them.
 //!
-//! A release on GitHub carries thirteen files whose names hold the version
+//! A release on GitHub carries fourteen files whose names hold the version
 //! (`smurg-desktop-0.8.2-darwin-arm64.dmg`). The site has an address for each one without it
 //! (`/download/smurg-desktop-darwin-arm64.dmg`), and the site's Worker answers that address with a
 //! redirect to the file of the newest release. This module is the one list of those files: the
 //! pages are checked against it and the Worker answers from it, so the two cannot disagree.
 //!
 //! The home page links every file of the list except the ones marked as not on the pages: the
-//! command for Windows (from 0.9.1 on) has its address and its redirect, and the pages do not
-//! show it yet.
+//! command for Windows (from 0.9.1 on) has its address and its redirect, and the pages give the
+//! PowerShell line that installs it instead. The desktop app for Windows (from 0.9.2 on) is on the
+//! pages.
 
 use std::fmt;
 
@@ -135,7 +136,7 @@ const fn not_on_pages(mut download: Download) -> Download {
 }
 
 /// Every file of a release, in the order the download list shows them.
-pub const DOWNLOADS: [Download; 13] = [
+pub const DOWNLOADS: [Download; 14] = [
     file(
         Kind::Desktop,
         "smurg-desktop-darwin-arm64.dmg",
@@ -172,6 +173,13 @@ pub const DOWNLOADS: [Download; 13] = [
         "smurg-desktop-",
         "-linux-arm64.AppImage",
     ),
+    // From 0.9.2 on: the installer (NSIS) of the desktop app for Windows.
+    file(
+        Kind::Desktop,
+        "smurg-desktop-windows-x64-setup.exe",
+        "smurg-desktop-",
+        "-windows-x64-setup.exe",
+    ),
     file(
         Kind::Command,
         "smurg-darwin-arm64.tar.gz",
@@ -196,7 +204,7 @@ pub const DOWNLOADS: [Download; 13] = [
         "smurg-",
         "-linux-arm64.tar.gz",
     ),
-    // From 0.9.1 on. `irm https://smurg.ai/install.ps1 | iex` installs it; the pages do not show it yet.
+    // From 0.9.1 on. `irm https://smurg.ai/install.ps1 | iex` installs it; the pages show that line.
     not_on_pages(file(
         Kind::Command,
         "smurg-windows-x64.zip",
@@ -270,9 +278,9 @@ mod tests {
     };
 
     #[test]
-    fn the_list_is_the_twelve_files_of_the_0_8_2_release_and_the_command_for_windows() {
-        // The names GitHub lists for v0.8.2 (gh release view v0.8.2 --json assets), and the zip that
-        // release.yml adds from 0.9.1 on.
+    fn the_list_is_the_twelve_files_of_the_0_8_2_release_and_the_two_for_windows() {
+        // The names GitHub lists for v0.8.2 (gh release view v0.8.2 --json assets), the zip that
+        // release.yml adds from 0.9.1 on, and the app's installer from 0.9.2 on.
         let mut released = [
             "SHA256SUMS",
             "smurg-0.8.2-darwin-arm64.tar.gz",
@@ -287,6 +295,7 @@ mod tests {
             "smurg-desktop-0.8.2-linux-x64.deb",
             "THIRD-PARTY-NOTICES.txt",
             "smurg-0.8.2-windows-x64.zip",
+            "smurg-desktop-0.8.2-windows-x64-setup.exe",
         ]
         .map(str::to_owned);
         let mut ours = DOWNLOADS.map(|d| d.release_name(V));
@@ -314,6 +323,10 @@ mod tests {
         assert_eq!(of("smurg-desktop-linux-arm64.AppImage"), Some(("linux", "arm64")));
         assert_eq!(of("smurg-linux-x64.tar.gz"), Some(("linux", "x64")));
         assert_eq!(of("smurg-windows-x64.zip"), Some(("windows", "x64")));
+        assert_eq!(
+            of("smurg-desktop-windows-x64-setup.exe"),
+            Some(("windows", "x64"))
+        );
         assert_eq!(of("SHA256SUMS"), Some(("", "")));
         for d in DOWNLOADS {
             assert_eq!(d.kind == Kind::Text, d.os.is_empty(), "{}", d.name);
@@ -361,6 +374,20 @@ mod tests {
             )
             .as_deref(),
             Some("https://github.com/gclinian/smurg/releases/download/v0.9.1/smurg-0.9.1-windows-x64.zip")
+        );
+        assert_eq!(
+            redirect_for(
+                "/download/smurg-desktop-windows-x64-setup.exe",
+                Version {
+                    major: 0,
+                    minor: 9,
+                    patch: 2
+                }
+            )
+            .as_deref(),
+            Some(
+                "https://github.com/gclinian/smurg/releases/download/v0.9.2/smurg-desktop-0.9.2-windows-x64-setup.exe"
+            )
         );
     }
 

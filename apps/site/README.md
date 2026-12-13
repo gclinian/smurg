@@ -14,16 +14,18 @@ Three parts make it:
 
 ## Downloads
 
-A release on GitHub holds thirteen files whose names carry the version (twelve before 0.9.1, which adds the
-command for Windows). The pages link each one without it, for example `/download/smurg-desktop-darwin-arm64.dmg`, and the Worker answers with a redirect (302) to that file
+A release on GitHub holds fourteen files whose names carry the version (twelve before 0.9.1, which adds the
+command for Windows, and thirteen before 0.9.2, which adds the desktop app for Windows). The pages link each one without it, for example `/download/smurg-desktop-darwin-arm64.dmg`, and the Worker answers with a redirect (302) to that file
 in the **newest release**. So the download buttons follow a new release by themselves, about five minutes after
 it is published, without a deploy of the site.
 
-- The list of the thirteen names is `DOWNLOADS` in `crates/smurg-site/src/downloads.rs`. The generator and the
+- The list of the fourteen names is `DOWNLOADS` in `crates/smurg-site/src/downloads.rs`. The generator and the
   Worker both use it: a page cannot link a download the Worker does not answer, and each home page must link
   every name that is on the pages. One is not: `/download/smurg-windows-x64.zip` redirects like the others, but
-  the pages do not show the Windows command yet (`on_pages` is false). While the newest release is older than
-  0.9.1, that address redirects to a file GitHub does not have (404).
+  the pages give the PowerShell line that installs the Windows command instead (`on_pages` is false). While the
+  newest release is older than 0.9.1, that address redirects to a file GitHub does not have (404); the same holds
+  for `/download/smurg-desktop-windows-x64-setup.exe` before 0.9.2. Deploy the site only after 0.9.2 is
+  published, so that the Windows app's link leads to a file.
 - The Worker learns the newest version from where `https://github.com/gclinian/smurg/releases/latest` redirects
   to, and remembers it for five minutes. That request carries nothing about the visitor. When it fails, the
   Worker uses the version it was built from, so a download never fails because of it.
@@ -47,8 +49,8 @@ a Mac gets the Apple silicon file, with the Intel one beside it. Without scripts
 - **Say agents, not one agent's name,** in the titles and the main sentence (a test holds this). Claude Code is
   named where it is a fact a reader needs, such as what smurg runs today and what must be installed.
 - **Say only what is true.** Every sentence of the pages follows `README.md`, `docs/HOW-IT-WORKS.md` and
-  `docs/SECURITY-MODEL.md`. What was tested and what was not is in the README. The pages say that there is no
-  Windows version and that smurg is not affiliated with Anthropic; a test holds these two lines.
+  `docs/SECURITY-MODEL.md`. What was tested and what was not is in the README. The pages say that Windows is new
+  and little tested and that smurg is not affiliated with Anthropic; a test holds these lines.
 - **The pages name no version.** What changed in a version is the changelog's job.
 - **Templates:** `{{name}}` is a value of the page (`title`, `prefix`, `other_path`, …; the list is in
   `crates/smurg-site/src/build.rs`) or else the string of that name; `{{>name}}` is the partial

@@ -1,8 +1,8 @@
 //! The smurg desktop shell (DESIGN.md section 12). Thin on purpose:
 //!
-//! - finds the state directory and keeps one connection to the daemon's socket, starting `smurg daemon` when
-//!   none answers (in the environment of the person's login shell, [`login_env`]) and reconnecting with backoff
-//!   ([`supervisor`]);
+//! - finds the state directory and keeps one connection to the daemon ([`local`]: its Unix socket, on Windows
+//!   a port on 127.0.0.1 behind a handshake), starting `smurg daemon` when none answers (on Unix in the
+//!   environment of the person's login shell, [`login_env`]) and reconnecting with backoff ([`supervisor`]);
 //! - `request {op, params, id?, via?}`: the shell adds the id (unless the webview retries with its own) and the
 //!   owner auth, writes one line, and resolves with the result or rejects with `{code, message}` ([`bridge`]);
 //!   `via`, a machine id checked by the shell, hands the request to another computer of the owner's account;
@@ -15,11 +15,15 @@
 //!   smurg it would start as the daemon (`smurg update --check --json`; [`update`]): the shell has no HTTP
 //!   client of its own.
 //!
+//! What differs between Unix and Windows is in [`os`] (and the transport in [`local`]).
+//!
 //! The owner token stays on this side: it is read here and written into each request line here, and never
 //! crosses into the webview.
 
 pub mod bridge;
+pub mod local;
 pub mod login_env;
+pub mod os;
 pub mod protocol;
 pub mod supervisor;
 pub mod update;
@@ -81,18 +85,10 @@ fn open_url(url: String) -> Result<(), String> {
     if !browser_url_ok(&url) {
         return Err("only https addresses (or http on this computer) can be opened".into());
     }
-    let program = if cfg!(target_os = "macos") {
-        "/usr/bin/open"
-    } else {
-        "xdg-open"
-    };
-    let mut child = std::process::Command::new(program)
-        .arg(&url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+    let mut opener = os::browser(&url);
+    let mut child = opener
         .spawn()
-        .map_err(|error| format!("cannot start {program}: {error}"))?;
+        .map_err(|error| format!("cannot start {}: {error}", opener.get_program().to_string_lossy()))?;
     // Reaped in the background: the opener ends as soon as it has handed the address over.
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -168,7 +164,8 @@ fn focus_main(app: &tauri::AppHandle) {
 pub fn run() {
     let supervisor = Supervisor::new();
     let result = tauri::Builder::default()
-        // First: a second launch (for example by a `smurg://` link on Linux) hands its arguments to this one.
+        // First: a second launch (for example by a `smurg://` link on Linux and Windows) hands its arguments to
+        // this one; with the "deep-link" feature the link reaches `on_open_url` below.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             focus_main(app)
         }))
@@ -207,9 +204,11 @@ pub fn run() {
             });
 
             let Some(dir) = state_dir() else {
-                return Err(
-                    "neither SMURG_HOME nor HOME is set: cannot find the smurg state directory".into(),
-                );
+                return Err(format!(
+                    "neither SMURG_HOME nor {} is set: cannot find the smurg state directory",
+                    os::HOME_VAR
+                )
+                .into());
             };
             let events = handle.clone();
             let states = handle.clone();

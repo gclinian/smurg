@@ -1,5 +1,5 @@
-//! One connection to the daemon's Unix socket: requests are written as lines and matched to their responses by
-//! id, every event line goes to the sink. When the socket closes every waiting request fails with `unavailable`
+//! One connection to the daemon ([`crate::local`]): requests are written as lines and matched to their responses by
+//! id, every event line goes to the sink. When the connection closes every waiting request fails with `unavailable`
 //! and [`Connection::closed`] resolves.
 
 use std::collections::HashMap;
@@ -12,9 +12,9 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
-use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{Mutex, Notify, oneshot};
+
+use crate::local::{self, Writer};
 
 use crate::protocol::{
     ErrorBody, ServerLine, encode_request, id_key, parse_server_line, valid_machine_id, valid_op,
@@ -58,7 +58,7 @@ impl Default for IdSource {
 }
 
 pub struct Connection {
-    writer: Mutex<OwnedWriteHalf>,
+    writer: Mutex<Writer>,
     pending: Pending,
     token: String,
     open: Arc<AtomicBool>,
@@ -68,8 +68,7 @@ pub struct Connection {
 impl Connection {
     /// Connects and starts reading. `token` is the owner token, added to every request.
     pub async fn connect(socket: &Path, token: String, sink: EventSink) -> std::io::Result<Arc<Self>> {
-        let stream = UnixStream::connect(socket).await?;
-        let (read, write) = stream.into_split();
+        let (read, write) = local::connect(socket).await?;
         let pending: Pending = Arc::default();
         let open = Arc::new(AtomicBool::new(true));
         let closed = Arc::new(Notify::new());
@@ -119,7 +118,7 @@ impl Connection {
         self.open.load(Ordering::SeqCst)
     }
 
-    /// Resolves once the daemon closed the socket (at once when it already has).
+    /// Resolves once the daemon closed the connection (at once when it already has).
     pub async fn closed(&self) {
         let notified = self.closed.notified();
         if !self.is_open() {
@@ -129,7 +128,7 @@ impl Connection {
     }
 
     /// Sends one request and waits for its response. No timeout of its own: `login.wait` and `mail.check
-    /// --wait` legitimately block; a closed socket ends every wait. `via` hands the request to another
+    /// --wait` legitimately block; a closed connection ends every wait. `via` hands the request to another
     /// computer of the owner's account; its response comes back with the same id.
     pub async fn request(
         &self,
@@ -204,27 +203,16 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local::testing::{Listener, TestDir};
     use serde_json::json;
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::UnixListener;
     use tokio::sync::mpsc;
 
-    /// Removes the test's folder when the test ends (also when it fails).
-    struct RemoveOnDrop(std::path::PathBuf);
-
-    impl Drop for RemoveOnDrop {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn temp_socket(name: &str) -> (RemoveOnDrop, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("smurg-desktop-test-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    fn temp_socket(name: &str) -> (TestDir, std::path::PathBuf) {
+        let dir = TestDir::new(&format!("bridge-{name}"));
         let path = dir.join("daemon.sock");
-        (RemoveOnDrop(dir), path)
+        (dir, path)
     }
 
     fn collecting_sink() -> (EventSink, mpsc::UnboundedReceiver<Value>) {
@@ -235,12 +223,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn requests_match_responses_out_of_order_and_events_flow() {
         let (_dir, path) = temp_socket("order");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = Listener::bind(&path).unwrap();
         // The fake daemon: reads two requests, checks their envelope, answers the second first, sends an event
         // in between, then answers the first.
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let (read, mut write) = stream.into_split();
+            let (read, mut write) = listener.accept().await.unwrap();
             let mut lines = BufReader::new(read).lines();
             let a: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
             let b: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
@@ -269,7 +256,7 @@ mod tests {
             write.flush().await.unwrap();
             tokio::time::sleep(Duration::from_millis(20)).await;
             write.write_all(y.as_bytes()).await.unwrap();
-            // Keep the socket open until the client is done.
+            // Keep the connection open until the client is done.
             let _ = lines.next_line().await;
         });
 
@@ -295,10 +282,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn errors_pass_through_and_a_closed_socket_fails_waiting_requests() {
         let (_dir, path) = temp_socket("close");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = Listener::bind(&path).unwrap();
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let (read, mut write) = stream.into_split();
+            let (read, mut write) = listener.accept().await.unwrap();
             let mut lines = BufReader::new(read).lines();
             let a: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
             let err =
@@ -335,7 +321,7 @@ mod tests {
     #[tokio::test]
     async fn refuses_bad_op_names_before_writing() {
         let (_dir, path) = temp_socket("badop");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = Listener::bind(&path).unwrap();
         let accept = tokio::spawn(async move { listener.accept().await.map(|_| ()) });
         let (sink, _events) = collecting_sink();
         let conn = Connection::connect(&path, "t".into(), sink).await.unwrap();
@@ -363,11 +349,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_request_with_via_gets_the_response_that_carries_via() {
         let (_dir, path) = temp_socket("via");
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = Listener::bind(&path).unwrap();
         let machine = "0123456789abcdef0123456789abcdef";
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let (read, mut write) = stream.into_split();
+            let (read, mut write) = listener.accept().await.unwrap();
             let mut lines = BufReader::new(read).lines();
             let a: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
             assert_eq!(a["via"], machine);

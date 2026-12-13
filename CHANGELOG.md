@@ -6,6 +6,49 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.9.2] - 2026-12-13
+
+### Added
+
+- **The desktop app for Windows**, new and tested only by automated checks: the installer
+  `smurg-desktop-X.Y.Z-windows-x64-setup.exe` for 64-bit Windows 10 and 11 (x86-64). It installs the app for
+  your account only (no administrator rights) and carries `smurg.exe`, which the app starts as the daemon, as
+  the other apps carry `smurg`. WebView2 comes with Windows 10 and 11; when it is missing, the installer fetches
+  Microsoft's installer for it. The app registers `smurg://` links. On CI's runner the window opened once and
+  started its own daemon; no person has used the app on Windows yet: [docs/STATUS.md](docs/STATUS.md) says what
+  was verified and what was not.
+- The installer and the app are not signed: Windows SmartScreen warns before the first run ("More info", then
+  "Run anyway").
+- Installing a new version while the daemon runs from the app's `smurg.exe` works: the installer sets the
+  running file aside as `smurg.exe.<n>.old` (Windows lets a running program's file be renamed, not replaced),
+  the daemon goes on until it is stopped, and the next install removes the old file.
+- smurg.ai offers the installer at `/download/smurg-desktop-windows-x64-setup.exe`, and the app's update check
+  points a Windows computer there.
+
+### Fixed
+
+- The desktop app 0.9.0 and 0.9.1 refused the `smurg` of their own release: it took only a smurg 0.8, so it said
+  that no smurg was found and started no daemon, and it refused a running 0.9 daemon. It now takes any smurg
+  from 0.8.0 on (older ones are a different program of the same name).
+- `smurg stop` could end with `unavailable: the daemon closed the connection` when the daemon ended before its
+  answer was written.
+
+### Known limits on Windows
+
+Each is refused or said by the command itself.
+
+- `smurg attach` does not run there.
+- smurg's own commands are not approved automatically (the rules are written for a POSIX shell): the agent asks
+  its own permission question for each `smurg` command.
+- smurg does not start a session for an agent whose command is a batch file (`claude.cmd`, `codex.cmd`, as npm
+  installs them; `cmd.exe` would read a prompt as commands). The refusal names `SMURG_CLAUDE_BIN`,
+  `SMURG_CODEX_BIN` and `SMURG_AGY_BIN`, which point smurg at the program's `.exe`.
+- A hook command of Codex or Antigravity whose path has a space runs in Git Bash and `cmd.exe`, not in
+  PowerShell.
+- A workspace inside a folder that OneDrive keeps in sync may not work: smurg refuses every reparse point, and
+  OneDrive's placeholders are reparse points.
+- The installer and the app are not signed (above).
+
 ## [0.9.1] - 2026-12-13
 
 ### Added

@@ -2,8 +2,9 @@
 //! token from `run/owner.token`, starts `smurg daemon` when nothing answers, and reconnects with backoff when
 //! the daemon goes away. Every change is reported as a [`ConnectionState`].
 //!
-//! Only a smurg 0.8 is ever started: each candidate executable is asked `<smurg> version` first, and a legacy
-//! smurg (0.7 and older, a different program with the same name) is refused ([`ConnectionState::NoSmurg`]).
+//! Only a smurg 0.8 or later is ever started: each candidate executable is asked `<smurg> version` first, and
+//! a legacy smurg (0.7 and older, a different program with the same name) is refused
+//! ([`ConnectionState::NoSmurg`]).
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -18,7 +19,9 @@ use serde_json::Value;
 
 use crate::bridge::{Connection, EventSink, IdSource};
 use crate::login_env::{self, Var};
+use crate::os;
 use crate::protocol::ErrorBody;
+use crate::update::parse_version;
 
 /// What the webview is told about the daemon connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -32,7 +35,7 @@ pub enum ConnectionState {
     Connected,
     /// Not connected; the next try is in `retry_in_ms`.
     Disconnected { retry_in_ms: u64, message: String },
-    /// No daemon answers and no smurg 0.8 executable was found to start one (none at all, or only other
+    /// No daemon answers and no smurg 0.8 or later was found to start one (none at all, or only legacy
     /// versions, listed in `rejected`). The shell keeps looking with backoff.
     NoSmurg {
         message: String,
@@ -48,17 +51,16 @@ pub struct Rejected {
     pub version: String,
 }
 
-/// The smurg release line this app works with.
-const SUPPORTED_PREFIX: &str = "0.8.";
+/// The first smurg this app works with: 0.8.0 replaced the legacy smurg (0.7 and older, another program of
+/// the same name). Later releases keep the local API compatible; what a newer or older daemon lacks, the
+/// webview learns from its `status` (`api`).
+const FIRST_SUPPORTED: (u64, u64, u64) = (0, 8, 0);
 /// How long `<smurg> version` may take.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// True for `0.8.<digit>...`.
+/// True for `X.Y.Z` from 0.8.0 on (a suffix such as `-rc.1` is allowed).
 pub fn is_supported_version(version: &str) -> bool {
-    version
-        .strip_prefix(SUPPORTED_PREFIX)
-        .and_then(|rest| rest.chars().next())
-        .is_some_and(|c| c.is_ascii_digit())
+    parse_version(version).is_some_and(|v| v >= FIRST_SUPPORTED)
 }
 
 /// The version in a `smurg <version> ...` line.
@@ -76,11 +78,7 @@ pub fn ask_version(smurg: &Path) -> Result<String, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+    os::own_group(&mut command);
     // ETXTBSY: another thread of this process forked while the file was open for writing (seen when a file was
     // just written, as in tests); the next try works.
     let mut tries = 0;
@@ -142,18 +140,17 @@ pub fn check_smurg(smurg: &Path) -> Result<(), String> {
     }
 }
 
-/// The state directory (DESIGN.md section 11): `$SMURG_HOME`, else `~/.smurg/node`.
+/// The state directory (DESIGN.md section 11): `$SMURG_HOME`, else `~/.smurg/node` (on Windows
+/// `%USERPROFILE%\.smurg\node`, as the daemon finds it).
 pub fn state_dir() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("SMURG_HOME").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(home));
     }
-    std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(|home| PathBuf::from(home).join(".smurg").join("node"))
+    os::home_dir().map(|home| home.join(".smurg").join("node"))
 }
 
-/// The `smurg` executable to start: `$SMURG_BIN` (development; when it is not 0.8 nothing else is tried), else
-/// next to this app's binary (the bundled sidecar), else the first smurg 0.8 on `PATH`. Every candidate is asked
+/// The `smurg` executable to start: `$SMURG_BIN` (development; when it is not 0.8 or later nothing else is
+/// tried), else next to this app's binary (the bundled sidecar), else the first smurg 0.8 or later on `PATH`. Every candidate is asked
 /// for its version; `Err` lists the ones refused (empty when there was none at all).
 pub fn find_smurg() -> Result<PathBuf, Vec<Rejected>> {
     find_smurg_with(std::env::var_os("PATH"), &mut check_smurg)
@@ -169,7 +166,7 @@ fn find_smurg_with(
         .map(PathBuf::from);
     let beside = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("smurg")));
+        .and_then(|exe| exe.parent().map(|dir| dir.join(os::SMURG_FILE)));
     find_smurg_in(explicit, beside, path, check)
 }
 
@@ -198,7 +195,7 @@ pub fn find_smurg_in(
     let on_path = path
         .iter()
         .flat_map(std::env::split_paths)
-        .map(|dir| dir.join("smurg"));
+        .map(|dir| dir.join(os::SMURG_FILE));
     for candidate in beside.into_iter().chain(on_path) {
         if !candidate.is_file() {
             continue;
@@ -217,7 +214,7 @@ pub fn find_smurg_in(
 
 /// The English sentence of a [`ConnectionState::NoSmurg`].
 pub fn no_smurg_message(rejected: &[Rejected]) -> String {
-    let mut message = String::from("smurg 0.8 was not found next to the app or on PATH");
+    let mut message = String::from("smurg 0.8 or later was not found next to the app or on PATH");
     for r in rejected {
         let what = match parse_version_line(&r.version) {
             Some(version) => format!("smurg {version}"),
@@ -228,10 +225,10 @@ pub fn no_smurg_message(rejected: &[Rejected]) -> String {
     message
 }
 
-/// Starts `smurg daemon` detached from the app (its own process group, no stdio), so closing the app does not
-/// stop it. The child is reaped by a thread; the app never signals it. `additions` are set on top of the app's
-/// own environment ([`crate::login_env`]).
-fn spawn_daemon(smurg: &Path, additions: &[Var]) -> std::io::Result<()> {
+/// Starts `smurg daemon` detached from the app (its own process group, no stdio, on Windows no console window;
+/// [`os::spawn_background`]), so closing the app does not stop it. The child is reaped by a thread; the app
+/// never signals it. `additions` are set on top of the app's own environment ([`crate::login_env`]).
+pub fn spawn_daemon(smurg: &Path, additions: &[Var]) -> std::io::Result<()> {
     let mut command = Command::new(smurg);
     command
         .arg("daemon")
@@ -239,12 +236,7 @@ fn spawn_daemon(smurg: &Path, additions: &[Var]) -> std::io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    let mut child = command.spawn()?;
+    let mut child = os::spawn_background(&mut command)?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -268,7 +260,7 @@ impl Paths {
 /// Why a [`Starter`] did not start a daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartFailure {
-    /// No smurg 0.8 executable (reported as [`ConnectionState::NoSmurg`]).
+    /// No smurg 0.8 or later (reported as [`ConnectionState::NoSmurg`]).
     NoSmurg(Vec<Rejected>),
     /// A smurg was found but could not be started.
     Failed(String),
@@ -290,8 +282,9 @@ impl From<&str> for StartFailure {
 /// calls it on a blocking thread.
 pub type Starter = Arc<dyn Fn() -> Result<(), StartFailure> + Send + Sync>;
 
-/// Finds a smurg 0.8 ([`find_smurg`]) and starts `smurg daemon` with it, in the environment of the person's
-/// login shell ([`crate::login_env`], asked once: the first start may wait for the shell's start-up files). A
+/// Finds a smurg 0.8 or later ([`find_smurg`]) and starts `smurg daemon` with it, in the environment of the
+/// person's login shell on Unix ([`crate::login_env`], asked once: the first start may wait for the shell's
+/// start-up files). A
 /// candidate refused once is not asked again while its file is unchanged (the search repeats while the app waits
 /// for an install).
 pub fn default_starter() -> Starter {
@@ -340,7 +333,7 @@ const BACKOFF_MAX: Duration = Duration::from_secs(5);
 const START_WAIT: Duration = Duration::from_secs(15);
 /// Do not start another daemon sooner than this after the last start.
 const RESTART_GAP: Duration = Duration::from_secs(30);
-/// While no smurg 0.8 is found, the search repeats at this backoff (doubling up to the max).
+/// While no smurg 0.8 or later is found, the search repeats at this backoff (doubling up to the max).
 const SEARCH_BACKOFF_START: Duration = Duration::from_secs(1);
 const SEARCH_BACKOFF_MAX: Duration = Duration::from_secs(10);
 
@@ -423,7 +416,7 @@ impl Supervisor {
                 }
                 Err(Failure::Refused(message)) => {
                     // A daemon answers but refused the token (it was restarted and wrote a new one, which we
-                    // read next time), or it is not a 0.8 daemon: never start a second daemon for this.
+                    // read next time), or it is a legacy daemon: never start a second daemon for this.
                     set(ConnectionState::Disconnected {
                         retry_in_ms: backoff.as_millis() as u64,
                         message,
@@ -510,7 +503,7 @@ impl Supervisor {
             // A daemon that says it is another smurg release (a legacy one on the same path) is not used.
             Ok(Ok(status)) => match status.get("version").and_then(Value::as_str) {
                 Some(version) if !is_supported_version(version) => Err(Failure::Refused(format!(
-                    "the daemon at {} is smurg {version}, not 0.8: stop it and start smurg 0.8",
+                    "the daemon at {} is smurg {version}, not 0.8 or later: stop it and start a newer smurg",
                     paths.socket.display()
                 ))),
                 _ => Ok(connection),
@@ -534,7 +527,7 @@ enum Failure {
 async fn wait_for_socket(socket: &Path, limit: Duration) -> bool {
     let deadline = Instant::now() + limit;
     while Instant::now() < deadline {
-        if tokio::net::UnixStream::connect(socket).await.is_ok() {
+        if crate::local::answers(socket).await {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -549,25 +542,21 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local::testing::{Listener, TestDir};
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::UnixListener;
     use tokio::sync::mpsc;
 
     /// A fake daemon that answers every request with `{ok: true, result: {"echo": op}}` and, after a
     /// `subscribe`, sends one event. Sending `true` on `stop` closes the listener and every connection.
-    async fn fake_daemon(
-        listener: UnixListener,
-        token: &'static str,
-        stop: tokio::sync::watch::Receiver<bool>,
-    ) {
+    async fn fake_daemon(listener: Listener, token: &'static str, stop: tokio::sync::watch::Receiver<bool>) {
         fake_daemon_version(listener, token, None, stop).await;
     }
 
     /// [`fake_daemon`] whose `status` also says `version` when one is given.
     async fn fake_daemon_version(
-        listener: UnixListener,
+        listener: Listener,
         token: &'static str,
         version: Option<&'static str>,
         stop: tokio::sync::watch::Receiver<bool>,
@@ -578,10 +567,9 @@ mod tests {
                 a = listener.accept() => a,
                 _ = stop_accept.wait_for(|s| *s) => return,
             };
-            let Ok((stream, _)) = accepted else { return };
+            let Ok((read, mut write)) = accepted else { return };
             let mut stop_conn = stop.clone();
             tokio::spawn(async move {
-                let (read, mut write) = stream.into_split();
                 let mut lines = BufReader::new(read).lines();
                 loop {
                     let line = tokio::select! {
@@ -611,27 +599,9 @@ mod tests {
         }
     }
 
-    /// A test's state folder, removed when the test ends (also when it fails).
-    struct TestDir(PathBuf);
-
-    impl std::ops::Deref for TestDir {
-        type Target = PathBuf;
-        fn deref(&self) -> &PathBuf {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
+    /// A test's state folder (with `run/`), removed when the test ends (also when it fails).
     fn dir(name: &str) -> TestDir {
-        let dir = std::env::temp_dir().join(format!("smurg-desktop-sup-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("run")).unwrap();
-        TestDir(dir)
+        TestDir::new(&format!("sup-{name}"))
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -646,9 +616,7 @@ mod tests {
         let starter: Starter = Arc::new(move || {
             starts2.fetch_add(1, Ordering::SeqCst);
             std::fs::write(&token_path, "tok\n").map_err(|e| e.to_string())?;
-            let listener = std::os::unix::net::UnixListener::bind(&socket).map_err(|e| e.to_string())?;
-            listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-            let listener = UnixListener::from_std(listener).map_err(|e| e.to_string())?;
+            let listener = Listener::bind(&socket).map_err(|e| e.to_string())?;
             let (_keep, stop) = tokio::sync::watch::channel(false);
             std::mem::forget(_keep);
             tokio::spawn(fake_daemon(listener, "tok", stop));
@@ -710,11 +678,7 @@ mod tests {
         let paths = Paths::in_state_dir(&dir);
         std::fs::write(&paths.token, "one").unwrap();
         let (stop_one, stop) = tokio::sync::watch::channel(false);
-        tokio::spawn(fake_daemon(
-            UnixListener::bind(&paths.socket).unwrap(),
-            "one",
-            stop,
-        ));
+        tokio::spawn(fake_daemon(Listener::bind(&paths.socket).unwrap(), "one", stop));
         let starter: Starter = Arc::new(|| Err("no daemon is started in this test".into()));
         let (stx, mut srx) = mpsc::unbounded_channel();
         let sup = Supervisor::new();
@@ -751,7 +715,7 @@ mod tests {
         // A new daemon with a new token on the same path: the shell reads the new token and is back.
         std::fs::write(&token, "two").unwrap();
         let (_stop_two, stop) = tokio::sync::watch::channel(false);
-        tokio::spawn(fake_daemon(UnixListener::bind(&socket).unwrap(), "two", stop));
+        tokio::spawn(fake_daemon(Listener::bind(&socket).unwrap(), "two", stop));
         while next().await != ConnectionState::Connected {}
         assert_eq!(
             sup.request("status", json!({}), None, None).await,
@@ -760,6 +724,7 @@ mod tests {
     }
 
     /// A fake `smurg` executable: a shell script that prints `output` for `version` (and exits with `code`).
+    #[cfg(unix)]
     fn fake_smurg(dir: &Path, output: &str, code: i32) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(dir).unwrap();
@@ -780,15 +745,20 @@ mod tests {
     fn versions() {
         assert!(is_supported_version("0.8.0"));
         assert!(is_supported_version("0.8.12-rc.1"));
+        assert!(is_supported_version("0.9.2"));
+        assert!(is_supported_version("0.10.0"));
+        assert!(is_supported_version(crate::update::APP_VERSION));
         assert!(!is_supported_version("0.7.0"));
-        assert!(!is_supported_version("0.80.0"));
+        assert!(!is_supported_version("0.7.99"));
         assert!(!is_supported_version("0.8."));
-        assert!(!is_supported_version("1.0.0"));
+        assert!(!is_supported_version("0.8"));
+        assert!(!is_supported_version("garbage"));
         assert_eq!(parse_version_line(V08), Some("0.8.0"));
         assert_eq!(parse_version_line(V07), Some("0.7.0"));
         assert_eq!(parse_version_line("smurgle 0.8.0"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn asks_each_executable_for_its_version() {
         let dir = dir("ask");
@@ -803,14 +773,33 @@ mod tests {
         assert!(error.starts_with("could not run it"), "{error}");
     }
 
+    /// A stand-in for a `smurg` file on every system: the file holds the line its `version` would print, and
+    /// [`check_by_content`] reads it instead of running it.
+    fn smurg_file(dir: &Path, line: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(os::SMURG_FILE);
+        std::fs::write(&path, line).unwrap();
+        path
+    }
+
+    /// [`check_smurg`] for [`smurg_file`]s.
+    fn check_by_content(path: &Path) -> Result<(), String> {
+        let line = std::fs::read_to_string(path).map_err(|e| format!("could not run it: {e}"))?;
+        match parse_version_line(&line) {
+            Some(version) if is_supported_version(version) => Ok(()),
+            _ => Err(line),
+        }
+    }
+
     #[test]
     fn the_path_search_skips_other_versions() {
         let dir = dir("path");
-        let old = fake_smurg(&dir.join("a"), V07, 0);
-        let new = fake_smurg(&dir.join("b"), V08, 0);
+        let old = smurg_file(&dir.join("a"), V07);
+        let new = smurg_file(&dir.join("b"), V08);
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
         let path = |dirs: &[&str]| Some(std::env::join_paths(dirs.iter().map(|d| dir.join(d))).unwrap());
         let find = |explicit: Option<PathBuf>, beside: Option<PathBuf>, path| {
-            find_smurg_in(explicit, beside, path, &mut check_smurg)
+            find_smurg_in(explicit, beside, path, &mut check_by_content)
         };
 
         // 0.7 first on PATH, 0.8 after it: the 0.8 one.
@@ -827,7 +816,7 @@ mod tests {
         // The same file twice on PATH is asked once.
         assert_eq!(find(None, None, path(&["a", "a"])), Err(rejected.clone()));
         // Beside the app first, and a 0.7 beside the app falls through to PATH.
-        let beside = fake_smurg(&dir.join("app"), V08, 0);
+        let beside = smurg_file(&dir.join("app"), V08);
         assert_eq!(find(None, Some(beside.clone()), path(&["b"])), Ok(beside));
         assert_eq!(find(None, Some(old.clone()), path(&["b"])), Ok(new.clone()));
         // $SMURG_BIN is used alone: a wrong one is refused, PATH is not tried.
@@ -849,20 +838,20 @@ mod tests {
             serde_json::to_value(&state).unwrap(),
             json!({
                 "state": "no_smurg",
-                "message": "smurg 0.8 was not found next to the app or on PATH; /home/x/.local/bin/smurg is smurg 0.7.0",
+                "message": "smurg 0.8 or later was not found next to the app or on PATH; /home/x/.local/bin/smurg is smurg 0.7.0",
                 "rejected": [{"path": "/home/x/.local/bin/smurg", "version": V07}],
             })
         );
         assert_eq!(
             no_smurg_message(&[]),
-            "smurg 0.8 was not found next to the app or on PATH"
+            "smurg 0.8 or later was not found next to the app or on PATH"
         );
         assert_eq!(
             no_smurg_message(&[Rejected {
                 path: "/x/smurg".into(),
                 version: "`version` printed nothing".into()
             }]),
-            "smurg 0.8 was not found next to the app or on PATH; /x/smurg is not usable (`version` printed nothing)"
+            "smurg 0.8 or later was not found next to the app or on PATH; /x/smurg is not usable (`version` printed nothing)"
         );
     }
 
@@ -885,15 +874,10 @@ mod tests {
                 return Err(StartFailure::NoSmurg(rejected2.clone()));
             }
             std::fs::write(&token_path, "tok\n").map_err(|e| e.to_string())?;
-            let listener = std::os::unix::net::UnixListener::bind(&socket).map_err(|e| e.to_string())?;
-            listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+            let listener = Listener::bind(&socket).map_err(|e| e.to_string())?;
             let (keep, stop) = tokio::sync::watch::channel(false);
             std::mem::forget(keep);
-            let handle = tokio::runtime::Handle::current();
-            handle.spawn(async move {
-                let listener = UnixListener::from_std(listener).unwrap();
-                fake_daemon(listener, "tok", stop).await;
-            });
+            tokio::runtime::Handle::current().spawn(fake_daemon(listener, "tok", stop));
             Ok(())
         });
         let (stx, mut srx) = mpsc::unbounded_channel();
@@ -943,7 +927,7 @@ mod tests {
         std::fs::write(&paths.token, "tok").unwrap();
         let (_keep, stop) = tokio::sync::watch::channel(false);
         tokio::spawn(fake_daemon_version(
-            UnixListener::bind(&paths.socket).unwrap(),
+            Listener::bind(&paths.socket).unwrap(),
             "tok",
             Some("0.7.0"),
             stop,

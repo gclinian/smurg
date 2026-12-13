@@ -25,12 +25,13 @@ passes encrypted bytes between the computers and never sees their content.
 
 ## Install
 
-**The app**, for macOS and Linux:
+**The app**, for macOS, Linux and Windows (Windows is new, and tested only by automated checks: see
+[docs/STATUS.md](docs/STATUS.md)):
 
-| macOS | Linux |
-|---|---|
-| [Apple silicon (.dmg)](https://smurg.ai/download/smurg-desktop-darwin-arm64.dmg) | [x64 (.deb)](https://smurg.ai/download/smurg-desktop-linux-x64.deb) · [x64 (.AppImage)](https://smurg.ai/download/smurg-desktop-linux-x64.AppImage) |
-| [Intel (.dmg)](https://smurg.ai/download/smurg-desktop-darwin-x64.dmg) | [arm64 (.deb)](https://smurg.ai/download/smurg-desktop-linux-arm64.deb) · [arm64 (.AppImage)](https://smurg.ai/download/smurg-desktop-linux-arm64.AppImage) |
+| macOS | Linux | Windows |
+|---|---|---|
+| [Apple silicon (.dmg)](https://smurg.ai/download/smurg-desktop-darwin-arm64.dmg) | [x64 (.deb)](https://smurg.ai/download/smurg-desktop-linux-x64.deb) · [x64 (.AppImage)](https://smurg.ai/download/smurg-desktop-linux-x64.AppImage) | [x64 (installer)](https://smurg.ai/download/smurg-desktop-windows-x64-setup.exe) |
+| [Intel (.dmg)](https://smurg.ai/download/smurg-desktop-darwin-x64.dmg) | [arm64 (.deb)](https://smurg.ai/download/smurg-desktop-linux-arm64.deb) · [arm64 (.AppImage)](https://smurg.ai/download/smurg-desktop-linux-arm64.AppImage) | |
 
 **Only the command**, without the window (on a server, for example), on macOS and Linux:
 
@@ -40,21 +41,28 @@ curl -fsSL https://smurg.ai/install.sh | sh
 
 Or paste that line into your agent: it sets smurg up for you. You also need [Claude Code](https://claude.com/product/claude-code), Codex or Antigravity, and git.
 
-**The command on Windows** (new, and tested only by automated tests: see [docs/STATUS.md](docs/STATUS.md)), in
-PowerShell; there is no app for Windows:
+**Only the command on Windows** (new, and tested only by automated tests), in PowerShell:
 
 ```powershell
 irm https://smurg.ai/install.ps1 | iex
 ```
 
 <details>
-<summary>The first start on macOS, what the one line does, Windows, and other ways to get smurg</summary>
+<summary>The first start on macOS and Windows, what the one line does, Windows, and other ways to get smurg</summary>
 
 - **macOS.** The app has no Apple signature. After you copy it to Applications, and before you open it for the
   first time, run `xattr -dr com.apple.quarantine /Applications/smurg.app`. If you opened it first: choose
   **Done** in the warning, not Move to Trash, then **Open Anyway** in System Settings, Privacy & Security. (On
   macOS 27 the command did not help a copy whose warning was still open: answer the warning, or copy the app
   from the `.dmg` again.)
+- **The app on Windows.** The installer puts the app and the `smurg.exe` it carries in your account's programs
+  folder (`%LOCALAPPDATA%\smurg`), with no administrator rights, and adds it to the Start menu. Neither is
+  signed: Windows SmartScreen warns before the installer runs; choose **More info**, then **Run anyway**. The app
+  needs WebView2, which Windows 10 and 11 have; when it is missing, the installer fetches Microsoft's installer
+  for it. Installing a new version while the daemon runs works: the running `smurg.exe` is set aside as
+  `smurg.exe.<n>.old` and removed by the next install. The app finds the daemon the command started, and the
+  other way round: both use `%USERPROFILE%\.smurg\node`. The window was opened only on CI's runner, by a
+  script; no person has used the app on Windows yet.
 - **New versions of the app.** The app asks GitHub for the newest release about once a day, through the `smurg`
   command it carries (the same lookup as `smurg update --check`), and says when there is a newer one. The switch
   in Settings, Account turns that off. To update, download the app again and install it over the old one (on
@@ -70,13 +78,14 @@ irm https://smurg.ai/install.ps1 | iex
   (not the computer's) when it is not on it. No administrator rights. `SMURG_VERSION` and `SMURG_INSTALL_DIR` work
   as above; `SMURG_NO_PATH` leaves the PATH alone. A terminal that is already open does not see the new PATH:
   open a new one. For 64-bit Windows 10 and 11 (x86-64; Windows on ARM would run it through its emulation, which
-  nobody tried). `smurg update` and `smurg uninstall` work there too. Not on Windows: the app, `smurg attach`,
+  nobody tried). `smurg update` and `smurg uninstall` work there too. Not on Windows: `smurg attach`,
   and the automatic approval of smurg's own commands (the agent asks for each). An agent installed by npm as a
   `.cmd` file (`claude.cmd`, `codex.cmd`) is not started by smurg: `SMURG_CLAUDE_BIN`, `SMURG_CODEX_BIN` or
   `SMURG_AGY_BIN` names its `.exe`. No real agent was run with smurg on Windows yet.
 - **By hand.** Every file is in the [newest release](https://github.com/gclinian/smurg/releases/latest), with
   `SHA256SUMS`: the app's packages, `smurg-<version>-<target>.tar.gz` with only the command, and
-  `smurg-<version>-windows-x64.zip` with `smurg.exe`. The app carries the command too.
+  `smurg-<version>-windows-x64.zip` with `smurg.exe`, and `smurg-desktop-<version>-windows-x64-setup.exe`. The
+  app carries the command too.
 - **From source.** [docs/TRY-FROM-SOURCE.md](docs/TRY-FROM-SOURCE.md) builds smurg and runs two "computers" and
   a relay on one machine.
 
@@ -142,10 +151,10 @@ Every command: [docs/COMMANDS.md](docs/COMMANDS.md). What agents can do, with ex
 
 ## Status
 
-**Version 0.9.1.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
+**Version 0.9.2.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
 compatible. The shared relay `https://relay.smurg.ai` (login with Google) is running; you can also deploy a relay
-of your own and name it with `smurg login --relay <origin>`. The app runs on macOS and Linux. The command runs
-on macOS and Linux, and, new in 0.9.1 and tested only by automated tests, on Windows.
+of your own and name it with `smurg login --relay <origin>`. The app and the command run on macOS and Linux, and,
+new and tested only by automated tests, on Windows (the command since 0.9.1, the app since 0.9.2).
 
 What was verified, and what was not, is listed in [docs/STATUS.md](docs/STATUS.md). Read it before you rely on
 smurg: the released packages were not looked at in a window, and no test ran between two real computers through

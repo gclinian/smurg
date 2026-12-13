@@ -1028,16 +1028,16 @@ The skill
   grant becomes `viewer` with `mail: ask` (written to `config.json`) until the owner opens it again
   (`smurg grant --default --mail allow`).
 
-## 11a. Windows (the command since 0.9.1)
+## 11a. Windows (the command since 0.9.1, the app since 0.9.2)
 
-The owner asked for Windows on 2026-12-13. It is built in three steps; the first two are done and released in
-0.9.1, the third is not.
+The owner asked for Windows on 2026-12-13. It was built in three steps: the first two are released in 0.9.1, the
+third in 0.9.2.
 
 1. **The command and the daemon** build, pass lint and run their tests on Windows (CI job `Rust (windows-2025)`).
    Done.
 2. **The installer, `smurg update`, `smurg uninstall` and the release file** for Windows. Done; see below.
-3. The desktop app. Not done: there is no Windows build, and the home page and the app's download table offer
-   none.
+3. **The desktop app** for Windows: the shell builds and is tested there (CI job `Tauri shell (windows-2025)`),
+   and the release has an installer. Done; see below.
 
 Step 2:
 
@@ -1057,6 +1057,45 @@ Step 2:
   file a moment after the command ended. `smurg uninstall` does not touch the PATH of the account: other
   programs may be in the same folder.
 - **The state folder** is `%USERPROFILE%\.smurg\node`.
+
+Step 3:
+
+- **The release file** is `smurg-desktop-X.Y.Z-windows-x64-setup.exe`, an NSIS installer made by Tauri
+  (`bundle.windows` in `tauri.conf.json`). It installs for the current user (`installMode` `currentUser`: into
+  `%LOCALAPPDATA%\smurg`, no administrator rights), with a Start menu entry, `smurg://` links and an uninstaller.
+  It carries `smurg-desktop.exe` (the app, a program with a window and no console) and, through
+  `bundle.externalBin`, the release's `smurg.exe` beside it (`scripts/stage-smurg.sh` builds it with the C runtime
+  linked in, as the `.zip`'s). Tauri links the Visual C++ runtime into the app (`staticVCRuntime`, its default);
+  the Universal C Runtime is part of Windows 10 and 11. WebView2 is Tauri's default: the installer runs
+  Microsoft's bootstrapper when WebView2 is missing (Windows 11 and current Windows 10 have it). The icon is
+  `icons/icon.ico`, made by `tauri icon` from `icons/icon.png`. Nothing is signed: SmartScreen warns before the
+  installer runs.
+- **Reinstalling while the daemon runs.** The app starts the daemon from the `smurg.exe` beside it, and the daemon
+  outlives the app. Windows does not let that file be replaced, only renamed, so the installer's hook
+  (`windows/installer-hooks.nsh`) renames a `smurg.exe` it cannot delete to `smurg.exe.<n>.old` before it copies
+  the new files, and deletes the old files that no program runs any more at the next install and at the
+  uninstall. The daemon goes on in the old version until it is stopped; the app then says that the daemon's
+  version differs, as on the other systems after an update.
+- **The shell's local connection** (`apps/desktop/src-tauri/src/local.rs`) is the daemon's: it reads the address
+  file `run/daemon.sock`, connects to the port (at most one second: it does not ask the system whether the
+  daemon's process is there, which the command does, because the shell retries with backoff and is no hook) and
+  does the handshake, naming its own process. The handshake's lines, proofs and the address file's text are
+  defined once, in `smurg_proto::local_tcp`, which the daemon (`smurg_daemon::local::tcp`) and the shell both use;
+  the shell depends on `smurg-proto` without its default features (no Noise).
+- **The rest of the shell** names the system only in `src/os.rs`: the home folder (`%USERPROFILE%`, so the app
+  finds `%USERPROFILE%\.smurg\node` as the daemon does), `smurg.exe` beside the app and on `PATH`, children with
+  no console window (`smurg version`, `smurg update --check`, the daemon, which also leaves the app's job when
+  the job allows it), ending a check that takes too long with its tree (`taskkill /T /F`), and opening a web
+  address (`rundll32 url.dll,FileProtocolHandler`).
+- **The daemon's environment.** On Unix the shell asks the person's login shell for its environment, because an
+  app started from the Finder or a desktop launcher lacks it. Windows has no login shell, and needs none: a
+  program started from the Start menu gets the variables of the account and of the computer, as a new terminal
+  does. The daemon gets the app's environment as it is (`login_env::daemon_additions` is empty there).
+- **The update check** asks the `smurg.exe` beside the app (`smurg update --check --json`, which runs
+  `install.ps1` in check mode) and names `https://smurg.ai/download/smurg-desktop-windows-x64-setup.exe`.
+- **Links.** The installer and the app (at its start, in a release build) register `smurg://` for the account;
+  a second start of the app with a link hands it to the running one (the single-instance plugin with its
+  `deep-link` feature).
 
 What differs from Unix, and where it lives:
 
@@ -1116,7 +1155,6 @@ Not on Windows yet, each refused or said by the command itself where it applies:
   type the prompt instead.)
 - A hook command of Codex or Antigravity whose path has a space (above): Git Bash and `cmd.exe`, not PowerShell.
 - A workspace inside a folder that OneDrive keeps in sync may not work (above: every reparse point is refused).
-- The desktop app (step 3).
 - The tests that type into a terminal or run shell scripts as stand-in programs run on Unix only
   (`#![cfg(unix)]`); `crates/smurg-cli/tests/smoke.rs` runs the real executable from start to stop on every
   system.
@@ -1126,19 +1164,28 @@ Verified only by automated tests on GitHub's `windows-2025` runner: `smurg-proto
 start to stop (a daemon in the background, a workspace, two stand-in agents that register and send each other
 mail, the stop); the installer against a release served on 127.0.0.1 (an install, a wrong checksum, a wrong
 version, update mode, replacing a command that runs); `smurg update --check`, a failing `smurg update`, and
-`smurg uninstall --yes` of a copy of the command.
+`smurg uninstall --yes` of a copy of the command. The app's shell builds, passes clippy and passes its tests
+there, among them `tests/real_daemon.rs` (the shell starts the real `smurg.exe` as its daemon and talks to it
+through the address file, the port and the handshake); the release workflow's Windows job unpacks the installer,
+checks what it carries, installs it silently, installs it again over a running daemon and uninstalls it, then
+opens the app's window once (`scripts/windows-window-check.sh`: the title, the daemon the app starts, a picture
+of the screen).
 
 Not verified by anyone: any real agent (Claude Code, Codex, Antigravity) with smurg on Windows; a session that
 smurg starts on Windows (the tests that start sessions and type into them run on Unix only); the one-line
-install from smurg.ai on a real Windows computer (not yet run against a published release); Windows on ARM. No
-Windows computer was at hand when this was written; only CI's Windows runner ran the code.
+install from smurg.ai on a real Windows computer (not yet run against a published release); Windows on ARM; the
+app's window on Windows beyond the runner's one picture (nobody clicked or typed in it), its installer's pages and SmartScreen, a
+`smurg://` link from a browser, the update check against GitHub, and the WebView2 bootstrapper. No Windows
+computer was at hand when this was written; only CI's Windows runner ran the code.
 
 ## 12. The desktop app
 
 - `apps/desktop/ui`: React + Vite + TypeScript. A `Transport` interface with two implementations: Tauri (`invoke`
   and events, production) and a WebSocket bridge (development and tests: `smurg daemon --ui-bridge <port>` serves
   the local API on 127.0.0.1 with the owner token as a required query value and an Origin check).
-- `apps/desktop/src-tauri`: connects to the daemon's socket (starting `smurg daemon` when none runs), forwards
+- `apps/desktop/src-tauri`: connects to the daemon's local connection (its socket; on Windows its port behind the
+  handshake, section 11a), starting `smurg daemon` when none runs (a smurg from 0.8.0 on: older ones are another
+  program of the same name), forwards
   requests and events, registers the `smurg://` link scheme for invites. `request` takes `{op, params, id?,
   via?}`: `via` is a machine id (the shell checks its form: 32 lowercase hex characters) that the shell writes
   into the request line beside the owner auth (section 6a). Its page has six commands and nothing
@@ -1148,13 +1195,14 @@ Windows computer was at hand when this was written; only CI's Windows runner ran
 - **The app says when a newer release exists.** The shell has no HTTP client: `check_update` runs the smurg it
   would start as the daemon (the one beside the app first) as `smurg update --check --json`, stopped after 30 s,
   and answers this app's version, the newest release's, whether that is newer (three numbers, X.Y.Z), the site's
-  download address for this computer (`https://smurg.ai/download/smurg-desktop-<os>-<arch>.<dmg|deb|AppImage>`;
-  an AppImage when `$APPDIR` holds the app's executable) and the release's page. The page asks about 10 s after
+  download address for this computer (`https://smurg.ai/download/smurg-desktop-<os>-<arch>.<dmg|deb|AppImage>`,
+  on Windows `smurg-desktop-windows-x64-setup.exe`; an AppImage when `$APPDIR` holds the app's executable) and the release's page. The page asks about 10 s after
   the app started and then every 24 h, unless the person turned that off in Settings; a newer version shows a
   banner with Download, What is new and Later (Later hides that version only). When the daemon runs an older
   version than the app, a banner offers to restart it: it says how many sessions smurg started on this computer
   would end, then sends `stop`, and the shell starts the daemon again with its own smurg.
-- **The daemon the app starts gets the environment of the person's login shell.** An app started from the
+- **The daemon the app starts gets the environment of the person's login shell** (on Unix; Windows has none
+  and needs none, section 11a). An app started from the
   Finder or a desktop launcher does not have it (on macOS its `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin`, so
   `claude` in `~/.local/bin` is not found), and the daemon hands its environment to every session. The app asks
   the shell once (`$SHELL -l -i -c`, printing `env -0` between two marks; 5 s at most) and adds, for the daemon

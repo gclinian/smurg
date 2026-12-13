@@ -24,12 +24,13 @@
 
 ## 安裝
 
-**App**，macOS 和 Linux：
+**App**，macOS、Linux 和 Windows（Windows 版是新加入的，只有自動檢查驗證過：見
+[docs/zh-TW/STATUS.md](docs/zh-TW/STATUS.md)）：
 
-| macOS | Linux |
-|---|---|
-| [Apple 晶片（.dmg）](https://smurg.ai/download/smurg-desktop-darwin-arm64.dmg) | [x64（.deb）](https://smurg.ai/download/smurg-desktop-linux-x64.deb) · [x64（.AppImage）](https://smurg.ai/download/smurg-desktop-linux-x64.AppImage) |
-| [Intel（.dmg）](https://smurg.ai/download/smurg-desktop-darwin-x64.dmg) | [arm64（.deb）](https://smurg.ai/download/smurg-desktop-linux-arm64.deb) · [arm64（.AppImage）](https://smurg.ai/download/smurg-desktop-linux-arm64.AppImage) |
+| macOS | Linux | Windows |
+|---|---|---|
+| [Apple 晶片（.dmg）](https://smurg.ai/download/smurg-desktop-darwin-arm64.dmg) | [x64（.deb）](https://smurg.ai/download/smurg-desktop-linux-x64.deb) · [x64（.AppImage）](https://smurg.ai/download/smurg-desktop-linux-x64.AppImage) | [x64（安裝程式）](https://smurg.ai/download/smurg-desktop-windows-x64-setup.exe) |
+| [Intel（.dmg）](https://smurg.ai/download/smurg-desktop-darwin-x64.dmg) | [arm64（.deb）](https://smurg.ai/download/smurg-desktop-linux-arm64.deb) · [arm64（.AppImage）](https://smurg.ai/download/smurg-desktop-linux-arm64.AppImage) | |
 
 **只要指令**，不需要視窗（例如在伺服器上），macOS 和 Linux 都是這一行：
 
@@ -39,20 +40,25 @@ curl -fsSL https://smurg.ai/install.sh | sh
 
 或者把這一行貼給你的 agent：它會幫你把 smurg 設定好。另外需要 [Claude Code](https://claude.com/product/claude-code)、Codex 或 Antigravity，以及 git。
 
-**Windows 上的指令**（新加入的，只有自動測試驗證過：見 [docs/zh-TW/STATUS.md](docs/zh-TW/STATUS.md)），在 PowerShell
-裡執行；Windows 沒有 app：
+**Windows 上只要指令**（新加入的，只有自動測試驗證過），在 PowerShell 裡執行：
 
 ```powershell
 irm https://smurg.ai/install.ps1 | iex
 ```
 
 <details>
-<summary>macOS 第一次打開、這一行做了什麼、Windows，以及其他取得 smurg 的方式</summary>
+<summary>macOS 和 Windows 第一次打開、這一行做了什麼、Windows，以及其他取得 smurg 的方式</summary>
 
 - **macOS。** App 沒有 Apple 簽章。複製到「應用程式」之後、第一次打開之前，請執行
   `xattr -dr com.apple.quarantine /Applications/smurg.app`。如果已經先打開了：在警告視窗按**「完成」**，不要按
   「丟到垃圾桶」，再到「系統設定」的「隱私權與安全性」按**「強制打開」**。（在 macOS 27 上，警告還開著的那一份
   app，執行這行指令沒有用：先回應警告，或從 `.dmg` 再複製一次。）
+- **Windows 上的 app。** 安裝程式把 app 和它帶著的 `smurg.exe` 裝進你帳號的程式資料夾（`%LOCALAPPDATA%\smurg`），
+  不需要系統管理員權限，並加到「開始」功能表。兩者都沒有簽章：安裝程式執行前 Windows SmartScreen 會警告；請按
+  **「其他資訊」**，再按**「仍要執行」**。App 需要 WebView2，Windows 10 和 11 都有；沒有的話，安裝程式會下載
+  Microsoft 的 WebView2 安裝程式。daemon 還在跑的時候也能安裝新版：執行中的 `smurg.exe` 會改名成
+  `smurg.exe.<n>.old` 放在一旁，下一次安裝時刪掉。App 和指令用的是同一個 `%USERPROFILE%\.smurg\node`，所以找得到
+  彼此啟動的 daemon。視窗只在 CI 的 runner 上由腳本打開過，還沒有人在 Windows 上實際用過 app。
 - **App 的新版本。** App 大約每天一次，透過它自己帶的 `smurg` 指令向 GitHub 查詢最新版（和 `smurg update --check`
   查的方式相同），有新版時會告訴你。在「設定」的「帳號」裡可以關掉這個檢查。要更新時，再下載一次 app，安裝在舊版上
   （在 macOS 上，新的那一份也要執行上面的 `xattr` 指令）。
@@ -65,13 +71,13 @@ irm https://smurg.ai/install.ps1 | iex
   `%USERPROFILE%\.local\bin\smurg.exe`，那個資料夾不在 PATH 上時，再把它加進你帳號的 PATH（不是整台電腦的）。不需要
   系統管理員權限。`SMURG_VERSION` 和 `SMURG_INSTALL_DIR` 的用法和上面一樣；`SMURG_NO_PATH` 讓 PATH 保持原樣。已經
   開著的終端機看不到新的 PATH：請開一個新的。適用於 64 位元的 Windows 10 和 11（x86-64；Windows on ARM 會透過系統的
-  模擬來跑，沒有人試過）。`smurg update` 和 `smurg uninstall` 在那裡也能用。Windows 上沒有的：app、`smurg attach`，
+  模擬來跑，沒有人試過）。`smurg update` 和 `smurg uninstall` 在那裡也能用。Windows 上沒有的：`smurg attach`，
   以及自動核准 smurg 自己的指令（agent 每一個都會問）。npm 裝成 `.cmd` 檔的 agent（`claude.cmd`、`codex.cmd`）smurg
   不會啟動：用 `SMURG_CLAUDE_BIN`、`SMURG_CODEX_BIN` 或 `SMURG_AGY_BIN` 指向它的 `.exe`。還沒有任何真正的 agent 在
   Windows 上搭配 smurg 跑過。
 - **手動下載。** 所有檔案都在[最新的 release](https://github.com/gclinian/smurg/releases/latest)，附 `SHA256SUMS`：
-  app 的安裝檔、只有指令的 `smurg-<版本>-<target>.tar.gz`，以及裝著 `smurg.exe` 的 `smurg-<版本>-windows-x64.zip`。
-  App 裡面也帶著指令。
+  app 的安裝檔、只有指令的 `smurg-<版本>-<target>.tar.gz`、裝著 `smurg.exe` 的 `smurg-<版本>-windows-x64.zip`，以及
+  `smurg-desktop-<版本>-windows-x64-setup.exe`。App 裡面也帶著指令。
 - **從原始碼。** [docs/zh-TW/TRY-FROM-SOURCE.md](docs/zh-TW/TRY-FROM-SOURCE.md) 說明怎麼編譯 smurg，並在一台機器上跑
   兩台「電腦」和一個 relay。
 
@@ -135,10 +141,10 @@ cd ~/code/project && claude         # 照平常的方式啟動；第一次設定
 
 ## 目前狀態
 
-**0.9.1 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
+**0.9.2 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
 relay `https://relay.smurg.ai`（用 Google 登入）已經在運作；你也可以自己部署一個 relay，再用
-`smurg login --relay <origin>` 指定。App 可以在 macOS 和 Linux 上跑。指令可以在 macOS 和 Linux 上跑；0.9.1 起也能在
-Windows 上跑，但這是新加入的，只有自動測試驗證過。
+`smurg login --relay <origin>` 指定。App 和指令都可以在 macOS 和 Linux 上跑；也能在 Windows 上跑（指令從 0.9.1 起，
+app 從 0.9.2 起），但這是新加入的，只有自動測試驗證過。
 
 驗證過和沒驗證過的部分列在 [docs/zh-TW/STATUS.md](docs/zh-TW/STATUS.md)。在倚賴 smurg 之前請先讀：發行的安裝檔
 沒有在視窗裡看過，而且除了登入以外，沒有任何測試是在兩台真實電腦之間透過共用的 relay 進行的。

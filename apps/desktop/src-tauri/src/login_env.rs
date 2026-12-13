@@ -15,6 +15,11 @@
 //! When the app has a terminal (it was started from one), its environment is already the person's and the
 //! shell is not asked. When the shell cannot be asked (no `$SHELL`, a start-up file that hangs or fails), the
 //! usual places of user programs that exist are added to `PATH` instead.
+//!
+//! Windows has no login shell to ask, and needs none: a program started from the Start menu or a link gets
+//! the variables of the person's account and of the computer, `PATH` included, which is what a new terminal
+//! gets too. There the daemon gets the app's environment as it is ([`daemon_additions`] is empty; see
+//! [`crate::os::HAS_LOGIN_SHELL`]). The rest of this module is used on Unix only, and its tests run there.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{IsTerminal, Read};
@@ -41,6 +46,9 @@ const SKIP_PREFIX: &str = "SMURG_";
 /// What to add to the environment of the daemon this app starts (see the module). Asks the login shell, so it
 /// may take up to [`SHELL_TIMEOUT`]; call it on a blocking thread, once.
 pub fn daemon_additions() -> Vec<Var> {
+    if !crate::os::HAS_LOGIN_SHELL {
+        return Vec::new();
+    }
     let own: Vec<Var> = std::env::vars_os().collect();
     if std::io::stdin().is_terminal() || std::io::stderr().is_terminal() {
         return Vec::new();
@@ -82,11 +90,7 @@ pub fn ask_shell(shell: &Path, timeout: Duration) -> Option<Vec<Var>> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+    crate::os::own_group(&mut command);
     let mut child = command.spawn().ok()?;
     let stdout = child.stdout.take()?;
     let (tx, rx) = mpsc::channel();
@@ -210,7 +214,9 @@ pub fn fallback_additions(own: &[Var], dirs: &[PathBuf]) -> Vec<Var> {
     }
 }
 
+// The rules are those of a Unix `PATH` (`:`) and a Unix shell; Windows does not use this module.
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 

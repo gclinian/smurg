@@ -276,11 +276,17 @@ mod tests {
             located(&a),
             "https://github.com/gclinian/smurg/releases/download/v0.9.1/smurg-desktop-0.9.1-darwin-arm64.dmg"
         );
-        // The command for Windows has an address although no page links it yet.
+        // The command for Windows has an address although no page links it.
         let a = answer("GET", "/download/smurg-windows-x64.zip", Some(V9)).unwrap();
         assert_eq!(
             located(&a),
             "https://github.com/gclinian/smurg/releases/download/v0.9.1/smurg-0.9.1-windows-x64.zip"
+        );
+        // The desktop app for Windows, from 0.9.2 on.
+        let a = answer("GET", "/download/smurg-desktop-windows-x64-setup.exe", Some(V9)).unwrap();
+        assert_eq!(
+            located(&a),
+            "https://github.com/gclinian/smurg/releases/download/v0.9.1/smurg-desktop-0.9.1-windows-x64-setup.exe"
         );
     }
 

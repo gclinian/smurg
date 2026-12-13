@@ -14,6 +14,7 @@
 //! | [`peer`] | 6, 10 | machine-to-machine messages inside the Noise channel |
 //! | [`own`] | 6a | messages between the computers of one account |
 //! | [`local`] | 11 | the local API between the app/CLI and the daemon |
+//! | [`local_tcp`] | 11a | the handshake of the local connection on Windows |
 //! | [`error`] | | the crate's error type and the shared error codes |
 //!
 //! Cargo features:
@@ -33,6 +34,7 @@ pub mod error;
 pub mod ids;
 pub mod invite;
 pub mod local;
+pub mod local_tcp;
 #[cfg(feature = "noise")]
 pub mod noise;
 pub mod own;

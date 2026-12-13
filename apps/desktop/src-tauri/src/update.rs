@@ -6,12 +6,13 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::os;
 use crate::supervisor::{find_smurg, no_smurg_message};
 
 /// This app's version.
@@ -68,13 +69,16 @@ pub fn download_name(os: &str, arch: &str, appimage: bool) -> Option<String> {
         "x86_64" => "x64",
         _ => return None,
     };
-    let (os, kind) = match os {
-        "macos" => ("darwin", "dmg"),
-        "linux" if appimage => ("linux", "AppImage"),
-        "linux" => ("linux", "deb"),
+    let (os, kind) = match (os, arch) {
+        ("macos", _) => ("darwin", "dmg"),
+        ("linux", _) if appimage => ("linux", "AppImage"),
+        ("linux", _) => ("linux", "deb"),
+        // One installer for 64-bit Windows on x86-64 (Windows on ARM runs it through its emulation).
+        ("windows", "x64") => ("windows", "setup.exe"),
         _ => return None,
     };
-    Some(format!("smurg-desktop-{os}-{arch}.{kind}"))
+    let separator = if os == "windows" { '-' } else { '.' };
+    Some(format!("smurg-desktop-{os}-{arch}{separator}{kind}"))
 }
 
 /// The address of a download name, or the site when there is none.
@@ -164,25 +168,9 @@ fn read_on_thread(pipe: Option<impl Read + Send + 'static>) -> std::thread::Join
     })
 }
 
-/// Stops our child and everything it started (its own process group), then reaps it.
-fn stop(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        // The group is the child's own (process_group(0)), and the child is not reaped yet, so its id is not
-        // anyone else's. The shell's own `kill`, with `--`: procps' kill reads a bare negative id as an option.
-        let _ = Command::new("/bin/sh")
-            .args(["-c", "kill -s KILL -- \"-$1\"", "sh", &child.id().to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Runs `<smurg> update --check --json` (stdin null, its output captured, in a process group of its own) and
-/// returns the newest release's version. Stopped after `limit`.
+/// Runs `<smurg> update --check --json` (stdin null, its output captured, in a process group of its own, on
+/// Windows without a console window) and returns the newest release's version. Stopped after `limit`, with
+/// everything it started ([`os::stop_tree`]).
 pub fn ask_newest(smurg: &Path, limit: Duration) -> Result<Option<String>, String> {
     let mut command = Command::new(smurg);
     command
@@ -190,11 +178,7 @@ pub fn ask_newest(smurg: &Path, limit: Duration) -> Result<Option<String>, Strin
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+    os::own_group(&mut command);
     // ETXTBSY: another thread of this process forked while the file was open for writing (a file just
     // written, as in tests); the next try works.
     let mut tries = 0;
@@ -216,14 +200,14 @@ pub fn ask_newest(smurg: &Path, limit: Duration) -> Result<Option<String>, Strin
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) => {
-                stop(&mut child);
+                os::stop_tree(&mut child);
                 return Err(format!(
                     "no answer within {} s (is this computer online?)",
                     limit.as_secs().max(1)
                 ));
             }
             Err(e) => {
-                stop(&mut child);
+                os::stop_tree(&mut child);
                 return Err(format!("could not wait for {}: {e}", smurg.display()));
             }
         }
@@ -251,6 +235,7 @@ pub fn check() -> Result<UpdateInfo, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     #[test]
@@ -287,7 +272,13 @@ mod tests {
                 true,
                 Some("smurg-desktop-linux-arm64.AppImage"),
             ),
-            ("windows", "x86_64", false, None),
+            (
+                "windows",
+                "x86_64",
+                false,
+                Some("smurg-desktop-windows-x64-setup.exe"),
+            ),
+            ("windows", "aarch64", false, None),
             ("linux", "riscv64", false, None),
             ("freebsd", "x86_64", false, None),
         ];
@@ -354,9 +345,14 @@ mod tests {
         assert!(newest_in_report(&report("\"0.8.6 \\n\"")).is_err());
     }
 
+    // The stand-ins below are shell scripts: these tests run on Unix. On Windows the check of the real
+    // smurg.exe runs in tests/real_daemon.rs.
+
     /// A test's folder, removed when the test ends.
+    #[cfg(unix)]
     struct TestDir(PathBuf);
 
+    #[cfg(unix)]
     impl Drop for TestDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -364,6 +360,7 @@ mod tests {
     }
 
     /// A stand-in `smurg`: a shell script with `body`, in a folder of its own.
+    #[cfg(unix)]
     fn stand_in(name: &str, body: &str) -> (TestDir, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("smurg-desktop-update-{}-{name}", std::process::id()));
@@ -375,6 +372,7 @@ mod tests {
         (TestDir(dir), path)
     }
 
+    #[cfg(unix)]
     #[test]
     fn asks_the_smurg_it_found() {
         // Answers only `update --check --json`, and only without a terminal on stdin.
@@ -404,6 +402,7 @@ printf '%s\n' '{"from": "0.8.5", "to": "99.0.0", "newest": "99.0.0", "updated": 
         assert_eq!(info.newest.as_deref(), Some(APP_VERSION));
     }
 
+    #[cfg(unix)]
     #[test]
     fn says_why_the_check_failed() {
         let (_dir, offline) = stand_in(
@@ -431,6 +430,7 @@ printf '%s\n' '{"from": "0.8.5", "to": "99.0.0", "newest": "99.0.0", "updated": 
         assert!(error.contains("could not be run"), "{error}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn stops_a_check_that_takes_too_long() {
         // The stand-in starts a child that keeps the pipes open: both are stopped.
