@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { canType, inviteFromDeepLink, isInviteLink, roleOn, thisMachineName } from './adapters.ts';
+import { canType, conversationAccess, inviteFromDeepLink, isInviteLink, mayPrompt, roleOn, thisMachineName } from './adapters.ts';
+import { API_AGENTS, API_SHARED, API_TRANSCRIPT } from './generated/limits.ts';
 import { M, members, sessions } from './mock/fixtures.ts';
 
 const LINK = 'https://relay.smurg.ai/join/ws_Q2hlY2tvdXRBcHBEZW1vMQ#k=abc&s=def';
@@ -55,5 +56,26 @@ describe('what this computer is called', () => {
     expect(thisMachineName([], 'some-host-name')).toBe('some-host-name');
     const others = members().map((m) => ({ ...m, machines: m.machines.filter((x) => !x.this_machine) }));
     expect(thisMachineName(others, 'some-host-name')).toBe('some-host-name');
+  });
+});
+
+describe('the conversation of a registered session', () => {
+  const view = (conversations: boolean | undefined) => ({ machine: M.mei, grant: { role: 'viewer' as const, mail: 'allow' as const }, own: false, ...(conversations === undefined ? {} : { conversations }) });
+  it('is shown here from api 3, elsewhere from api 5 where the other computer serves it', () => {
+    expect(conversationAccess({ local: true, daemonApi: API_TRANSCRIPT, view: null, mine: true })).toBe('shown');
+    expect(conversationAccess({ local: true, daemonApi: 2, view: null, mine: true })).toBe('update_here');
+    expect(conversationAccess({ local: false, daemonApi: API_SHARED, view: view(true), mine: false })).toBe('shown');
+    expect(conversationAccess({ local: false, daemonApi: API_SHARED, view: view(false), mine: false })).toBe('not_shared');
+    expect(conversationAccess({ local: false, daemonApi: API_SHARED, view: view(undefined), mine: false })).toBe('update_there');
+    expect(conversationAccess({ local: false, daemonApi: API_SHARED, view: view(undefined), mine: true })).toBe('open_computer');
+    expect(conversationAccess({ local: false, daemonApi: API_AGENTS, view: view(true), mine: false })).toBe('update_here');
+    expect(conversationAccess({ local: false, daemonApi: API_AGENTS, view: view(true), mine: true })).toBe('open_computer');
+  });
+  it('takes prompts from the agent role there, or on this person’s own computers', () => {
+    const roster = members();
+    expect(mayPrompt(roster, M.ianLaptop, M.ianLaptop)).toBe(true);
+    expect(mayPrompt(roster, M.ianLaptop, M.ianDesktop)).toBe(true);
+    expect(mayPrompt(roster, M.ianLaptop, M.mei)).toBe(true);
+    expect(mayPrompt(roster, M.ianLaptop, M.ravi)).toBe(false);
   });
 });

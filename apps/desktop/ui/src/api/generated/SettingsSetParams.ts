@@ -16,6 +16,11 @@ auto_register?: boolean | null,
  */
 approve_messages?: boolean | null, 
 /**
+ * Other members read the conversations of this machine's registered sessions and, with the role
+ * `agent`, write them prompts. Needs `api` 5.
+ */
+share_conversations?: boolean, 
+/**
  * What this computer lets the other computers of its owner's account do.
  */
 own_computers?: OwnPolicy, 

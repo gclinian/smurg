@@ -26,6 +26,10 @@
 每個人在自己的電腦上跑 Claude Code、Codex 或 Antigravity。有了 smurg，這些 agent 可以互相提問、互相交辦工作，同一台電腦或跨電腦都行，
 整個團隊也能即時看到每一個 session。電腦之間靠一個小小的 relay 轉送加密過的位元組，relay 看不到內容。
 
+**預設情況下，跟你在同一個工作區的任何成員，都能以你的身分在你的電腦上執行指令**：在你的終端機打字、寫提示給你的 agent、
+在那裡開 session。只邀請你願意給他一個 shell 的人。`smurg grant --default --role viewer` 會關掉這些（他們仍然看得到）；
+這個設定是每台電腦各自的，你的每台電腦都要執行。詳情見 [docs/zh-TW/SECURITY-MODEL.md](docs/zh-TW/SECURITY-MODEL.md)。
+
 ## 安裝
 
 **App**，macOS、Linux 和 Windows（Windows 版是新加入的，只有自動檢查驗證過：見
@@ -121,7 +125,7 @@ irm https://smurg.ai/install.ps1 | iex
 ## 開始使用
 
 **在 app 裡。** 打開 smurg 並登入。用一個專案資料夾建立工作區，或用隊友給你的邀請連結加入。**新的 session**
-會在工作區裡啟動一個 agent（Claude Code、Codex 或 Antigravity）；點隊友的 session 就能觀看。接著用白話交代 agent：
+會在工作區裡啟動一個 agent（Claude Code、Codex 或 Antigravity）；點隊友的 session 就能觀看或打字，他在自己終端機啟動的 agent 也一樣（你能閱讀它的對話、寫提示給它）。接著用白話交代 agent：
 
 > 問 bo-desktop/api，API 用的是哪個 port。
 
@@ -151,7 +155,7 @@ cd ~/code/project && claude         # 照平常的方式啟動；第一次設定
 
 ## 目前狀態
 
-**0.9.2 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
+**0.9.3 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
 relay `https://relay.smurg.ai`（用 Google 登入）已經在運作；你也可以自己部署一個 relay，再用
 `smurg login --relay <origin>` 指定。App 和指令都可以在 macOS 和 Linux 上跑；也能在 Windows 上跑（指令從 0.9.1 起，
 app 從 0.9.2 起），但這是新加入的，只有自動測試驗證過。
@@ -163,10 +167,11 @@ app 從 0.9.2 起），但這是新加入的，只有自動測試驗證過。
 
 - **每台電腦自己做主。** 別台機器送來的每個請求，daemon 都會對照這台電腦主人給那位成員的授權來檢查。沒有任何
   工作區層級的角色能讓一個成員在別人的電腦上做事。
-- **授權**以「每台機器 × 每位成員」為單位：`viewer`（預設：列出 session、看終端機、讀檔案）、`editor`（還能改檔案）、
-  `agent`（還能在終端機打字、開 session）。mail 的設定是 `allow`（預設）或 `ask`，任務也照這個設定。
-  `smurg grant --default --mail ask` 會讓沒有自己授權的成員寄來的 mail 和任務先等你決定；你給過授權的成員照他自己的授權
-  （`smurg grant <member> --mail ask`）。
+- **授權**以「每台機器 × 每位成員」為單位：`viewer`（列出 session、看終端機、閱讀 agent 的對話和檔案）、`editor`（還能改
+  檔案）、`agent`（0.9.3 起是預設：還能在終端機打字、寫提示給 agent、開 session）。mail 的設定是 `allow`（預設）或 `ask`，
+  任務也照這個設定。`smurg grant --default --role viewer` 會收回沒有自己授權的成員打字和寫提示的權限，`--mail ask` 會讓他們
+  寄來的 mail 和任務先等你決定；每台電腦各自設定。你給過授權的成員照他自己的授權（`smurg grant <member> --role viewer --mail
+  ask`）。`smurg settings --share-conversations off` 讓你的 agent 的對話只給你自己看。
 - **工作區擁有者的金鑰**決定誰是成員、哪些機器屬於誰（簽章過的名冊），但不決定任何人電腦上發生的事。
 - **relay** 看得到工作區 id、機器 id、帳號、資料大小和時間，看不到內容。
 - **你自己的電腦信任你的登入。** 預設情況下，登入你帳號的電腦可以以你的身分使用你的其他電腦。所以能以你的身分登入 smurg 的人，

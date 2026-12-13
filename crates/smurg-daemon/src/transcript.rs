@@ -18,8 +18,9 @@
 
 use serde::Deserialize;
 use smurg_proto::local::{
-    SessionTranscriptResult, TRANSCRIPT_ITEMS_MAX, TRANSCRIPT_TEXT_MAX, TranscriptCursor, TranscriptItem,
-    TranscriptKind, prompt_note, wake_note,
+    PROMPT_KEEP, PROMPT_MAX_BYTES, PROMPT_QUEUE_MAX, SessionPromptResult, SessionTranscriptResult,
+    TRANSCRIPT_ITEMS_MAX, TRANSCRIPT_TEXT_MAX, TranscriptCursor, TranscriptItem, TranscriptKind,
+    is_prompt_note, wake_note,
 };
 use smurg_proto::types::AgentKind;
 use std::collections::VecDeque;
@@ -39,6 +40,53 @@ const ANSWER_MAX: usize = 256 * 1024;
 const READ_MAX: u64 = 32 * 1024 * 1024;
 /// The longest input of a tool call and the longest start of a tool's result, in bytes.
 const TOOL_TEXT_MAX: usize = 2 * 1024;
+
+/// A conversation another machine sent (`PeerRes::Transcript`, section 7a), made safe to pass to the
+/// app: at most [`TRANSCRIPT_ITEMS_MAX`] items (the last), and an item, a prompt or a writer's name
+/// that is too long or holds control characters other than newline and tab is left out (text another
+/// member's machine sends is checked where it enters, section 3).
+pub(crate) fn checked_remote(mut r: SessionTranscriptResult) -> SessionTranscriptResult {
+    use smurg_proto::types::{MAX_LINE_CHARS, is_clean_line, is_clean_text};
+    if r.items.len() > TRANSCRIPT_ITEMS_MAX {
+        r.items.drain(..r.items.len() - TRANSCRIPT_ITEMS_MAX);
+    }
+    r.items.retain(|i| {
+        i.text.len() <= TRANSCRIPT_TEXT_MAX + 16
+            && is_clean_text(&i.text)
+            && i.tool.as_deref().is_none_or(|t| is_clean_line(t, MAX_LINE_CHARS))
+            && i.time.as_deref().is_none_or(|t| is_clean_line(t, 64))
+    });
+    if r.cursor
+        .as_ref()
+        .is_some_and(|c| !is_clean_line(&c.conversation, 256))
+    {
+        r.cursor = None;
+    }
+    let checked = checked_prompts(SessionPromptResult {
+        prompts: std::mem::take(&mut r.prompts),
+        listens: r.listens,
+    });
+    r.prompts = checked.prompts;
+    r
+}
+
+/// The prompts another machine sent (`PeerRes::Prompts`), as [`checked_remote`] checks them: at most
+/// [`PROMPT_KEEP`] and [`PROMPT_QUEUE_MAX`] more (the last), each at most [`PROMPT_MAX_BYTES`].
+pub(crate) fn checked_prompts(mut r: SessionPromptResult) -> SessionPromptResult {
+    use smurg_proto::types::{MAX_LINE_CHARS, is_clean_line, is_clean_text};
+    let max = PROMPT_KEEP + PROMPT_QUEUE_MAX;
+    if r.prompts.len() > max {
+        r.prompts.drain(..r.prompts.len() - max);
+    }
+    r.prompts.retain(|p| {
+        p.text.len() <= PROMPT_MAX_BYTES
+            && is_clean_text(&p.text)
+            && p.from
+                .as_ref()
+                .is_none_or(|a| is_clean_line(&a.name, MAX_LINE_CHARS))
+    });
+    r
+}
 
 /// The path a hook gave as its conversation file, when it can be one: absolute and `*.jsonl`.
 pub(crate) fn acceptable(path: &str) -> Option<PathBuf> {
@@ -419,7 +467,7 @@ fn smurg_note(text: &str) -> bool {
     let t = text.trim();
     let wake = wake_note(0);
     let tail = wake.strip_prefix("You have 0").unwrap_or(&wake);
-    t.starts_with(&prompt_note(&[], 0)) || (t.starts_with("You have ") && t.ends_with(tail))
+    is_prompt_note(t) || (t.starts_with("You have ") && t.ends_with(tail))
 }
 
 /// The shell command in the script of Codex's `exec` tool, when the script is one call of
@@ -1146,7 +1194,18 @@ mod tests {
         };
         let lines = [
             user("write the note"),
-            user(&prompt_note(&["make a file".to_string()], 2)),
+            user(&smurg_proto::local::prompt_note(
+                &smurg_proto::local::owner_prompts(&["make a file".to_string()]),
+                2,
+            )),
+            // A member's prompt, handed over by smurg 0.9.3.
+            user(&smurg_proto::local::prompt_note(
+                &[smurg_proto::local::NotePrompt {
+                    from: Some("Bo"),
+                    text: "and a test",
+                }],
+                0,
+            )),
             user(&wake_note(3)),
             // What a `Stop` hook said to go on.
             user(&format!(

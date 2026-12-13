@@ -106,11 +106,11 @@ Unix socket path is limited to about 100 bytes.
    receiving machine first, then send again:
 
    ```sh
-   smurg grant --default --mail ask         # members without a grant of their own: ask first
+   smurg grant --default --role viewer --mail ask   # members without a grant of their own: watch only, ask first
    smurg inbox
    smurg inbox answer i_… allow             # or always, deny, dismiss
-   smurg grant --default --mail allow       # back to the default
-   smurg grant Bo --role agent              # let Bo also type into terminals and start sessions here
+   smurg grant --default --role agent --mail allow  # back to the default (they type and prompt here again)
+   smurg grant Bo --role agent              # or let only Bo type into terminals and start sessions here
    ```
 
 9. Stop a daemon with `smurg stop` (its sessions end) and the relay with Ctrl-C.

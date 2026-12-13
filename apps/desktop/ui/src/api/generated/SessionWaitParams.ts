@@ -12,4 +12,9 @@ prompts?: boolean,
 /**
  * The conversation file of this Claude Code (`transcript_path` of the hook input).
  */
-transcript_path?: string | null, };
+transcript_path?: string | null, 
+/**
+ * The caller prints [`SessionWaitResult::note`] as it is (smurg 0.9.3 on). Only such a caller is
+ * handed the prompts of other members: an older one would say they are its user's.
+ */
+note?: boolean, };

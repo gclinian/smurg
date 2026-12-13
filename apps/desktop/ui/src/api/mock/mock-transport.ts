@@ -23,6 +23,7 @@ import type {
   OpName,
   OwnAccess,
   OwnPolicy,
+  PromptAuthor,
   RemovedMachineView,
   Role,
   SessionInfo,
@@ -34,7 +35,7 @@ import type {
   WorkspaceInfo,
   WorktreeInfo,
 } from '../generated/index.ts';
-import { API_AGENTS, API_TRANSCRIPT, PROMPT_MAX_BYTES } from '../generated/limits.ts';
+import { API_AGENTS, API_SHARED, API_TRANSCRIPT, PROMPT_MAX_BYTES } from '../generated/limits.ts';
 import { AGENTS, AGENT_COMMAND, AGENT_NAME } from '../agents.ts';
 import { BaseTransport, TransportError, type Params, type RequestOptions, type Result, type Unlisten, type UpdateInfo } from '../transport.ts';
 import { DocHost } from './doc-host.ts';
@@ -87,6 +88,8 @@ export interface MockOptions {
   readonly api2?: boolean;
   /** The daemon runs smurg 0.8.7 (`api` 3): only Claude Code, no `agents` nor `default_agent`. */
   readonly api3?: boolean;
+  /** The daemon runs smurg 0.9.0 to 0.9.2 (`api` 4): no conversations of other computers, no `share_conversations`. */
+  readonly api4?: boolean;
   /** The agents whose command the daemon finds (`status.agents`); all three by default. */
   readonly agents?: readonly AgentKind[];
   /**
@@ -182,6 +185,8 @@ export class MockTransport extends BaseTransport {
   /** The machine's switches (`settings.set`). */
   autoRegister = true;
   approveMessages = true;
+  /** Other members read the conversations of registered sessions here (`settings.set share_conversations`). */
+  shareConversations = true;
   /** `default_agent` as `settings.set` set it; undefined: the first agent found. */
   defaultAgent: AgentKind | undefined = undefined;
   /** The demo's grants.json was damaged (dev:mock): the default starts closed and status reports it. */
@@ -777,7 +782,7 @@ export class MockTransport extends BaseTransport {
         // smurg 0.8.4 and 0.8.5 have no computers of one account (the fields' defaults are read then).
         if (this.options.api1) return { ...base, api: 1, own_computers: 'allow', computers_online: false };
         const agents = this.hasAgents() ? { agents: [...this.agentsFound()], ...(this.defaultAgent ? { default_agent: this.defaultAgent } : {}) } : {};
-        return { ...base, ...agents, api: this.options.api2 ? 2 : this.options.api3 ? API_TRANSCRIPT : API_AGENTS, own_computers: this.ownComputers, computers: this.computerViews(), computers_online: this.computersOnline, ...(this.computersError ? { computers_error: this.computersError } : {}) };
+        return { ...base, ...agents, api: this.options.api2 ? 2 : this.options.api3 ? API_TRANSCRIPT : this.options.api4 ? API_AGENTS : API_SHARED, ...(this.hasShared() ? { share_conversations: this.shareConversations } : {}), own_computers: this.ownComputers, computers: this.computerViews(), computers_online: this.computersOnline, ...(this.computersError ? { computers_error: this.computersError } : {}) };
       }
       case 'workspace.list':
         return { workspaces: this.workspaces };
@@ -814,7 +819,8 @@ export class MockTransport extends BaseTransport {
         return { user_id: member.user_id, grant };
       }
       case 'grant.default': {
-        if (params['role'] === 'agent') throw new TransportError('bad_request', 'the default cannot be agent: typing into your terminals needs a grant per member (smurg grant <member> --role agent)');
+        // Before 0.9.3 the daemon refused agent as the default.
+        if (params['role'] === 'agent' && !this.hasShared()) throw new TransportError('bad_request', 'the default cannot be agent: typing into your terminals needs a grant per member (smurg grant <member> --role agent)');
         if (params['role']) this.defaultGrant.role = params['role'] as Role;
         if (params['mail']) this.defaultGrant.mail = params['mail'] as MailPolicy;
         if (params['role'] || params['mail']) {
@@ -827,6 +833,10 @@ export class MockTransport extends BaseTransport {
         if (this.options.api1 && params['own_computers'] !== undefined) throw new TransportError('bad_request', 'unknown field `own_computers`');
         if (typeof params['auto_register'] === 'boolean') this.autoRegister = params['auto_register'];
         if (typeof params['approve_messages'] === 'boolean') this.approveMessages = params['approve_messages'];
+        if (params['share_conversations'] !== undefined) {
+          if (!this.hasShared()) throw new TransportError('bad_request', 'unknown field `share_conversations`');
+          this.shareConversations = Boolean(params['share_conversations']);
+        }
         if (params['default_agent_auto'] === true) this.defaultAgent = undefined;
         if (params['default_agent'] !== undefined) {
           if (!this.hasAgents()) throw new TransportError('bad_request', 'unknown field `default_agent`');
@@ -843,7 +853,7 @@ export class MockTransport extends BaseTransport {
           }
           this.emitComputers();
         }
-        return { default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, own_computers: this.ownComputers, ...(this.defaultAgent ? { default_agent: this.defaultAgent } : {}) };
+        return { default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, ...(this.hasShared() ? { share_conversations: this.shareConversations } : {}), own_computers: this.ownComputers, ...(this.defaultAgent ? { default_agent: this.defaultAgent } : {}) };
       }
       case 'computer.allow':
       case 'computer.block': {
@@ -1168,7 +1178,6 @@ export class MockTransport extends BaseTransport {
   conversationOf(sessionId: string): MockConversation {
     const s = this.findSession(sessionId);
     if (!s.external) throw new TransportError('bad_request', `${s.name} is not a registered session`);
-    if (s.machine !== this.self) throw new TransportError('forbidden', 'only the computer a session runs on reads its conversation');
     let c = this.conversations.get(s.id);
     if (!c) {
       c = { id: 'c_1', lines: [], prompts: [], nextPrompt: 1, listens: true };
@@ -1192,9 +1201,46 @@ export class MockTransport extends BaseTransport {
     }
   }
 
+  /** The daemon has `share_conversations` and serves conversations to other computers (`api` 5). */
+  private hasShared(): boolean {
+    return !(this.options.older || this.options.api1 || this.options.api2 || this.options.api3 || this.options.api4);
+  }
+
+  /**
+   * As the daemon (DESIGN.md section 7a): a conversation op that names another machine goes there, which decides by
+   * what its hello to this one says (`grants_for_you`): whether it serves conversations at all, and the role.
+   * Returns the writer a prompt there is stored under (undefined: the computer's owner) and whether it is one of
+   * this person's own computers.
+   */
+  private conversationAt(op: OpName, params: Record<string, unknown>, s: SessionInfo): { from?: PromptAuthor; own: boolean } {
+    const machine = params['machine'] as MachineId | undefined;
+    if (machine === undefined || machine === this.self) {
+      if (s.machine !== this.self) throw new TransportError('not_found', `no session ${s.id} on this machine`);
+      return { own: true };
+    }
+    if (!this.hasShared()) throw new TransportError('bad_request', 'unknown field `machine`');
+    if (s.machine !== machine) throw new TransportError('not_found', `no session ${s.id} there`);
+    const found = this.roster.flatMap((m) => m.machines.map((x) => ({ member: m, machine: x }))).find((x) => x.machine.machine_id === machine);
+    if (!found) throw new TransportError('not_found', `no machine ${machine} in this workspace`);
+    if (!found.machine.online) throw new TransportError('unavailable', `${found.machine.name} is offline`);
+    const view = found.machine.grants_for_you;
+    if (!view || view.conversations === undefined || view.conversations === null) {
+      throw new TransportError('unavailable', 'that machine runs an older smurg that does not show its agents\' conversations to other members: update smurg there (smurg 0.9.3 or later)');
+    }
+    if (view.own) return { own: true };
+    const name = found.machine.name;
+    if (!view.conversations) throw new TransportError('forbidden', `the owner of ${name} does not share the conversations of its agents with other members (the setting share_conversations is off there; smurg settings --share-conversations on opens it)`);
+    const you = this.roster.find((m) => m.you);
+    if (op === 'session.prompt' && view.grant.role !== 'agent') {
+      throw new TransportError('forbidden', `writing a prompt to an agent on ${name} needs the agent role there; you have ${view.grant.role}. The owner of ${name} can allow it with: smurg grant ${you?.name ?? '<member>'} --role agent`);
+    }
+    return { from: { user_id: you?.user_id ?? 'u_you', name: you?.name ?? 'you' }, own: false };
+  }
+
   private conversationOp(op: OpName, params: Record<string, unknown>): unknown {
     if (this.options.older || this.options.api1 || this.options.api2) throw new TransportError('unknown_op', `unknown op ${op}`);
     const sessionId = String(params['session']);
+    const at = this.conversationAt(op, params, this.findSession(sessionId));
     const c = this.conversationOf(sessionId);
     const prompts = (): AppPrompt[] => c.prompts.map((p) => ({ ...p }));
     if (op === 'session.prompt') {
@@ -1204,7 +1250,7 @@ export class MockTransport extends BaseTransport {
       if (c.prompts.filter((p) => p.delivered_ms == null).length >= PROMPTS_WAITING_MAX) {
         throw new TransportError('conflict', `${PROMPTS_WAITING_MAX} prompts wait for this session already; take one back or wait until it took them`);
       }
-      c.prompts.push({ id: c.nextPrompt++, text, at_ms: Date.now() });
+      c.prompts.push({ id: c.nextPrompt++, text, at_ms: Date.now(), ...(at.from ? { from: at.from } : {}) });
       while (c.prompts.length > PROMPTS_KEEP) c.prompts.shift();
       // dev:mock: one that listens takes it soon; one that does not (a registered Antigravity) at the end of a turn.
       if (this.options.live && c.listens) setTimeout(() => this.deliverPrompts(sessionId), PROMPT_HANDOVER_MS);
@@ -1215,6 +1261,7 @@ export class MockTransport extends BaseTransport {
       const p = c.prompts.find((x) => x.id === id);
       if (!p) throw new TransportError('not_found', `no prompt ${id}`);
       if (p.delivered_ms != null) throw new TransportError('conflict', 'that prompt was handed over already');
+      if (!at.own && p.from?.user_id !== at.from?.user_id) throw new TransportError('forbidden', 'only who wrote a prompt, or the owner of this computer, can take it back');
       c.prompts = c.prompts.filter((x) => x !== p);
       return { prompts: prompts(), listens: c.listens };
     }

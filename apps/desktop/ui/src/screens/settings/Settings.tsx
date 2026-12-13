@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { isInviteLink, thisMachineName } from '../../api/adapters.ts';
 import { AGENT_NAME, agentsOf, hasAgents } from '../../api/agents.ts';
 import type { AgentKind, Grant, InviteCreateResult, InviteView, LoginStartResult, MachineView, MemberView } from '../../api/generated/index.ts';
-import { INVITE_MAX_DAYS, INVITE_MAX_USES } from '../../api/generated/limits.ts';
+import { API_SHARED, INVITE_MAX_DAYS, INVITE_MAX_USES } from '../../api/generated/limits.ts';
 import { openUrl } from '../../api/open-url.ts';
 import { explainError } from '../../api/refusals.ts';
 import { toTransportError } from '../../api/transport.ts';
@@ -180,9 +180,11 @@ function AgentSwitches({ machineName }: { machineName: string }) {
   const t = useT();
   const autoRegister = useStore(model.status, (s) => s?.auto_register ?? true);
   const approveMessages = useStore(model.status, (s) => s?.approve_messages ?? true);
+  const shareConversations = useStore(model.status, (s) => s?.share_conversations ?? true);
+  const shares = useStore(model.status, (s) => (s?.api ?? 0) >= API_SHARED);
   const status = useStore(model.status);
   const [busy, setBusy] = useState(false);
-  const change = async (params: { auto_register?: boolean; approve_messages?: boolean; default_agent?: AgentKind; default_agent_auto?: boolean }): Promise<void> => {
+  const change = async (params: { auto_register?: boolean; approve_messages?: boolean; share_conversations?: boolean; default_agent?: AgentKind; default_agent_auto?: boolean }): Promise<void> => {
     setBusy(true);
     try {
       await model.setSettings(params);
@@ -199,6 +201,9 @@ function AgentSwitches({ machineName }: { machineName: string }) {
       </h4>
       <SettingSwitch label={t('settings.autoRegisterLabel')} help={t('settings.autoRegisterHelp')} on={autoRegister} disabled={busy} onChange={(on) => void change({ auto_register: on })} />
       <SettingSwitch label={t('settings.approveMessagesLabel')} help={t('settings.approveMessagesHelp')} on={approveMessages} disabled={busy} onChange={(on) => void change({ approve_messages: on })} />
+      {shares && (
+        <SettingSwitch label={t('settings.shareConversationsLabel')} help={t('settings.shareConversationsHelp')} on={shareConversations} disabled={busy} onChange={(on) => void change({ share_conversations: on })} />
+      )}
       {hasAgents(status) && (
         <Field label={t('settings.defaultAgentLabel')} hint={t('settings.defaultAgentHelp')}>
           {(id, describedBy) => {

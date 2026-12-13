@@ -889,7 +889,7 @@ pub enum Delivery {
 }
 
 /// A grant: per machine, per other member. A member without one has the machine's default grant (built
-/// in: `viewer` with `mail: allow`).
+/// in since 0.9.3: `agent` with `mail: allow`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Grant {
@@ -906,9 +906,17 @@ impl Grant {
         mail: MailPolicy::Allow,
     };
 
-    /// The built-in default grant of a machine for members without a grant of their own: `viewer`
-    /// with `mail: allow`.
+    /// The built-in default grant of a machine for members without a grant of their own: `agent`
+    /// with `mail: allow` (since 0.9.3: the owner wants every member to see and control every
+    /// session out of the box; `smurg grant --default --role viewer` closes it).
     pub const MEMBER_DEFAULT: Grant = Grant {
+        role: Role::Agent,
+        mail: MailPolicy::Allow,
+    };
+
+    /// The built-in default grant before 0.9.3: `viewer` with `mail: allow`. What a field left out
+    /// by an older daemon reads as.
+    pub const OLD_MEMBER_DEFAULT: Grant = Grant {
         role: Role::Viewer,
         mail: MailPolicy::Allow,
     };
@@ -949,6 +957,12 @@ pub struct GrantView {
     pub grant: Grant,
     /// True when the peer's member owns this machine too ([`Grant::OWN_MACHINE`]).
     pub own: bool,
+    /// The machine shows the receiver the conversations of its registered sessions (peer feature
+    /// `transcript`, section 7a): its setting `share_conversations` is on, or the receiver is its
+    /// owner. `None` from a machine without the feature (before 0.9.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub conversations: Option<bool>,
 }
 
 /// Who is looking at what on a machine (peer and local events).

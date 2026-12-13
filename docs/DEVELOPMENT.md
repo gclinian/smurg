@@ -160,44 +160,48 @@ checks on what the pages show; they wait for visible conditions with timeouts, n
 
 1. onboarding on a fresh daemon; create the workspace, make and revoke invites, join; both pages show both
    members and both machines online;
-2. a Claude session started from the dialog; a prompt typed into its terminal runs a turn (working, then idle); the
-   teammate watches it read-only at the owner's terminal size, then types into it after the owner gives the agent
-   role in Settings;
-3. mail from B's agent to A's agent held in A's inbox (A first sets Bo back to viewer with `ask`: by default it would be delivered),
+2. a Claude session started from the dialog (A first closes the default with `smurg grant --default --role
+   viewer`: by default Bo could type at once); a prompt typed into its terminal runs a turn (working, then idle);
+   the teammate watches it read-only at the owner's terminal size, then types into it after the owner gives the
+   agent role in Settings;
+3. a Claude Code A started herself (a stand-in, registered with the plugin's hooks): B reads its conversation in
+   his own window through the relay and writes it a prompt; A's window names Bo as its writer; its `Stop` hands it
+   over under the sentence for a member, and B's window says it was handed over;
+4. mail from B's agent to A's agent held in A's inbox (A first sets Bo back to viewer with `ask`: by default it would be delivered),
    allowed once; A's agent is woken and replies; the thread in
    both mail panels;
-4. a task from B's agent held in A's inbox (Bo still has `ask`; "Always allow" is offered), run once in a new
+5. a task from B's agent held in A's inbox (Bo still has `ask`; "Always allow" is offered), run once in a new
    worktree; the worker in both trees;
    the result in B's tasks panel;
-5. "Always allow": B's agent gives A's machine a second task; A answers it with "Always allow" in the inbox; the
+6. "Always allow": B's agent gives A's machine a second task; A answers it with "Always allow" in the inbox; the
    task runs and is done in B's tasks panel, and Bo's row in A's settings then says "Let it through";
-6. the default: in A's settings Bo follows the default again ("Follow the default"; the row says "default"), A sets
+7. the default: in A's settings Bo follows the default again ("Follow the default"; the row says "default"), A sets
    the default to "Ask me" ("Everyone else in the workspace"), Bo's row follows it, and the next mail from B's
    agent waits in A's inbox (A denies it; the CLI opens the default again and sets Bo back to viewer with `ask`);
-7. code mode: B reads A's file as a viewer (no `.env` in the tree), then edits it together with A after the editor
+8. code mode: B reads A's file as a viewer (no `.env` in the tree), then edits it together with A after the editor
    role (both texts, both cursor names, the merged file on disk, a change on disk reaching both editors);
-8. A's daemon stops and starts again: B shows A offline, the terminal and the editor read-only with their notes,
+9. A's daemon stops and starts again: B shows A offline, the terminal and the editor read-only with their notes,
    then back, with the session the restart ended said so. A's page is loaded again: the bridge's owner token is
    new at every start;
-9. a second computer of an existing member: C (Bo's second computer) joins with a fresh invite; its join form says
-   it waits for the owner's approval and counts the seconds; A's inbox shows who asks (name and email), the
-   computer's name, its key (the first 16 hex characters of C's machine id) and no "Always allow"; A allows it
-   once; C enters the workspace, all three pages show `bo-laptop` online, and the invite still has its use;
-10. code mode: B, an editor, opens A's `.claude/settings.json`: read-only with the tool configuration note, typing
+10. a second computer of an existing member: C (Bo's second computer) joins with a fresh invite; its join form says
+    it waits for the owner's approval and counts the seconds; A's inbox shows who asks (name and email), the
+    computer's name, its key (the first 16 hex characters of C's machine id) and no "Always allow"; A allows it
+    once; C enters the workspace, all three pages show `bo-laptop` online, and the invite still has its use;
+11. code mode: B, an editor, opens A's `.claude/settings.json`: read-only with the tool configuration note, typing
     changes nothing, a new file in `.claude` is refused with a notice saying why; `src/app.ts` stays editable and
     B's edit reaches the disk;
-11. held mail: B's agent sends 17 messages to a new agent on A while Bo has `ask` there; A's inbox holds 16, the
+12. held mail: B's agent sends 17 messages to a new agent on A while Bo has `ask` there; A's inbox holds 16, the
     17th is refused, and B's mail panel shows it "Not delivered" with smurg's notice and the plain reason;
-12. a damaged state file: A's daemon stops, its `invites.json` is overwritten with bad JSON, and A starts again;
+13. a damaged state file: A's daemon stops, its `invites.json` is overwritten with bad JSON, and A starts again;
     A's page shows a problems banner (the file set aside as `invites.json.damaged-<time>`, nothing deleted), the
     set-aside file keeps the bad bytes, the members and machines are there with B online, the invites list starts
     empty, and the banner can be dismissed;
-13. the computers of one account: D, a computer of Bo's account in no workspace, lists Bo's other computers on
+14. the computers of one account: D, a computer of Bo's account in no workspace, lists Bo's other computers on
     its welcome page; it opens `bo-box`'s workspace (the top bar says where the window is, with the fingerprint,
     because the computers have the same name here), starts a session there from the dialog and types a prompt
     into it; `bo-box`'s own daemon lists the session and its own window shows what D typed; Bo then blocks D in
     `bo-box`'s Settings, Your computers, and D's window says that the link is lost, why, and offers the way back;
-14. hardening: in every page `Object.prototype` is frozen (a property cannot be added to it) while an object can
+15. hardening: in every page `Object.prototype` is frozen (a property cannot be added to it) while an object can
     still take its own `toString`, and no page raised an uncaught script error in any scenario above.
 
 When a scenario fails, the test prints the end of every daemon's log and the text of every page; the later

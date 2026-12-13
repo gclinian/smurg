@@ -40,12 +40,14 @@ the next release. The model it is held to is [docs/SECURITY-MODEL.md](docs/SECUR
   session that works for another member, and of a session token used from another such session's process, is a
   speed bump (a process started outside the session, or a restarted daemon, gets past it); Claude Code's permission
   rules are the guard.
-- **A member with the `agent` role is trusted like the owner** on that machine: they can type into its terminals
-  and start sessions there.
+- **By default every member has the `agent` role on your computer (since 0.9.3), and a member with it is trusted
+  like the owner** there: they can type into its terminals, write prompts to its agents and start sessions there.
+  Invite only people you would give a shell; `smurg grant --default --role viewer` closes it, on each computer.
 - **A member with the `editor` role changes files the owner will build and run**: build files, package scripts and
   tests cannot be protected.
-- **Every member can watch every terminal** on a machine by default (`viewer`), including whatever secrets appear
-  there.
+- **Every member can watch every terminal** on a machine, whatever their role, including whatever secrets appear
+  there, and read the whole conversation of every agent its owner started in a workspace folder (unless
+  `smurg settings --share-conversations off`).
 - **Mail and tasks from other members are text a model reads**, and by default they reach the owner's own agents,
   which keep the people commands. smurg frames them and the skill warns the agent, and tells it to run commands
   that change trust only on its user's word in the conversation; what the agent then does is governed by that rule
@@ -56,7 +58,7 @@ the next release. The model it is held to is [docs/SECURITY-MODEL.md](docs/SECUR
   seeing the command first; `off` brings the question back. Prompt injection through mail and tasks is not solved
   by smurg.
 - **By default every member can start Claude Code sessions on your computer through tasks**, and give tasks to
-  your running agents (`smurg grant --default --mail ask` closes it for members without a grant of their own;
+  your running agents (`smurg grant --default --role viewer --mail ask` closes it for members without a grant of their own;
   `smurg grant <member> --mail ask` for the others).
 - **Hooks fail open**: when the daemon cannot be reached, Claude Code goes on as if smurg were not there.
 - **The relay sees metadata**: accounts, IP addresses, workspace and machine ids, sizes and timing, never content.

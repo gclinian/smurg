@@ -41,7 +41,7 @@ export const WORKSPACE: WorkspaceInfo = {
 
 const viewerAsk: Grant = { role: 'viewer', mail: 'ask' };
 /** The machine's built-in default grant for members without a grant of their own (`Grant::MEMBER_DEFAULT`). */
-export const MEMBER_DEFAULT: Grant = { role: 'viewer', mail: 'allow' };
+export const MEMBER_DEFAULT: Grant = { role: 'agent', mail: 'allow' };
 /** The machine's default grant after a damaged `grants.json` was set aside (`Grant::CLOSED`). */
 export const CLOSED: Grant = { role: 'viewer', mail: 'ask' };
 
@@ -67,7 +67,7 @@ export function members(): MemberView[] {
           name: 'ian-desktop',
           online: false,
           this_machine: false,
-          grants_for_you: { machine: M.ianDesktop, grant: { role: 'agent', mail: 'allow' }, own: true },
+          grants_for_you: { machine: M.ianDesktop, grant: { role: 'agent', mail: 'allow' }, own: true, conversations: true },
         },
       ],
     },
@@ -85,7 +85,7 @@ export function members(): MemberView[] {
           name: 'mei-mbp',
           online: true,
           this_machine: false,
-          grants_for_you: { machine: M.mei, grant: { role: 'agent', mail: 'allow' }, own: false },
+          grants_for_you: { machine: M.mei, grant: { role: 'agent', mail: 'allow' }, own: false, conversations: true },
         },
       ],
     },
@@ -103,7 +103,7 @@ export function members(): MemberView[] {
           name: 'ravi-linux',
           online: true,
           this_machine: false,
-          grants_for_you: { machine: M.ravi, grant: viewerAsk, own: false },
+          grants_for_you: { machine: M.ravi, grant: viewerAsk, own: false, conversations: true },
         },
       ],
     },

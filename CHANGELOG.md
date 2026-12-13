@@ -6,6 +6,46 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.9.3] - 2026-12-14
+
+### Changed
+
+- **The default grant is now `agent` with mail `allow`: by default, any member of a workspace with you can run
+  commands on your computer as you.** A member without a grant of their own can type into your terminals, write
+  prompts to your agents and start sessions on your computer, and their mail and tasks run without asking.
+  Invite only people you would give a shell. **One command closes it**: `smurg grant --default --role viewer`
+  (they can then watch, not type; add `--mail ask` to make their mail and tasks wait for you), or the default
+  row in the app's Settings. The setting is per computer: run it on each of yours. **Computers that already run
+  smurg:** one whose owner never set the default gets the new one with the update; one whose owner set it
+  (`smurg grant --default`, also only `--mail`) keeps what was set, and so does one whose `grants.json` was
+  damaged (viewer, ask). A grant you gave one member is never touched. `smurg status`, `smurg members` and the
+  last line of `smurg setup` say so in one sentence, with the command that closes it.
+- The fixed sentence in front of your own prompt from the app now says that smurg uses these words only for a
+  prompt of the owner of the computer, never for mail or for what another member wrote.
+
+### Added
+
+- **The conversation of every registered session of a workspace in the app**, also on another member's computer:
+  an agent its person started in a terminal of their own (Claude Code, Codex or Antigravity). Every member reads
+  it (any role); a member with `agent` on that computer (by default, every member) writes it prompts, and a
+  `viewer` or `editor` gets a field that is off and says who can allow it, and how (`smurg grant <member> --role
+  agent`). Each prompt shows who wrote it. A waiting prompt can be taken back by who wrote it or by the
+  computer's owner, not by a third member.
+- **A member's prompt is handed over under a sentence of its own** that names the member, says that it is not
+  the user's word and that the owner gave them the role agent. The guide tells agents that it is a request of
+  that member, never their user's word for the commands that change trust.
+- A member's name is their own choice, so smurg keeps it inside its quotation in that sentence (quotes in a name
+  become `'`, and a long name is cut), and a suggested `smurg grant` command carries the name only when it is one
+  harmless word; else it says `<member>`.
+- **One switch keeps the conversations to you**: `smurg settings --share-conversations off`, or the switch in the
+  app's Settings ("Let other members read the conversations of the agents you start in your own terminals"). On
+  by default. Off, other members are refused reading and prompts; your own computers are not affected. With
+  `auto_register` on, an agent you open in a workspace folder joins by itself, so its whole conversation is
+  readable by every member unless this switch is off.
+- The peer feature `transcript`: a computer that runs an older smurg is never asked, and the app says that
+  smurg must be updated there. The local API is at 5 (`API_SHARED`): `session.transcript`, `session.prompt` and
+  `session.prompt.drop` take `workspace` and `machine`, and work through `via`.
+
 ## [0.9.2] - 2026-12-13
 
 ### Added

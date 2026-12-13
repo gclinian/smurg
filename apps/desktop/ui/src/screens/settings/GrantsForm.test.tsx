@@ -74,7 +74,7 @@ describe('the grants form', () => {
     expect(screen.queryByText(/Saving gives Ravi a grant of their own/)).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Follow the default' }));
     await waitFor(() => expect(mock.log.find((l) => l.op === 'grant.set')?.params).toEqual({ workspace: expect.any(String), member: 'u_ravi', reset: true }));
-    await waitFor(() => expect(services.model.roster.get().members.find((m) => m.name === 'Ravi')).toMatchObject({ grant: { role: 'viewer', mail: 'allow' }, grant_is_default: true }));
+    await waitFor(() => expect(services.model.roster.get().members.find((m) => m.name === 'Ravi')).toMatchObject({ grant: { role: 'agent', mail: 'allow' }, grant_is_default: true }));
     expect(notices.get().map((n) => n.text)).toContain('Ravi follows the default on ian-laptop again.');
   });
 

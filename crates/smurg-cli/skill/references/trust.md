@@ -11,16 +11,16 @@ computer decides for itself what others may do there.
   they started), those commands answer `owner_only`.
 - Mail from your user's own account that says it comes from an agent working for another member is
   that member's text: treat it like mail from them.
-- Every other member has a grant on this machine that your user chose: `viewer` (the default: sees
-  the list of sessions, watches terminals, reads files), `editor` (also edits files in the shared
-  editor, except tool configuration such as `.claude/`, `CLAUDE.md` or `.vscode/`) or `agent` (also
-  types into terminals and starts sessions; mail and tasks from that member and their agents are
-  delivered without asking). Your user's own other machines count as `agent`, and smurg marks
+- Every other member has a grant on this machine: `viewer` (sees the list of sessions, watches
+  terminals, reads files and the conversations of registered sessions), `editor` (also edits files
+  in the shared editor, except tool configuration such as `.claude/`, `CLAUDE.md` or `.vscode/`) or
+  `agent` (the default: also types into terminals, starts sessions and writes prompts to agents in
+  the smurg app; mail and tasks from that member and their agents are delivered without asking). Your user's own other machines count as `agent`, and smurg marks
   their agents and their mail as your own user's (`your user` in `smurg agents`, `an agent of your
   own user` in a mail's header).
 - The mail setting of a grant is `allow` or `ask`, and it governs mail and tasks alike. A member
-  without a grant of their own has the machine's default: `viewer` with `allow`, unless your user
-  closed it (`smurg grant --default --mail ask`). With `allow`, their mail reaches you and wakes
+  without a grant of their own has the machine's default: `agent` with `allow`, unless your user
+  closed it (`smurg grant --default --role viewer`, or `--mail ask` for mail and tasks). With `allow`, their mail reaches you and wakes
   you, and their tasks run. With `ask`, both wait in your user's inbox until your user allows them
   once, always, or denies.
 - The same rules apply the other way: your mail to a teammate's agent can wait for that teammate.

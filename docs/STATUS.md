@@ -1,6 +1,6 @@
 # Status: what was and was not verified
 
-For version 0.9.2 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
+For version 0.9.3 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
 whose desktop window somebody used. That test found 18 problems; 0.8.2 fixes 15 of them, and what two more rounds
 in the window found ([CHANGELOG.md](../CHANGELOG.md)). If you have 0.8.0 or 0.8.1, replace it: in 0.8.1 the app's
 buttons that ask for a confirmation do nothing (ending a session, revoking an invite, removing someone). If you
@@ -8,13 +8,30 @@ have the app 0.9.0 or 0.9.1, replace it too: it refuses the `smurg` of its own r
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 414 tests pass, none fail, and one is ignored (the relay smoke
+- The Rust workspace (`cargo test --workspace`): 482 tests pass on Linux, none fail, and one is ignored (the relay smoke
   test against a relay that is already running). 34 of them are of the site (smurg.ai: its download links, its
   generator and the installer of the command). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
+- What 0.9.3 adds: the conversation of another member's registered session in the app, and prompts to it
+  (`docs/design/v0.8.0/DESIGN.md`, section 7a, "Other members"); the setting `share_conversations`; `agent` as the
+  default grant. Verified by automated tests on Linux with stand-ins only. In the Rust workspace, with three
+  daemons and the dev relay (`members_read_and_prompt_a_registered_session`): with no grant set, a member types
+  into a terminal; a member reads a registered session and writes it a prompt, the session gets it at its `Stop`
+  under the member's sentence (a prompt of the owner in the same answer keeps the owner's), a third member cannot
+  take it back and its writer can; a `viewer` reads and is refused a prompt with the command that would allow
+  it; a member who loses `agent` loses their waiting prompt; with `share_conversations` off both are refused and
+  the owner's own computer still reads. With the owner's second computer and a hostile peer
+  (`own_machines_read_and_prompt_and_old_peers_are_not_asked`): the second computer reads and prompts with
+  sharing off, under the owner's sentence, and a peer that announces no `transcript` is never asked. One daemon
+  (`default_grant`, `an_earlier_default_is_kept_and_none_follows_the_new_one`): `agent` out of the box, `--role
+  viewer` closes it, a `config.json` with a default the owner set keeps it, one without follows the new default,
+  and a member's own grant is kept. The interface's tests hold the pane against the mock daemon (read, prompt,
+  the author's name, Take back, the notes for an older smurg here and there and for the setting off), and one
+  end-to-end scenario holds it between two real daemons (below). Not tried: the real Claude Code, Codex or
+  Antigravity with a member's prompt, the real desktop window, two real computers.
 - What 0.9.2 adds: the desktop app for Windows, an installer (NSIS) for the current user that carries
   `smurg.exe` ([DESIGN.md](design/v0.8.0/DESIGN.md), section 11a, step 3). It was verified only by automated
   checks on GitHub's `windows-2025` runner. The app's shell builds, passes clippy and passes its tests there (CI's
@@ -191,34 +208,36 @@ Verified
 - The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), one run of the 247 tests of 0.8.2, of which 245 pass
   (the two Linux-only tests are not built there; the site's tests came later), and on GitHub's `macos-15` runner in CI for each release.
 - CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1, 0.8.2, 0.8.3, 0.8.4).
-- The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 182 pass, in 27
+- The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 297 pass, in 33
   files.
 - The Tauri shell (`cargo test` in `apps/desktop/src-tauri`): 29 tests pass, and clippy is clean. No window was
   opened.
-- End to end (`pnpm check:e2e`, [docs/DEVELOPMENT.md](DEVELOPMENT.md#the-end-to-end-tests)): 11 scenarios
-  against a dev relay and real daemons (two, then three) with the stand-in for Claude Code, and the built
-  interface in headless system Chrome, one page per daemon. All of them pass:
+- End to end (`pnpm check:e2e`, [docs/DEVELOPMENT.md](DEVELOPMENT.md#the-end-to-end-tests)): 15 scenarios
+  against a dev relay and real daemons (two, then three, then four) with the stand-in for Claude Code, and the
+  built interface in headless system Chrome, one page per daemon. All of them pass, among them:
   1. onboarding: a fresh daemon shows the welcome; after create, invite and join both pages show the same members
      and machines, online;
   2. a Claude session: started from the dialog, a typed prompt runs a turn; B watches read-only, then types with
-     the agent role;
-  3. mail: B's agent asks A's agent; A allows it once from the inbox; A's agent answers; both mail panels show the
+     the agent role (after A closed the default with `smurg grant --default --role viewer`);
+  3. a Claude Code A started herself: B reads its conversation in his own window and writes it a prompt; A's
+     window names B as its writer; it gets the prompt at its `Stop` under the sentence for a member (0.9.3);
+  4. mail: B's agent asks A's agent; A allows it once from the inbox; A's agent answers; both mail panels show the
      thread;
-  4. a task: B's agent gives A's machine a task in a new worktree; A runs it from the inbox; the result reaches B's
+  5. a task: B's agent gives A's machine a task in a new worktree; A runs it from the inbox; the result reaches B's
      tasks panel;
-  5. code mode: B reads A's file as a viewer; with the editor role both type in it, see each other, and the file on
+  6. code mode: B reads A's file as a viewer; with the editor role both type in it, see each other, and the file on
      disk merges; a change on disk reaches both;
-  6. A's daemon stops: B shows A offline and its terminal and editor read-only; after the restart they recover and
+  7. A's daemon stops: B shows A offline and its terminal and editor read-only; after the restart they recover and
      the ended session is said so;
-  7. a second computer of an existing member: the join form waits for the owner's approval; the owner sees who,
+  8. a second computer of an existing member: the join form waits for the owner's approval; the owner sees who,
      which computer and its key, and allows it in the inbox; no invite use is taken;
-  8. code mode: an editor changes a normal file but not tool configuration (`.claude/settings.json`); the page says
+  9. code mode: an editor changes a normal file but not tool configuration (`.claude/settings.json`); the page says
      why;
-  9. held mail: a member without the agent role has at most 16 messages waiting; the 17th is refused and B's page
-     says why;
-  10. a damaged state file: after A's daemon restarts, A's page lists it as set aside, nothing deleted, and the
+  10. held mail: a member without the agent role has at most 16 messages waiting; the 17th is refused and B's page
+      says why;
+  11. a damaged state file: after A's daemon restarts, A's page lists it as set aside, nothing deleted, and the
       workspace still works;
-  11. hardening: every page ran with `Object.prototype` frozen, and no page raised a script error.
+  12. hardening: every page ran with `Object.prototype` frozen, and no page raised a script error.
 - A release build on Linux x64, made the way the release workflow makes it: the `.deb` and the `.AppImage` each
   contain a `smurg` that says its version. The packages were not installed, and the app in them was not started.
 - A release build on macOS (Apple silicon): `smurg.app` with an ad hoc signature and the `.dmg`. The app was

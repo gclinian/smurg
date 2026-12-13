@@ -10,6 +10,7 @@ import { MockTransport } from '../api/mock/mock-transport.ts';
 import { notices } from '../state/notices.ts';
 import { withApp } from '../testing/render.tsx';
 import { TerminalPane } from './TerminalPane.tsx';
+import { shellWord } from './TranscriptPane.tsx';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -178,6 +179,83 @@ describe('a registered session on this computer', () => {
   });
 });
 
+/** A registered session of `machine`, with a short conversation, and that machine's view of this person. */
+function remoteSession(mock: MockTransport, machine: MachineId, id: string, view?: { conversations?: boolean | undefined; role?: 'viewer' | 'editor' | 'agent' }): string {
+  mock.sessions[machine] = [{ ...own(mock), id, machine, name: 'own-run' }];
+  const c = mock.conversationOf(id);
+  c.lines = [{ kind: 'user', text: 'Look at the login form' }, { kind: 'assistant', text: 'The form posts twice.' }];
+  const entry = mock.roster.flatMap((m) => m.machines).find((x) => x.machine_id === machine);
+  if (entry?.grants_for_you && view) {
+    if ('conversations' in view) entry.grants_for_you.conversations = view.conversations;
+    if (view.role) entry.grants_for_you.grant = { ...entry.grants_for_you.grant, role: view.role };
+  }
+  return id;
+}
+
+describe('a registered session on another computer that serves its conversation', () => {
+  it('a teammate with the agent role there: reads it and writes prompts, asked through that computer', async () => {
+    const user = userEvent.setup();
+    const mock = new MockTransport();
+    const id = remoteSession(mock, M.mei, 's_2b00000000000009');
+    await openPane(mock, M.mei, id);
+    const feed = screen.getByRole('log', { name: /Conversation of mei-mbp\/own-run/ });
+    await within(feed).findByText('The form posts twice.');
+    expect(mock.log.find((l) => l.op === 'session.transcript')?.params).toMatchObject({ session: id, machine: M.mei, workspace: expect.any(String) });
+    expect(screen.getByText(/What this Claude Code of Mei says and does, read from its conversation record on mei-mbp/)).toBeTruthy();
+    expect(field().disabled).toBe(false);
+    await user.click(field());
+    await user.keyboard('Check the submit handler{Enter}');
+    await waitFor(() => expect(mock.log.filter((l) => l.op === 'session.prompt').map((l) => l.params)).toEqual([{ session: id, text: 'Check the submit handler', machine: M.mei, workspace: expect.any(String) }]));
+    // Written by this person: no name on it, and they can take it back.
+    const card = (await screen.findByText('Check the submit handler')).closest('.tr-app') as HTMLElement;
+    expect(within(card).getByText('From the smurg app')).toBeTruthy();
+    expect((within(card).getByRole('button', { name: 'Take back' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('names who wrote a prompt when it was not this person; only the writer or the owner takes one back', async () => {
+    const mock = new MockTransport();
+    const id = remoteSession(mock, M.mei, 's_2b0000000000000a');
+    const c = mock.conversationOf(id);
+    c.prompts.push({ id: c.nextPrompt++, text: 'from the owner', at_ms: Date.now() }, { id: c.nextPrompt++, text: 'from Ravi', at_ms: Date.now() + 1, from: { user_id: 'u_ravi', name: 'Ravi' } });
+    await openPane(mock, M.mei, id);
+    const owner = (await screen.findByText('from the owner')).closest('.tr-app') as HTMLElement;
+    expect(within(owner).getByText('Mei, in the smurg app')).toBeTruthy();
+    expect((within(owner).getByRole('button', { name: 'Take back' }) as HTMLButtonElement).disabled).toBe(true);
+    const ravi = screen.getByText('from Ravi').closest('.tr-app') as HTMLElement;
+    expect(within(ravi).getByText('Ravi, in the smurg app')).toBeTruthy();
+    expect((within(ravi).getByRole('button', { name: 'Take back' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('on this computer, a member’s prompt carries their name and the owner can take it back', async () => {
+    const mock = new MockTransport();
+    const c = mock.conversationOf(OWN_SESSION);
+    c.prompts.push({ id: c.nextPrompt++, text: 'from Mei', at_ms: Date.now(), from: { user_id: 'u_mei', name: 'Mei' } });
+    await openPane(mock, M.ianLaptop, OWN_SESSION);
+    const card = (await screen.findByText('from Mei')).closest('.tr-app') as HTMLElement;
+    expect(within(card).getByText('Mei, in the smurg app')).toBeTruthy();
+    expect((within(card).getByRole('button', { name: 'Take back' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('a viewer there reads it; the field is off and says who can allow it and how', async () => {
+    const mock = new MockTransport();
+    const id = remoteSession(mock, M.ravi, 's_3c00000000000001');
+    await openPane(mock, M.ravi, id);
+    await screen.findByText('The form posts twice.');
+    expect(field().disabled).toBe(true);
+    expect(screen.getByText('Only members with the agent role on ravi-linux can write to it. Ravi can allow it with: smurg grant Ian --role agent')).toBeTruthy();
+  });
+
+  it('another computer of this person: reads and writes like here', async () => {
+    const mock = new MockTransport();
+    mock.setMachineOnline(M.ianDesktop, true);
+    const id = remoteSession(mock, M.ianDesktop, 's_4d00000000000001');
+    await openPane(mock, M.ianDesktop, id);
+    await screen.findByText('The form posts twice.');
+    expect(field().disabled).toBe(false);
+    expect(screen.getByText(/read from its conversation record\. What you write here is handed to it as your next prompt/)).toBeTruthy();
+  });
+});
+
 describe('where its conversation cannot be shown', () => {
   // xterm.js asks for matchMedia (device pixel ratio), which jsdom lacks.
   const stubMatchMedia = (): void => {
@@ -194,22 +272,53 @@ describe('where its conversation cannot be shown', () => {
     expect(mock.log.some((l) => l.op === 'session.transcript')).toBe(false);
   });
 
-  it('on another computer of the same person: says to open that computer', async () => {
+  it('on another computer of the same person with an older smurg: says to open that computer', async () => {
     stubMatchMedia();
     const mock = new MockTransport();
     mock.setMachineOnline(M.ianDesktop, true);
-    mock.sessions[M.ianDesktop] = [{ ...own(mock), id: 's_4d00000000000001', machine: M.ianDesktop, name: 'night-run' }];
-    await openPane(mock, M.ianDesktop, 's_4d00000000000001');
+    const id = remoteSession(mock, M.ianDesktop, 's_4d00000000000001', { conversations: undefined });
+    await openPane(mock, M.ianDesktop, id);
     expect(await screen.findByText(/runs on ian-desktop, another computer of yours.*open ian-desktop in the computer picker/)).toBeTruthy();
     expect(screen.queryByRole('log')).toBeNull();
   });
 
-  it('a teammate’s: says only that it has no terminal here', async () => {
+  it('a teammate’s computer with an older smurg: says that smurg must be updated there, and asks nothing', async () => {
     stubMatchMedia();
     const mock = new MockTransport();
-    mock.sessions[M.mei] = [{ ...own(mock), id: 's_2b00000000000009', machine: M.mei, name: 'own-run' }];
-    await openPane(mock, M.mei, 's_2b00000000000009');
+    const id = remoteSession(mock, M.mei, 's_2b00000000000009', { conversations: undefined });
+    await openPane(mock, M.mei, id);
     const note = await screen.findByText(/^Mei started this Claude Code in a terminal of their own/);
-    expect(note.textContent).not.toMatch(/Update smurg|computer picker/);
+    expect(note.textContent).toMatch(/mei-mbp runs an older smurg .* smurg must be updated there\.$/);
+    expect(mock.log.some((l) => l.op === 'session.transcript')).toBe(false);
+  });
+
+  it('a teammate who does not share conversations: names the setting, and asks nothing', async () => {
+    stubMatchMedia();
+    const mock = new MockTransport();
+    const id = remoteSession(mock, M.mei, 's_2b00000000000009', { conversations: false });
+    await openPane(mock, M.mei, id);
+    const note = await screen.findByText(/^Mei started this Claude Code in a terminal of their own/);
+    expect(note.textContent).toMatch(/the setting share_conversations is off there/);
+    expect(mock.log.some((l) => l.op === 'session.transcript')).toBe(false);
+  });
+
+  it('a teammate’s, while this computer runs smurg 0.9.2: says to update smurg here', async () => {
+    stubMatchMedia();
+    const mock = new MockTransport({ api4: true });
+    const id = remoteSession(mock, M.mei, 's_2b00000000000009');
+    await openPane(mock, M.mei, id);
+    const note = await screen.findByText(/^Mei started this Claude Code in a terminal of their own/);
+    expect(note.textContent).toMatch(/Update smurg on this computer/);
+  });
+});
+
+describe('a member name in a suggested command', () => {
+  it('goes in only as one harmless word', () => {
+    expect(shellWord('Bo')).toBe('Bo');
+    expect(shellWord('王小明')).toBe('王小明');
+    expect(shellWord('Bo Lee')).toBe('"Bo Lee"');
+    for (const bad of ['Bo; rm -rf ~', '$(id)', 'Bo"x', 'a`b`', '-reset', 'Bo\tLee', '', '  ', 'a|b', 'a&b', 'a>b']) {
+      expect(shellWord(bad), bad).toBe('<member>');
+    }
   });
 });

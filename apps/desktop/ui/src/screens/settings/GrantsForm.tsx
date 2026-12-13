@@ -3,6 +3,7 @@
 // (grant.set and grant.default change only the fields given).
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import type { Grant, MailPolicy, MemberView, Role } from '../../api/generated/index.ts';
+import { API_SHARED } from '../../api/generated/limits.ts';
 import { toTransportError } from '../../api/transport.ts';
 import { useApp } from '../../app/context.tsx';
 import { useT, type Key } from '../../i18n/i18n.ts';
@@ -21,10 +22,11 @@ const MAIL: readonly { value: MailPolicy; label: Key; explain: Key }[] = [
   { value: 'allow', label: 'grant.mailAllow', explain: 'grant.mailAllowExplain' },
 ];
 
-/** The default grant is never `agent`: typing into terminals needs a grant per member. */
+/** The default grant: `agent` out of the box since 0.9.3 (every member may type here); `viewer` closes it. */
 const DEFAULT_ROLES: readonly { value: Role; label: Key; explain: Key }[] = [
   { value: 'viewer', label: 'grant.roleViewer', explain: 'grant.defaultViewerExplain' },
   { value: 'editor', label: 'grant.roleEditor', explain: 'grant.defaultEditorExplain' },
+  { value: 'agent', label: 'grant.roleAgent', explain: 'grant.defaultAgentExplain' },
 ];
 
 const DEFAULT_MAIL: readonly { value: MailPolicy; label: Key; explain: Key }[] = [
@@ -183,17 +185,19 @@ export function GrantsForm({ member, machineName, older = false }: { member: Mem
   );
 }
 
-/** This machine's default grant for members without a grant of their own (every workspace; never `agent`). */
+/** This machine's default grant for members without a grant of their own (every workspace). */
 export function DefaultGrantForm({ machineName }: { machineName: string }) {
   const { model } = useApp();
   const t = useT();
   const current = useStore(model.roster, (r) => r.defaultGrant);
+  // A daemon before 0.9.3 refuses agent as the default.
+  const agentDefault = useStore(model.status, (s) => (s?.api ?? 0) >= API_SHARED);
   const vars = { machine: machineName };
   if (!current) return null;
   return (
     <GrantChoices
       current={current}
-      roles={DEFAULT_ROLES}
+      roles={agentDefault ? DEFAULT_ROLES : DEFAULT_ROLES.filter((r) => r.value !== 'agent')}
       mails={DEFAULT_MAIL}
       text={{ label: t('grant.defaultFormLabel', vars), roleLegend: t('grant.defaultRoleLegend'), mailLegend: t('grant.defaultMailLegend'), saved: t('grant.defaultSaved', vars), vars }}
       onSave={(change) => model.setDefaultGrant(change)}

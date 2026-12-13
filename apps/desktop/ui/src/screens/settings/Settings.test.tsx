@@ -112,7 +112,7 @@ describe('settings: invites and removals (the owner’s machine)', () => {
 });
 
 describe('settings: the default grant', () => {
-  it('shows everyone else first, sets the default without the agent role, and marks members who follow it', async () => {
+  it('shows everyone else first, agent out of the box, closes it with viewer, and marks members who follow it', async () => {
     const user = userEvent.setup();
     const { renderApp, mock, services } = await withApp();
     renderApp(<Settings />);
@@ -129,12 +129,14 @@ describe('settings: the default grant', () => {
     const form = screen.getByRole('form', { name: 'Default grant on ian-laptop' });
     expect(screen.getByText(/Members you did not set a grant for get this on ian-laptop, in every workspace/)).toBeTruthy();
     const roles = within(form).getByRole('group', { name: 'What everyone else may do here' });
-    expect(within(roles).queryByRole('radio', { name: /Agent/ })).toBeNull();
+    expect(within(roles).getByRole('radio', { name: /Agent/ })).toHaveProperty('checked', true);
+    expect(within(roles).getByText(/Invite only people you would let use this computer as you/)).toBeTruthy();
     const mail = within(form).getByRole('group', { name: 'Mail and tasks from everyone else and their agents' });
     expect(within(mail).getByRole('radio', { name: /Let it through/ })).toHaveProperty('checked', true);
+    await user.click(within(roles).getByRole('radio', { name: /Viewer/ }));
     await user.click(within(mail).getByRole('radio', { name: /Ask me/ }));
     await user.click(within(form).getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(mock.log.find((l) => l.op === 'grant.default')?.params).toEqual({ mail: 'ask' }));
+    await waitFor(() => expect(mock.log.find((l) => l.op === 'grant.default')?.params).toEqual({ role: 'viewer', mail: 'ask' }));
     await said('Saved the default grant on ian-laptop.');
     expect(services.model.roster.get().members.find((m) => m.name === 'Sofia')?.grant).toEqual({ role: 'viewer', mail: 'ask' });
   });
@@ -155,6 +157,24 @@ describe('settings: the default grant', () => {
 });
 
 describe('settings: the agents on this computer', () => {
+  it('turns the sharing of conversations with other members off; a daemon before 0.9.3 shows no such switch', async () => {
+    const user = userEvent.setup();
+    const { renderApp, mock, services } = await withApp();
+    const view = renderApp(<Settings />);
+    const share = screen.getByRole('switch', { name: 'Let other members read the conversations of the agents you start in your own terminals' });
+    expect(share).toHaveProperty('checked', true);
+    await user.click(share);
+    await waitFor(() => expect(mock.log.find((l) => l.op === 'settings.set')?.params).toEqual({ share_conversations: false }));
+    await waitFor(() => expect(share).toHaveProperty('checked', false));
+    expect(services.model.status.get()?.share_conversations).toBe(false);
+    expect(mock.shareConversations).toBe(false);
+    view.unmount();
+    const old = await withApp(new MockTransport({ api4: true }));
+    old.renderApp(<Settings />);
+    expect(screen.getByText('Agents on ian-laptop')).toBeTruthy();
+    expect(screen.queryByRole('switch', { name: /read the conversations/ })).toBeNull();
+  });
+
   it('turns self-registration and the approval of messages off and on', async () => {
     const user = userEvent.setup();
     const { renderApp, mock, services } = await withApp();
@@ -234,9 +254,9 @@ describe('settings: a refused change keeps the old value', () => {
     await user.click(within(mail).getByRole('radio', { name: /Ask me/ }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await said('Could not save: config.json could not be written');
-    expect(services.model.roster.get().defaultGrant).toEqual({ role: 'viewer', mail: 'allow' });
+    expect(services.model.roster.get().defaultGrant).toEqual({ role: 'agent', mail: 'allow' });
     expect(row.textContent).toContain('Let it through');
-    expect(services.model.roster.get().members.find((m) => m.name === 'Sofia')?.grant).toEqual({ role: 'viewer', mail: 'allow' });
+    expect(services.model.roster.get().members.find((m) => m.name === 'Sofia')?.grant).toEqual({ role: 'agent', mail: 'allow' });
   });
 });
 

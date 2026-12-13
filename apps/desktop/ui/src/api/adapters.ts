@@ -1,6 +1,7 @@
 // Small local work-arounds where the generated contract does not (yet) say what the app needs. Each one is listed
 // in the hand-off report so the contract can be fixed; when it is, the adapter goes.
-import type { MachineId, MachineView, MemberView, Role, SessionInfo } from './generated/index.ts';
+import type { GrantView, MachineId, MachineView, MemberView, Role, SessionInfo } from './generated/index.ts';
+import { API_SHARED, API_TRANSCRIPT } from './generated/limits.ts';
 
 /**
  * GAP: the contract does not define the `smurg://` link form. Accepted here:
@@ -77,6 +78,35 @@ export function canType(members: readonly MemberView[], thisMachine: MachineId |
   // A Claude Code its person started and registered: smurg has no terminal of it to type into.
   if (session.external) return false;
   return session.status !== 'exited' && roleOn(members, thisMachine, session.machine) === 'agent';
+}
+
+/**
+ * Whether a registered session's conversation (an agent started in its person's own terminal) can be shown here
+ * (DESIGN.md section 7a), and if not, why:
+ *  - `shown`: this computer's smurg reads it, or the computer it runs on serves it to this one (its grant view says
+ *    `conversations`);
+ *  - `update_here`: this computer's daemon is too old for it;
+ *  - `update_there`: the other computer runs a smurg without the peer feature `transcript`;
+ *  - `open_computer`: the same, on another computer of the person's own: it can be opened from the computer list;
+ *  - `not_shared`: the other computer's owner turned `share_conversations` off.
+ */
+export type ConversationAccess = 'shown' | 'update_here' | 'update_there' | 'open_computer' | 'not_shared';
+
+export function conversationAccess(where: { local: boolean; daemonApi: number; view: GrantView | null | undefined; mine: boolean }): ConversationAccess {
+  if (where.local) return where.daemonApi >= API_TRANSCRIPT ? 'shown' : 'update_here';
+  if (where.daemonApi < API_SHARED) return where.mine && where.daemonApi >= API_TRANSCRIPT ? 'open_computer' : 'update_here';
+  const shares = where.view?.conversations;
+  if (shares === true) return 'shown';
+  if (shares === false) return 'not_shared';
+  return where.mine ? 'open_computer' : 'update_there';
+}
+
+/**
+ * Whether this person may write prompts to a registered session on a machine: on this machine always (the owner), on
+ * another one with the agent role there, as for typing into a terminal (DESIGN.md section 7a).
+ */
+export function mayPrompt(members: readonly MemberView[], thisMachine: MachineId | null, machine: MachineId): boolean {
+  return roleOn(members, thisMachine, machine) === 'agent';
 }
 
 /** The agent address of a session: `<machine name>/<session name>` (DESIGN.md section 8). */

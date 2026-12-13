@@ -17,4 +17,10 @@ grant: Grant,
 /**
  * True when the peer's member owns this machine too ([`Grant::OWN_MACHINE`]).
  */
-own: boolean, };
+own: boolean, 
+/**
+ * The machine shows the receiver the conversations of its registered sessions (peer feature
+ * `transcript`, section 7a): its setting `share_conversations` is on, or the receiver is its
+ * owner. `None` from a machine without the feature (before 0.9.3).
+ */
+conversations?: boolean, };
