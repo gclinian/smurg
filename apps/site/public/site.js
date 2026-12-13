@@ -1,6 +1,6 @@
 // smurg.ai: the two things the page does when scripts run. Without them every download is still listed.
-//  1. The first button offers the file for the visitor's system (the buttons and their notes are all in the
-//     page, hidden; this shows the one that fits).
+//  1. The first button offers the file for the visitor's system, and the one line is the one for that system
+//     (the buttons, their notes and both lines are all in the page, hidden; this shows the ones that fit).
 //  2. Each command gets a Copy button.
 //  3. The picture that moves gets a button that stops it and starts it again.
 // The page's policy requires Trusted Types and allows none, so nothing here writes HTML: only text and attributes.
@@ -21,7 +21,9 @@
   }
 
   function show(system) {
-    var groups = [document.getElementById('get'), document.getElementById('get-note')];
+    var groups = ['get', 'get-note', 'cli-cmd', 'cli-note'].map(function (id) {
+      return document.getElementById(id);
+    });
     for (var g = 0; g < groups.length; g++) {
       var group = groups[g];
       if (!group) continue;
@@ -30,7 +32,8 @@
       for (var i = 0; i < options.length; i++) {
         if (options[i].getAttribute('data-for') === system) has = true;
       }
-      // A system with a note and no button of its own (Windows, a phone) keeps the plain button.
+      // A system with nothing of its own in a group keeps the plain one (a phone has a note and no button;
+      // only Windows has an install line of its own).
       var want = has ? system : 'any';
       for (var j = 0; j < options.length; j++) {
         options[j].hidden = options[j].getAttribute('data-for') !== want;

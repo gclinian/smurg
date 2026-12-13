@@ -7,6 +7,10 @@
 <p align="center"><b>給團隊和 AI agent 用的即時協作工作區。</b></p>
 
 <p align="center">
+  支援 <b>Claude Code</b>、<b>Codex</b> 和 <b>Antigravity</b> · 可在 <b>macOS</b>、<b>Linux</b> 和 <b>Windows</b> 上使用
+</p>
+
+<p align="center">
   <a href="https://smurg.ai/zh-TW/">smurg.ai</a> ·
   <a href="#安裝">安裝</a> ·
   <a href="docs/zh-TW/HOW-IT-WORKS.md">運作方式</a> ·

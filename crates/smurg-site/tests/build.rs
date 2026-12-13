@@ -98,7 +98,8 @@ fn the_site_of_this_checkout_builds() {
         assert!(at("install.sh | sh</code>") < at("id=\"together\""));
         assert!(at("id=\"together\"") < at("id=\"features\""));
         assert_eq!(page.matches("<svg class=\"dg ").count(), 2);
-        assert_eq!(page.matches("install.sh | sh</code>").count(), 1);
+        // The line for macOS and Linux: once as the one line, once in the note a Windows computer gets.
+        assert_eq!(page.matches("install.sh | sh</code>").count(), 2);
         assert!(!page.contains("demo"), "the recording is back");
     }
     assert!(en.contains("<link rel=\"canonical\" href=\"https://smurg.ai/\">"));
@@ -118,14 +119,20 @@ fn the_site_of_this_checkout_builds() {
 
     // What the pages must say plainly, whatever else changes.
     assert!(en.contains("not affiliated with Anthropic"));
-    // Windows has the app and the command, and both pages say that it is new there and little tested.
-    assert!(en.contains("Windows is new and little tested: "));
-    assert!(en.contains("Windows, new and little tested: "));
+    // The pages name the agents and the systems smurg works with, under the first sentence.
+    assert!(en.contains("Works with Claude Code, Codex and Antigravity, on macOS, Linux and Windows."));
+    assert!(zh.contains("支援 Claude Code、Codex 和 Antigravity，可在 macOS、Linux 和 Windows 上使用。"));
+    // Windows is offered like the other systems (a button, the one line, a card of its own), and both
+    // pages say that it is new there and little tested.
+    assert!(en.contains("New here, and little tested yet"));
     assert!(!en.contains("There is no Windows version") && !en.contains("only the command"));
-    assert!(zh.contains("與 Anthropic 沒有關係") && zh.contains("Windows 版是新的、測試還不多"));
+    assert!(zh.contains("與 Anthropic 沒有關係") && zh.contains("Windows 版是新的，測試還不多"));
     assert!(!zh.contains("Windows 上只有指令"));
     for page in [&en, &zh] {
+        assert!(page.contains("id=\"download-windows\""));
+        // The one line for Windows and the line of the Windows card.
         assert_eq!(page.matches("install.ps1 | iex</code>").count(), 2);
+        // The first button for a Windows computer and the button of the Windows card.
         assert_eq!(
             page.matches("href=\"/download/smurg-desktop-windows-x64-setup.exe\"")
                 .count(),

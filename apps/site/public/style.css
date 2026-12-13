@@ -311,6 +311,17 @@ html:lang(zh-Hant) .hero-sub {
   line-height: 1.7;
 }
 
+/* which agents and which systems: one line under the sentence */
+
+.hero-works {
+  max-width: 40em;
+  margin: 12px auto 0;
+  color: var(--text);
+  font-size: 1.02rem;
+  font-weight: 600;
+  text-wrap: balance;
+}
+
 /* the one line that installs the command: under the buttons, as large as they are */
 
 .cli {
@@ -349,6 +360,12 @@ html:lang(zh-Hant) .cli-label {
   content: '$ ';
   color: var(--text-3);
   font-weight: 400;
+}
+
+/* a line for PowerShell */
+
+.cmd.cmd-big.cmd-ps pre::before {
+  content: '> ';
 }
 
 .cmd-big .copy {
@@ -919,9 +936,15 @@ html:lang(zh-Hant) .feature h2 {
 
 .downloads {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 20px;
   margin-top: 40px;
+}
+
+@media (max-width: 1180px) {
+  .downloads {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .os {
