@@ -333,6 +333,56 @@ async fn codex_queue(d: &Daemon, thread: &str, note: &str) -> bool {
     }
 }
 
+/// How long `codex --help` may take ([`codex_start_options`]).
+const HELP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The options smurg starts a Codex with, each only when this machine's Codex knows it (its
+/// `--help` names it; an option it does not know would end it at once):
+///
+/// - `--no-daemon`: without it a Codex joins Codex's shared background server when one runs, and
+///   that server, not the Codex in smurg's terminal, runs the conversation's hooks and commands. They
+///   would lack the session's variables (`SMURG_SESSION`, the socket), so the agent could not act as
+///   its session.
+/// - `-c check_for_update_on_startup=false`: no "Update available" menu, which would wait for a key
+///   before the first prompt is read, in a terminal nobody may be watching.
+pub(crate) async fn codex_start_options(d: &Daemon) -> Vec<String> {
+    let mut c = tokio::process::Command::new(&d.cfg.codex_bin);
+    c.arg("--help")
+        .env_clear()
+        .envs(d.agent_command_env())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true);
+    let help = match tokio::time::timeout(HELP_TIMEOUT, c.output()).await {
+        Ok(Ok(o)) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        _ => String::new(),
+    };
+    codex_options_of(&help)
+}
+
+/// [`codex_start_options`] from the text of `codex --help`.
+fn codex_options_of(help: &str) -> Vec<String> {
+    let names = |option: &str| {
+        help.lines().any(|l| {
+            l.trim_start()
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .take_while(|w| w.is_empty() || w.starts_with('-'))
+                .any(|w| w == option)
+        })
+    };
+    let mut out = Vec::new();
+    if names("--no-daemon") {
+        out.push("--no-daemon".to_string());
+    }
+    if names("--config") {
+        out.push("-c".to_string());
+        out.push("check_for_update_on_startup=false".to_string());
+    }
+    out
+}
+
 fn note_if_due(d: &Arc<Daemon>, s: &Arc<Session>) {
     if s.pty.is_detached() {
         tell_registered(d, s);
@@ -472,5 +522,22 @@ mod tests {
         m.info.status = SessionStatus::Idle;
         m.last_input = Some(Instant::now());
         assert!(blocked(&m, q), "a person typed");
+    }
+
+    #[test]
+    fn the_options_a_codex_is_started_with_are_those_its_help_names() {
+        let help = "Usage: codex [OPTIONS] [PROMPT]\n\nOptions:\n  -c, --config <key=value>\n          Override a value\n\
+                    \n      --no-daemon\n          Run without the shared background server\n  -h, --help\n";
+        assert_eq!(
+            codex_options_of(help),
+            ["--no-daemon", "-c", "check_for_update_on_startup=false"]
+        );
+        // An older Codex: neither is passed. A word in a description names no option.
+        assert_eq!(codex_options_of(""), Vec::<String>::new());
+        assert_eq!(
+            codex_options_of("Options:\n  -m, --model <MODEL>\n          See --config and --no-daemon\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(codex_options_of("      --no-daemon\n"), ["--no-daemon"]);
     }
 }

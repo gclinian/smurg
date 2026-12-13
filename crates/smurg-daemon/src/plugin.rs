@@ -189,27 +189,47 @@ pub fn sh_quote(s: &str) -> String {
 }
 
 /// The command line of one hook of Codex or Antigravity: unlike Claude Code's hooks file, theirs has
-/// one shell command line, `<smurg, quoted> hook <event> --agent <agent>`.
-pub fn hook_command(smurg_exe: &str, event: &str, agent: AgentKind) -> String {
-    format!("{} hook {event} --agent {}", sh_quote(smurg_exe), agent.as_str())
+/// one shell command line, `<smurg, quoted> hook <event> --agent <agent>`. With `home` (a state
+/// folder that is not the usual one, [`other_home`]) it starts with `env SMURG_HOME=<home, quoted>`:
+/// a hook does not always run in the environment its agent was started in (Codex's shared
+/// background server runs the hooks of every Codex), and it must reach the daemon that installed it.
+pub fn hook_command(smurg_exe: &str, event: &str, agent: AgentKind, home: Option<&str>) -> String {
+    let home = home
+        .map(|h| format!("env SMURG_HOME={} ", sh_quote(h)))
+        .unwrap_or_default();
+    format!(
+        "{home}{} hook {event} --agent {}",
+        sh_quote(smurg_exe),
+        agent.as_str()
+    )
+}
+
+/// The state folder as a hook's command names it ([`hook_command`]): `None` for the usual one
+/// (`~/.smurg/node`), which a hook finds by itself.
+pub fn other_home(paths: &StatePaths) -> Option<String> {
+    let usual = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(|h| Path::new(&h).join(".smurg").join("node"));
+    (usual.as_deref() != Some(paths.root.as_path())).then(|| paths.root.to_string_lossy().into_owned())
 }
 
 /// The time cap of a Codex or Antigravity hook of `event`, in seconds: `SessionStart` may start the
-/// daemon and register the session, so it has more.
-fn agent_hook_timeout(event: &str) -> u64 {
-    if event == "SessionStart" {
-        20
-    } else {
-        HOOK_TIMEOUT_SECS
+/// daemon and register the session, so it has more. Codex gives `SessionEnd` at most 3 s and warns
+/// about a file that asks for more.
+fn agent_hook_timeout(event: &str, agent: AgentKind) -> u64 {
+    match (event, agent) {
+        ("SessionStart", _) => 20,
+        ("SessionEnd", AgentKind::Codex) => 3,
+        _ => HOOK_TIMEOUT_SECS,
     }
 }
 
 /// One handler of a Codex or Antigravity hooks file.
-fn agent_handler(smurg_exe: &str, event: &str, agent: AgentKind) -> Value {
+fn agent_handler(smurg_exe: &str, event: &str, agent: AgentKind, home: Option<&str>) -> Value {
     json!({
         "type": "command",
-        "command": hook_command(smurg_exe, event, agent),
-        "timeout": agent_hook_timeout(event),
+        "command": hook_command(smurg_exe, event, agent, home),
+        "timeout": agent_hook_timeout(event, agent),
     })
 }
 
@@ -237,12 +257,12 @@ pub const AGY_EVENTS: [&str; 5] = [
 const AGY_GROUP: &str = "smurg";
 
 /// Codex's `hooks/hooks.json`: `{"hooks": {"<Event>": [{"hooks": [handler]}]}}`.
-pub fn codex_hooks_json(smurg_exe: &str) -> Value {
+pub fn codex_hooks_json(smurg_exe: &str, home: Option<&str>) -> Value {
     let mut hooks = serde_json::Map::new();
     for ev in CODEX_EVENTS {
         hooks.insert(
             ev.to_string(),
-            json!([{ "hooks": [agent_handler(smurg_exe, ev, AgentKind::Codex)] }]),
+            json!([{ "hooks": [agent_handler(smurg_exe, ev, AgentKind::Codex, home)] }]),
         );
     }
     json!({ "hooks": Value::Object(hooks) })
@@ -250,10 +270,10 @@ pub fn codex_hooks_json(smurg_exe: &str) -> Value {
 
 /// Antigravity's `hooks.json` (at the plugin's root): `{"smurg": {"<Event>": [handler]}}`, and for the
 /// tool events `[{"matcher": "*", "hooks": [handler]}]`.
-pub fn agy_hooks_json(smurg_exe: &str) -> Value {
+pub fn agy_hooks_json(smurg_exe: &str, home: Option<&str>) -> Value {
     let mut group = serde_json::Map::new();
     for ev in AGY_EVENTS {
-        let h = agent_handler(smurg_exe, ev, AgentKind::Antigravity);
+        let h = agent_handler(smurg_exe, ev, AgentKind::Antigravity, home);
         let list = if matches!(ev, "PreToolUse" | "PostToolUse") {
             json!([{ "matcher": "*", "hooks": [h] }])
         } else {
@@ -299,7 +319,7 @@ pub fn agent_skill(skill_stub: &str, smurg_exe: &str) -> String {
 }
 
 /// The files of the Codex marketplace in `market` (`codex-marketplace/`).
-fn codex_files(market: &Path, smurg_exe: &str, skill_stub: &str) -> Vec<PluginFile> {
+fn codex_files(market: &Path, smurg_exe: &str, skill_stub: &str, home: Option<&str>) -> Vec<PluginFile> {
     let marketplace = json!({
         "name": MARKETPLACE_NAME,
         "plugins": [{
@@ -338,7 +358,7 @@ fn codex_files(market: &Path, smurg_exe: &str, skill_stub: &str) -> Vec<PluginFi
         ),
         (
             plugin.join("hooks/hooks.json"),
-            pretty(&codex_hooks_json(smurg_exe)),
+            pretty(&codex_hooks_json(smurg_exe, home)),
             FILE_MODE,
         ),
         (
@@ -350,7 +370,7 @@ fn codex_files(market: &Path, smurg_exe: &str, skill_stub: &str) -> Vec<PluginFi
 }
 
 /// The files of the Antigravity plugin in `dir` (`agy-plugin/`).
-fn agy_files(dir: &Path, smurg_exe: &str, skill_stub: &str) -> Vec<PluginFile> {
+fn agy_files(dir: &Path, smurg_exe: &str, skill_stub: &str, home: Option<&str>) -> Vec<PluginFile> {
     let manifest = json!({
         "name": "smurg",
         "version": env!("CARGO_PKG_VERSION"),
@@ -360,7 +380,7 @@ fn agy_files(dir: &Path, smurg_exe: &str, skill_stub: &str) -> Vec<PluginFile> {
         (dir.join("plugin.json"), pretty(&manifest), FILE_MODE),
         (
             dir.join("hooks.json"),
-            pretty(&agy_hooks_json(smurg_exe)),
+            pretty(&agy_hooks_json(smurg_exe, home)),
             FILE_MODE,
         ),
         (
@@ -382,12 +402,22 @@ fn write_files(files: Vec<PluginFile>) -> std::io::Result<()> {
 /// Writes `codex-marketplace/` for Codex (`codex plugin marketplace add` takes it; Codex copies the
 /// plugin when it installs it).
 pub fn write_codex_marketplace(paths: &StatePaths, smurg_exe: &str, skill_stub: &str) -> std::io::Result<()> {
-    write_files(codex_files(&paths.codex_marketplace(), smurg_exe, skill_stub))
+    write_files(codex_files(
+        &paths.codex_marketplace(),
+        smurg_exe,
+        skill_stub,
+        other_home(paths).as_deref(),
+    ))
 }
 
 /// Writes `agy-plugin/` for Antigravity (`agy plugin install` takes it and copies it).
 pub fn write_agy_plugin(paths: &StatePaths, smurg_exe: &str, skill_stub: &str) -> std::io::Result<()> {
-    write_files(agy_files(&paths.agy_plugin(), smurg_exe, skill_stub))
+    write_files(agy_files(
+        &paths.agy_plugin(),
+        smurg_exe,
+        skill_stub,
+        other_home(paths).as_deref(),
+    ))
 }
 
 /// Writes the folder an agent's install command takes ([`StatePaths::agent_install_dir`]).
@@ -449,7 +479,7 @@ mod tests {
     /// command line each, 20 s for `SessionStart` and 5 s for the others.
     #[test]
     fn codex_hooks_have_codex_shape() {
-        let v = codex_hooks_json("/opt/smurg/bin/smurg");
+        let v = codex_hooks_json("/opt/smurg/bin/smurg", None);
         let mut want = serde_json::Map::new();
         for ev in [
             "SessionStart",
@@ -460,7 +490,11 @@ mod tests {
             "Stop",
             "SessionEnd",
         ] {
-            let timeout = if ev == "SessionStart" { 20 } else { 5 };
+            let timeout = match ev {
+                "SessionStart" => 20,
+                "SessionEnd" => 3,
+                _ => 5,
+            };
             want.insert(
                 ev.to_string(),
                 json!([{ "hooks": [{
@@ -477,7 +511,7 @@ mod tests {
     /// `matcher: "*"` groups for the tool events.
     #[test]
     fn agy_hooks_have_antigravity_shape() {
-        let v = agy_hooks_json("/opt/smurg");
+        let v = agy_hooks_json("/opt/smurg", None);
         let h = |ev: &str| {
             json!({
                 "type": "command",
@@ -509,13 +543,30 @@ mod tests {
         std::fs::write(&exe, "#!/bin/sh\nprintf '%s|' \"$0\" \"$@\"\n").unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let exe = exe.to_string_lossy().into_owned();
+        // The same with a state folder of its own: the hook gets it as `SMURG_HOME`.
+        let state = dir.join("state 'x'").to_string_lossy().into_owned();
+        let with_home = hook_command(&exe, "Stop", AgentKind::Codex, Some(&state));
+        let script = "#!/bin/sh\nprintf '%s|' \"$SMURG_HOME\" \"$@\"\n";
+        std::fs::write(dir.join("smurg"), script).unwrap();
+        let o = std::process::Command::new("sh")
+            .args(["-c", &with_home])
+            .env_remove("SMURG_HOME")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            format!("{state}|hook|Stop|--agent|codex|"),
+            "{with_home}"
+        );
+        std::fs::write(dir.join("smurg"), "#!/bin/sh\nprintf '%s|' \"$0\" \"$@\"\n").unwrap();
+        let home = None;
         for (hooks, agent) in [
             (
-                codex_hooks_json(&exe)["hooks"]["Stop"][0]["hooks"][0].clone(),
+                codex_hooks_json(&exe, home)["hooks"]["Stop"][0]["hooks"][0].clone(),
                 "codex",
             ),
             (
-                agy_hooks_json(&exe)["smurg"]["PreToolUse"][0]["hooks"][0].clone(),
+                agy_hooks_json(&exe, home)["smurg"]["PreToolUse"][0]["hooks"][0].clone(),
                 "antigravity",
             ),
         ] {
@@ -545,6 +596,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let paths = StatePaths::new(tmp.path());
         let stub = "---\nname: smurg\ndescription: >-\n  d\n---\n\n# smurg\n\nbody\n";
+        // A state folder that is not the usual one: the hooks name it.
+        let home = other_home(&paths);
+        assert_eq!(home.as_deref(), Some(tmp.path().to_string_lossy().as_ref()));
+        let home = home.as_deref();
         write_codex_marketplace(&paths, "/opt/my smurg/smurg", stub).unwrap();
         write_agy_plugin(&paths, "/opt/smurg", stub).unwrap();
         let read =
@@ -571,7 +626,7 @@ mod tests {
         assert_eq!(m["interface"]["capabilities"], json!([]));
         assert_eq!(
             read(paths.codex_plugin().join("hooks/hooks.json")),
-            codex_hooks_json("/opt/my smurg/smurg")
+            codex_hooks_json("/opt/my smurg/smurg", home)
         );
         let skill = std::fs::read_to_string(paths.codex_plugin().join("skills/smurg/SKILL.md")).unwrap();
         assert_eq!(
@@ -586,7 +641,11 @@ mod tests {
             m,
             json!({"name":"smurg","version":env!("CARGO_PKG_VERSION"),"description":DESCRIPTION})
         );
-        assert_eq!(read(agy.join("hooks.json")), agy_hooks_json("/opt/smurg"));
+        assert_eq!(read(agy.join("hooks.json")), agy_hooks_json("/opt/smurg", home));
+        assert_eq!(
+            hook_command("/opt/smurg", "Stop", AgentKind::Codex, Some("/s/it's")),
+            "env SMURG_HOME='/s/it'\\''s' '/opt/smurg' hook Stop --agent codex"
+        );
         assert!(!agy.join("hooks/hooks.json").exists());
         let skill = std::fs::read_to_string(agy.join("skills/smurg/SKILL.md")).unwrap();
         assert!(

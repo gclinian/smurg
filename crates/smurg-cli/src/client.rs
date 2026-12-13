@@ -10,7 +10,7 @@ use smurg_proto::local::{
 use smurg_proto::types::AgentKind;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// An error the CLI prints as `error: <code>: <message>` and exits with.
@@ -114,7 +114,7 @@ pub struct AgentProc {
 
 /// The agent this command runs in: a Claude Code (`CLAUDE_PID`), else a Codex (`CODEX_THREAD_ID`) or
 /// an Antigravity (`ANTIGRAVITY_CONVERSATION_ID`) whose process is the nearest parent named like its
-/// command ([`agent_parent`]). `None` outside an agent, and for a Codex or Antigravity whose process
+/// command ([`agent_process`]). `None` outside an agent, and for a Codex or Antigravity whose process
 /// is not found.
 pub fn current_agent() -> Option<AgentProc> {
     if let Some(pid) = claude_pid() {
@@ -128,7 +128,7 @@ pub fn current_agent() -> Option<AgentProc> {
         if let Some(id) = agent_session_var(kind).and_then(nonempty_var) {
             return Some(AgentProc {
                 kind,
-                pid: agent_parent(kind, std::os::unix::process::parent_id())?,
+                pid: agent_process(kind, std::os::unix::process::parent_id(), None)?,
                 session: Some(id),
             });
         }
@@ -151,8 +151,7 @@ pub fn agent_parent(agent: AgentKind, start: u32) -> Option<u32> {
             return None;
         }
         let (parent, name) = process_info(pid)?;
-        let name = name.rsplit('/').next().unwrap_or_default();
-        if name == command || name.strip_prefix(command).is_some_and(|r| r.starts_with('-')) {
+        if names_command(&name, command) {
             return Some(pid);
         }
         if parent == pid {
@@ -161,6 +160,209 @@ pub fn agent_parent(agent: AgentKind, start: u32) -> Option<u32> {
         pid = parent;
     }
     None
+}
+
+/// True when a process name is `command`: the name itself (of a path, its last part), or one that
+/// starts with it and a `-` (the name of a platform build).
+fn names_command(name: &str, command: &str) -> bool {
+    let name = name.rsplit('/').next().unwrap_or_default();
+    name == command || name.strip_prefix(command).is_some_and(|r| r.starts_with('-'))
+}
+
+/// The process a registered agent is known by, from a hook or a command of it (`start`): its nearest
+/// parent named like its command ([`agent_parent`]), and for a Codex that runs through Codex's shared
+/// background server the Codex in a terminal that shows it ([`terminal_of`]). `None` when there is none.
+pub fn agent_process(agent: AgentKind, start: u32, cwd: Option<&Path>) -> Option<u32> {
+    terminal_of(agent, agent_parent(agent, start)?, cwd)
+}
+
+/// `pid` itself, unless it is Codex's shared background server (`codex app-server`). When such a
+/// server runs, every Codex of the machine runs its conversations, hooks and tools in it: it is the
+/// parent of all of them and outlives each. The session smurg keeps must end with the Codex its
+/// person sees, so the process is then the Codex in a terminal whose folder is the conversation's
+/// (`cwd`, else this process's): one that is no registered agent yet when there is one (the newest of
+/// several), else the newest of them (it began another conversation). There is no certain way to tell
+/// which terminal shows which conversation: with several in one folder the pick can be the wrong one
+/// of them, and a conversation without a terminal in its folder (Codex's app, an editor) is not
+/// registered. (Section 7b.)
+pub fn terminal_of(agent: AgentKind, pid: u32, cwd: Option<&Path>) -> Option<u32> {
+    if agent != AgentKind::Codex || !is_codex_server(&process_args(pid)) {
+        return Some(pid);
+    }
+    let cwd = match cwd {
+        Some(c) => c.to_path_buf(),
+        None => std::env::current_dir().ok()?,
+    };
+    let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+    let found = codex_terminals(&cwd);
+    pick_terminal(&found, |pid| read_link(&format!("{pid}.json")).is_some())
+}
+
+/// The subcommands of `codex` that are not a Codex in a terminal.
+const CODEX_NOT_TERMINAL: [&str; 6] = [
+    "app-server",
+    "exec-server",
+    "mcp-server",
+    "remote-control",
+    "queue",
+    "exec",
+];
+
+/// True for the arguments of Codex's shared background server.
+fn is_codex_server(args: &[String]) -> bool {
+    args.iter().skip(1).any(|a| a == "app-server")
+}
+
+/// True for the arguments of a Codex in a terminal: none of them is a subcommand that is something else.
+fn is_codex_terminal(args: &[String]) -> bool {
+    !args
+        .iter()
+        .skip(1)
+        .any(|a| CODEX_NOT_TERMINAL.contains(&a.as_str()))
+}
+
+/// The pick of [`terminal_of`] among `(pid, age)` (a smaller age is a newer process): the newest that
+/// is not `claimed`, else the newest.
+fn pick_terminal(found: &[(u32, u64)], claimed: impl Fn(u32) -> bool) -> Option<u32> {
+    let newest = |list: &[&(u32, u64)]| {
+        list.iter()
+            .min_by_key(|(pid, age)| (*age, u32::MAX - *pid))
+            .map(|(pid, _)| *pid)
+    };
+    let free: Vec<&(u32, u64)> = found.iter().filter(|(pid, _)| !claimed(*pid)).collect();
+    newest(&free).or_else(|| newest(&found.iter().collect::<Vec<_>>()))
+}
+
+/// The Codex processes of this user in a terminal whose working folder is `cwd`, each with its age
+/// (clock ticks since the machine started, subtracted from the most: a smaller age is newer).
+#[cfg(target_os = "linux")]
+fn codex_terminals(cwd: &Path) -> Vec<(u32, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(me) = std::fs::metadata("/proc/self").map(|m| m.uid()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        if e.metadata().map(|m| m.uid()).ok() != Some(me) {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+            continue;
+        };
+        if !names_command(
+            stat.get(open + 1..close).unwrap_or_default(),
+            AgentKind::Codex.command(),
+        ) {
+            continue;
+        }
+        if !is_codex_terminal(&process_args(pid)) {
+            continue;
+        }
+        if std::fs::read_link(format!("/proc/{pid}/cwd")).ok().as_deref() != Some(cwd) {
+            continue;
+        }
+        // Field 22 of `stat` is the start time; the fields after the name start at the third.
+        let started: u64 = stat
+            .get(close + 1..)
+            .and_then(|r| r.split_whitespace().nth(19))
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(0);
+        out.push((pid, u64::MAX - started));
+    }
+    out
+}
+
+/// The Codex processes of this user in a terminal whose working folder is `cwd`, each with its age
+/// in seconds. macOS has no `/proc`: `ps -x -o pid=,comm=` lists this user's processes,
+/// `ps -o etime= -p` gives the age and `lsof -a -d cwd -p <pid> -Fn` the working folder.
+#[cfg(not(target_os = "linux"))]
+fn codex_terminals(cwd: &Path) -> Vec<(u32, u64)> {
+    let Some(list) = run_text("ps", &["-x", "-o", "pid=,comm="]) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in list.lines() {
+        let Some((pid, name)) = line.trim().split_once(char::is_whitespace) else {
+            continue;
+        };
+        let Ok(pid) = pid.parse::<u32>() else {
+            continue;
+        };
+        if !names_command(name.trim(), AgentKind::Codex.command()) || !is_codex_terminal(&process_args(pid)) {
+            continue;
+        }
+        let folder = run_text("lsof", &["-a", "-d", "cwd", "-p", &pid.to_string(), "-Fn"])
+            .and_then(|t| t.lines().find_map(|l| l.strip_prefix('n').map(PathBuf::from)));
+        let Some(folder) = folder else {
+            continue;
+        };
+        if std::fs::canonicalize(&folder).unwrap_or(folder) != cwd {
+            continue;
+        }
+        let age = run_text("ps", &["-o", "etime=", "-p", &pid.to_string()])
+            .and_then(|t| etime_seconds(t.trim()))
+            .unwrap_or(u64::MAX);
+        out.push((pid, age));
+    }
+    out
+}
+
+/// What a command printed, when it ran and ended well.
+#[cfg(not(target_os = "linux"))]
+fn run_text(program: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The seconds of `ps`'s `etime` (`[[dd-]hh:]mm:ss`).
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn etime_seconds(t: &str) -> Option<u64> {
+    let (days, rest) = match t.split_once('-') {
+        Some((d, r)) => (d.parse::<u64>().ok()?, r),
+        None => (0, t),
+    };
+    let mut secs = 0u64;
+    let parts: Vec<&str> = rest.split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    for p in parts {
+        secs = secs * 60 + p.parse::<u64>().ok()?;
+    }
+    Some(days * 86_400 + secs)
+}
+
+/// The arguments of a process, its program first; empty when they cannot be read.
+#[cfg(target_os = "linux")]
+fn process_args(pid: u32) -> Vec<String> {
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|b| {
+            b.split(|c| *c == 0)
+                .filter(|a| !a.is_empty())
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The arguments of a process, its program first (`ps -o args=`, cut at white space); empty when they
+/// cannot be read.
+#[cfg(not(target_os = "linux"))]
+fn process_args(pid: u32) -> Vec<String> {
+    run_text("ps", &["-o", "args=", "-p", &pid.to_string()])
+        .map(|t| t.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 /// The parent process id and the name of a process.
@@ -223,7 +425,7 @@ pub fn registered_session() -> Option<ExternalLink> {
             if let Some(link) = agent_link_name(kind, &id).and_then(|n| read_link(&n)) {
                 return Some(link);
             }
-            let pid = agent_parent(kind, std::os::unix::process::parent_id())?;
+            let pid = agent_process(kind, std::os::unix::process::parent_id(), None)?;
             return read_link(&format!("{pid}.json"));
         }
     }
@@ -589,6 +791,78 @@ mod tests {
 
     /// The parent walk finds a process by the name it was started under, also a script's.
     #[cfg(target_os = "linux")]
+    #[test]
+    fn a_codex_under_the_shared_server_is_the_one_in_a_terminal_of_the_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("codex");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let folder = std::fs::canonicalize(dir.path()).unwrap().join("work");
+        let other = std::fs::canonicalize(dir.path()).unwrap().join("other");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let run = |args: &[&str], cwd: &Path| {
+            std::process::Command::new(&script)
+                .args(args)
+                .current_dir(cwd)
+                .spawn()
+                .unwrap()
+        };
+        let mut server = run(&["app-server", "--listen", "unix://"], &other);
+        let mut first = run(&[], &folder);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let mut second = run(&["resume", "--last"], &folder);
+        let mut exec = run(&["exec", "do it"], &folder);
+        // Each is a shell that runs the script: wait until it is named after it.
+        for pid in [server.id(), first.id(), second.id(), exec.id()] {
+            for _ in 0..100 {
+                if process_info(pid).is_some_and(|(_, n)| n == "codex") {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        assert!(is_codex_server(&process_args(server.id())));
+        assert!(!is_codex_server(&process_args(first.id())));
+        let mut found: Vec<u32> = codex_terminals(&folder).iter().map(|(p, _)| *p).collect();
+        found.sort_unstable();
+        let mut want = vec![first.id(), second.id()];
+        want.sort_unstable();
+        assert_eq!(found, want, "the server and `codex exec` are no terminal");
+        assert_eq!(codex_terminals(&other), Vec::new());
+        // The newest that is no agent yet; when each is one, the newest.
+        let found = codex_terminals(&folder);
+        assert_eq!(pick_terminal(&found, |_| false), Some(second.id()));
+        assert_eq!(pick_terminal(&found, |p| p == second.id()), Some(first.id()));
+        assert_eq!(pick_terminal(&found, |_| true), Some(second.id()));
+        assert_eq!(pick_terminal(&[], |_| false), None);
+        // A Codex that is not the server is itself; another agent's process too.
+        assert_eq!(
+            terminal_of(AgentKind::Codex, first.id(), Some(&other)),
+            Some(first.id())
+        );
+        assert_eq!(
+            terminal_of(AgentKind::Antigravity, server.id(), Some(&folder)),
+            Some(server.id())
+        );
+        assert_eq!(terminal_of(AgentKind::Codex, server.id(), Some(&other)), None);
+        for c in [&mut server, &mut first, &mut second, &mut exec] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+
+    #[test]
+    fn the_age_of_a_process_as_ps_prints_it() {
+        assert_eq!(etime_seconds("00:07"), Some(7));
+        assert_eq!(etime_seconds("12:34"), Some(754));
+        assert_eq!(etime_seconds("01:02:03"), Some(3723));
+        assert_eq!(etime_seconds("2-01:02:03"), Some(2 * 86_400 + 3723));
+        assert_eq!(etime_seconds(""), None);
+        assert_eq!(etime_seconds("x:y"), None);
+    }
+
     #[test]
     fn the_agent_parent_is_found_by_its_name() {
         let dir = tempfile::tempdir().unwrap();

@@ -417,9 +417,10 @@ impl Daemon {
             &req.ws,
         );
         let (program, args) = match (req.kind, agent) {
-            // `codex -- <prompt>`: Codex has its hooks from its installed plugin, and no name option.
+            // `codex [--no-daemon] [-c …] -- <prompt>`: Codex has its hooks from its installed plugin,
+            // and no name option.
             (SessionKind::Claude, AgentKind::Codex) => {
-                let mut args = Vec::new();
+                let mut args = crate::wake::codex_start_options(self).await;
                 if let Some(p) = &req.prompt {
                     args.push("--".into());
                     args.push(p.clone());

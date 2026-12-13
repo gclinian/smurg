@@ -668,8 +668,10 @@ fn translate(
 }
 
 /// The process id of the agent this hook runs for: [`AGENT_PID_VAR`], else the nearest parent named
-/// like its command, else the hook's parent (section 7b).
-fn agent_pid(agent: AgentKind) -> Option<u32> {
+/// like its command (for a Codex that runs through Codex's shared background server, the Codex in a
+/// terminal in the conversation's folder `cwd`, or none: [`client::terminal_of`]), else the hook's
+/// parent (section 7b).
+fn agent_pid(agent: AgentKind, cwd: Option<&Path>) -> Option<u32> {
     if let Some(pid) = std::env::var(AGENT_PID_VAR)
         .ok()
         .and_then(|p| p.trim().parse::<u32>().ok())
@@ -678,15 +680,19 @@ fn agent_pid(agent: AgentKind) -> Option<u32> {
         return Some(pid);
     }
     let parent = std::os::unix::process::parent_id();
-    client::agent_parent(agent, parent).or(Some(parent).filter(|p| *p > 1))
+    match client::agent_parent(agent, parent) {
+        Some(pid) => client::terminal_of(agent, pid, cwd),
+        None => Some(parent).filter(|p| *p > 1),
+    }
 }
 
 /// The session an agent's hook speaks for: the one smurg started it in (its variables), else the
-/// registered session of its own session id (its link file), else of its process.
+/// registered session of its own session id (its link file), else of its process (`pid` is asked
+/// for only then: finding it can cost a look at the machine's processes).
 fn agent_identity(
     agent: AgentKind,
     id: Option<&str>,
-    pid: Option<u32>,
+    pid: impl FnOnce() -> Option<u32>,
 ) -> Option<(SessionId, String, OsString)> {
     if let Some((session, token)) = client::started_session() {
         let socket = std::env::var_os("SMURG_SOCKET").filter(|s| !s.is_empty())?;
@@ -695,7 +701,7 @@ fn agent_identity(
     let link = id
         .and_then(|id| agent_link_name(agent, id))
         .and_then(|n| client::read_link(&n))
-        .or_else(|| pid.and_then(|p| client::read_link(&format!("{p}.json"))))?;
+        .or_else(|| pid().and_then(|p| client::read_link(&format!("{p}.json"))))?;
     let socket = client::socket_path().ok()?.into_os_string();
     Some((link.session, link.token, socket))
 }
@@ -726,7 +732,14 @@ fn agent_answer(event_arg: Option<&str>, agent: AgentKind) -> Option<String> {
         .get("session_id")
         .and_then(|x| x.as_str())
         .filter(|x| !x.is_empty());
-    let pid = agent_pid(agent);
+    // The agent's process is looked for at most once, and only when the session id finds no session.
+    let folder = input
+        .get("cwd")
+        .and_then(|c| c.as_str())
+        .filter(|c| !c.is_empty())
+        .map(PathBuf::from);
+    let pid = std::cell::OnceCell::new();
+    let pid = || *pid.get_or_init(|| agent_pid(agent, folder.as_deref()));
     let mut ident = agent_identity(agent, id, pid);
     let mut notice: Option<String> = None;
     let registers = matches!(
@@ -735,12 +748,12 @@ fn agent_answer(event_arg: Option<&str>, agent: AgentKind) -> Option<String> {
     );
     if ident.is_none()
         && registers
-        && let Some(pid) = pid
+        && let Some(pid) = pid()
         && let Some(each) = left()
         && let Some(name) = register_agent(agent, &input, pid, id, event == HookEvent::SessionStart, each)
     {
         notice = Some(name);
-        ident = agent_identity(agent, id, Some(pid));
+        ident = agent_identity(agent, id, || Some(pid));
     }
     let Some((session, token, socket)) = ident else {
         return if approved { approval() } else { None };

@@ -7852,13 +7852,15 @@ async fn a_registered_antigravity_waits_for_its_stop() {
 async fn sessions_of_other_agents_start_with_their_command() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::Builder::new().prefix("sa").tempdir_in("/tmp").unwrap();
-    // Stand-ins that write their arguments and stay.
+    // Stand-ins that write their arguments and stay. Asked for `--help`, they name two options as
+    // Codex's help does: the daemon starts a Codex with the options its help names.
     let stand_in = |name: &str| {
         let p = tmp.path().join(name);
         std::fs::write(
             &p,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}.args'\necho ready\nexec sleep 600\n",
+                "#!/bin/sh\nif [ \"$1\" = --help ]; then\n  printf '%s\\n' 'Options:' '  -c, --config <key=value>' \\\n    '          Override a value' '      --no-daemon' '          Run without the shared server'\n  exit 0\nfi\n\
+                 printf '%s\\n' \"$@\" > '{}.args'\necho ready\nexec sleep 600\n",
                 p.display()
             ),
         )
@@ -7927,8 +7929,12 @@ async fn sessions_of_other_agents_start_with_their_command() {
     assert_eq!((s.name.as_str(), s.agent), ("codex-1", Some(AgentKind::Codex)));
     assert_eq!(s.kind, SessionKind::Claude);
     e.wait_output(&s.id, "ready").await;
-    // No plugin folder and no name on Codex's command line.
-    assert_eq!(args_of(&codex), "--\nfix it\n");
+    // No plugin folder and no name on Codex's command line; not Codex's shared background server, and
+    // no menu about an update before the prompt.
+    assert_eq!(
+        args_of(&codex),
+        "--no-daemon\n-c\ncheck_for_update_on_startup=false\n--\nfix it\n"
+    );
 
     std::fs::write(
         e.home.join("plugin.installed.antigravity"),

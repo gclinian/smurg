@@ -659,8 +659,13 @@ checked with Codex CLI 0.174.0 and Antigravity CLI 1.5.30.
   local API level is 4 (`API_AGENTS`); the status result lists the agents whose command is found
   (`agents`). A daemon asks another machine for a Codex or Antigravity session only when that machine's API
   level is 4 or more, else it refuses with a clear text (an older machine would start a Claude Code).
-- **The command.** `codex -- <first prompt>` and `agy --prompt-interactive <first prompt>` (no prompt: the bare
-  command), found through `SMURG_CODEX_BIN` and `SMURG_AGY_BIN` or the `PATH`. Neither takes a plugin folder
+- **The command.** `codex [--no-daemon] [-c check_for_update_on_startup=false] -- <first prompt>` and `agy
+  --prompt-interactive <first prompt>` (no prompt: without it), found through `SMURG_CODEX_BIN` and
+  `SMURG_AGY_BIN` or the `PATH`. The two Codex options are passed when `codex --help` names them (an option
+  Codex does not know would end it at once). `--no-daemon`: without it a Codex joins Codex's shared background
+  server when one runs (below), and the conversation's hooks and commands would run in that server, without
+  the session's variables. The other one: no "Update available" menu before the first prompt, in a terminal
+  nobody may be watching. Neither takes a plugin folder
   or a session name on its command line: their hooks come from the installed plugin (below), so `smurg session
   start` refuses these kinds with a text that names `smurg setup` while the plugin is not installed for that
   agent.
@@ -690,7 +695,11 @@ checked with Codex CLI 0.174.0 and Antigravity CLI 1.5.30.
 
   Neither has a hook like `asyncRewake`, so there is no `hook wait`: a Codex or Antigravity its person started
   registers itself (`auto`, the rules of section 7a) in its `SessionStart`, `UserPromptSubmit` and `Stop` hooks,
-  and after a daemon restart at the next of these.
+  and after a daemon restart at the next of these. Both fire `SessionStart` with the first prompt, not when
+  the program opens: until then it is not an agent. A hook's command line is `'<smurg>' hook <event> --agent
+  <agent>`, and when the state folder is not `~/.smurg/node` it starts with `env SMURG_HOME='<folder>'`: a
+  hook does not always run in the environment its agent was started in (next point). Codex gives
+  `SessionEnd` at most 3 s (the file asks for 3); the other hooks have 5 s and `SessionStart` 20 s.
 - **Finding its session.** A hook of Codex has no variable of Codex but its parent process is `codex`; a
   command Codex runs has `CODEX_THREAD_ID`. Hooks and commands of Antigravity have
   `ANTIGRAVITY_CONVERSATION_ID`; a hook's parent is a shell whose parent is `agy`. A registered session of
@@ -699,6 +708,23 @@ checked with Codex CLI 0.174.0 and Antigravity CLI 1.5.30.
   process id of `session.register` is the nearest parent process named `codex` or `agy` (the hook's parent
   when none is found); the session ends when it does. A new conversation in the same process (`/new`, a
   resume) is the same smurg session: the daemon learns the new id from the next hook and writes its link.
+- **Codex's shared background server.** When a `codex app-server` runs on the machine (Codex's app starts
+  one, and it stays), a Codex in a terminal joins it unless it was started with `--no-daemon`. The server
+  then runs every conversation: it is the parent of all their hooks and commands, it gives them its own
+  environment (not the terminal's), it fires no `SessionEnd` when a terminal closes, and it keeps a
+  conversation loaded after that (`codex queue` then runs a turn nobody sees). Seen with Codex 0.174.0 and a
+  server of 0.177.4. The session smurg keeps must end with the Codex its person sees, so when the nearest
+  `codex` parent is such a server (`app-server` among its arguments), the process of `session.register` is a
+  Codex in a terminal instead: a process of this user named `codex`, not a server and not `codex exec`,
+  whose working folder is the conversation's `cwd`. Of several, the newest that is no registered agent yet
+  (no `<pid>.json` link), else the newest (it began another conversation). There is no certain way to tell
+  which terminal shows which conversation, so with several Codex in one folder the pick can be the wrong
+  one: the session then ends with the other terminal, and the conversation registers again at its next
+  hook. With no terminal in that folder (a conversation of Codex's app or of an editor, a Codex started
+  with `-C <other folder>`) the conversation is not registered. The process is looked for only when the
+  conversation's own id finds no session (Linux reads `/proc`; macOS asks `ps` and `lsof`). The commands of
+  such a Codex also run in the server's environment: `smurg` there reaches the daemon of the usual state
+  folder.
 - **Waking.** The fixed note of section 8 c, never message text.
   - Codex, registered or started by smurg: the daemon runs `codex queue --thread <id> --message <note>`
     (its environment as for a session, at most 10 s), which puts the note into the open Codex as its next
@@ -713,10 +739,14 @@ checked with Codex CLI 0.174.0 and Antigravity CLI 1.5.30.
   - A prompt its owner wrote in the app (`session.prompt`) takes the same road: `codex queue` with the
     prompt note, or the `Stop` answer; `listens` is true for a Codex whose thread id is known.
 - **The conversation.** `session.transcript` reads Codex's rollout file (`response_item` lines: `message` of
-  role `user` and `assistant`, `function_call`, `function_call_output`; `developer` messages, reasoning and
-  everything else are left out) and Antigravity's `transcript.jsonl` (`USER_INPUT`, `PLANNER_RESPONSE`, tool
-  steps), into the same items.
-- **Not done.** A title for these sessions on their command line. The screen checks of a draft for Codex
+  role `user` and `assistant`, `function_call`, `custom_tool_call` and their outputs; `developer` messages,
+  reasoning and everything else are left out) and Antigravity's transcript file (`USER_INPUT`,
+  `PLANNER_RESPONSE` with its `tool_calls`, and `GENERIC` steps, which are tool results), into the same
+  items. Codex's `exec` tool shows the shell command of its script. Left out as not typed by the person:
+  Codex's context messages, what a `Stop` hook said (`<hook_prompt …>`, Antigravity's `SYSTEM_MESSAGE`), and
+  the notes smurg itself queued (the mail note, and the prompt note: the app shows that prompt by itself).
+- **Not done.** A Codex conversation without a terminal (Codex's app, an editor) as an agent. A title for
+  these sessions on their command line. The screen checks of a draft for Codex
   (it is woken by `codex queue`, not by typing, except as the fallback, which then waits for an empty `›`
   box). Antigravity's app and IDE (only its CLI).
 
