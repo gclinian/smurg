@@ -12,6 +12,25 @@
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
+- 0.9.0 新增的部分：除了 Claude Code，Codex CLI 和 Antigravity CLI 也可以當 agent（見
+  [DESIGN.md](../design/v0.8.0/DESIGN.md) 第 7b 節）。Rust workspace 的自動測試用兩個程式的替身守住這些功能（測試從不執行
+  真正的程式）：每種 agent 的 session 用它自己的指令啟動（`sessions_of_other_agents_start_with_their_command`）；
+  `smurg setup` 在找到的每個 agent 裡安裝 plugin（`setup_installs_the_plugin_in_every_agent_found`），Codex 的 session
+  需要它（`plugin_install_makes_codex_sessions_possible`）；每種 agent 的 hook 都用它自己的格式讀取和回答
+  （`codex_hooks_have_codex_shape`、`agy_hooks_have_antigravity_shape`、`hook_output_per_agent`）；使用者自己啟動的
+  Codex 會自己註冊，透過 `codex queue` 被固定的那一行和擁有者的提示叫醒，`codex queue` 失敗時在下一次 `Stop` 拿到郵件，
+  smurg 指令在 `PermissionRequest` 被核准，也能退出（`a_registered_codex_is_woken_by_codex_queue`）；同一個 Codex 的新
+  對話還是同一個 session（`a_new_codex_conversation_is_the_same_session`）；使用者自己啟動的 Antigravity 閒置時不會被
+  叫醒，在它的 `Stop` 拿到郵件（`a_registered_antigravity_waits_for_its_stop`）；兩者的對話紀錄檔都讀得到
+  （`a_codex_rollout_file`、`an_antigravity_transcript`）；舊版的對端照舊讀得懂新的欄位
+  （`start_session_agent_is_compatible`）。介面的單元測試對著模擬的 daemon 守住「新 session」對話框列出找到的 agent，
+  以及設定裡的預設 agent。2026-12-13 在 Linux 上用真正的 Codex CLI 0.174.0 和 Antigravity CLI 1.5.30（分支的建置，
+  獨立的狀態資料夾）：`smurg setup` 在兩者裡都裝好了 plugin；兩者都在工作區資料夾裡隨第一個提示自己註冊；郵件在 Codex
+  和 Antigravity 之間雙向往來；Codex（註冊的，以及 smurg 啟動的）被 `codex queue` 叫醒，smurg 啟動的 Antigravity 被輸入的
+  那一行叫醒，註冊的 Antigravity 在它那一輪結束時拿到郵件；透過本機 API（`session.prompt`，不是在 app 的視窗裡）寫的
+  提示交給了註冊的 Codex；`session.transcript` 讀到了兩者的對話；在 Codex 共用的背景伺服器底下跑的註冊 Codex 註冊成功、
+  接受了提示，並在它的終端機關掉時結束；`smurg plugin uninstall` 把兩者的 plugin 都移除了。沒試過的部分和已知做不到的
+  部分列在下面。
 - 0.8.7 新增的部分：app 會顯示你自己啟動的 Claude Code（註冊的 session）的對話，並接受寫給它的提示（見
   [DESIGN.md](../design/v0.8.0/DESIGN.md) 第 7a 節）。2026-12-12 在這個 pull request 的分支上跑一次 `pnpm check`：
   414 個 Rust 測試通過、0 個失敗、1 個略過；介面的單元測試 271 個（32 個檔案；之後又加了 1 個，共 272 個）和 Tauri shell
@@ -180,5 +199,25 @@
   裡跑過）；兩台真的電腦；macOS（只有 CI 的 macOS 工作跑過 Rust 測試）；新的畫面在 app 自己的
   視窗裡（它們是在無頭 Chrome 裡透過 UI bridge、以及對著模擬的 daemon 跑的）；app 裡同一個帳號有不只一台其他電腦的
   情況；以及一台電腦在被另一台顯示的期間進入睡眠或換網路。
+- Codex 和 Antigravity（0.9.0）的部分：macOS（Mac 上透過 `ps` 和 `lsof` 找終端機裡的 Codex 的做法，哪裡都還沒跑過）；
+  app 自己的視窗搭配它們（介面只對著模擬的 daemon 測過）；兩台真的電腦搭配這些 agent，透過任何 relay；Codex 在它的沙箱裡
+  執行的指令能不能連到 smurg 的 socket（Codex 的 Linux 沙箱在測試機上啟動不了）；Codex 0.174.0 和 Antigravity 1.5.30
+  以外版本寫的對話紀錄檔（它們的格式沒有保證）；Antigravity 的 app 和 IDE（只支援它的 CLI）。
 
-另外：smurg 只能在 Unix（Linux 和 macOS）上跑，不支援 Windows。
+Codex 和 Antigravity 已知的限制（0.9.0）
+
+- plugin 裝好或改過之後，Codex 第一次啟動時會問它的使用者一次，要不要信任 smurg 的 hook（「Hooks need review」，
+  選「Trust all and continue」）。有人回答之前，它的 hook 不會執行。smurg 在背景啟動的 Codex 會停在這個問題，直到有人
+  回答：連上它一次（`smurg attach`，或在 app 裡打開它），或先在任何一個 Codex 裡回答這個問題。
+- 兩者都是在第一個提示時才執行第一個 hook，不是程式一打開就執行：你打開的 Codex 或 Antigravity 在第一個提示之前還不是
+  agent。
+- 你自己啟動的 Antigravity 閒置時叫不醒。它在下一輪結束時或執行 `smurg check` 時才知道有郵件，app 寫給它的提示也是在
+  下一輪結束時才交給它。
+- Codex 共用的背景伺服器（`codex app-server`，Codex 的 app 會啟動它，而且它會一直留著）：終端機裡的 Codex 除非用
+  `--no-daemon` 啟動，否則會加入它，這時 hook 來自伺服器，不是來自終端機。smurg 會把 session 綁到對話資料夾裡那個終端機
+  中的 Codex。同一個資料夾裡有好幾個 Codex 終端機時，可能會綁錯；那麼 session 會跟著那一個結束，對話在下一個 hook 時再
+  註冊一次。Codex 的 app 或編輯器裡的對話不會成為 agent。smurg 啟動的 session 用 `codex --no-daemon`，不受影響。
+- `codex plugin remove`（`smurg plugin uninstall` 和 `smurg uninstall` 會執行它）會把 Codex 自己記錄的信任過的 hook
+  （`[hooks.state…]` 項目）留在 `~/.codex/config.toml` 裡。
+
+另外：smurg 只能在 Unix（Linux 和 macOS）上跑，目前還不支援 Windows。
