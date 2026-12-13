@@ -28,6 +28,10 @@
 # Written for Windows PowerShell 5.1 (the one every Windows 10 and 11 has) and PowerShell 7. Everything runs
 # from the last lines, so a download that the network cut short runs nothing. The lines it prints are the ones
 # of install.sh: `smurg update` reads them.
+#
+# It must run where Windows lets no script file run (the execution policy "Restricted", which a new Windows
+# has): it is text given to PowerShell, not a file, and it uses no command that PowerShell keeps in a script
+# file of its own (Get-FileHash and Expand-Archive are such commands; .NET does their work here).
 
 $SmurgReleasesDefault = 'https://github.com/gclinian/smurg/releases'
 # 0.9.1 is the first release with a file for Windows.
@@ -53,7 +57,8 @@ function Install-Smurg {
     try { & $Program @Arguments *> $null } catch { return -1 }
     return $LASTEXITCODE
   }
-  function Is-Version([string]$Text) { return $Text -match '^[0-9]+\.[0-9]+\.[0-9]+$' }
+  # (`\z`, not `$`: `$` also matches before a last line end.)
+  function Is-Version([string]$Text) { return $Text -match '^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\z' }
   # True when version $A is above version $B (both X.Y.Z).
   function Is-Newer([string]$A, [string]$B) {
     $x = $A.Split('.') | ForEach-Object { [int]$_ }
@@ -77,18 +82,48 @@ function Install-Smurg {
   function Check-Address([string]$Url) {
     if ($secure -and -not $Url.StartsWith('https://')) { throw "$Url is not an https address" }
   }
+  # The address a request ended at, after every redirect.
+  function Ended-At($Response) {
+    $base = $Response.BaseResponse
+    # Windows PowerShell and PowerShell 7 keep it in different places.
+    if ($base.PSObject.Properties['ResponseUri'] -and $base.ResponseUri) { return $base.ResponseUri.AbsoluteUri }
+    return $base.RequestMessage.RequestUri.AbsoluteUri
+  }
+  # Windows PowerShell follows a redirect from https to plain http: what came that way is not used.
   function Fetch([string]$Url, [string]$File) {
     Check-Address $Url
-    Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $File
+    $response = Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $File -PassThru
+    Check-Address (Ended-At $response)
   }
   # The address a request for $Url ends at, after every redirect.
   function Final-Address([string]$Url) {
     Check-Address $Url
-    $response = Invoke-WebRequest -UseBasicParsing -Uri $Url -Method Head
-    $base = $response.BaseResponse
-    # Windows PowerShell and PowerShell 7 keep it in different places.
-    if ($base.PSObject.Properties['ResponseUri'] -and $base.ResponseUri) { return $base.ResponseUri.AbsoluteUri }
-    return $base.RequestMessage.RequestUri.AbsoluteUri
+    $ended = Ended-At (Invoke-WebRequest -UseBasicParsing -Uri $Url -Method Head)
+    Check-Address $ended
+    return $ended
+  }
+  # The SHA-256 of a file, in lower-case hex.
+  function Sha256-Of([string]$File) {
+    # The first kind is the one a Windows that allows only FIPS algorithms accepts.
+    try { $sha = New-Object System.Security.Cryptography.SHA256CryptoServiceProvider }
+    catch { $sha = [Security.Cryptography.SHA256]::Create() }
+    $stream = [IO.File]::OpenRead($File)
+    try { $bytes = $sha.ComputeHash($stream) } finally { $stream.Dispose(); $sha.Dispose() }
+    return [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+  }
+  # Writes the one file $Entry of the archive $Zip to $File; false when the archive has no such file.
+  function Unpack-One([string]$Zip, [string]$Entry, [string]$File) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($Zip)
+    try {
+      foreach ($e in $archive.Entries) {
+        if ($e.FullName.Replace('\', '/') -eq $Entry) {
+          [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $File, $true)
+          return $true
+        }
+      }
+      return $false
+    } finally { $archive.Dispose() }
   }
 
   $dir = $env:SMURG_INSTALL_DIR
@@ -158,15 +193,16 @@ function Install-Smurg {
       if ($parts.Count -eq 2 -and $parts[1].TrimStart('*') -eq "$name.zip") { $listed = $parts[0].ToLowerInvariant(); break }
     }
     if (-not $listed) { throw "SHA256SUMS of $version does not list $name.zip: nothing was installed" }
-    $found = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+    $found = Sha256-Of $zip
     if ($found -ne $listed) {
       throw "the checksum of $name.zip is $found, but SHA256SUMS lists $listed`: nothing was installed"
     }
 
-    try { Expand-Archive -LiteralPath $zip -DestinationPath $work -Force }
+    # Only the program is taken out of the archive, to a name chosen here.
+    $new = Join-Path $work 'smurg.exe'
+    try { $there = Unpack-One $zip "$name/smurg.exe" $new }
     catch { throw "$name.zip could not be unpacked ($($_.Exception.Message))" }
-    $new = Join-Path $work "$name\smurg.exe"
-    if (-not (Test-Path -LiteralPath $new -PathType Leaf)) { throw "$name.zip has no $name\smurg.exe" }
+    if (-not $there) { throw "$name.zip has no $name\smurg.exe" }
 
     # The downloaded program must run here and be the version asked for.
     $said = First-Line $new @('version')
@@ -199,11 +235,23 @@ function Install-Smurg {
         throw "$exe could not be replaced ($($_.Exception.Message))"
       }
     }
-    try { Move-Item -LiteralPath $part -Destination $exe -Force }
-    catch {
-      if ($old) { Move-Item -LiteralPath $old -Destination $exe -Force -ErrorAction SilentlyContinue }
+    # (More than once: a virus scanner may hold a new program's file for a moment.)
+    $placed = $false
+    $why = ''
+    for ($n = 0; $n -lt 5 -and -not $placed; $n++) {
+      try { Move-Item -LiteralPath $part -Destination $exe -Force; $placed = $true }
+      catch { $why = $_.Exception.Message; Start-Sleep -Milliseconds 300 }
+    }
+    if (-not $placed) {
+      $back = $true
+      if ($old) {
+        try { Move-Item -LiteralPath $old -Destination $exe -Force } catch { $back = $false }
+      }
       Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
-      throw "$exe could not be replaced ($($_.Exception.Message))"
+      if (-not $back) {
+        throw "$exe could not be replaced ($why). The program that was there is now $old`: give it the name smurg.exe again"
+      }
+      throw "$exe could not be replaced ($why)"
     }
     if ($old) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }
 
@@ -226,35 +274,56 @@ function Install-Smurg {
       }
     }
 
-    # The PATH of this account, as the registry holds it (names like %USERPROFILE% stay names).
+    # The PATH of this account and the one of the computer, as the registry holds them (names like
+    # %USERPROFILE% stay names). A new terminal gets these two; what only this terminal has on its PATH does
+    # not count.
     $same = { param($a, $b) $a.TrimEnd('\', '/') -ieq $b.TrimEnd('\', '/') }
-    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
-    $kept = "$($key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames))"
-    $onAccount = $false
-    foreach ($entry in $kept.Split(';')) {
-      if ($entry -and (& $same ([Environment]::ExpandEnvironmentVariables($entry)) $dir)) { $onAccount = $true }
+    $holds = {
+      param($list)
+      foreach ($entry in "$list".Split(';')) {
+        if ($entry -and (& $same ([Environment]::ExpandEnvironmentVariables($entry)) $dir)) { return $true }
+      }
+      return $false
     }
-    $onNow = $false
-    foreach ($entry in "$env:Path".Split(';')) {
-      if ($entry -and (& $same $entry $dir)) { $onNow = $true }
+    $raw = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+    $text = [Microsoft.Win32.RegistryValueKind]::String
+    $expanded = [Microsoft.Win32.RegistryValueKind]::ExpandString
+    $onComputer = $false
+    $all = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment')
+    if ($all) {
+      $onComputer = & $holds $all.GetValue('Path', '', $raw)
+      $all.Close()
     }
-    if (-not $onAccount -and -not $onNow -and $env:SMURG_NO_PATH) {
-      Say ''
-      Say "$dir is not on your PATH: use the full path $exe, or add the folder to your PATH."
-    } elseif (-not $onAccount -and -not $onNow) {
-      $value = if ($kept) { $kept.TrimEnd(';') + ';' + $dir } else { $dir }
-      $key.SetValue('Path', $value, [Microsoft.Win32.RegistryValueKind]::ExpandString)
-      # Programs that run are told about a change by a message that this call sends (the name is of no use).
-      [Environment]::SetEnvironmentVariable('SMURG_PATH_CHANGED', $null, 'User')
-      $env:Path = "$env:Path".TrimEnd(';') + ';' + $dir
-      Say ''
-      Say "Added to the PATH of your account: $dir"
-      Say 'A terminal that is open now does not see it: open a new one, or use the full path'
-      Say "$exe until then."
-    } elseif (-not $onNow) {
-      $env:Path = "$env:Path".TrimEnd(';') + ';' + $dir
-    }
-    $key.Close()
+    $onNow = & $holds $env:Path
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try {
+      $kind = $expanded
+      if (@($key.GetValueNames()) -contains 'Path') { $kind = $key.GetValueKind('Path') }
+      # A PATH that is no text is left alone, and so is a folder whose name a PATH entry cannot hold.
+      $plain = ($kind -eq $text -or $kind -eq $expanded) -and $dir.IndexOfAny([char[]]';%"') -lt 0
+      $kept = ''
+      if ($kind -eq $text -or $kind -eq $expanded) { $kept = "$($key.GetValue('Path', '', $raw))" }
+      $onAccount = & $holds $kept
+      if ($onAccount -or $onComputer) {
+        if (-not $onNow -and -not $env:SMURG_NO_PATH) { $env:Path = "$env:Path".TrimEnd(';') + ';' + $dir }
+      } elseif ($env:SMURG_NO_PATH -or -not $plain) {
+        if (-not $onNow -or -not $env:SMURG_NO_PATH) {
+          Say ''
+          Say "$dir is not on your PATH: use the full path $exe, or add the folder to your PATH."
+        }
+      } else {
+        $value = if ($kept) { $kept.TrimEnd(';') + ';' + $dir } else { $dir }
+        # The kind it had: in a PATH kept as plain text, a name like %TEMP% is not a variable.
+        $key.SetValue('Path', $value, $kind)
+        # Programs that run are told about a change by a message that this call sends (the name is of no use).
+        [Environment]::SetEnvironmentVariable('SMURG_PATH_CHANGED', $null, 'User')
+        if (-not $onNow) { $env:Path = "$env:Path".TrimEnd(';') + ';' + $dir }
+        Say ''
+        Say "Added to the PATH of your account: $dir"
+        Say 'A terminal that is open now does not see it: open a new one, or use the full path'
+        Say "$exe until then."
+      }
+    } finally { $key.Close() }
     $firstFound = Get-Command smurg -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($firstFound -and -not (& $same (Split-Path -Parent $firstFound.Source) $dir)) {
       Say ''
@@ -275,9 +344,10 @@ function Install-Smurg {
   }
 }
 
-# `smurg update` and a run from a file end with an exit code; pasted into a terminal (`irm ... | iex`) the
-# script must not end that terminal.
-if ($env:SMURG_UPDATE -or $PSCommandPath) {
+# `smurg update` reads an exit code. Anywhere else the script must not end what runs it: pasted into a
+# terminal (`irm ... | iex`) that is the terminal, and inside a script of yours it is that script. A failure
+# is an error there (`powershell -File install.ps1` ends with 1 on it).
+if ($env:SMURG_UPDATE) {
   try {
     # What `smurg update` reads is UTF-8, whatever the console's code page is. (Without a console
     # there is nothing to set.)

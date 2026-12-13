@@ -3,7 +3,12 @@
 //! small HTTP server with the addresses of GitHub's releases, and an archive whose `smurg.exe` is the
 //! one this workspace built. (`crates/smurg-site/tests/install.rs` does the same for `install.sh`.)
 //!
-//! Every run has `SMURG_NO_PATH` set: no test changes the PATH of the account it runs in.
+//! The installer runs the way a person runs it, as text that PowerShell reads and not as a file, and
+//! under the execution policy `Restricted`, which a new Windows has and which lets no script file
+//! run. `smurg update` and `smurg uninstall` start their PowerShell under the same policy.
+//!
+//! Every run has `SMURG_NO_PATH` set, except in one test that runs only on a CI runner: no test
+//! changes the PATH of a person's account.
 
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -157,20 +162,45 @@ fn clean(mut c: Command, releases: &Releases) -> Command {
     }
     c.env("SMURG_RELEASES", releases.address())
         .env("SMURG_NO_PATH", "1")
+        // The policy of every PowerShell that this command starts, unless it is given another.
+        .env("PSExecutionPolicyPreference", "Restricted")
         .stdin(Stdio::null());
     c
 }
 
-/// One run of the installer from its file, with these variables.
-fn install(releases: &Releases, dir: &Path, vars: &[(&str, &str)]) -> Output {
+/// What `irm https://smurg.ai/install.ps1 | iex` does with the installer's text, which comes on the
+/// standard input here; then an exit code, and an error's message alone on the standard error.
+const AS_PASTED: &str = "try { Invoke-Expression ([Console]::In.ReadToEnd()); exit 0 } \
+     catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }";
+
+/// One run of the installer with these variables; `SMURG_NO_PATH` is set unless `path`.
+fn install_with(releases: &Releases, dir: &Path, vars: &[(&str, &str)], path: bool) -> Output {
     let mut c = powershell();
-    c.args(["-ExecutionPolicy", "Bypass", "-File"]).arg(script());
+    c.args(["-ExecutionPolicy", "Restricted", "-Command", AS_PASTED]);
     let mut c = clean(c, releases);
     c.env("SMURG_INSTALL_DIR", dir);
+    if path {
+        c.env_remove("SMURG_NO_PATH");
+    }
     for (k, v) in vars {
         c.env(k, v);
     }
-    c.output().unwrap()
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // PowerShell reads all of it before it runs any of it.
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(&std::fs::read(script()).unwrap()).unwrap();
+    drop(stdin);
+    child.wait_with_output().unwrap()
+}
+
+/// One run of the installer with these variables, which leaves the PATH of the account alone.
+fn install(releases: &Releases, dir: &Path, vars: &[(&str, &str)]) -> Output {
+    install_with(releases, dir, vars, false)
 }
 
 fn said(o: &Output) -> String {
@@ -455,4 +485,158 @@ fn smurg_uninstall_removes_its_own_file() {
         assert!(Instant::now() < until, "still there: {:?}", names(&dir));
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+/// Inside a script of a person's own, the installer ends without ending that script: after an
+/// install and after a failure, which the script can catch.
+#[test]
+fn the_installer_does_not_end_a_script_that_runs_it() {
+    let releases = Releases::start(BUILT);
+    releases.publish(BUILT);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("bin");
+    let own = tmp.path().join("setup.ps1");
+    std::fs::write(
+        &own,
+        "$ErrorActionPreference = 'Stop'\r\n\
+         try { Get-Content -Raw -LiteralPath $env:T_SCRIPT | Invoke-Expression }\r\n\
+         catch { Write-Output ('caught: ' + $_.Exception.Message) }\r\n\
+         Write-Output 'after the installer'\r\n",
+    )
+    .unwrap();
+    let run = || {
+        let mut c = powershell();
+        c.args(["-ExecutionPolicy", "Bypass", "-File"]).arg(&own);
+        let mut c = clean(c, &releases);
+        c.env("SMURG_INSTALL_DIR", &dir).env("T_SCRIPT", script());
+        c.output().unwrap()
+    };
+
+    let o = run();
+    assert!(o.status.success(), "{}", said(&o));
+    let text = stdout(&o);
+    assert!(text.contains("Installed: "), "{text}");
+    assert!(text.contains("after the installer"), "{text}");
+    assert!(!text.contains("caught: "), "{text}");
+
+    let name = format!("smurg-{BUILT}-{TARGET}.zip");
+    releases.put(
+        BUILT,
+        "SHA256SUMS",
+        format!("{}  {name}\n", "1".repeat(64)).into_bytes(),
+    );
+    let o = run();
+    assert!(o.status.success(), "{}", said(&o));
+    let text = stdout(&o);
+    assert!(text.contains("caught: smurg install: the checksum of"), "{text}");
+    assert!(text.contains("after the installer"), "{text}");
+}
+
+/// The PATH of the account in the registry: its kind and its text, or `none`.
+fn account_path() -> String {
+    ps(
+        "$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment'); \
+         if (@($k.GetValueNames()) -contains 'Path') { \
+           $k.GetValueKind('Path').ToString() + '|' + \
+           $k.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) \
+         } else { 'none' }",
+        &[],
+    )
+}
+
+/// Sets the PATH of the account in the registry to what [`account_path`] gave.
+fn set_account_path(to: &str) {
+    let mut c = powershell();
+    c.args([
+        "-Command",
+        "$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment'); \
+         if ($env:T_KIND -eq 'none') { $k.DeleteValue('Path', $false) } \
+         else { $k.SetValue('Path', $env:T_VALUE, [Microsoft.Win32.RegistryValueKind]$env:T_KIND) }",
+    ]);
+    match to.split_once('|') {
+        Some((kind, value)) => c.env("T_KIND", kind).env("T_VALUE", value),
+        None => c.env("T_KIND", "none"),
+    };
+    let o = c.output().unwrap();
+    assert!(o.status.success(), "{}", said(&o));
+}
+
+/// Puts the PATH of the account back when the test ends, however it ends.
+struct PathKept(String);
+
+impl Drop for PathKept {
+    fn drop(&mut self) {
+        set_account_path(&self.0);
+    }
+}
+
+/// The installer adds its folder to the PATH of the account: once, after what is there, as the
+/// kind of text that is there. It writes to the registry of the account that runs the test, so it
+/// runs only on a CI runner (a computer that is thrown away), and puts back what it found.
+#[test]
+fn the_folder_is_added_to_the_path_of_the_account_once() {
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        return;
+    }
+    let releases = Releases::start(BUILT);
+    releases.publish(BUILT);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("my bin");
+    let folder = dir.display().to_string();
+    let _kept = PathKept(account_path());
+
+    // After the entries that are there; a name of a variable in them stays a name.
+    let before = r"ExpandString|%USERPROFILE%\made-up;C:\made-up\keep";
+    set_account_path(before);
+    let o = install_with(&releases, &dir, &[], true);
+    assert!(o.status.success(), "{}", said(&o));
+    let text = stdout(&o);
+    assert!(
+        text.contains(&format!("Added to the PATH of your account: {folder}")),
+        "{text}"
+    );
+    assert!(!text.contains("is not on your PATH"), "{text}");
+    assert_eq!(account_path(), format!("{before};{folder}"));
+
+    // It is there now: nothing is added and nothing is said.
+    let o = install_with(&releases, &dir, &[], true);
+    assert!(o.status.success(), "{}", said(&o));
+    assert!(!stdout(&o).contains("Added to the PATH"), "{}", said(&o));
+    assert!(!stdout(&o).contains("is not on your PATH"), "{}", said(&o));
+    assert_eq!(account_path(), format!("{before};{folder}"));
+    // Written another way, with a separator at its end, it is the same folder.
+    set_account_path(&format!(
+        r"ExpandString|C:\made-up\keep;{}\;",
+        folder.to_uppercase()
+    ));
+    let o = install_with(&releases, &dir, &[], true);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(
+        account_path(),
+        format!(r"ExpandString|C:\made-up\keep;{}\;", folder.to_uppercase())
+    );
+
+    // A PATH kept as plain text stays plain text.
+    set_account_path(r"String|%TEMP%\made-up");
+    let o = install_with(&releases, &dir, &[], true);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(account_path(), format!(r"String|%TEMP%\made-up;{folder}"));
+
+    // No PATH of the account at all: the folder alone.
+    set_account_path("none");
+    let o = install_with(&releases, &dir, &[], true);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(account_path(), format!("ExpandString|{folder}"));
+
+    // `SMURG_NO_PATH`, and a folder whose name a PATH entry cannot hold: the PATH is left as it is.
+    set_account_path(before);
+    let o = install(&releases, &dir, &[]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert!(stdout(&o).contains("is not on your PATH"), "{}", said(&o));
+    assert_eq!(account_path(), before);
+    let odd = tmp.path().join("a;b");
+    let o = install_with(&releases, &odd, &[], true);
+    assert!(o.status.success(), "{}", said(&o));
+    assert!(stdout(&o).contains("is not on your PATH"), "{}", said(&o));
+    assert_eq!(account_path(), before);
 }

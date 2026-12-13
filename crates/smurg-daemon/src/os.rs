@@ -225,8 +225,10 @@ pub fn open_state_note(state: &Path) -> Option<String> {
     if !cfg!(windows) {
         return None;
     }
-    let home = crate::util::home_dir();
-    is_outside(state, home.as_deref()).then(|| {
+    // As the system names them (a short name like `ALEXAN~1` or a link in either would not compare).
+    let whole = |p: &Path| canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let home = crate::util::home_dir().map(|h| whole(&h));
+    is_outside(&whole(state), home.as_deref()).then(|| {
         format!(
             "note: the state folder {} is not inside your profile folder. Windows may let other accounts of this computer read it (the key of the local connection is in it); smurg sets no access list of its own",
             state.display()
@@ -240,7 +242,7 @@ fn is_outside(folder: &Path, home: Option<&Path>) -> bool {
     let plain = |p: &Path| {
         let text = p.to_string_lossy().replace('/', "\\");
         let text = plain_text(&text).unwrap_or(text);
-        text.trim_end_matches('\\').to_ascii_lowercase()
+        text.trim_end_matches('\\').to_lowercase()
     };
     let Some(home) = home else {
         return true;

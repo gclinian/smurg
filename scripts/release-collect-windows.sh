@@ -9,7 +9,8 @@
 # There is no desktop app for Windows yet: the command is the only file.
 # Checks (each failure names itself and exits 1): smurg.exe is an x86-64 console program that imports no C runtime
 # a Windows computer may lack (scripts/windows-exe-check.sh) and says the version; the zip, unpacked by
-# PowerShell's own Expand-Archive (what a person and scripts/install.ps1 use), holds exactly that one folder with
+# PowerShell's own Expand-Archive (what a person uses; scripts/install.ps1 takes smurg.exe out with .NET), holds
+# exactly that one folder with
 # those four files, and its smurg.exe is the one that was checked.
 #
 # The zip is made by 7-Zip (`7z`, which the runner image installs), not by Compress-Archive: the Compress-Archive of
