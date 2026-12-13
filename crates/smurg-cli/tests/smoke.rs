@@ -8,14 +8,72 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 const SMURG: &str = env!("CARGO_BIN_EXE_smurg");
 const FAKE: &str = env!("CARGO_BIN_EXE_smurg-test-claude");
 
+/// How long one command may run, and how long its output may stay open after it ended.
+const COMMAND_LIMIT: Duration = Duration::from_secs(90);
+const OUTPUT_LIMIT: Duration = Duration::from_secs(15);
+
+/// Everything `from` gives until it ends, read on a thread of its own.
+fn all_of(mut from: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut got = Vec::new();
+        let _ = from.read_to_end(&mut got);
+        let _ = tx.send(got);
+    });
+    rx
+}
+
+/// Runs `command` to its end and gives what it wrote, as `Command::output` does, but never waits
+/// without end: a command that does not end fails the test, and so does output that stays open after
+/// the command ended. The second is a process the command left behind (the daemon in the background)
+/// that holds the caller's pipe; whoever reads a `smurg` command's output (an agent's tool, a script)
+/// would then wait for as long as the daemon runs.
+fn finish(mut command: Command, what: &str) -> Output {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = all_of(child.stdout.take().unwrap());
+    let err = all_of(child.stderr.take().unwrap());
+    let until = Instant::now() + COMMAND_LIMIT;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("`smurg {what}` did not end in {} s", COMMAND_LIMIT.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let open = |stream: &str| -> Vec<u8> {
+        panic!(
+            "`smurg {what}` ended ({status}) but its {stream} stayed open for {} s: a process it left behind holds it",
+            OUTPUT_LIMIT.as_secs()
+        )
+    };
+    Output {
+        status,
+        stdout: out.recv_timeout(OUTPUT_LIMIT).unwrap_or_else(|_| open("output")),
+        stderr: err
+            .recv_timeout(OUTPUT_LIMIT)
+            .unwrap_or_else(|_| open("error output")),
+    }
+}
+
 /// A process that only waits, for ten minutes at most.
-fn sleeper() -> std::process::Child {
+fn sleeper() -> Sleeper {
     let mut c = if cfg!(windows) {
         let mut c = Command::new("powershell");
         c.args([
@@ -30,11 +88,29 @@ fn sleeper() -> std::process::Child {
         c.arg("600");
         c
     };
-    c.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap()
+    Sleeper(
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    )
+}
+
+/// Ended when the test ends, however it ends.
+struct Sleeper(std::process::Child);
+
+impl Sleeper {
+    fn id(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Sleeper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 struct Run {
@@ -67,16 +143,14 @@ impl Run {
     }
 
     fn person(&self, args: &[&str]) -> Output {
-        self.smurg(args).output().unwrap()
+        finish(self.smurg(args), &args.join(" "))
     }
 
     /// A `smurg` command as the tool of the agent whose process is `pid` runs it.
     fn agent(&self, pid: u32, args: &[&str]) -> Output {
-        self.smurg(args)
-            .env("CLAUDECODE", "1")
-            .env("CLAUDE_PID", pid.to_string())
-            .output()
-            .unwrap()
+        let mut c = self.smurg(args);
+        c.env("CLAUDECODE", "1").env("CLAUDE_PID", pid.to_string());
+        finish(c, &args.join(" "))
     }
 }
 
@@ -146,8 +220,8 @@ fn a_daemon_two_agents_and_their_mail_from_start_to_stop() {
 
     ok(run.person(&["workspace", "create", run.proj.to_str().unwrap()]));
 
-    let mut alpha = sleeper();
-    let mut beta = sleeper();
+    let alpha = sleeper();
+    let beta = sleeper();
     let alpha_is = address(
         &ok(run.agent(alpha.id(), &["session", "register", "--name", "alpha"])),
         "alpha",
@@ -184,9 +258,4 @@ fn a_daemon_two_agents_and_their_mail_from_start_to_stop() {
     let o = run.person(&["status"]);
     assert!(!o.status.success(), "{}", text(&o));
     assert!(!socket(&run.home).exists());
-
-    for c in [&mut alpha, &mut beta] {
-        let _ = c.kill();
-        let _ = c.wait();
-    }
 }

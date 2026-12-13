@@ -29,6 +29,7 @@ rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 sysinfo.workspace = true
+filedescriptor.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -221,11 +221,13 @@ fn resolved(program: &str) -> std::ffi::OsString {
 /// background. On Unix the child leaves the terminal itself ([`leave_terminal`]). On Windows it gets a
 /// console of its own that shows no window (what it starts shares that console, so nothing opens on
 /// the screen), a process group of its own, and it leaves the job of this process when that job allows
-/// it (a tool that ends its job would end the daemon with it).
+/// it (a tool that ends its job would end the daemon with it); and it inherits none of the standard
+/// handles this process was started with (see `keep_standard_handles`), only those `command` names.
 pub fn spawn_background(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        keep_standard_handles();
         let flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
         command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
         if let Ok(child) = command.spawn() {
@@ -235,6 +237,56 @@ pub fn spawn_background(command: &mut std::process::Command) -> std::io::Result<
         command.creation_flags(flags);
     }
     command.spawn()
+}
+
+/// Replaces the standard input, output and error of this process by copies that no child inherits.
+///
+/// Windows hands a new process every inheritable handle of its parent, not only the three it is told to
+/// use, and the standard handles a program was started with are inheritable. A daemon started in the
+/// background would so hold the pipe on which a caller reads this command's output (an agent's tool, a
+/// script's `$(...)`, a test), and that caller would wait for the end of the pipe for as long as the
+/// daemon runs. A copy of a handle is not inheritable, and a child that is to use this process's
+/// output still gets it: the standard library makes an inheritable copy for each such child.
+///
+/// The copies are all made before the first handle is closed, and a handle that serves two of the
+/// three (`2>&1`) is closed once.
+#[cfg(windows)]
+fn keep_standard_handles() {
+    use filedescriptor::{FileDescriptor, StdioDescriptor};
+    use std::os::windows::io::{AsRawHandle, IntoRawHandle, RawHandle};
+
+    fn copy_of<T: AsRawHandle>(stream: &T) -> Option<(RawHandle, FileDescriptor)> {
+        let raw = stream.as_raw_handle();
+        // No handle (a program without a console) or the value of an invalid one.
+        if raw.is_null() || raw as isize == -1 {
+            return None;
+        }
+        FileDescriptor::dup(stream).ok().map(|copy| (raw, copy))
+    }
+
+    let copies = [
+        (StdioDescriptor::Stdin, copy_of(&std::io::stdin())),
+        (StdioDescriptor::Stdout, copy_of(&std::io::stdout())),
+        (StdioDescriptor::Stderr, copy_of(&std::io::stderr())),
+    ];
+    let mut firsts: Vec<(RawHandle, FileDescriptor)> = Vec::new();
+    for (which, copy) in copies {
+        let Some((raw, copy)) = copy else { continue };
+        // Makes a second copy the standard handle and gives the first handle back.
+        if let Ok(first) = FileDescriptor::redirect_stdio(&copy, which) {
+            firsts.push((raw, first));
+        }
+    }
+    let mut closed: Vec<RawHandle> = Vec::new();
+    for (raw, first) in firsts {
+        if closed.contains(&raw) {
+            // Closed with the stream that shared it.
+            let _ = first.into_raw_handle();
+        } else {
+            closed.push(raw);
+            drop(first);
+        }
+    }
 }
 
 /// The program and the arguments of a shell session: on Unix the person's `$SHELL` (an absolute path,
