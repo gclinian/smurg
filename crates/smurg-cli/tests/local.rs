@@ -7359,3 +7359,621 @@ fn update_starts_the_daemon_again() {
     assert!(!proc_gone(pid), "the daemon was stopped");
     assert!(!copy.with_file_name("calls").exists());
 }
+
+// --- Codex and Antigravity (section 7b) ------------------------------------------------------------
+
+/// A stand-in for a Codex or an Antigravity that its person started: a process (named nothing like
+/// `codex` or `agy`, so its hooks are told its process id by `SMURG_AGENT_PID`), its own session id,
+/// and the hooks and commands it runs.
+struct OwnAgent {
+    child: std::process::Child,
+    agent: &'static str,
+    id: String,
+}
+
+impl OwnAgent {
+    fn start(agent: &'static str, id: &str) -> Self {
+        OwnAgent {
+            child: std::process::Command::new("sleep").arg("600").spawn().unwrap(),
+            agent,
+            id: id.to_string(),
+        }
+    }
+
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// The variable the agent gives the commands it runs.
+    fn id_var(&self) -> &'static str {
+        match self.agent {
+            "codex" => "CODEX_THREAD_ID",
+            _ => "ANTIGRAVITY_CONVERSATION_ID",
+        }
+    }
+
+    fn base(&self, e: &Env, args: &[&str]) -> tokio::process::Command {
+        let mut c = tokio::process::Command::new(SMURG);
+        without_session_env(c.as_std_mut());
+        c.args(args)
+            .current_dir(&e.proj)
+            .env("SMURG_HOME", &e.home)
+            .kill_on_drop(true);
+        c
+    }
+
+    /// `smurg hook <event> --agent <agent>` with its input, as the agent's plugin runs it: a Codex
+    /// hook has no variable of Codex, an Antigravity hook has the conversation id.
+    async fn hook(&self, e: &Env, event: &str, input: serde_json::Value) -> serde_json::Value {
+        let mut c = self.base(e, &["hook", event, "--agent", self.agent]);
+        c.env("SMURG_AGENT_PID", self.pid().to_string());
+        if self.agent == "antigravity" {
+            c.env("ANTIGRAVITY_CONVERSATION_ID", &self.id);
+        }
+        c.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(input.to_string().as_bytes()).await;
+        drop(stdin);
+        let out = child.wait_with_output().await.unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("not JSON: {:?}", String::from_utf8_lossy(&out.stdout)))
+    }
+
+    /// A `smurg` command as the agent's shell tool runs it.
+    async fn cli(&self, e: &Env, args: &[&str]) -> Output {
+        let mut c = self.base(e, args);
+        c.env(self.id_var(), &self.id);
+        c.output().await.unwrap()
+    }
+}
+
+impl Drop for OwnAgent {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A stand-in `codex` for the daemon: it writes each call's arguments (one per line, then `--`) to
+/// `codex.calls` beside it and exits with the number in `codex.code` (0 when there is none).
+fn codex_stand_in(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir).unwrap();
+    let script = dir.join("codex");
+    let calls = dir.join("codex.calls");
+    let code = dir.join("codex.code");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" -- >> '{}'\nexit \"$(cat '{}' 2>/dev/null || echo 0)\"\n",
+            calls.display(),
+            code.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+/// The calls the stand-in `codex` got, each as its arguments.
+fn codex_calls(dir: &Path) -> Vec<Vec<String>> {
+    let text = std::fs::read_to_string(dir.join("codex.calls")).unwrap_or_default();
+    let mut calls = Vec::new();
+    let mut one = Vec::new();
+    for l in text.lines() {
+        if l == "--" {
+            calls.push(std::mem::take(&mut one));
+        } else {
+            one.push(l.to_string());
+        }
+    }
+    calls
+}
+
+/// The arguments of `codex queue` for a note.
+fn queue_call(thread: &str, note: &str) -> Vec<String> {
+    let mut v: Vec<String> = ["queue", "--thread", thread, "--message"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    v.extend(note.lines().map(str::to_string));
+    v
+}
+
+/// An env whose daemon takes `<root>/hm` for the home folder and `<root>/bin/codex` for Codex.
+async fn agents_env() -> (Env, PathBuf) {
+    let e = env_custom(
+        false,
+        Timings {
+            recheck: Duration::from_millis(200),
+            ..Timings::default()
+        },
+        None,
+        |cfg| {
+            let root = cfg.state_dir.parent().unwrap().to_path_buf();
+            cfg.home_dir = Some(root.join("hm"));
+            cfg.codex_bin = codex_stand_in(&root.join("bin")).to_string_lossy().into_owned();
+        },
+    )
+    .await;
+    let bin = e.root.join("bin");
+    (e, bin)
+}
+
+/// The mail-send answer of a `smurg send --json`.
+fn sent_of(o: &Output) -> MailSendResult {
+    assert!(o.status.success(), "{}", err_of(o));
+    serde_json::from_slice(&o.stdout).unwrap()
+}
+
+/// A Codex its person started registers itself in its `SessionStart` hook (found by its thread id and
+/// its process), says so in one line, is woken by `codex queue` with the fixed note and with its
+/// owner's prompts, gets `{"decision":"block",…}` at `Stop`, and when `codex queue` fails gets the
+/// mail at its next `Stop` without a new try every tick. Its approval comes at `PermissionRequest`,
+/// its conversation is read from its rollout file, and it leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_registered_codex_is_woken_by_codex_queue() {
+    let (e, bin) = agents_env().await;
+    let ws_name = e.api(StatusParams {}).await.unwrap().workspaces[0].name.clone();
+    let thread = "019b2c3d-aaaa-7bbb-8ccc-0123456789ab";
+    let x = OwnAgent::start("codex", thread);
+    let rollout = e.root.join("rollout-2026-12-13T05-00-00-019b2c3d.jsonl");
+    std::fs::write(
+        &rollout,
+        format!(
+            "{}\n{}\n",
+            serde_json::json!({"timestamp": "2026-12-13T05:00:00Z", "type": "response_item",
+                "payload": {"type": "message", "role": "user",
+                    "content": [{"type": "input_text", "text": "run the tests"}]}}),
+            serde_json::json!({"timestamp": "2026-12-13T05:00:01Z", "type": "response_item",
+                "payload": {"type": "message", "role": "assistant",
+                    "content": [{"type": "output_text", "text": "All green."}]}}),
+        ),
+    )
+    .unwrap();
+    let input = |event: &str| {
+        serde_json::json!({"session_id": thread, "hook_event_name": event, "cwd": e.proj.to_string_lossy(),
+            "transcript_path": rollout.to_string_lossy(), "stop_hook_active": false, "source": "startup"})
+    };
+
+    // It registers at its start and says so; Codex's own form, valid JSON.
+    let said = x.hook(&e, "SessionStart", input("SessionStart")).await;
+    assert_eq!(
+        said,
+        serde_json::json!({"systemMessage": format!(
+            "smurg: this Codex becomes an agent of the workspace {ws_name}; other members' mail and tasks can wake it (smurg session leave to stop)"
+        )})
+    );
+    let s = e.live("codex-1").expect("registered as codex-1");
+    assert!(s.external);
+    assert_eq!(s.agent, Some(AgentKind::Codex));
+    assert_eq!(s.kind, SessionKind::Claude);
+    assert_eq!(s.status, SessionStatus::Idle);
+    let pid_link = e.home.join(format!("run/external/{}.json", x.pid()));
+    let id_link = e.home.join(format!("run/external/codex-{thread}.json"));
+    assert!(pid_link.exists() && id_link.exists());
+    // Again: the same session, no second notice.
+    assert_eq!(
+        x.hook(&e, "SessionStart", input("SessionStart")).await,
+        serde_json::json!({})
+    );
+    let o = e.cli(&["session", "list"]).await;
+    assert!(out_of(&o).contains("codex (registered)"), "{}", out_of(&o));
+    // A command it runs is that session.
+    let o = x.cli(&e, &["--json", "session", "me"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    let me: SessionMeResult = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(me.session.id, s.id);
+
+    // Its approval of smurg's own commands comes at `PermissionRequest`.
+    let ask = serde_json::json!({"session_id": thread, "hook_event_name": "PermissionRequest",
+        "cwd": e.proj.to_string_lossy(), "tool_name": "Bash",
+        "tool_input": {"command": format!("{SMURG} check --peek")}});
+    assert_eq!(
+        x.hook(&e, "PermissionRequest", ask).await,
+        serde_json::json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+            "decision": {"behavior": "allow"}}})
+    );
+    assert_eq!(x.hook(&e, "Stop", input("Stop")).await, serde_json::json!({}));
+    e.wait_status(&s.id, SessionStatus::Idle).await;
+
+    // Mail wakes it: `codex queue --thread <id> --message <the fixed note>`.
+    let b = OwnClaude::start();
+    b.register(&e, "b").await;
+    let send = |subject: &'static str| {
+        let b = &b;
+        let e = &e;
+        async move {
+            b.cli(
+                e,
+                &[
+                    "--json",
+                    "send",
+                    "--to",
+                    &Env::addr("codex-1"),
+                    "--subject",
+                    subject,
+                    "--body",
+                    "hi",
+                ],
+            )
+            .await
+        }
+    };
+    let r = sent_of(&send("one").await);
+    assert!(!r.cannot_wake, "{r:?}");
+    wait_for("codex queue", 10, || codex_calls(&bin).len() == 1).await;
+    assert_eq!(codex_calls(&bin)[0], queue_call(thread, &wake_note(1)));
+    // Its Stop says it too, in Codex's form.
+    assert_eq!(
+        x.hook(&e, "Stop", input("Stop")).await,
+        serde_json::json!({"decision": "block", "reason": wake_note(1)})
+    );
+    let o = x.cli(&e, &["check"]).await;
+    assert!(out_of(&o).contains("| hi"), "{}{}", out_of(&o), err_of(&o));
+    assert_eq!(x.hook(&e, "Stop", input("Stop")).await, serde_json::json!({}));
+    e.wait_status(&s.id, SessionStatus::Idle).await;
+
+    // The owner's prompt from the app takes the same road; its conversation is read from the rollout.
+    let t = e
+        .api(SessionTranscriptParams {
+            session: s.id,
+            after: None,
+        })
+        .await
+        .unwrap();
+    assert!(t.listens);
+    let said: Vec<&str> = t.items.iter().map(|i| i.text.as_str()).collect();
+    assert_eq!(said, ["run the tests", "All green."]);
+    e.api(SessionPromptParams {
+        session: s.id,
+        text: "what is left?".into(),
+    })
+    .await
+    .unwrap();
+    wait_for("codex queue with the prompt", 10, || codex_calls(&bin).len() == 2).await;
+    assert_eq!(
+        codex_calls(&bin)[1],
+        queue_call(thread, &prompt_note(&["what is left?".to_string()], 0))
+    );
+    e.wait_status(&s.id, SessionStatus::Working).await;
+    wait_for("the prompt to count as handed over", 5, || {
+        futures_block(e.api(SessionTranscriptParams {
+            session: s.id,
+            after: None,
+        }))
+        .is_ok_and(|t| t.prompts.iter().all(|p| p.delivered_ms.is_some()))
+    })
+    .await;
+    assert_eq!(x.hook(&e, "Stop", input("Stop")).await, serde_json::json!({}));
+    e.wait_status(&s.id, SessionStatus::Idle).await;
+
+    // `codex queue` fails: the mail waits for its next Stop, and the queue is not tried every tick.
+    std::fs::write(bin.join("codex.code"), "1").unwrap();
+    sent_of(&send("two").await);
+    wait_for("the failing codex queue", 10, || codex_calls(&bin).len() == 3).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(codex_calls(&bin).len(), 3, "tried again at once");
+    assert_eq!(
+        x.hook(&e, "Stop", input("Stop")).await,
+        serde_json::json!({"decision": "block", "reason": wake_note(1)})
+    );
+
+    // It leaves: both link files go.
+    let o = x.cli(&e, &["session", "leave"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    e.wait_status(&s.id, SessionStatus::Exited).await;
+    wait_for("the link files to go", 5, || {
+        !pid_link.exists() && !id_link.exists()
+    })
+    .await;
+    // It left: its hooks do not make it an agent again.
+    assert_eq!(
+        x.hook(&e, "SessionStart", input("SessionStart")).await,
+        serde_json::json!({})
+    );
+    assert!(e.live("codex-1").is_none() && e.live("codex-2").is_none());
+}
+
+/// A new conversation of the same Codex process (`/new`): the same smurg session, found by the new
+/// thread id from its next hook on, the old link gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_codex_conversation_is_the_same_session() {
+    let (e, _bin) = agents_env().await;
+    let x = OwnAgent::start("codex", "aaaa-1111");
+    let input = |id: &str, event: &str| serde_json::json!({"session_id": id, "hook_event_name": event, "cwd": e.proj.to_string_lossy()});
+    x.hook(&e, "SessionStart", input("aaaa-1111", "SessionStart"))
+        .await;
+    let s = e.live("codex-1").unwrap();
+    let old = e.home.join("run/external/codex-aaaa-1111.json");
+    let new = e.home.join("run/external/codex-bbbb-2222.json");
+    assert!(old.exists());
+    // The hook of the new conversation finds the session by the process and names the new id.
+    assert_eq!(
+        x.hook(&e, "SessionStart", input("bbbb-2222", "SessionStart"))
+            .await,
+        serde_json::json!({})
+    );
+    wait_for("the new link", 5, || new.exists() && !old.exists()).await;
+    assert_eq!(e.live("codex-1").unwrap().id, s.id);
+    let y = OwnAgent::start("codex", "bbbb-2222");
+    // A command of the new conversation is that session (by its link), whatever its process.
+    let o = y.cli(&e, &["--json", "session", "me"]).await;
+    let me: SessionMeResult = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(me.session.id, s.id);
+}
+
+/// An Antigravity its person started registers itself at the first invocation of a turn (no notice),
+/// is never woken while idle (`cannot_wake`, and the list of agents says when it reads mail), and gets
+/// its mail and its owner's prompts in the `{"decision":"continue",…}` answer to its `Stop`. Its
+/// approval comes at `PreToolUse`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_registered_antigravity_waits_for_its_stop() {
+    let (e, bin) = agents_env().await;
+    let conv = "5f4e3d2c-0000-1111";
+    let g = OwnAgent::start("antigravity", conv);
+    let input = |event: &str, extra: serde_json::Value| {
+        let mut v = serde_json::json!({"conversationId": conv, "hookEventName": event,
+            "cwd": e.proj.to_string_lossy(), "lastUserInput": "a secret prompt"});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    // Not the first invocation of a turn, and `PostInvocation`: nothing, not even a register.
+    assert_eq!(
+        g.hook(
+            &e,
+            "PreInvocation",
+            input("PreInvocation", serde_json::json!({"invocationNum": 2}))
+        )
+        .await,
+        serde_json::json!({})
+    );
+    assert_eq!(
+        g.hook(
+            &e,
+            "PostInvocation",
+            input("PostInvocation", serde_json::json!({}))
+        )
+        .await,
+        serde_json::json!({})
+    );
+    assert!(e.live("agy-1").is_none());
+    // The first one registers it, and says nothing.
+    assert_eq!(
+        g.hook(
+            &e,
+            "PreInvocation",
+            input("PreInvocation", serde_json::json!({"invocationNum": 0}))
+        )
+        .await,
+        serde_json::json!({})
+    );
+    let s = e.live("agy-1").expect("registered as agy-1");
+    assert_eq!(s.agent, Some(AgentKind::Antigravity));
+    e.wait_status(&s.id, SessionStatus::Working).await;
+    assert!(
+        e.home
+            .join(format!("run/external/antigravity-{conv}.json"))
+            .exists()
+    );
+
+    // Its approval of smurg's own commands, at `PreToolUse` (args as an object or as JSON text).
+    for args in [
+        serde_json::json!({"CommandLine": format!("{SMURG} check --peek")}),
+        serde_json::json!(serde_json::json!({"CommandLine": format!("{SMURG} agents")}).to_string()),
+    ] {
+        let tool = input(
+            "PreToolUse",
+            serde_json::json!({"toolCall": {"name": "run_command", "args": args}}),
+        );
+        assert_eq!(
+            g.hook(&e, "PreToolUse", tool).await,
+            serde_json::json!({"decision": "auto_approve"})
+        );
+    }
+    let other = input(
+        "PreToolUse",
+        serde_json::json!({"toolCall": {"name": "run_command", "args": {"CommandLine": "rm -rf /"}}}),
+    );
+    assert_eq!(g.hook(&e, "PreToolUse", other).await, serde_json::json!({}));
+
+    let stop = || input("Stop", serde_json::json!({"continuationActive": false}));
+    assert_eq!(g.hook(&e, "Stop", stop()).await, serde_json::json!({}));
+    e.wait_status(&s.id, SessionStatus::Idle).await;
+
+    // Idle: mail does not wake it, and the sender is told so.
+    let b = OwnClaude::start();
+    b.register(&e, "b").await;
+    let o = b
+        .cli(
+            &e,
+            &[
+                "--json",
+                "send",
+                "--to",
+                &Env::addr("agy-1"),
+                "--subject",
+                "s",
+                "--body",
+                "hi",
+            ],
+        )
+        .await;
+    assert!(sent_of(&o).cannot_wake);
+    let o = b.cli(&e, &["agents"]).await;
+    assert!(
+        out_of(&o).contains("delivered, read when its next turn ends"),
+        "{}",
+        out_of(&o)
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(e.info(&s.id).status, SessionStatus::Idle);
+    assert!(codex_calls(&bin).is_empty());
+    // The owner's prompt waits too: nothing listens.
+    let r = e
+        .api(SessionPromptParams {
+            session: s.id,
+            text: "and the docs".into(),
+        })
+        .await
+        .unwrap();
+    assert!(!r.listens);
+    // Its next turn ends: both, in Antigravity's form.
+    g.hook(
+        &e,
+        "PreInvocation",
+        input("PreInvocation", serde_json::json!({"invocationNum": 0})),
+    )
+    .await;
+    assert_eq!(
+        g.hook(&e, "Stop", stop()).await,
+        serde_json::json!({"decision": "continue",
+            "reason": prompt_note(&["and the docs".to_string()], 1)})
+    );
+    let o = g.cli(&e, &["check"]).await;
+    assert!(out_of(&o).contains("| hi"), "{}{}", out_of(&o), err_of(&o));
+    assert_eq!(g.hook(&e, "Stop", stop()).await, serde_json::json!({}));
+}
+
+/// A session smurg starts with `--kind codex` runs `codex -- <prompt>`, and only while smurg's plugin
+/// is installed in Codex (its marker holds this version); `--kind antigravity` runs `agy
+/// --prompt-interactive <prompt>`. Without a kind the machine's default agent starts, which `smurg
+/// settings --default-agent` sets; the status lists the agents found.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sessions_of_other_agents_start_with_their_command() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::Builder::new().prefix("sa").tempdir_in("/tmp").unwrap();
+    // Stand-ins that write their arguments and stay.
+    let stand_in = |name: &str| {
+        let p = tmp.path().join(name);
+        std::fs::write(
+            &p,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}.args'\necho ready\nexec sleep 600\n",
+                p.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+    let codex = stand_in("codex");
+    let agy = stand_in("agy");
+    let args_of = |p: &Path| std::fs::read_to_string(format!("{}.args", p.display())).unwrap_or_default();
+    let (c2, a2) = (codex.clone(), agy.clone());
+    let e = env_custom(false, Timings::default(), None, move |cfg| {
+        cfg.codex_bin = c2.to_string_lossy().into_owned();
+        cfg.agy_bin = a2.to_string_lossy().into_owned();
+    })
+    .await;
+    let st = e.api(StatusParams {}).await.unwrap();
+    assert_eq!(st.api, API_AGENTS);
+    assert_eq!(
+        st.agents,
+        [AgentKind::Claude, AgentKind::Codex, AgentKind::Antigravity]
+    );
+    assert_eq!(st.default_agent, None);
+    let start = |agent: Option<AgentKind>, prompt: Option<&str>| SessionStartParams {
+        workspace: None,
+        machine: None,
+        kind: SessionKind::Claude,
+        agent,
+        name: None,
+        worktree: None,
+        title: Some("a title".into()),
+        prompt: prompt.map(str::to_string),
+        cols: Some(80),
+        rows: Some(24),
+    };
+
+    // Not without smurg's plugin in Codex, nor with a plugin of another version.
+    let err = e
+        .api(start(Some(AgentKind::Codex), Some("fix it")))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict, "{err:?}");
+    assert!(err.message.contains("smurg setup"), "{err:?}");
+    std::fs::write(e.home.join("plugin.installed.codex"), "0.0.1\n").unwrap();
+    assert!(e.api(start(Some(AgentKind::Codex), None)).await.is_err());
+    let o = e.cli(&["session", "start", "--kind", "codex"]).await;
+    assert!(err_of(&o).contains("smurg setup"), "{}", err_of(&o));
+    assert!(
+        e.api(SessionListParams::default())
+            .await
+            .unwrap()
+            .sessions
+            .is_empty()
+    );
+
+    std::fs::write(
+        e.home.join("plugin.installed.codex"),
+        format!("{}\n", env!("CARGO_PKG_VERSION")),
+    )
+    .unwrap();
+    let s = e
+        .api(start(Some(AgentKind::Codex), Some("fix it")))
+        .await
+        .unwrap()
+        .session;
+    assert_eq!((s.name.as_str(), s.agent), ("codex-1", Some(AgentKind::Codex)));
+    assert_eq!(s.kind, SessionKind::Claude);
+    e.wait_output(&s.id, "ready").await;
+    // No plugin folder and no name on Codex's command line.
+    assert_eq!(args_of(&codex), "--\nfix it\n");
+
+    std::fs::write(
+        e.home.join("plugin.installed.antigravity"),
+        format!("{}\n", env!("CARGO_PKG_VERSION")),
+    )
+    .unwrap();
+    let o = e.cli(&["session", "start", "--kind", "antigravity"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    let a = e.live("agy-1").expect("agy-1");
+    assert_eq!(a.agent, Some(AgentKind::Antigravity));
+    e.wait_output(&a.id, "ready").await;
+    // No arguments (printf writes one empty line).
+    assert_eq!(args_of(&agy), "\n");
+    let a2 = e
+        .api(start(Some(AgentKind::Antigravity), Some("plan it")))
+        .await
+        .unwrap()
+        .session;
+    e.wait_output(&a2.id, "ready").await;
+    assert_eq!(args_of(&agy), "--prompt-interactive\nplan it\n");
+    let o = e.cli(&["session", "list"]).await;
+    assert!(
+        out_of(&o).contains("codex") && out_of(&o).contains("antigravity"),
+        "{}",
+        out_of(&o)
+    );
+
+    // Without a kind: the first agent found, then the one the owner set.
+    let o = e.cli(&["session", "start"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    assert!(e.live("claude-1").is_some());
+    let o = e.cli(&["settings", "--default-agent", "codex"]).await;
+    assert!(
+        out_of(&o).contains("default agent: codex"),
+        "{}{}",
+        out_of(&o),
+        err_of(&o)
+    );
+    assert_eq!(
+        e.api(StatusParams {}).await.unwrap().default_agent,
+        Some(AgentKind::Codex)
+    );
+    let o = e.cli(&["session", "start"]).await;
+    assert!(o.status.success(), "{}", err_of(&o));
+    assert_eq!(e.live("codex-2").unwrap().agent, Some(AgentKind::Codex));
+    let o = e.cli(&["status"]).await;
+    assert!(
+        out_of(&o).contains("agents found: claude, codex, antigravity (default: codex)"),
+        "{}",
+        out_of(&o)
+    );
+}
