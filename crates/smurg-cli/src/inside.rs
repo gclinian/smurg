@@ -98,7 +98,7 @@ fn allowed_roots() -> Vec<PathBuf> {
         }
     }
     v.into_iter()
-        .filter_map(|d| std::fs::canonicalize(d).ok())
+        .filter_map(|d| smurg_daemon::os::canonicalize(d).ok())
         .collect()
 }
 
@@ -111,7 +111,7 @@ pub fn read_text_file(path: &Path, what: &str, max: usize) -> Result<String, Cli
             format!("cannot read the {what} file {}: {e}", path.display()),
         )
     };
-    let real = std::fs::canonicalize(path).map_err(cannot)?;
+    let real = smurg_daemon::os::canonicalize(path).map_err(cannot)?;
     if in_session() && !allowed_roots().iter().any(|r| real.starts_with(r)) {
         return Err(CliError::new(
             ErrorCode::Forbidden,

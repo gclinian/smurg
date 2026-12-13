@@ -125,7 +125,7 @@ fn a_daemon_two_agents_and_their_mail_from_start_to_stop() {
     } else {
         tempfile::Builder::new().prefix("sk").tempdir().unwrap()
     };
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let root = smurg_daemon::os::canonicalize(tmp.path()).unwrap();
     let run = Run {
         home: root.join("h"),
         proj: root.join("proj"),

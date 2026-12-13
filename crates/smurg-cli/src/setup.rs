@@ -943,7 +943,7 @@ pub fn run(args: SetupArgs) -> Result<(), CliError> {
 
     // 1. command
     let exe = std::env::current_exe()?;
-    let exe_c = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
+    let exe_c = smurg_daemon::os::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
     let cmd = if which("smurg").is_some_and(|p| runs_this_smurg(&p, &exe, &exe_c)) {
         steps.push(step("command", "ok", "smurg is on PATH"));
         "smurg".to_string()
@@ -2034,7 +2034,7 @@ fn next_step(n: &NextIn<'_>) -> Next {
 /// `PATH`).
 fn runs_this_smurg(found: &Path, exe: &Path, exe_c: &Path) -> bool {
     use std::io::Read;
-    if std::fs::canonicalize(found).is_ok_and(|p| p == exe_c) {
+    if smurg_daemon::os::canonicalize(found).is_ok_and(|p| p == exe_c) {
         return true;
     }
     let mut text = String::new();
@@ -2588,7 +2588,7 @@ mod tests {
         let tmp = tempfile::Builder::new().prefix("rs").tempdir_in("/tmp").unwrap();
         let exe = tmp.path().join("real-smurg");
         std::fs::write(&exe, "binary").unwrap();
-        let exe_c = std::fs::canonicalize(&exe).unwrap();
+        let exe_c = smurg_daemon::os::canonicalize(&exe).unwrap();
         let wrapper = tmp.path().join("smurg");
         std::fs::write(
             &wrapper,

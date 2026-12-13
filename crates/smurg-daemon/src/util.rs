@@ -110,7 +110,7 @@ pub fn os_user_name() -> String {
 /// when they exist): a folder in or above the home folder, where a Claude Code does not register by
 /// itself and from which the plugin approves no file.
 pub fn holds_home(folder: &Path, home: &Path) -> bool {
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let canon = |p: &Path| crate::os::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     canon(home).starts_with(canon(folder))
 }
 

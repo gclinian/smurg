@@ -324,10 +324,12 @@ impl Daemon {
         };
         // Said before anything is made (a worktree, a record): a daemon started by a desktop app or a service
         // may not have the `PATH` of the person's terminal.
+        // The agent's program file (Windows only: the system finds only `.exe` files by a bare name).
+        let mut program_file: Option<std::path::PathBuf> = None;
         if req.kind == SessionKind::Claude {
             let path = self.session_path();
             let bin = self.cfg.agent_bin(agent);
-            if find_program(bin, &path).is_none() {
+            let Some(found) = find_program(bin, &path) else {
                 return Err(ApiError::not_found(format!(
                     "{} ({bin:?}) was not found; this daemon's PATH is {path:?}. Install {}, or \
                      restart the daemon where `{}` is on PATH, or with {} set to its full path",
@@ -336,6 +338,20 @@ impl Daemon {
                     agent.command(),
                     crate::config::Config::agent_bin_var(agent),
                 )));
+            };
+            if cfg!(windows) {
+                // A `.cmd` file is run by `cmd.exe`, which reads every argument as its own syntax: a
+                // prompt with `&` or `%NAME%` in it would run other commands. Never start one.
+                if crate::os::is_batch_file(&found) {
+                    return Err(ApiError::bad(format!(
+                        "{} is the batch file {} on this computer, and smurg starts no batch file in a session \
+                         (cmd.exe would read a prompt as commands). Set {} to the full path of the program's .exe",
+                        agent.label(),
+                        found.display(),
+                        crate::config::Config::agent_bin_var(agent),
+                    )));
+                }
+                program_file = Some(found);
             }
             // Codex and Antigravity take no plugin folder on their command line: smurg's hooks come
             // only from the plugin installed in them (section 7b).
@@ -445,6 +461,10 @@ impl Daemon {
                 (self.cfg.claude_bin.clone(), args)
             }
             (SessionKind::Shell, _) => crate::os::login_shell(),
+        };
+        let program = match program_file {
+            Some(file) => file.to_string_lossy().into_owned(),
+            None => program,
         };
         let spec = SpawnSpec {
             program,
@@ -582,7 +602,7 @@ impl Daemon {
         // (workspace, folder, the name shown) of every workspace that holds `cwd`.
         let mut holding: Vec<(WorkspaceId, usize, String)> = Vec::new();
         for (id, ws) in &st.workspaces {
-            let folder = std::fs::canonicalize(&ws.meta.folder).unwrap_or_else(|_| ws.meta.folder.clone());
+            let folder = crate::os::canonicalize(&ws.meta.folder).unwrap_or_else(|_| ws.meta.folder.clone());
             if cwd.starts_with(&folder) {
                 holding.push((*id, folder.components().count(), ws.folder_name()));
                 continue;
@@ -686,7 +706,7 @@ impl Daemon {
                 Some(id.to_string())
             }
         };
-        let cwd = std::fs::canonicalize(&p.cwd)
+        let cwd = crate::os::canonicalize(&p.cwd)
             .ok()
             .filter(|c| c.is_dir())
             .ok_or_else(|| ApiError::bad(format!("the folder {:?} does not exist", p.cwd)))?;

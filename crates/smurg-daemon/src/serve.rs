@@ -822,7 +822,7 @@ impl Daemon {
         }
         let folder = self.folder_of(ws)?;
         let target = worktree::worktree_path(&folder, name);
-        let target = tokio::fs::canonicalize(&target).await.unwrap_or(target);
+        let target = crate::os::canonicalize_async(&target).await.unwrap_or(target);
         let live: std::collections::HashSet<smurg_proto::ids::SessionId> = self
             .all_sessions()
             .iter()
@@ -842,7 +842,7 @@ impl Daemon {
             })
             .unwrap_or_default();
         for c in cwds {
-            let c = tokio::fs::canonicalize(&c).await.unwrap_or(c);
+            let c = crate::os::canonicalize_async(&c).await.unwrap_or(c);
             if c.starts_with(&target) {
                 return Err(crate::ApiError::conflict(format!(
                     "a session runs in the worktree {name:?} (use force to remove it anyway)"

@@ -1163,7 +1163,7 @@ impl Daemon {
         if !meta.is_dir() {
             return Err(ApiError::bad(format!("{} is not a folder", folder.display())));
         }
-        let folder = tokio::fs::canonicalize(&folder).await?;
+        let folder = crate::os::canonicalize_async(&folder).await?;
         let name = p
             .name
             .map(|n| n.trim().to_string())

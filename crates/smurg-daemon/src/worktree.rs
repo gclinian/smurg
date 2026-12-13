@@ -140,7 +140,7 @@ pub async fn list(folder: &Path) -> ApiResult<Vec<WorktreeInfo>> {
 }
 
 async fn canonical(p: &Path) -> PathBuf {
-    tokio::fs::canonicalize(p)
+    crate::os::canonicalize_async(p)
         .await
         .unwrap_or_else(|_| p.to_path_buf())
 }

@@ -213,7 +213,7 @@ pub fn terminal_of(agent: AgentKind, pid: u32, cwd: Option<&Path>) -> Option<u32
         Some(c) => c.to_path_buf(),
         None => std::env::current_dir().ok()?,
     };
-    let cwd = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+    let cwd = smurg_daemon::os::canonicalize(&cwd).unwrap_or(cwd);
     let found = codex_terminals(&cwd);
     pick_terminal(&found, |pid| read_link(&format!("{pid}.json")).is_some())
 }
@@ -369,7 +369,7 @@ fn codex_terminals(cwd: &Path) -> Vec<(u32, u64)> {
         let Some(folder) = folder else {
             continue;
         };
-        if std::fs::canonicalize(&folder).unwrap_or(folder) != cwd {
+        if smurg_daemon::os::canonicalize(&folder).unwrap_or(folder) != cwd {
             continue;
         }
         let age = run_text("ps", &["-o", "etime=", "-p", &pid.to_string()])
@@ -395,7 +395,7 @@ fn codex_terminals(cwd: &Path) -> Vec<(u32, u64)> {
         .filter(|r| {
             r.cwd
                 .as_ref()
-                .is_some_and(|f| std::fs::canonicalize(f).unwrap_or_else(|_| f.clone()) == cwd)
+                .is_some_and(|f| smurg_daemon::os::canonicalize(f).unwrap_or_else(|_| f.clone()) == cwd)
         })
         .map(|r| (r.pid, now.saturating_sub(r.started)))
         .collect()
@@ -930,8 +930,8 @@ mod tests {
         let script = dir.path().join("codex");
         std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let folder = std::fs::canonicalize(dir.path()).unwrap().join("work");
-        let other = std::fs::canonicalize(dir.path()).unwrap().join("other");
+        let folder = smurg_daemon::os::canonicalize(dir.path()).unwrap().join("work");
+        let other = smurg_daemon::os::canonicalize(dir.path()).unwrap().join("other");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::create_dir_all(&other).unwrap();
         let run = |args: &[&str], cwd: &Path| {

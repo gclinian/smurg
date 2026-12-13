@@ -562,7 +562,7 @@ fn stored_workspaces() -> Vec<(String, PathBuf)> {
 /// by the daemon's rule for a Claude Code that registers by itself: no only-workspace fallback, and
 /// not a workspace whose folder is the home folder or holds it.
 fn workspace_of(cwd: &Path, workspaces: &[(String, PathBuf)], home: Option<&Path>) -> Option<String> {
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let canon = |p: &Path| smurg_daemon::os::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let cwd = canon(cwd);
     let mut best: Option<(usize, &str, PathBuf)> = None;
     for (name, folder) in workspaces {
@@ -764,7 +764,7 @@ fn runs_elsewhere(input: &serde_json::Value) -> bool {
     else {
         return true;
     };
-    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let real = |p: &Path| smurg_daemon::os::canonicalize(p).ok();
     match (real(&Path::new(cwd).join(named)), real(Path::new(cwd))) {
         (Some(a), Some(b)) => a != b,
         _ => true,

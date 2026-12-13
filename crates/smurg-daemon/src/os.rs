@@ -140,6 +140,48 @@ pub fn no_window_async(command: &mut tokio::process::Command) -> &mut tokio::pro
     command
 }
 
+/// The real path of `path`, as `std::fs::canonicalize` gives it, in the spelling programs expect. On
+/// Windows the standard function answers in the "verbatim" spelling (`\\?\C:\Users\ada`), which
+/// `cmd.exe` does not take as a working folder and which many tools do not read; [`plain_path`] gives
+/// the usual spelling back.
+pub fn canonicalize(path: impl AsRef<Path>) -> std::io::Result<std::path::PathBuf> {
+    std::fs::canonicalize(path).map(plain_path)
+}
+
+/// [`canonicalize`] for async code.
+pub async fn canonicalize_async(path: impl AsRef<Path>) -> std::io::Result<std::path::PathBuf> {
+    tokio::fs::canonicalize(path).await.map(plain_path)
+}
+
+/// A path without the verbatim prefix of Windows: `\\?\C:\a` becomes `C:\a`, and
+/// `\\?\UNC\host\share\a` becomes `\\host\share\a`. Every other path stays as it is (on Unix
+/// every path).
+pub fn plain_path(path: std::path::PathBuf) -> std::path::PathBuf {
+    if !cfg!(windows) {
+        return path;
+    }
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    match plain_text(text) {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => path,
+    }
+}
+
+/// [`plain_path`] on the text of a path: the text without the verbatim prefix, or none when it has
+/// none (or has one of a kind that has no usual spelling).
+fn plain_text(text: &str) -> Option<String> {
+    let rest = text.strip_prefix(r"\\?\")?;
+    if let Some(unc) = rest.strip_prefix(r"UNC\") {
+        return Some(format!(r"\\{unc}"));
+    }
+    let mut chars = rest.chars();
+    let drive = chars.next()?;
+    (drive.is_ascii_alphabetic() && chars.next() == Some(':') && chars.next() == Some('\\'))
+        .then(|| rest.to_string())
+}
+
 /// What parts the folders of `PATH`.
 pub const PATH_SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
 
@@ -270,6 +312,13 @@ pub fn find_program(program: &str, path: &str, endings: &[String]) -> Option<std
         .filter(|dir| !dir.as_os_str().is_empty())
         .flat_map(|dir| candidates(dir.join(program)))
         .find(|candidate| is_executable(candidate))
+}
+
+/// True when `path` names a batch file of Windows (`.cmd`, `.bat`), which `cmd.exe` runs.
+pub fn is_batch_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
 }
 
 /// [`find_program`] with this system's endings (`PATHEXT` on Windows, none on Unix).
@@ -624,6 +673,23 @@ mod tests {
         let full = b.join("tool").to_string_lossy().into_owned();
         assert_eq!(find_program(&full, "", &endings), Some(b.join("tool.exe")));
         assert_eq!(find_program(&full, "", &[]), None);
+    }
+
+    #[test]
+    fn a_verbatim_path_of_windows_gets_its_usual_spelling() {
+        assert_eq!(plain_text(r"\\?\C:\Users\ada").as_deref(), Some(r"C:\Users\ada"));
+        assert_eq!(
+            plain_text(r"\\?\UNC\host\share\a").as_deref(),
+            Some(r"\\host\share\a")
+        );
+        assert_eq!(plain_text(r"C:\Users\ada"), None);
+        assert_eq!(plain_text(r"\\?\Volume{1b3c}\a"), None);
+        assert_eq!(plain_text("/home/ada"), None);
+        // On this system: a real folder keeps a spelling that names the same folder.
+        let d = tempfile::tempdir().unwrap();
+        let real = canonicalize(d.path()).unwrap();
+        assert!(real.is_dir());
+        assert!(!real.to_string_lossy().starts_with(r"\\?\"));
     }
 
     #[test]

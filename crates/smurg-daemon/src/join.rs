@@ -1419,5 +1419,5 @@ async fn check_folder(folder: &str) -> ApiResult<std::path::PathBuf> {
     if !meta.is_dir() {
         return Err(ApiError::bad(format!("{} is not a folder", f.display())));
     }
-    Ok(tokio::fs::canonicalize(&f).await?)
+    Ok(crate::os::canonicalize_async(&f).await?)
 }

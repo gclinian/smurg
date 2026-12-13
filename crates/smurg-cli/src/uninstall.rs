@@ -80,7 +80,7 @@ fn judge_state(root: &Path) -> &'static str {
 
 /// Why this command's file is not deleted, if it is not: it belongs to something else.
 pub fn command_kept_because(exe: &Path) -> Option<String> {
-    let real = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let real = smurg_daemon::os::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     let text = real.to_string_lossy();
     if text.contains(".app/Contents/") {
         return Some("it is part of the smurg app: move the app to the Trash".into());
@@ -89,7 +89,7 @@ pub fn command_kept_because(exe: &Path) -> Option<String> {
     // an AppImage hands it to every child.
     if std::env::var_os("APPDIR")
         .filter(|v| !v.is_empty())
-        .and_then(|d| std::fs::canonicalize(d).ok())
+        .and_then(|d| smurg_daemon::os::canonicalize(d).ok())
         .is_some_and(|d| real.starts_with(d))
     {
         return Some("it runs from an AppImage: delete the AppImage file".into());

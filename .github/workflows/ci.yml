@@ -1,8 +1,7 @@
 # The checks of smurg 0.8.0: the Rust workspace (crates/) on Linux and macOS, its command and daemon on Windows,
-# the desktop interface
-# (apps/desktop/ui, with the type check of the end-to-end tests) on Linux, and the Tauri shell
-# (apps/desktop/src-tauri, its own Cargo workspace) on Linux. The same commands run locally: `pnpm check:rust`,
-# `pnpm check:ui` and `pnpm check:shell`; `pnpm check` runs all three (docs/DEVELOPMENT.md).
+# the desktop interface (apps/desktop/ui, with the type check of the end-to-end tests) on Linux, and the Tauri
+# shell (apps/desktop/src-tauri, its own Cargo workspace) on Linux. The same commands run locally:
+# `pnpm check:rust`, `pnpm check:ui` and `pnpm check:shell`; `pnpm check` runs all three (docs/DEVELOPMENT.md).
 #
 # The e2e job runs the interface against four real daemons and a dev relay in the runner's own Google Chrome
 # (apps/desktop/e2e, `pnpm check:e2e`).
