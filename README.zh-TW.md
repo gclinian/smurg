@@ -37,10 +37,17 @@
 curl -fsSL https://smurg.ai/install.sh | sh
 ```
 
-或者把這一行貼給你的 agent：它會幫你把 smurg 設定好。另外需要 [Claude Code](https://claude.com/product/claude-code)、Codex 或 Antigravity，以及 git。沒有 Windows 版。
+或者把這一行貼給你的 agent：它會幫你把 smurg 設定好。另外需要 [Claude Code](https://claude.com/product/claude-code)、Codex 或 Antigravity，以及 git。
+
+**Windows 上的指令**（新加入的，只有自動測試驗證過：見 [docs/zh-TW/STATUS.md](docs/zh-TW/STATUS.md)），在 PowerShell
+裡執行；Windows 沒有 app：
+
+```powershell
+irm https://smurg.ai/install.ps1 | iex
+```
 
 <details>
-<summary>macOS 第一次打開、這一行做了什麼，以及其他取得 smurg 的方式</summary>
+<summary>macOS 第一次打開、這一行做了什麼、Windows，以及其他取得 smurg 的方式</summary>
 
 - **macOS。** App 沒有 Apple 簽章。複製到「應用程式」之後、第一次打開之前，請執行
   `xattr -dr com.apple.quarantine /Applications/smurg.app`。如果已經先打開了：在警告視窗按**「完成」**，不要按
@@ -53,8 +60,18 @@ curl -fsSL https://smurg.ai/install.sh | sh
   和該版的 `SHA256SUMS` 比對，再放進 `~/.local/bin`。不用 sudo，也不會改你的 shell 設定檔。`SMURG_INSTALL_DIR`
   可以指定別的資料夾，`SMURG_VERSION` 可以指定別的版本。Linux 的指令是靜態連結的程式：x86-64 和 64 位元 ARM
   的任何 Linux 都能跑。之後用 `smurg update` 就能以同樣的方式換成最新版，`smurg uninstall` 則把 smurg 從電腦移除。
+- **Windows。** PowerShell 那一行執行的是 [scripts/install.ps1](scripts/install.ps1)：從 GitHub 下載最新版的
+  `smurg-<版本>-windows-x64.zip`，和該版的 `SHA256SUMS` 比對，執行它的 `version`，放到
+  `%USERPROFILE%\.local\bin\smurg.exe`，那個資料夾不在 PATH 上時，再把它加進你帳號的 PATH（不是整台電腦的）。不需要
+  系統管理員權限。`SMURG_VERSION` 和 `SMURG_INSTALL_DIR` 的用法和上面一樣；`SMURG_NO_PATH` 讓 PATH 保持原樣。已經
+  開著的終端機看不到新的 PATH：請開一個新的。適用於 64 位元的 Windows 10 和 11（x86-64；Windows on ARM 會透過系統的
+  模擬來跑，沒有人試過）。`smurg update` 和 `smurg uninstall` 在那裡也能用。Windows 上沒有的：app、`smurg attach`，
+  以及自動核准 smurg 自己的指令（agent 每一個都會問）。npm 裝成 `.cmd` 檔的 agent（`claude.cmd`、`codex.cmd`）smurg
+  不會啟動：用 `SMURG_CLAUDE_BIN`、`SMURG_CODEX_BIN` 或 `SMURG_AGY_BIN` 指向它的 `.exe`。還沒有任何真正的 agent 在
+  Windows 上搭配 smurg 跑過。
 - **手動下載。** 所有檔案都在[最新的 release](https://github.com/gclinian/smurg/releases/latest)，附 `SHA256SUMS`：
-  app 的安裝檔，以及只有指令的 `smurg-<版本>-<target>.tar.gz`。App 裡面也帶著指令。
+  app 的安裝檔、只有指令的 `smurg-<版本>-<target>.tar.gz`，以及裝著 `smurg.exe` 的 `smurg-<版本>-windows-x64.zip`。
+  App 裡面也帶著指令。
 - **從原始碼。** [docs/zh-TW/TRY-FROM-SOURCE.md](docs/zh-TW/TRY-FROM-SOURCE.md) 說明怎麼編譯 smurg，並在一台機器上跑
   兩台「電腦」和一個 relay。
 
@@ -120,7 +137,8 @@ cd ~/code/project && claude         # 照平常的方式啟動；第一次設定
 
 **0.9.1 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
 relay `https://relay.smurg.ai`（用 Google 登入）已經在運作；你也可以自己部署一個 relay，再用
-`smurg login --relay <origin>` 指定。smurg 只能在 Linux 和 macOS 上跑。
+`smurg login --relay <origin>` 指定。App 可以在 macOS 和 Linux 上跑。指令可以在 macOS 和 Linux 上跑；0.9.1 起也能在
+Windows 上跑，但這是新加入的，只有自動測試驗證過。
 
 驗證過和沒驗證過的部分列在 [docs/zh-TW/STATUS.md](docs/zh-TW/STATUS.md)。在倚賴 smurg 之前請先讀：發行的安裝檔
 沒有在視窗裡看過，而且除了登入以外，沒有任何測試是在兩台真實電腦之間透過共用的 relay 進行的。
@@ -166,7 +184,7 @@ apps/
 daemon 把每個 session 開在一個虛擬終端機（PTY）裡；smurg 的 plugin（給 Claude Code 的是一個資料夾，Codex 和 Antigravity 則是
 裝在它們裡面）給它 smurg 的 skill 和 hook。hook 會把 session 的狀態告訴 daemon。你自己啟動的 agent 用 `smurg setup` 加入，或在工作區資料夾裡自己加入；daemon
 沒有它的終端機，同一個 plugin 的 hook 會回報它的狀態、在有 mail 時叫醒它（Codex 透過 `codex queue`；Antigravity 在它那一輪結束時），也讓 app 能顯示它的對話並把你的提示交給它。機器之間透過 relay 轉送的 Noise 通道
-溝通。app 和 `smurg` 指令則透過 Unix socket 跟 daemon 溝通。設計文件在
+溝通。app 和 `smurg` 指令則透過 Unix socket 跟 daemon 溝通（在 Windows 上是 127.0.0.1 上的一個 port，用一個私有檔案裡的金鑰保護）。設計文件在
 [docs/design/v0.8.0/DESIGN.md](docs/design/v0.8.0/DESIGN.md)（英文）。
 
 ## 文件
