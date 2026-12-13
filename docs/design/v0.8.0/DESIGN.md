@@ -1056,6 +1056,13 @@ What differs from Unix, and where it lives:
   used only for the defence-in-depth check of section 3 rule 5, as on Unix. A client does not try the port when
   the daemon's process is gone (Windows refuses such a connection only after a second or two, too long for a
   hook). The transport is built and tested on every system; only Windows uses it.
+- **A daemon in the background** must not hold what its starter was given. Windows hands a new process every
+  inheritable handle of its parent, not only the three it is told to use, and the standard handles a program was
+  started with are inheritable: the daemon would hold the pipe on which a caller reads the output of
+  `smurg setup` (an agent's tool, a script), and that caller would wait for as long as the daemon runs. Before the
+  start, `os::spawn_background` replaces the standard handles of the starting command by copies that no child
+  inherits (through the `filedescriptor` crate, which the terminal code already uses). `tests/smoke.rs` fails when
+  a command's output stays open after the command ended.
 - **The process table** comes from the `sysinfo` crate (Windows only): parents for the peer check and for finding
   an agent's process, command lines and working folders for the Codex-in-a-terminal lookup of section 7b.
 - **Sessions** use ConPTY through `portable-pty`. Closing a session ends the whole process tree at once (there
