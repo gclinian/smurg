@@ -47,14 +47,15 @@ fn the_site_of_this_checkout_builds() {
         "og.png",
         "zh-TW/og.png",
         "install.sh",
+        "install.ps1",
     ] {
         assert!(report.files.iter().any(|f| f == file), "{file} is missing");
     }
 
-    // Each home page offers every file of a release, in its own language.
+    // Each home page offers every file of a release that is on the pages, in its own language.
     let en = read(&out, "index.html");
     let zh = read(&out, "zh-TW/index.html");
-    for d in DOWNLOADS {
+    for d in DOWNLOADS.iter().filter(|d| d.on_pages) {
         assert!(en.contains(&format!("href=\"{}\"", d.path())), "{}", d.name);
         assert!(zh.contains(&format!("href=\"{}\"", d.path())), "{}", d.name);
     }
@@ -67,6 +68,25 @@ fn the_site_of_this_checkout_builds() {
     );
     for page in [&en, &zh] {
         assert!(page.contains("<code>curl -fsSL https://smurg.ai/install.sh | sh</code>"));
+    }
+    // The installer for Windows is the file of scripts/ too, and both are served as text that a browser shows.
+    assert_eq!(
+        read(&out, "install.ps1"),
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install.ps1")).unwrap()
+    );
+    let headers = read(&out, "_headers");
+    for installer in ["/install.sh", "/install.ps1"] {
+        let block: Vec<&str> = headers
+            .lines()
+            .skip_while(|l| *l != installer)
+            .skip(1)
+            .take_while(|l| l.starts_with("  "))
+            .map(str::trim)
+            .collect();
+        assert!(
+            block.contains(&"Content-Type: text/plain; charset=utf-8"),
+            "{installer}: {block:?}"
+        );
     }
     // The one line stands right under the download buttons, before anything else of the page, and the
     // part about agents across computers and accounts follows with its drawing in both sizes. The
@@ -227,6 +247,7 @@ impl Site {
             out: self.out(),
             version: V,
             installer: None,
+            windows_installer: None,
         };
         build(&options).map(|report| report.files)
     }
@@ -294,6 +315,7 @@ fn only_a_directory_named_dist_is_emptied() {
         out: keep.clone(),
         version: V,
         installer: None,
+        windows_installer: None,
     };
     let problems = build(&options).expect_err("the build should refuse");
     assert!(problems[0].contains("must be named dist"), "{problems:?}");
@@ -416,6 +438,80 @@ fn a_download_link_must_be_a_file_of_a_release_and_the_home_page_links_them_all(
             .iter()
             .any(|p| p.contains("index.html: no link to /download/SHA256SUMS")),
         "{problems:#?}"
+    );
+}
+
+#[test]
+fn a_file_that_is_not_on_the_pages_needs_no_link_but_is_still_a_file_of_a_release() {
+    let off = DOWNLOADS
+        .iter()
+        .find(|d| !d.on_pages)
+        .expect("a file off the pages");
+    let site = Site::new();
+    site.edit(
+        "pages/home.html",
+        &format!("<a href=\"{}\">{}</a>\n", off.path(), off.name),
+        "",
+    );
+    site.build()
+        .unwrap_or_else(|problems| panic!("{}", problems.join("\n")));
+
+    let on = DOWNLOADS.iter().find(|d| d.on_pages).unwrap();
+    let site = Site::new();
+    site.edit(
+        "pages/home.html",
+        &format!("<a href=\"{}\">{}</a>\n", on.path(), on.name),
+        "",
+    );
+    site.refuses(&format!("index.html: no link to {}", on.path()));
+}
+
+#[test]
+fn both_installers_are_published_and_checked() {
+    let site = Site::new();
+    site.write("scripts/install.sh", "#!/bin/sh\nmain() { :; }\nmain \"$@\"\n");
+    site.write(
+        "scripts/install.ps1",
+        "function Install-Smurg { }\nInstall-Smurg\n",
+    );
+    let with = |sh: &str, ps1: &str| Options {
+        site: site.dir.path().to_owned(),
+        out: site.out(),
+        version: V,
+        installer: Some(site.dir.path().join(sh)),
+        windows_installer: Some(site.dir.path().join(ps1)),
+    };
+    let files = build(&with("scripts/install.sh", "scripts/install.ps1"))
+        .unwrap_or_else(|problems| panic!("{}", problems.join("\n")))
+        .files;
+    assert!(files.iter().any(|f| f == "install.sh") && files.iter().any(|f| f == "install.ps1"));
+    assert_eq!(
+        read(&site.out(), "install.ps1"),
+        "function Install-Smurg { }\nInstall-Smurg\n"
+    );
+
+    let refused = |options: Options, words: &str| {
+        let problems = build(&options).expect_err("the build should refuse");
+        assert!(
+            problems.iter().any(|p| p.contains(words)),
+            "no problem says {words:?}: {problems:#?}"
+        );
+    };
+    site.write("scripts/empty.ps1", " \n");
+    refused(
+        with("scripts/install.sh", "scripts/empty.ps1"),
+        "the installer is empty",
+    );
+    fs::write(site.dir.path().join("scripts/latin1.ps1"), b"# caf\xe9\n").unwrap();
+    refused(
+        with("scripts/install.sh", "scripts/latin1.ps1"),
+        "the installer is not UTF-8",
+    );
+    refused(with("scripts/install.sh", "scripts/none.ps1"), "none.ps1");
+    site.write("public/install.ps1", "mine");
+    refused(
+        with("scripts/install.sh", "scripts/install.ps1"),
+        "install.ps1: the installer would replace a file of public/",
     );
 }
 

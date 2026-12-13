@@ -1,10 +1,14 @@
 //! The files of a smurg release and the site's addresses for them.
 //!
-//! A release on GitHub carries twelve files whose names hold the version
-//! (`smurg-desktop-0.8.2-darwin-arm64.dmg`). The site links each one under an address without it
+//! A release on GitHub carries thirteen files whose names hold the version
+//! (`smurg-desktop-0.8.2-darwin-arm64.dmg`). The site has an address for each one without it
 //! (`/download/smurg-desktop-darwin-arm64.dmg`), and the site's Worker answers that address with a
 //! redirect to the file of the newest release. This module is the one list of those files: the
-//! pages are generated from it and the Worker answers from it, so the two cannot disagree.
+//! pages are checked against it and the Worker answers from it, so the two cannot disagree.
+//!
+//! The home page links every file of the list except the ones marked as not on the pages: the
+//! command for Windows (from 0.9.1 on) has its address and its redirect, and the pages do not
+//! show it yet.
 
 use std::fmt;
 
@@ -90,7 +94,7 @@ pub struct Download {
     pub name: &'static str,
     /// What it is.
     pub kind: Kind,
-    /// `darwin` or `linux`; empty for a text.
+    /// `darwin`, `linux` or `windows`; empty for a text.
     pub os: &'static str,
     /// `arm64` or `x64`; empty for a text.
     pub arch: &'static str,
@@ -99,6 +103,9 @@ pub struct Download {
     stem: &'static str,
     /// The part after the version (with its hyphen); empty for a file without a version.
     rest: &'static str,
+    /// Whether the home page must link it. The site's build refuses a home page that misses a
+    /// file that is on the pages.
+    pub on_pages: bool,
 }
 
 const fn file(kind: Kind, name: &'static str, stem: &'static str, rest: &'static str) -> Download {
@@ -107,6 +114,7 @@ const fn file(kind: Kind, name: &'static str, stem: &'static str, rest: &'static
         [b'-', b'd', b'a', b'r', b'w', b'i', b'n', ..] => ("darwin", "x64"),
         [b'-', b'l', b'i', b'n', b'u', b'x', b'-', b'a', ..] => ("linux", "arm64"),
         [b'-', b'l', b'i', b'n', b'u', b'x', ..] => ("linux", "x64"),
+        [b'-', b'w', b'i', b'n', b'd', b'o', b'w', b's', ..] => ("windows", "x64"),
         _ => ("", ""),
     };
     Download {
@@ -116,11 +124,18 @@ const fn file(kind: Kind, name: &'static str, stem: &'static str, rest: &'static
         arch,
         stem,
         rest,
+        on_pages: true,
     }
 }
 
+/// A file that has its address and its redirect but that no page has to link.
+const fn not_on_pages(mut download: Download) -> Download {
+    download.on_pages = false;
+    download
+}
+
 /// Every file of a release, in the order the download list shows them.
-pub const DOWNLOADS: [Download; 12] = [
+pub const DOWNLOADS: [Download; 13] = [
     file(
         Kind::Desktop,
         "smurg-desktop-darwin-arm64.dmg",
@@ -181,6 +196,13 @@ pub const DOWNLOADS: [Download; 12] = [
         "smurg-",
         "-linux-arm64.tar.gz",
     ),
+    // From 0.9.1 on. `irm https://smurg.ai/install.ps1 | iex` installs it; the pages do not show it yet.
+    not_on_pages(file(
+        Kind::Command,
+        "smurg-windows-x64.zip",
+        "smurg-",
+        "-windows-x64.zip",
+    )),
     file(Kind::Text, "SHA256SUMS", "SHA256SUMS", ""),
     file(
         Kind::Text,
@@ -248,8 +270,9 @@ mod tests {
     };
 
     #[test]
-    fn the_list_is_the_twelve_files_of_the_0_8_2_release() {
-        // The names GitHub lists for v0.8.2 (gh release view v0.8.2 --json assets).
+    fn the_list_is_the_twelve_files_of_the_0_8_2_release_and_the_command_for_windows() {
+        // The names GitHub lists for v0.8.2 (gh release view v0.8.2 --json assets), and the zip that
+        // release.yml adds from 0.9.1 on.
         let mut released = [
             "SHA256SUMS",
             "smurg-0.8.2-darwin-arm64.tar.gz",
@@ -263,6 +286,7 @@ mod tests {
             "smurg-desktop-0.8.2-linux-x64.AppImage",
             "smurg-desktop-0.8.2-linux-x64.deb",
             "THIRD-PARTY-NOTICES.txt",
+            "smurg-0.8.2-windows-x64.zip",
         ]
         .map(str::to_owned);
         let mut ours = DOWNLOADS.map(|d| d.release_name(V));
@@ -289,10 +313,21 @@ mod tests {
         assert_eq!(of("smurg-desktop-darwin-x64.dmg"), Some(("darwin", "x64")));
         assert_eq!(of("smurg-desktop-linux-arm64.AppImage"), Some(("linux", "arm64")));
         assert_eq!(of("smurg-linux-x64.tar.gz"), Some(("linux", "x64")));
+        assert_eq!(of("smurg-windows-x64.zip"), Some(("windows", "x64")));
         assert_eq!(of("SHA256SUMS"), Some(("", "")));
         for d in DOWNLOADS {
             assert_eq!(d.kind == Kind::Text, d.os.is_empty(), "{}", d.name);
         }
+    }
+
+    #[test]
+    fn only_the_command_for_windows_is_off_the_pages() {
+        let off: Vec<_> = DOWNLOADS.iter().filter(|d| !d.on_pages).map(|d| d.name).collect();
+        assert_eq!(off, ["smurg-windows-x64.zip"]);
+        assert_eq!(
+            Download::named("smurg-windows-x64.zip").map(|d| d.kind),
+            Some(Kind::Command)
+        );
     }
 
     #[test]
@@ -314,6 +349,18 @@ mod tests {
             )
             .as_deref(),
             Some("https://github.com/gclinian/smurg/releases/download/v1.20.3/SHA256SUMS")
+        );
+        assert_eq!(
+            redirect_for(
+                "/download/smurg-windows-x64.zip",
+                Version {
+                    major: 0,
+                    minor: 9,
+                    patch: 1
+                }
+            )
+            .as_deref(),
+            Some("https://github.com/gclinian/smurg/releases/download/v0.9.1/smurg-0.9.1-windows-x64.zip")
         );
     }
 

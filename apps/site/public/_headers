@@ -17,6 +17,10 @@
 /install.sh
   Content-Type: text/plain; charset=utf-8
   Cache-Control: public, max-age=300
+# The installer of the command on Windows (scripts/install.ps1; `irm https://smurg.ai/install.ps1 | iex`): the same.
+/install.ps1
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=300
 
 # The pictures of the app: their names never change their content, but a new release may replace them.
 /shots/*

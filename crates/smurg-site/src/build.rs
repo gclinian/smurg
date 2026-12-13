@@ -17,8 +17,12 @@
 //!
 //! The build refuses, and lists every problem, when the two languages do not have the same
 //! strings, a mark names nothing, a string is used by no page, a link of a page leads nowhere, a
-//! download link is not in the list of release files ([`crate::downloads`]), or a page holds what
-//! the site's Content-Security-Policy would block (an inline script or style).
+//! download link is not in the list of release files ([`crate::downloads`]), a home page misses a
+//! file of that list that is on the pages, or a page holds what the site's Content-Security-Policy
+//! would block (an inline script or style).
+//!
+//! The two installers of the command are copied from `scripts/`: `install.sh` (Linux, macOS) and
+//! `install.ps1` (Windows).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -102,6 +106,9 @@ pub struct Options {
     /// The installer of the command (`scripts/install.sh`), published as `/install.sh`; `None`
     /// publishes none.
     pub installer: Option<PathBuf>,
+    /// The installer of the command on Windows (`scripts/install.ps1`), published as
+    /// `/install.ps1`; `None` publishes none.
+    pub windows_installer: Option<PathBuf>,
 }
 
 impl Options {
@@ -114,6 +121,7 @@ impl Options {
             site,
             version: Version::of_this_build(),
             installer: Some(root.join("scripts/install.sh")),
+            windows_installer: Some(root.join("scripts/install.ps1")),
         }
     }
 }
@@ -136,14 +144,23 @@ pub fn build(options: &Options) -> Result<Report, Vec<String>> {
 
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     copy_public(&options.site.join("public"), &mut files, &mut problems);
-    if let Some(installer) = &options.installer {
+    let installers: [(&str, &Option<PathBuf>, CheckInstaller); 2] = [
+        (INSTALLER, &options.installer, check_installer),
+        (
+            WINDOWS_INSTALLER,
+            &options.windows_installer,
+            check_windows_installer,
+        ),
+    ];
+    for (name, installer, check_it) in installers {
+        let Some(installer) = installer else {
+            continue;
+        };
         match fs::read(installer) {
             Ok(bytes) => {
-                check_installer(installer, &bytes, &mut problems);
-                if files.insert(INSTALLER.to_owned(), bytes).is_some() {
-                    problems.push(format!(
-                        "{INSTALLER}: the installer would replace a file of public/"
-                    ));
+                check_it(installer, &bytes, &mut problems);
+                if files.insert(name.to_owned(), bytes).is_some() {
+                    problems.push(format!("{name}: the installer would replace a file of public/"));
                 }
             }
             Err(e) => problems.push(format!("{}: {e}", installer.display())),
@@ -465,6 +482,9 @@ fn sitemap() -> String {
     xml
 }
 
+/// A check of an installer's bytes; it adds what is wrong to the problems.
+type CheckInstaller = fn(&Path, &[u8], &mut Vec<String>);
+
 /// The name of the installer on the site: `curl -fsSL https://smurg.ai/install.sh | sh`.
 pub const INSTALLER: &str = "install.sh";
 
@@ -480,6 +500,21 @@ fn check_installer(path: &Path, bytes: &[u8], problems: &mut Vec<String>) {
             "{}: the last line must be `main \"$@\"`, and nothing may run before it",
             path.display()
         ));
+    }
+}
+
+/// The name of the installer on the site for Windows: `irm https://smurg.ai/install.ps1 | iex`.
+pub const WINDOWS_INSTALLER: &str = "install.ps1";
+
+/// `irm` reads the whole answer before `iex` runs it, as text in the charset that `public/_headers`
+/// names (UTF-8): the file must be UTF-8 and must not be empty.
+fn check_windows_installer(path: &Path, bytes: &[u8], problems: &mut Vec<String>) {
+    match std::str::from_utf8(bytes) {
+        Ok(text) if text.trim().is_empty() => {
+            problems.push(format!("{}: the installer is empty", path.display()))
+        }
+        Ok(_) => {}
+        Err(_) => problems.push(format!("{}: the installer is not UTF-8", path.display())),
     }
 }
 
@@ -639,9 +674,9 @@ fn check(files: &BTreeMap<String, Vec<u8>>, problems: &mut Vec<String>) {
                 (None, _) => problems.push(format!("{name}: the link {link:?} leads to no file")),
             }
         }
-        // A home page offers every file of a release.
+        // A home page offers every file of a release that is on the pages.
         if LANGUAGES.iter().any(|l| *name == output_file(PAGES[0], *l)) {
-            for d in DOWNLOADS {
+            for d in DOWNLOADS.iter().filter(|d| d.on_pages) {
                 if !downloads.contains(d.name) {
                     problems.push(format!("{name}: no link to {}", d.path()));
                 }
