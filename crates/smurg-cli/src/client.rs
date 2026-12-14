@@ -1025,7 +1025,21 @@ mod tests {
         std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut child = std::process::Command::new(&script).spawn().unwrap();
+        // Another test's fork can hold the new file open for writing for a moment (`Text file busy`):
+        // try again until it is closed.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut child = loop {
+            match std::process::Command::new(&script).spawn() {
+                Ok(c) => break c,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && std::time::Instant::now() < until =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => panic!("cannot start {}: {e}", script.display()),
+            }
+        };
         let pid = child.id();
         // The script runs `sleep` as its child: from the sleep up, the script is the Codex.
         let mut found = None;
