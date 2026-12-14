@@ -63,8 +63,9 @@ describe('the shared editor in code mode', () => {
     const { mock } = await codeMode(M.ravi);
     const editor = await openFile(user, 'README.md');
     await screen.findByText('You can read; ask Ravi for the editor role to edit.');
+    // The editor gets the sentence after the page shows it (an effect later): wait for it.
+    await waitFor(() => expect(editor.dataset['message']).toBe('You can read; ask Ravi for the editor role to edit.'));
     expect(editor.readOnly).toBe(true);
-    expect(editor.dataset['message']).toBe('You can read; ask Ravi for the editor role to edit.');
     expect(editor.value).toBe(mock.files['README.md']);
     // No file actions with the viewer role.
     expect(screen.queryByRole('button', { name: 'New file' })).toBeNull();
