@@ -6,6 +6,23 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.9.4] - 2026-12-14
+
+### Fixed
+
+- **The app showed no terminal on a computer with more than one workspace.** The pane said "there are several
+  workspaces: name one with --workspace", for a session of this computer and for one of another computer, and
+  nothing typed arrived; the Code view's files and worktrees and a new session's worktree failed the same way. A
+  workspace that smurg lists as damaged counted as one, so one good workspace and one damaged one was enough.
+  The app did not say which workspace its request was about, and smurg on the computer refuses to choose between
+  two. The app now names the workspace on screen in every such request. **Update the app** on the computer you
+  look from (this is in the app, not in the command).
+- smurg on the computer also finds the workspace itself when a request about one session names none: a session
+  of this computer is in its own workspace, and another computer that is in only one of your workspaces is
+  asked in that one. So an app older than 0.9.4 shows the terminal again once `smurg update` has run on its
+  computer, unless the other computer is in two of your workspaces. A request that is not about one session
+  (a list of files, of worktrees, of sessions) still has to name the workspace when there are several.
+
 ## [0.9.3] - 2026-12-14
 
 ### Changed

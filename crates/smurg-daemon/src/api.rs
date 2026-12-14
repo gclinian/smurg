@@ -150,6 +150,36 @@ impl Daemon {
         Ok(Some((ws, m)))
     }
 
+    /// The workspace of a request about one session. When the owner names none: the session's own for
+    /// a session of this machine, and for another machine the one workspace whose roster lists it.
+    /// (The app before 0.9.4 named none, and a daemon with two workspaces refused to show a terminal.)
+    /// Everything else is [`Daemon::resolve_ws`], also what it says when the choice is still open.
+    fn session_ws(
+        &self,
+        caller: &Caller,
+        workspace: Option<WorkspaceId>,
+        machine: Option<MachineId>,
+        session: &SessionId,
+    ) -> ApiResult<WorkspaceId> {
+        if workspace.is_some() || caller.session().is_some() {
+            return self.resolve_ws(caller, workspace);
+        }
+        let found = match machine {
+            Some(m) if m != self.machine_id() => {
+                let mut listing = self
+                    .workspace_ids()
+                    .into_iter()
+                    .filter(|w| self.roster_lists(w, &m));
+                match (listing.next(), listing.next()) {
+                    (Some(only), None) => Some(only),
+                    _ => None,
+                }
+            }
+            _ => self.session(session).map(|s| s.workspace),
+        };
+        self.resolve_ws(caller, found)
+    }
+
     /// The other machine an op names: `None` for this machine (or when left out). A machine the
     /// roster does not list is `not_found`.
     pub(crate) fn remote_target(
@@ -452,7 +482,7 @@ impl Daemon {
         id: &RequestId,
         p: SessionAttachParams,
     ) -> ApiResult<()> {
-        let ws = self.resolve_ws(&Caller::Owner, p.workspace)?;
+        let ws = self.session_ws(&Caller::Owner, p.workspace, p.machine, &p.session)?;
         if let Some(m) = self.remote_target(&ws, p.machine)? {
             return self
                 .attach_remote(conn, id, ws, m, p.session, p.have_offset)
@@ -878,7 +908,7 @@ impl Daemon {
                 empty()
             }
             Op::SessionInput(p) => {
-                let ws = self.resolve_ws(caller, p.workspace)?;
+                let ws = self.session_ws(caller, p.workspace, p.machine, &p.session)?;
                 if let Some(m) = self.remote_target(&ws, p.machine)? {
                     let req = PeerReq::Input {
                         session: p.session,

@@ -144,6 +144,44 @@ const WORKING_LINES = [
   '\x1b[2m  ✻ Thinking…\x1b[0m\n',
 ];
 
+/**
+ * The ops for which the daemon must know the workspace: with several on the computer it refuses a request that
+ * names none (`resolve_ws` in the daemon). The app names the workspace in each; the mock refuses like the daemon,
+ * so a request that forgets it fails in the tests and not on a computer with two workspaces.
+ */
+const NEEDS_WORKSPACE: ReadonlySet<OpName> = new Set<OpName>([
+  'invite.create',
+  'invite.list',
+  'invite.revoke',
+  'member.remove',
+  'machine.remove',
+  'machine.forgive',
+  'members',
+  'grant.set',
+  'inbox.list',
+  'inbox.answer',
+  'inbox.show',
+  'session.start',
+  'session.list',
+  'session.attach',
+  'session.input',
+  'agents',
+  'worktree.list',
+  'worktree.create',
+  'worktree.remove',
+  'files.list',
+  'files.read',
+  'files.write',
+  'files.create',
+  'files.rename',
+  'files.delete',
+  'doc.open',
+  'doc.sync',
+  'doc.update',
+  'doc.awareness',
+  'doc.close',
+]);
+
 export class MockTransport extends BaseTransport {
   readonly kind = 'mock' as const;
   readonly options: MockOptions;
@@ -767,6 +805,10 @@ export class MockTransport extends BaseTransport {
       if (op === 'inbox.answer' && params['answer'] === 'always' && this.inbox.find((i) => i.id === params['item'])?.item.kind === 'held_task') {
         throw new TransportError('bad_request', 'always is for held mail and machine joins');
       }
+    }
+    // As the daemon: with more than one workspace (a damaged one counts), a request that names none is refused.
+    if (NEEDS_WORKSPACE.has(op) && params['workspace'] === undefined && this.workspaces.length > 1) {
+      throw new TransportError('no_workspace', 'there are several workspaces: name one with --workspace');
     }
     switch (op) {
       case 'stop':

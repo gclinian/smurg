@@ -918,6 +918,42 @@ async fn watching_and_typing_across_machines() {
         })
         .await;
     assert_eq!((cols, rows), (101, 33));
+
+    // Bob makes a second workspace of his own. Alice's machine is in one workspace only, so her terminal
+    // is still shown and typed into without the workspace's name (the app before 0.9.4 sent none); a
+    // request that could mean either workspace is refused.
+    let own = b.home.parent().unwrap().join("own");
+    std::fs::create_dir_all(&own).unwrap();
+    b.api(WorkspaceCreateParams {
+        folder: own.to_string_lossy().into_owned(),
+        name: None,
+    })
+    .await
+    .unwrap();
+    let mut v2 = b.conn().await;
+    let id = v2
+        .send(
+            SessionAttachParams {
+                workspace: None,
+                machine: Some(am),
+                session: a1.id,
+                have_offset: None,
+            },
+            b.owner(),
+        )
+        .await;
+    let res: SessionAttachResult = v2.response(&id).await.into_result().unwrap();
+    assert_eq!(res.session.id, a1.id);
+    b.api(typed("run: echo two-$((3+4))\r")).await.unwrap();
+    a.wait_output(&a1.id, "two-7").await;
+    let open = b
+        .api(WorktreeListParams {
+            workspace: None,
+            machine: Some(am),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(open.code, smurg_proto::ErrorCode::NoWorkspace, "{open:?}");
     drop((a, b));
     r.shutdown().await;
 }

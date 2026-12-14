@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { M, WORKSPACE } from '../api/mock/fixtures.ts';
+import { DAMAGED_WORKSPACE, M, WORKSPACE } from '../api/mock/fixtures.ts';
 import { MockTransport } from '../api/mock/mock-transport.ts';
 import { withApp } from '../testing/render.tsx';
 import { examplePath } from '../ui/format.ts';
@@ -198,6 +198,37 @@ describe('the terminals stay while another view is shown', () => {
     expect(pane.closest('.terminals')?.hasAttribute('hidden')).toBe(false);
     expect(mock.log.filter((l) => l.op === 'session.attach')).toHaveLength(1);
     expect(mock.log.filter((l) => l.op === 'session.detach')).toHaveLength(0);
+  });
+});
+
+describe('a computer with more than one workspace', () => {
+  it('names the workspace when it opens a terminal, here and on another computer', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
+    // The daemon refuses a request that names no workspace as soon as it has two (a damaged one counts).
+    const mock = new MockTransport();
+    mock.workspaces.push({ ...DAMAGED_WORKSPACE });
+    const { renderApp, services } = await withApp(mock);
+    renderApp(<App />);
+    act(() =>
+      services.ui.set((s) => ({
+        ...s,
+        panes: [
+          { machine: M.ianLaptop, session: 's_1a00000000000003' },
+          { machine: M.mei, session: 's_2b00000000000001' },
+        ],
+        focused: 0,
+      })),
+    );
+    await waitFor(() => expect(mock.log.filter((l) => l.op === 'session.attach')).toHaveLength(2));
+    const attaches = mock.log.filter((l) => l.op === 'session.attach').map((l) => l.params as { workspace?: string; machine?: string });
+    expect(attaches.map((p) => p.workspace)).toEqual([mock.workspaces[0]?.id, mock.workspaces[0]?.id]);
+    expect(attaches.map((p) => p.machine)).toEqual([undefined, M.mei]);
+    expect(screen.queryByText(/several workspaces/)).toBeNull();
+    // What is typed goes the same way.
+    expect(services.model.machineParam(M.ianLaptop)).toEqual({ workspace: mock.workspaces[0]?.id });
+    expect(services.model.machineParam(M.mei)).toEqual({ workspace: mock.workspaces[0]?.id, machine: M.mei });
+    await mock.request('session.input', { ...services.model.machineParam(M.ianLaptop), session: 's_1a00000000000003', data: 'eA==' });
+    await expect(mock.request('session.input', { session: 's_1a00000000000003', data: 'eA==' })).rejects.toMatchObject({ code: 'no_workspace' });
   });
 });
 
