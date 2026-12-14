@@ -561,7 +561,7 @@ async fn session_status_attach_and_input() {
     // the CLI lists it; close ends it
     let list = e.cli(&["session", "list"]).await;
     assert!(String::from_utf8_lossy(&list.stdout).contains("idle"));
-    e.api(SessionCloseParams { session: a.id }).await.unwrap();
+    e.api(SessionCloseParams::of(a.id)).await.unwrap();
     e.wait_status(&a.id, SessionStatus::Exited).await;
     assert!(
         e.api(SessionInputParams {
@@ -1063,7 +1063,7 @@ async fn a_question_read_and_not_answered_is_shown_to_the_owner_and_the_sender()
         unanswered(&e) == vec![(b.id, "q3".to_string())]
     })
     .await;
-    e.api(SessionCloseParams { session: b.id }).await.unwrap();
+    e.api(SessionCloseParams::of(b.id)).await.unwrap();
     e.wait_status(&b.id, SessionStatus::Exited).await;
     wait_for("the item gone and the sender told", 20, || {
         unanswered(&e).is_empty()
@@ -1277,7 +1277,7 @@ async fn task_with_new_worktree_done() {
     let busy = e.cli(&["worktree", "remove", "fix1"]).await;
     assert_eq!(busy.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&busy.stderr).contains("error: conflict: "));
-    e.api(SessionCloseParams { session: worker.id }).await.unwrap();
+    e.api(SessionCloseParams::of(worker.id)).await.unwrap();
     e.wait_status(&worker.id, SessionStatus::Exited).await;
     std::fs::write(wt.join("new.txt"), "x").unwrap();
     let dirty = e.cli(&["worktree", "remove", "fix1"]).await;
@@ -1681,7 +1681,7 @@ async fn person_mail_and_slow_start_land_in_the_inbox() {
     })
     .await;
     // closing the stuck session removes its item
-    e.api(SessionCloseParams { session: s.id }).await.unwrap();
+    e.api(SessionCloseParams::of(s.id)).await.unwrap();
     e.wait_status(&s.id, SessionStatus::Exited).await;
     let items = e.api(InboxListParams::default()).await.unwrap().items;
     assert!(
@@ -2540,7 +2540,7 @@ async fn unread_mail_of_an_exited_agent_is_not_lost() {
         futures_block(e.mail()).iter().any(|m| m.mail.subject == "q")
     })
     .await;
-    e.api(SessionCloseParams { session: b.id }).await.unwrap();
+    e.api(SessionCloseParams::of(b.id)).await.unwrap();
     e.wait_status(&b.id, SessionStatus::Exited).await;
     wait_for("the inbox item and the sender's escalation", 20, || {
         let items = futures_block(e.api(InboxListParams::default())).unwrap().items;
@@ -2908,7 +2908,7 @@ async fn owner_token_from_inside_a_session_is_refused() {
     let first = answers(&member_out, 1).await;
     assert!(first[0].contains("owner_only"), "{first:?}");
     for s in [&a, &b, &c] {
-        e.api(SessionCloseParams { session: s.id }).await.unwrap();
+        e.api(SessionCloseParams::of(s.id)).await.unwrap();
     }
     for s in [&a, &b, &c] {
         e.wait_status(&s.id, SessionStatus::Exited).await;
@@ -3773,7 +3773,8 @@ async fn the_owner_reads_and_prompts_a_registered_session() {
 }
 
 /// A registered session ends when its Claude Code process ends; closing it (or stopping the daemon)
-/// only takes it off the list and never signals the process.
+/// only takes it off the list and never signals the process. Closed by hand it may be registered
+/// again by hand (only the plugin's own registering is kept off by the `left` marker).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_registered_session_ends_with_its_process_and_is_never_signalled() {
     let timings = Timings {
@@ -3797,7 +3798,16 @@ async fn a_registered_session_ends_with_its_process_and_is_never_signalled() {
     let s = kept.register(&e, "kept").await;
     let o = e.cli(&["session", "close", "kept"]).await;
     assert!(o.status.success(), "{}", err_of(&o));
-    e.wait_status(&s.id, SessionStatus::Exited).await;
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("it keeps running in its own terminal"),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+    // Closed, a registered session leaves the list (its agent keeps running).
+    wait_for("kept to leave the list", 10, || {
+        !e.d.local_sessions(&e.ws).iter().any(|x| x.id == s.id)
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(
         kept.child.try_wait().unwrap().is_none(),
@@ -3825,7 +3835,7 @@ async fn a_registered_session_ends_with_its_process_and_is_never_signalled() {
     };
     wait_for("the records to be written", 5, || by_restart(s.id) == Some(true)).await;
     assert_eq!(by_restart(gone_id), Some(false));
-    assert_eq!(by_restart(first_kept), Some(false));
+    assert_eq!(by_restart(first_kept), None, "closed, it left the list");
 }
 
 /// The plugin is written to two places with one content: the folder for the sessions smurg starts and
@@ -5254,7 +5264,7 @@ async fn a_task_for_an_agent_that_exits_before_it_is_given() {
     });
     let close = async {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        e.api(SessionCloseParams { session: a1.id }).await.unwrap();
+        e.api(SessionCloseParams::of(a1.id)).await.unwrap();
         e.wait_status(&a1.id, SessionStatus::Exited).await;
     };
     let (given, ()) = tokio::join!(give, close);
@@ -5392,7 +5402,7 @@ async fn task_to_a_running_agent() {
         assert!(o.status.success(), "{}", err_of(&o));
         lost.push(task_id_of(&o));
     }
-    e.api(SessionCloseParams { session: a3.id }).await.unwrap();
+    e.api(SessionCloseParams::of(a3.id)).await.unwrap();
     e.wait_or_show("both tasks lost", 30, || {
         let tasks = futures_block(e.tasks());
         lost.iter().all(|id| {
@@ -5630,7 +5640,7 @@ async fn task_to_a_running_agent() {
     let a5 = e.start("a5", Some("hold: 60")).await;
     let up = ann_task_for(&e, &ann, "gone", &a5, 1).await;
     assert_eq!(up.state, TaskState::Held, "{up:?}");
-    e.api(SessionCloseParams { session: a5.id }).await.unwrap();
+    e.api(SessionCloseParams::of(a5.id)).await.unwrap();
     e.wait_status(&a5.id, SessionStatus::Exited).await;
     let item = e
         .api(InboxListParams::default())

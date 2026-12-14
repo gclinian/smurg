@@ -418,6 +418,19 @@ pub fn workspaces(list: &[WorkspaceInfo]) {
                 l(dmg)
             );
         }
+        match w.gone {
+            Some(smurg_proto::local::WorkspaceGone::Ended) => say!(
+                "workspace {} ended: its owner removed it. Remove it here with: smurg workspace remove {} --yes",
+                w.id,
+                w.id
+            ),
+            Some(smurg_proto::local::WorkspaceGone::Removed) => say!(
+                "workspace {}: you were removed from it. Remove it here with: smurg workspace remove {} --yes",
+                w.id,
+                w.id
+            ),
+            None => {}
+        }
         for p in &w.problems {
             say!("workspace {}: {}", w.id, l(p));
         }

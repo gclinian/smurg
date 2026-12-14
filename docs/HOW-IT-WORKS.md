@@ -54,6 +54,13 @@ removed machines on every machine, with whose they were and when they were remov
 it is removed is told so: its inbox says that the owner removed it, and it stops connecting. One that was offline
 is not told; the others refuse it.
 
+`smurg workspace remove <id or name> --yes` (or Settings in the app: "Remove this workspace from this computer")
+takes a workspace off one computer. It never touches the project folder, its files or its worktrees: it deletes
+smurg's state of the workspace there and ends the sessions smurg started in it. On a member's computer the
+owner's computer is asked to take this computer out of the roster first; it may join again later with a new
+invite. On the owner's computer the workspace ends for everyone: the other computers are told, keep their
+folders, and each can remove it the same way.
+
 ## Grants
 
 Each machine decides for itself what other members may do on it. Its owner sets a **grant** per member with
@@ -63,7 +70,7 @@ Each machine decides for itself what other members may do on it. Its owner sets 
 |---|---|
 | `viewer` | list the sessions, watch the terminals, read the conversations of registered sessions, read files |
 | `editor` | also edit files in the shared editor, except tool configuration (`.claude/`, `CLAUDE.md`, `.vscode/`, `.github/`, git and shell configuration and more: the list is in the [security model](SECURITY-MODEL.md)) |
-| `agent` (the default) | also change tool configuration, type into terminals, write prompts to registered sessions, start sessions and worktrees by direct request; their mail and tasks are delivered without asking. Typing into your terminal is acting as you there |
+| `agent` (the default) | also change tool configuration, type into terminals, write prompts to registered sessions, start and end sessions and start worktrees by direct request; their mail and tasks are delivered without asking. Typing into your terminal is acting as you there |
 
 The mail setting is `allow` or `ask`, and it governs mail and tasks alike. With `allow`, mail is delivered and wakes
 the agent, and tasks run. With `ask`, mail and tasks from a member without the `agent` role wait in the owner's
@@ -105,6 +112,11 @@ conversation, [below](#a-claude-code-you-started-yourself)). The **status** of a
 
 Only the status, the title, the folder, the branch and the terminal size leave the machine. Teammates who watch a
 terminal see its output; their own terminal is scaled, they never resize it.
+
+`smurg session close <session>` (or End in the app) ends a session; `<machine>/<session>` names one on another
+computer, where you need the role `agent`. An ended session stays in the list, with its last screen, until you
+remove it the same way (Remove from the list) or a day has passed. A Claude Code, Codex or Antigravity you started
+yourself is only taken off the list: it keeps running in its terminal.
 
 ### A Claude Code you started yourself
 

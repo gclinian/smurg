@@ -328,7 +328,9 @@ impl ViaLink {
 }
 
 /// The ops another computer of the account may not ask for: stopping this daemon, this computer's
-/// login, and what only a process on this computer can mean.
+/// login, and what only a process on this computer can mean. `workspace.remove` is not one: it
+/// changes smurg's own state of a workspace, as `machine.remove` and `member.remove` do, and a
+/// let-in computer could run it from a shell here anyway.
 pub(crate) fn remote_refuses(op: &smurg_proto::local::Op) -> bool {
     use smurg_proto::local::Op;
     matches!(

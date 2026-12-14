@@ -21,10 +21,10 @@ import { useTheme } from '../state/prefs.ts';
 import { useStore } from '../state/store.ts';
 import type { PaneRef } from '../state/ui.ts';
 import { Icon } from '../ui/icons.tsx';
-import { confirmAction } from '../ui/confirm.tsx';
-import { Badge, Button, IconButton, StatusGlyph, cx } from '../ui/kit.tsx';
+import { Badge, IconButton, StatusGlyph, cx } from '../ui/kit.tsx';
 import { keyboardHome, mayTakeKeyboard } from './keyboard.ts';
 import { TerminalFeed } from './terminal-feed.ts';
+import { SessionCloseButton } from './SessionClose.tsx';
 import { TranscriptPane } from './TranscriptPane.tsx';
 import { SCROLLBAR_GUTTER, contentBox, fitScale, naturalSize, planLocalSize, sameSize, type TerminalSize } from './terminal-fit.ts';
 import { applyTerminalTheme, createViewerTerminal, type ViewerTerminal } from './xterm.ts';
@@ -336,23 +336,7 @@ export function TerminalPane({
         )}
         {!local && !own && <span className="pane-scale">{t('terminal.scaled', { percent: Math.round(scale * 100) })}</span>}
         <span className="pane-actions">
-          {local && session && !own && !exited && (
-            <Button
-              variant="ghost"
-              size="sm"
-              icon="power"
-              className="pane-end danger-hover"
-              aria-label={t('terminal.endSession')}
-              title={t('terminal.endSessionHint', { name })}
-              onClick={() => {
-                void confirmAction({ title: t('terminal.endConfirm', { name }), body: t('terminal.endConfirmBody'), confirm: t('terminal.endSession'), danger: true }).then((yes) => {
-                  if (yes) model.closeSession(session.id).catch((error: unknown) => notify(toTransportError(error).message, 'error'));
-                });
-              }}
-            >
-              {t('terminal.endSession')}
-            </Button>
-          )}
+          {session && <SessionCloseButton session={session} look="pane" />}
           <IconButton icon="close" label={t('terminal.closePane')} onClick={onClose} />
         </span>
       </header>

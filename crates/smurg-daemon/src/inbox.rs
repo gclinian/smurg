@@ -382,11 +382,13 @@ impl Daemon {
     fn members_of(&self, w: &crate::state::Ws) -> Vec<MemberView> {
         let me = w.my_user(&self.machine_id);
         let present = self.present(&w.meta.id);
-        let grants_for_me: std::collections::HashMap<_, _> = self
-            .peer_handles(&w.meta.id)
+        let handles = self.peer_handles(&w.meta.id);
+        let grants_for_me: std::collections::HashMap<_, _> = handles
             .iter()
             .map(|h| (h.machine, *crate::lock(&h.grants_for_me)))
             .collect();
+        let features: std::collections::HashMap<_, _> =
+            handles.iter().map(|h| (h.machine, h.features.clone())).collect();
         w.roster
             .members
             .iter()
@@ -409,6 +411,7 @@ impl Daemon {
                                 online: this || present.contains_key(&mm.machine_id),
                                 this_machine: this,
                                 grants_for_you: grants_for_me.get(&mm.machine_id).copied(),
+                                features: features.get(&mm.machine_id).cloned().unwrap_or_default(),
                             }
                         })
                         .collect(),

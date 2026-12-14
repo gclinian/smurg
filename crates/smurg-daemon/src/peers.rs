@@ -973,6 +973,8 @@ impl Daemon {
                 listed.contains(&self.machine_id()),
             )
         };
+        // The last roster of a workspace its owner removed lists no machine at all (section 4).
+        let ended = listed.is_empty();
         // Announce only to machines the new roster lists.
         let mut skip: Vec<MachineId> = except.to_vec();
         for h in self.peer_handles(ws) {
@@ -985,13 +987,23 @@ impl Daemon {
         self.outbox_sweep(ws);
         if !me_listed {
             // Never silent: the person at this machine learns it from the inbox and `smurg status`.
-            self.note_problem(
-                ws,
-                "the owner of this workspace removed this computer from it. Sessions here keep running, \
-                 but teammates no longer see or reach this computer, and mail from here is not delivered. \
-                 To come back, ask the owner to let this computer join again and to send a new invite"
-                    .to_string(),
-            );
+            let message = if ended {
+                format!(
+                    "the owner of this workspace removed it from their computer: it ended for everyone. \
+                     Sessions here keep running and the folder stays as it is, but nobody can reach this \
+                     computer through it any more. Remove it from this computer with: smurg workspace \
+                     remove {ws} --yes"
+                )
+            } else {
+                format!(
+                    "the owner of this workspace removed this computer from it. Sessions here keep running, \
+                     but teammates no longer see or reach this computer, and mail from here is not \
+                     delivered. To come back, ask the owner to let this computer join again and to send a \
+                     new invite; or remove the workspace from this computer with: smurg workspace remove \
+                     {ws} --yes"
+                )
+            };
+            self.note_problem(ws, message);
             self.stop_room(ws);
         }
     }

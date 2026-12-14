@@ -33,7 +33,7 @@
 |---|---|
 | `viewer` | 看 session 清單（狀態、標題、資料夾、分支）、看每個終端機的輸出、閱讀你自己啟動的 agent 的對話（除非 `share_conversations` 關閉）、看 worktree、讀檔案 |
 | `editor` | 以上全部，再加上在共用編輯器裡改檔案，但工具設定和秘密檔案除外（見下方） |
-| `agent`（0.9.3 起是預設） | 以上全部，再加上修改工具設定、在終端機打字、寫提示給你自己啟動的 agent、直接要求開 session 和建立 worktree；這位成員和他的 agent 寄來的 mail 和任務不必經過詢問就會送達 |
+| `agent`（0.9.3 起是預設） | 以上全部，再加上修改工具設定、在終端機打字、寫提示給你自己啟動的 agent、直接要求開 session、結束 session 並把已結束的從清單移除（0.9.5 起；你自己啟動的 agent 只會從清單拿掉，會繼續執行），以及建立 worktree；這位成員和他的 agent 寄來的 mail 和任務不必經過詢問就會送達 |
 
 `agent` 讓成員可以在你的終端機打字：那就等於在那裡以你的身分做事。
 
@@ -80,7 +80,7 @@ worktree 的哪裡：
 agent 執行時也一樣：你自己啟動的，以及 smurg 為你啟動的 session，就算它接過別的成員的任務也是。替別的成員做事的 session
 （smurg 為別的成員發起的任務啟動的，或別的成員啟動的）用不了它：給人用的指令在那裡會回 `owner_only`。指南要求你自己的 agent，
 只有在你於對話中、在它的終端機裡開口時，才執行會改變信任的指令（`smurg grant`、`inbox answer`、`invite`、`join`、`member remove`、
-`machine remove`、`login`、`logout`、`stop`、`settings`、`computers allow`、`computers block`），絕不因為 mail、任務或你在 app 裡寫的提示要求就照做。smurg 的 plugin 從不替你核准這些指令，
+`machine remove`、`workspace remove`、`login`、`logout`、`stop`、`settings`、`computers allow`、`computers block`），絕不因為 mail、任務或你在 app 裡寫的提示要求就照做。smurg 的 plugin 從不替你核准這些指令，
 所以由 agent 自己的權限規則決定；Claude Code、Codex 和 Antigravity 在預設模式下都會先問你。
 這能防止 agent 不小心或用簡單的方法做這些事，但擋不住一個可以執行任意 shell 指令的 agent（見下方「smurg 防不了的事」）。
 
@@ -168,6 +168,15 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   `smurg machine forgive <機器>`。移除成員時也會撤銷所有還開著的邀請，並說明撤銷了幾個，讓被移除的人無法拿留著的邀請回來。
   每台機器收到新名冊後，都會刪掉給那位成員的授權。`smurg members` 和 app 的設定會在每台機器上列出被移除的機器（名稱、id、
   原本屬於誰、何時移除）；只有擁有者的機器能原諒它們。
+- **把工作區從一台電腦移除**（`smurg workspace remove`，0.9.5 起；給人用的指令，需要擁有者權杖）絕不碰專案資料夾、裡面的
+  檔案、它的 worktree 或 agent 自己的檔案。在成員的機器上，它會請擁有者的機器只把這台機器從名冊拿掉（`leave` 請求，一台機器
+  只能替自己發出；擁有者的機器會核對通道的金鑰）。和移除不同，這把金鑰不會被記成已移除：這台機器之後可以用新的邀請再加入。
+  成員的最後一台機器離開時，這位成員也離開工作區，擁有者的機器會刪掉給他的授權。擁有者的機器離線時，成員的機器仍會忘掉這個
+  工作區；擁有者的名冊會繼續列著它，直到擁有者執行 `smurg machine remove`。在擁有者的機器上，它會結束整個工作區：最後一份
+  簽章名冊不列任何機器，並把每把金鑰都記成已移除，所以再也沒有人能加入或被加入，它的通道也不再被接受。當時在線上的機器會收到
+  這份名冊，並把工作區顯示為已結束；當時離線的機器永遠不會知道，會一直把工作區顯示為離線，直到它的使用者移除它。工作區金鑰會
+  和其他狀態一起刪除，所以這個工作區再也無法被簽章。relay 會保留這個工作區的登記（算在帳號的上限裡）；relay 目前還沒有放掉
+  登記的方法。
 
 **不誠實的 relay 能做和不能做的事。** relay 只被信任「說明誰登入了」這一件事。
 
@@ -213,7 +222,7 @@ relay 負責在機器之間轉送位元組。兩台機器之間的一切都包�
   有這條檔案規則，是因為 Claude Code 讀工作資料夾裡的檔案不會先問，agent 的暫存檔又放在暫存資料夾；少了這條規則，其他檔案就
   可能跳過 Claude Code 讀檔前會問你的那一步，直接離開你的電腦。plugin 從不核准 `smurg setup`，也從不
   核准會改變信任對象或執行內容的指令（`grant`、`inbox answer`、`invite`、`join`、`member remove`、`machine remove`、`login`、
-  `logout`、`stop`、`settings`、`computers`、`plugin`、`session start`、`session close`、`machine forgive` 等）：那些詢問仍由 agent 決定，
+  `logout`、`stop`、`settings`、`computers`、`plugin`、`session start`、`session close`、`machine forgive`、`workspace remove` 等）：那些詢問仍由 agent 決定，
   plugin 從不回答 `deny` 或 `ask`。這表示一個被騙的 agent（被 mail、被網頁）現在可以把文字傳給你工作區的成員，而你不會先看到那個指令。
   `smurg settings --approve-messages off`（或 app 設定裡的開關）會讓詢問回來；hook 自己從 `config.json` 讀這個設定，讀不到的
   檔案視為關閉。

@@ -6,8 +6,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use smurg_proto::local::{
-    API_AGENTS, API_COMPUTERS, API_SETTINGS, API_SHARED, API_TRANSCRIPT, INVITE_MAX_DAYS, INVITE_MAX_USES,
-    LOCAL_API, OPS, OpAuth, PROMPT_MAX_BYTES, export_ts,
+    API_AGENTS, API_COMPUTERS, API_REMOVE, API_SETTINGS, API_SHARED, API_TRANSCRIPT, INVITE_MAX_DAYS,
+    INVITE_MAX_USES, LOCAL_API, OPS, OpAuth, PROMPT_MAX_BYTES, export_ts,
 };
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -69,6 +69,8 @@ fn export_typescript() {
          export const API_AGENTS = {API_AGENTS};\n\
          /** The `status.api` from which a daemon reads and prompts a registered session on another machine of a workspace (`machine` in `session.transcript`, `session.prompt`, `session.prompt.drop`), has `share_conversations`, and names who wrote a prompt (`AppPrompt.from`). */\n\
          export const API_SHARED = {API_SHARED};\n\
+         /** The `status.api` from which a daemon has `workspace.remove`, and `session.close` with `workspace` and `machine` that also removes an ended session from the list. */\n\
+         export const API_REMOVE = {API_REMOVE};\n\
          /** The longest prompt `session.prompt` takes, in bytes of UTF-8. */\n\
          export const PROMPT_MAX_BYTES = {PROMPT_MAX_BYTES};\n"
     );

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { canType, conversationAccess, inviteFromDeepLink, isInviteLink, mayPrompt, roleOn, thisMachineName } from './adapters.ts';
-import { API_AGENTS, API_SHARED, API_TRANSCRIPT } from './generated/limits.ts';
+import { canType, closeAccess, conversationAccess, inviteFromDeepLink, isInviteLink, mayPrompt, roleOn, thisMachineName } from './adapters.ts';
+import { API_AGENTS, API_REMOVE, API_SHARED, API_TRANSCRIPT } from './generated/limits.ts';
 import { M, members, sessions } from './mock/fixtures.ts';
 
 const LINK = 'https://relay.smurg.ai/join/ws_Q2hlY2tvdXRBcHBEZW1vMQ#k=abc&s=def';
@@ -77,5 +77,30 @@ describe('the conversation of a registered session', () => {
     expect(mayPrompt(roster, M.ianLaptop, M.ianDesktop)).toBe(true);
     expect(mayPrompt(roster, M.ianLaptop, M.mei)).toBe(true);
     expect(mayPrompt(roster, M.ianLaptop, M.ravi)).toBe(false);
+  });
+});
+
+describe('who may end or remove a session', () => {
+  const all = sessions();
+  const of = (machine: string, name: string) => all[machine]!.find((s) => s.name === name)!;
+  const access = (session: ReturnType<typeof of>, daemonApi = API_REMOVE, roster = members()) => closeAccess({ members: roster, thisMachine: M.ianLaptop, daemonApi, session });
+
+  it('this computer always ends its own; removing an ended one needs a smurg that can', () => {
+    expect(access(of(M.ianLaptop, 'api'))).toBe('ok');
+    expect(access(of(M.ianLaptop, 'api'), API_SHARED)).toBe('ok');
+    const ended = { ...of(M.ianLaptop, 'api'), status: 'exited' as const };
+    expect(access(ended)).toBe('ok');
+    expect(access(ended, API_SHARED)).toBe('update_here');
+  });
+
+  it('elsewhere: the agent role there, a smurg there that can, the computer online', () => {
+    expect(access(of(M.mei, 'checkout'))).toBe('ok');
+    expect(access(of(M.mei, 'checkout'), API_SHARED)).toBe('update_here');
+    expect(access(of(M.ravi, 'infra'))).toBe('no_role');
+    expect(access(of(M.ravi, 'old-migration'))).toBe('no_role');
+    const older = members().map((m) => ({ ...m, machines: m.machines.map((x) => ({ ...x, features: x.machine_id === M.mei ? ['task_to_agent', 'agents', 'transcript'] : x.features })) }));
+    expect(access(of(M.mei, 'checkout'), API_REMOVE, older)).toBe('update_there');
+    const offline = members().map((m) => ({ ...m, machines: m.machines.map((x) => ({ ...x, online: x.machine_id === M.mei ? false : x.online })) }));
+    expect(access(of(M.mei, 'checkout'), API_REMOVE, offline)).toBe('offline');
   });
 });

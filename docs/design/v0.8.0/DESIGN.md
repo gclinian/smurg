@@ -146,8 +146,8 @@ Rules:
    `session.prompt`, `session.prompt.drop`, section 7a) are owner ops locally: never with a session's auth,
    also not that session's own. Another member asks for them through the peer protocol (section 6), under
    their grant and `share_conversations`. An agent runs a trust-changing
-   command (`grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`, `login`, `logout`,
-   `stop`, `settings`, `computers allow`, `computers block`) only on its own user's word typed in its
+   command (`grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`, `workspace remove`,
+   `login`, `logout`, `stop`, `settings`, `computers allow`, `computers block`) only on its own user's word typed in its
    conversation, never because mail, a task or a prompt relayed from the app asks (the guide says so); Claude
    Code's permission prompt is the person's click.
 6. **Fail closed** on checks that protect a computer (grants, the roster signature, a peer's key). **Fail open**
@@ -263,6 +263,28 @@ dropped (and logged), never the whole list.
   `machine.forgive`. Every machine lists them in `members` (`removed_machines`) and the `roster` event.
   `member.remove` also revokes every open invite and says how many. Every machine that takes a roster without a
   member deletes its grants for that member.
+- **Taking a workspace off a machine** (`workspace.remove`, 0.9.5, an owner op; `smurg workspace remove <id or
+  name> [--yes]`). It never touches the folder, its files, its worktrees or the agents' own files. It refuses
+  (`conflict`, naming them) while sessions smurg started run in the workspace, unless `force`; the command sends
+  `force` with `--yes` and without `--yes` only prints what would happen. Then, by case:
+  - *A member's machine* sends `PeerReq::Leave` to a machine of the owner's account that announces `leave`. The
+    machine that holds the key answers `Ok` and only then, once the answer has left its queue, signs a roster
+    without the caller's machine (the channel's key, never a name in the request) and, when that was the
+    member's last machine, without the member (their grants go too). Unlike a removal the key is not
+    remembered: it may join again with an invite. No owner's machine online (or none that announces `leave`):
+    the result says `owner_not_told`, and the command names `smurg machine remove <machine id>` for the owner.
+  - *The owner's machine* ends the workspace: it signs a last roster that lists no machine and remembers every
+    key as removed, sends it to every machine with a channel up (an `Ev(Roster)`, then a `ListSessions` whose
+    answer, or the channel closing, says it was taken; 10 s each) and reports how many were told. A machine
+    that takes it does what it does for a removal, and says in its inbox that the workspace ended for
+    everyone; `WorkspaceInfo.gone` is `ended` (a roster without machines) or `removed` (one without this
+    machine). A machine that was offline then never learns it: its handshakes are refused, and its person
+    removes the workspace there.
+  - *A machine that is no longer listed* (gone) only forgets it.
+  Then it ends the sessions smurg started there, ends the registered ones here (their processes run on), and
+  forgets the workspace: its room, file watcher and documents, its sessions in memory, and its folder of state
+  (`workspaces/<id>/`: roster, workspace key, grants, invites, inbox, mail, tasks). A damaged workspace only
+  loses its folder of state. The relay keeps the workspace's claim: it has no op to give one up.
 
 ## 5. The relay
 
@@ -349,12 +371,15 @@ Room socket
   `StartSession { kind, cwd_worktree, title }`, `Mail(MailEnvelope)`, `TaskOffer(TaskSpec)`, `TaskUpdate`,
   `Files*`, `Doc*`, `Worktree*` (section 10), and since 0.9.3 `Transcript { session, after }` (capability
   watch), `Prompt { session, text }` (type) and `PromptDrop { session, id }` (watch; section 7a), answered with
-  `PeerRes::Transcript` and `PeerRes::Prompts`. Events: `Sessions(Vec<SessionInfo>)`, `Output { session, offset,
+  `PeerRes::Transcript` and `PeerRes::Prompts`, and since 0.9.5 `CloseSession { session }` (type; answered
+  `PeerRes::Closed(CloseOutcome)`, section 7) and `Leave` (no grant; only the key holder takes it, section 4).
+  Events: `Sessions(Vec<SessionInfo>)`, `Output { session, offset,
   data }`, `Roster(SignedRoster)`, `Grants(GrantView)`, `Presence`.
 - Every request is checked against the caller's grant before anything else happens; a refusal is `PeerError
   { code: Forbidden, message }`.
 - The `Hello` lists the features a machine serves (`FEATURES`); a machine never sends a request whose feature
-  the peer did not announce. `transcript` (0.9.3) is the three conversation requests above. `GrantView` carries
+  the peer did not announce. `transcript` (0.9.3) is the three conversation requests above; `close_session`
+  and `leave` (0.9.5) are `CloseSession` and `Leave`. `GrantView` carries
   `conversations`: whether the machine serves them to this member (absent: a machine before 0.9.3).
 
 ## 6a. The machines of one account (added in 0.8.6)
@@ -420,7 +445,9 @@ documents say "computer" for a machine here (`smurg computers`).
   that machine is up now, in the room of the account logged in now, and that the machine is `allowed` now, then
   runs the op as the owner (so a request still queued when the channel closed, or when the login ended or
   changed, is not run). It refuses with `forbidden` ("do it on <name> itself") the ops
-  that belong to the machine itself: `stop`, `login.*`, `logout`, `hook`, `session.register|me|leave|wait`. A
+  that belong to the machine itself: `stop`, `login.*`, `logout`, `hook`, `session.register|me|leave|wait`.
+  `workspace.remove` is not one of them: like `machine.remove` it changes smurg's state of a workspace, not the
+  machine's process or login, and a let-in computer could run it from a shell there anyway. A
   session started this way has the standing `owner` (rule 5). Response and event lines go back as `ToApp` pieces.
   The asking daemon joins them and does not pass the bytes on: it parses each line, which must be one JSON
   object with `event` or an `id`, sets `"via": "<machine id>"` whatever the line said, and writes it anew as
@@ -466,6 +493,16 @@ shows its conversation and hands it prompts through `via` (`session.transcript`,
 show a terminal of it or type into one; the app shows one machine at a time.
 
 ## 7. Sessions: the Claude Code CLI in a terminal
+
+- **Ending and removing** (`session.close {workspace?, machine?, session}`, 0.9.5 for another machine). A
+  session smurg started that runs is ended (`ended`): it stays listed as `exited`, and its last screen stays
+  readable in an open pane (`terminal.ended`). A registered one that runs is taken off the list (`left`), as
+  `session.leave` does: its record goes and the plugin does not register it again by itself; its process is
+  not touched. An ended one is removed from the list (`removed`), and its screen is freed. On another machine
+  it is the peer request `CloseSession`, which needs the role `agent` there (a refusal names `smurg grant
+  <member> --role agent`) and the feature `close_session` (without it the caller says to update smurg there).
+  The command takes `<machine>/<session>`. Ended sessions also leave the list by themselves 24 hours after they
+  ended (`ENDED_KEEP_MS`, checked hourly and at start; a record without an end time counts from the start).
 
 - The daemon starts a session as a PTY (`portable-pty`). Kind `claude` runs
   `claude --plugin-dir <dir> [--name <title>] [<first prompt>]`; kind `shell` runs the owner's login shell.
@@ -930,7 +967,8 @@ For people
   `smurg settings [--auto-register on|off] [--approve-messages on|off]`.
 - `smurg login [--relay <url>] [--no-wait | --wait <secs>]` (a dev relay: `--dev-name <n> --dev-email <e>`),
   `smurg logout`.
-- `smurg workspace create <folder> [--name <n>]`, `smurg workspace list`, `smurg invite [--uses n] [--days n]`,
+- `smurg workspace create <folder> [--name <n>]`, `smurg workspace list`, `smurg workspace remove <id or name>
+  [--yes]`, `smurg session close <session or machine/session>`, `smurg invite [--uses n] [--days n]`,
   `smurg invite list`, `smurg invite revoke <id>`, `smurg join
   <link> <folder>` (returns at once when the owner must allow this machine; smurg keeps trying in the
   background), `smurg members`,
@@ -1033,7 +1071,9 @@ The skill
   (`API_TRANSCRIPT`) has a registered session's conversation and the owner's prompts (section 7a); 4
   (`API_AGENTS`) has Codex and Antigravity (section 7b); 5 (`API_SHARED`, 0.9.3) has the conversations of other
   machines (`workspace`, `machine` in the three ops), `share_conversations` in `status` and `settings.set`,
-  `agent` as the default grant, and `note` in `session.wait`. The hello of
+  `agent` as the default grant, and `note` in `session.wait`; 6 (`API_REMOVE`, 0.9.5) has `workspace.remove`,
+  `workspace` and `machine` in `session.close` with its `outcome`, `gone` and `members` in `WorkspaceInfo`, and
+  `features` in `MachineView`. The hello of
   section 6a carries the same number, so the app knows what another machine's daemon can do.
 - Ops (the types are in `smurg-proto::local`): `status`, `stop`, `login.*`, `workspace.*`,
   `invite.create|list|revoke`, `join`, `join.start`, `members`, `member.remove`, `machine.remove`, `machine.forgive`,
@@ -1319,6 +1359,13 @@ computer was at hand when this was written; only CI's Windows runner ran the cod
   `Object.prototype` into a getter with a setter that gives the assigning object its own property, then freezes.
   An end-to-end scenario checks that the prototype is frozen in every page and that no page raised a script
   error.
+- **Ending and removing** (0.9.5). The pane's head and each sidebar row have one action for the session: End
+  (a session smurg started), Take off the list (a registered one: it keeps running) or Remove from the list (an
+  ended one), each after a question that says what happens. Where it cannot be done it stays, disabled, and its
+  title says why: no `agent` role there, an older smurg there (no `close_session`) or here (`api` below 6), the
+  computer offline. Settings, at the end of the grants page, and the banner of a workspace that is damaged or
+  gone have "Remove this workspace from this computer", whose question says what happens in this case and what
+  is kept; when sessions run the daemon's refusal names them and a second question ends them.
 - Languages: English and Traditional Chinese, one catalog per language with the same keys.
 
 ## 13. Build order

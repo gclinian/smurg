@@ -78,6 +78,9 @@ struct PeerCaller {
 
 enum After {
     Watch(SessionId, broadcast::Receiver<Arc<Chunk>>),
+    /// The caller's machine leaves the workspace: taken out of the roster once the answer is on its way
+    /// (the new roster closes the channel the answer goes on).
+    Leave(MachineId),
     /// Document messages for other clients (after the answer).
     Deliver(Vec<smurg_files::Delivery<crate::files::Client>>),
 }
@@ -131,6 +134,10 @@ impl Daemon {
             match after {
                 Some(After::Watch(session, rx)) => self.forward_output(&h, session, rx),
                 Some(After::Deliver(dels)) => self.deliver(h.ws, dels),
+                Some(After::Leave(m)) => {
+                    self.answer_out(&h).await;
+                    self.machine_leaves(&h.ws, &m);
+                }
                 None => {}
             }
             drop(permit);
@@ -163,6 +170,10 @@ impl Daemon {
                 let (r, dels) = self.serve_files(&ws, h.machine, caller.grant.role, b).await;
                 (r, Some(After::Deliver(dels)))
             }
+            PeerReq::Leave => match self.can_take_leave(&ws, &h.machine) {
+                Ok(()) => (Ok(PeerRes::Ok), Some(After::Leave(h.machine))),
+                Err(e) => (Err(PeerError::new(e.code, e.message)), None),
+            },
             other => (self.serve_simple(&ws, h, &caller, other).await, None),
         }
     }
@@ -198,6 +209,17 @@ impl Daemon {
             let member = smurg_proto::local::grant_command_name(&caller.member_name);
             return Err(forbidden(format!(
                 "writing a prompt to an agent on {name} needs the agent role there; you have {}. The owner \
+                 of {name} can allow it with: smurg grant {member} --role agent",
+                role_word(caller.grant.role)
+            )));
+        }
+        if let PeerReq::CloseSession { .. } = body
+            && !caller.grant.allows(Capability::Type)
+        {
+            let name = self.name_in_ws(ws);
+            let member = smurg_proto::local::grant_command_name(&caller.member_name);
+            return Err(forbidden(format!(
+                "ending or removing a session on {name} needs the agent role there; you have {}. The owner \
                  of {name} can allow it with: smurg grant {member} --role agent",
                 role_word(caller.grant.role)
             )));
@@ -368,6 +390,12 @@ impl Daemon {
                 let r = self.session_prompt_drop(&session, id, by).map_err(api)?;
                 Ok(PeerRes::Prompts(r))
             }
+            PeerReq::CloseSession { session } => {
+                // Only a session of the workspace this channel belongs to.
+                let outcome = self.close_local(Some(*ws), &session).map_err(api)?;
+                Ok(PeerRes::Closed(outcome))
+            }
+            PeerReq::Leave => Err(PeerError::new(ErrorCode::Internal, "misrouted request")),
             PeerReq::WorktreeList => {
                 let folder = self.folder_of(ws).map_err(api)?;
                 Ok(PeerRes::Worktrees(worktree::list(&folder).await.map_err(api)?))

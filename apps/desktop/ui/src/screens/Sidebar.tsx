@@ -12,6 +12,7 @@ import { openSession } from '../state/ui.ts';
 import { Icon } from '../ui/icons.tsx';
 import { Badge, IconButton, OnlineGlyph, StatusGlyph, cx } from '../ui/kit.tsx';
 import { ComputerPicker } from '../app/Computers.tsx';
+import { SessionCloseButton } from '../terminal/SessionClose.tsx';
 
 export function Sidebar() {
   const { model, ui, machine } = useApp();
@@ -169,6 +170,7 @@ function SessionNode({ session, selected }: { session: SessionInfo; selected: bo
         <span className="tree-session-folder">{session.folder}</span>
       </button>
       <IconButton icon="split" className="tree-beside" label={t('sidebar.openBeside', { name: session.name })} onClick={() => open(true)} tabIndex={-1} />
+      <SessionCloseButton session={session} look="row" />
     </li>
   );
 }

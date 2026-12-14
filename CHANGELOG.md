@@ -6,6 +6,46 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.9.5] - 2026-12-14
+
+### Added
+
+- **End or remove any session, on any computer of the workspace where you may.** In the app, the pane's head and
+  each session's row in the sidebar have one action: End (a session smurg started), Take off the list (a Claude
+  Code, Codex or Antigravity its person started: it keeps running in its own terminal) or Remove from the list
+  (an ended one). Each asks first and says what happens. Where it cannot be done the button stays, disabled, and
+  says why: you do not have the role `agent` on that computer, that computer runs an older smurg, or it is
+  offline. The command takes the address `smurg agents` shows: `smurg session close <machine>/<session>`.
+  On another computer it needs the role `agent` there (the default) and smurg 0.9.5 there; an older one is never
+  asked, and you are told to update smurg there.
+- **Ended sessions leave the list by themselves** a day after they ended. Until then the last screen stays
+  readable in an open pane.
+- **Take a workspace off a computer:** `smurg workspace remove <id or name> [--yes]`, and "Remove this workspace
+  from this computer" at the end of Settings (and in the note of a workspace that ended, that this computer was
+  removed from, or that is damaged). It never touches the project folder, its files, its git worktrees or the
+  agents' own files: it deletes smurg's state of the workspace on this computer, ends the sessions smurg started
+  in it (it asks first, and names them) and takes the agents that registered themselves off the list. Without
+  `--yes` the command only says what would happen.
+  - On a member's computer, the owner's computer is first asked to take this computer out of the roster. It is
+    not remembered as removed: it can join again with a new invite. When the owner's computer is offline the
+    workspace is still removed here, and the output says that the owner's roster still lists this computer and
+    that the owner can run `smurg machine remove`.
+  - On the owner's computer, **the workspace ends for every member**: nobody can invite or be added any more.
+    The other computers that are online are told, show that the workspace ended, keep their folders, and can
+    remove it the same way. One that is offline then is not told; it shows the workspace offline until its
+    person removes it.
+  - It is a people command: your agent runs it only when you ask in the conversation, and smurg's plugin never
+    approves it.
+
+### Changed
+
+- `smurg session close` on a registered session takes it off the list at once (before, it stayed listed as
+  ended), and the plugin does not add that agent again by itself; `smurg session register` adds it again.
+
+### Known limits
+
+- The relay keeps a removed workspace's entry: it still counts towards the limit of workspaces per account.
+
 ## [0.9.4] - 2026-12-14
 
 ### Fixed

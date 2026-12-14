@@ -22,6 +22,7 @@ import { Badge, Button, Field, IconButton, OnlineGlyph, Select, TextArea, TextIn
 import { DefaultGrantForm, GrantsForm } from './GrantsForm.tsx';
 import { ComputersSection } from './ComputersSection.tsx';
 import { UpdateSection } from './UpdateSection.tsx';
+import { RemoveWorkspaceSection } from './RemoveWorkspace.tsx';
 
 export type SettingsTab = 'grants' | 'invites' | 'join' | 'computers' | 'account' | 'preferences';
 export const settingsTab = createStore<SettingsTab>('grants');
@@ -167,6 +168,7 @@ function GrantsSection() {
           </ul>
         </div>
       )}
+      {workspace && <RemoveWorkspaceSection workspace={workspace} />}
     </section>
   );
 }

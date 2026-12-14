@@ -3860,7 +3860,7 @@ async fn a_remote_task_for_an_agent_that_exits_is_refused() {
     });
     let close = async {
         tokio::time::sleep(Duration::from_millis(1000)).await;
-        a.api(SessionCloseParams { session: a1.id }).await.unwrap();
+        a.api(SessionCloseParams::of(a1.id)).await.unwrap();
         a.wait_status(&a1.id, SessionStatus::Exited).await;
     };
     let (given, ()) = tokio::join!(give, close);
@@ -3958,7 +3958,7 @@ async fn task_to_a_remote_running_agent() {
     )
     .await;
     task_in(&b, "remote-two", TaskState::Running).await;
-    a.api(SessionCloseParams { session: a1.id }).await.unwrap();
+    a.api(SessionCloseParams::of(a1.id)).await.unwrap();
     b.wait_output(&b1.id, "Task lost: remote-two").await;
     task_in(&b, "remote-two", TaskState::Lost).await;
 
@@ -3990,7 +3990,7 @@ async fn task_to_a_remote_running_agent() {
 
     // An agent started again under the same name has another id: a task for the one before is refused.
     let old = a.start("a3", Some("hold: 60")).await;
-    a.api(SessionCloseParams { session: old.id }).await.unwrap();
+    a.api(SessionCloseParams::of(old.id)).await.unwrap();
     a.wait_status(&old.id, SessionStatus::Exited).await;
     let new = a.start("a3", Some("hold: 60")).await;
     assert_ne!(new.id, old.id);
@@ -7149,5 +7149,307 @@ async fn own_machines_read_and_prompt_and_old_peers_are_not_asked() {
         );
     }
     drop((a, b, a2));
+    r.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Removing sessions and workspaces
+
+/// Whether `n`'s roster of `ws` lists machine `m`.
+fn lists_machine(n: &Node, ws: &WorkspaceId, m: &MachineId) -> bool {
+    n.d.signed_roster(ws)
+        .map(|s| verified(n, &s).machines.iter().any(|x| &x.machine_id == m))
+        .unwrap_or(false)
+}
+
+fn on_list(n: &Node, id: &smurg_proto::ids::SessionId) -> bool {
+    n.d.workspace_ids()
+        .iter()
+        .any(|w| n.d.local_sessions(w).iter().any(|s| &s.id == id))
+}
+
+async fn close_on(
+    from: &Node,
+    on: &Node,
+    id: smurg_proto::ids::SessionId,
+) -> Result<SessionCloseResult, ErrorBody> {
+    from.api(SessionCloseParams {
+        workspace: None,
+        machine: Some(on.d.machine_id()),
+        session: id,
+    })
+    .await
+}
+
+/// A member with the role `agent` ends a session on another machine, then removes the ended one from
+/// the list; a registered one only leaves the list (its process runs on); as a `viewer` the member is
+/// refused and told who can allow it; the command takes `<machine>/<session>`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closing_a_session_on_another_machine() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let a1 = a.start("a1", None).await;
+    a.wait_status(&a1.id, SessionStatus::Idle).await;
+
+    // Bob has the default role `agent`.
+    let res = close_on(&b, &a, a1.id).await.unwrap();
+    assert_eq!(res.outcome, Some(CloseOutcome::Ended));
+    a.wait_status(&a1.id, SessionStatus::Exited).await;
+    assert!(on_list(&a, &a1.id), "an ended session stays listed");
+    let res = close_on(&b, &a, a1.id).await.unwrap();
+    assert_eq!(res.outcome, Some(CloseOutcome::Removed));
+    assert!(!on_list(&a, &a1.id));
+
+    // A registered session leaves the list; its process is not touched.
+    let mut own = KillOnDrop(std::process::Command::new("sleep").arg("600").spawn().unwrap());
+    let reg = a
+        .api(SessionRegisterParams {
+            workspace: None,
+            cwd: a.proj.to_string_lossy().into_owned(),
+            name: Some("mine".into()),
+            title: None,
+            claude_pid: own.0.id(),
+            agent: None,
+            agent_session: None,
+            auto: false,
+        })
+        .await
+        .unwrap();
+    let res = close_on(&b, &a, reg.session.id).await.unwrap();
+    assert_eq!(res.outcome, Some(CloseOutcome::Left));
+    assert!(!on_list(&a, &reg.session.id));
+    assert!(own.0.try_wait().unwrap().is_none(), "the agent was signalled");
+    assert!(a.home.join(format!("run/left/{}", own.0.id())).exists());
+
+    // The command, with the address `smurg agents` shows.
+    let a2 = a.start("a2", None).await;
+    a.wait_status(&a2.id, SessionStatus::Idle).await;
+    let fake_home = b.home.parent().unwrap().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let o = smurg_at(
+        &b.home,
+        &fake_home,
+        &["session", "close", &address(&a, "a2")],
+        &[],
+    )
+    .await;
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("ended a2"), "{}", text(&o));
+    a.wait_status(&a2.id, SessionStatus::Exited).await;
+    let o = smurg_at(
+        &b.home,
+        &fake_home,
+        &["session", "close", &address(&a, "a2")],
+        &[],
+    )
+    .await;
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("removed the ended session a2"), "{}", text(&o));
+    assert!(!on_list(&a, &a2.id));
+
+    // As a viewer Bob may watch but not end.
+    ask_first(&a, "Bob", &b).await;
+    let a3 = a.start("a3", None).await;
+    a.wait_status(&a3.id, SessionStatus::Idle).await;
+    let err = close_on(&b, &a, a3.id).await.unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Forbidden, "{err:?}");
+    assert!(err.message.contains("needs the agent role there"), "{err:?}");
+    assert!(err.message.contains("smurg grant Bob --role agent"), "{err:?}");
+    assert_eq!(a.status_of(&a3.id), SessionStatus::Idle);
+    drop(own);
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// A machine whose hello does not name `close_session` (an older smurg) is never sent the request:
+/// the caller is told to update smurg there, and the channel stays up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closing_is_not_asked_of_an_older_machine() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let (mut e, mut ch, _eve) = eve_with(&r, &a, false).await;
+    let am = a.d.machine_id();
+    let err = a
+        .api(SessionCloseParams {
+            workspace: None,
+            machine: Some(e.me),
+            session: smurg_proto::ids::SessionId::from_random_bytes([5; 8]),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Unavailable, "{err:?}");
+    assert!(err.message.contains("update smurg there"), "{err:?}");
+    // Nothing came: whatever Alice's machine sends next is no close request.
+    while let Ok(m) = e.recv(&mut ch, am, 1).await {
+        assert!(
+            !matches!(
+                m,
+                PeerMsg::Req {
+                    body: PeerReq::CloseSession { .. },
+                    ..
+                }
+            ),
+            "{m:?}"
+        );
+    }
+    assert!(a.d.has_channel(&a.ws(), &e.me));
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// Bob takes the workspace off his machine: refused while a session smurg started runs (named), then
+/// done with `force`; the owner's roster loses his machine (not as removed: he joins again with a new
+/// invite); the project folder and its files are untouched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_removes_the_workspace() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let ws = b.ws();
+    let bm = b.d.machine_id();
+    std::fs::write(b.proj.join("notes.txt"), "keep me").unwrap();
+    let b1 = b.start("b1", None).await;
+    b.wait_status(&b1.id, SessionStatus::Idle).await;
+
+    let err = b
+        .api(WorkspaceRemoveParams {
+            workspace: ws,
+            force: false,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, smurg_proto::ErrorCode::Conflict, "{err:?}");
+    assert!(err.message.contains("b1"), "{err:?}");
+    assert_eq!(b.d.workspace_ids(), vec![ws]);
+
+    let res = b
+        .api(WorkspaceRemoveParams {
+            workspace: ws,
+            force: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.roster, RosterOutcome::Left, "{res:?}");
+    assert_eq!(res.ended_sessions, vec!["b1".to_string()]);
+    assert!(b.d.workspace_ids().is_empty());
+    assert!(!b.home.join("workspaces").join(ws.to_string()).exists());
+    assert_eq!(
+        std::fs::read_to_string(b.proj.join("notes.txt")).unwrap(),
+        "keep me"
+    );
+    assert!(b.proj.join(".git").is_dir());
+    wait_for("Alice's roster to lose Bob's machine", 20, || {
+        !lists_machine(&a, &ws, &bm)
+    })
+    .await;
+    let m = a.api(MembersParams::default()).await.unwrap();
+    assert!(!m.members.iter().any(|x| x.name == "Bob"), "{m:?}");
+    assert!(m.removed_machines.iter().all(|k| k.machine_id != bm), "{m:?}");
+
+    // He may join again.
+    let inv = a.invite(1).await;
+    b.join(&inv.link).await.unwrap();
+    connected(&a, &b).await;
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// With the owner's machine offline a member's machine still forgets the workspace, and the command
+/// says the owner's roster still lists it and how the owner takes it out. Without `--yes` nothing
+/// changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_removes_the_workspace_with_the_owner_offline() {
+    let r = relay().await;
+    let (mut a, b) = team(&r).await;
+    let ws = b.ws();
+    a.stop_daemon().await;
+    wait_for("Bob's channel to Alice to close", 30, || {
+        !b.d.has_channel(&ws, &a.d.machine_id())
+    })
+    .await;
+    let fake_home = b.home.parent().unwrap().join("fh");
+    std::fs::create_dir_all(&fake_home).unwrap();
+    let o = smurg_at(&b.home, &fake_home, &["workspace", "remove", "team"], &[]).await;
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("nothing was changed"), "{}", text(&o));
+    assert!(
+        text(&o).contains("this computer leaves the workspace"),
+        "{}",
+        text(&o)
+    );
+    assert_eq!(b.d.workspace_ids(), vec![ws]);
+    let o = smurg_at(
+        &b.home,
+        &fake_home,
+        &["workspace", "remove", "team", "--yes"],
+        &[],
+    )
+    .await;
+    assert!(o.status.success(), "{}", text(&o));
+    let said = text(&o);
+    assert!(said.contains("its roster still lists this computer"), "{said}");
+    assert!(
+        said.contains(&format!("smurg machine remove {}", b.d.machine_id())),
+        "{said}"
+    );
+    assert!(b.d.workspace_ids().is_empty());
+    drop((a, b));
+    r.shutdown().await;
+}
+
+/// The owner's machine removes its workspace: it ends for everyone. The other machines take the last
+/// roster, show the workspace as ended with a note, and can remove it themselves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owner_ends_the_workspace() {
+    let r = relay().await;
+    let (a, b) = team(&r).await;
+    let c = node("c-box").await;
+    c.login(&r, "Carol").await;
+    let inv = a.invite(1).await;
+    c.join(&inv.link).await.unwrap();
+    connected(&a, &c).await;
+    let ws = a.ws();
+    std::fs::write(a.proj.join("notes.txt"), "keep me").unwrap();
+
+    let res = a
+        .api(WorkspaceRemoveParams {
+            workspace: ws,
+            force: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.roster, RosterOutcome::Ended, "{res:?}");
+    assert_eq!((res.told, res.not_told), (2, 0), "{res:?}");
+    assert!(a.d.workspace_ids().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(a.proj.join("notes.txt")).unwrap(),
+        "keep me"
+    );
+
+    for (who, x) in [("Bob", &b), ("Carol", &c)] {
+        wait_for(&format!("{who}'s machine knows the workspace ended"), 20, || {
+            futures_block(x.api(WorkspaceListParams {}))
+                .unwrap()
+                .workspaces
+                .iter()
+                .any(|w| w.id == ws && w.gone == Some(WorkspaceGone::Ended))
+        })
+        .await;
+        assert!(
+            x.inbox().await.iter().any(
+                |i| matches!(&i.item, InboxItemKind::Problem { message } if message.contains("it ended for everyone"))
+            ),
+            "{who}"
+        );
+        let res = x
+            .api(WorkspaceRemoveParams {
+                workspace: ws,
+                force: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(res.roster, RosterOutcome::WasOut, "{who}: {res:?}");
+        assert!(x.d.workspace_ids().is_empty(), "{who}");
+    }
+    drop((a, b, c));
     r.shutdown().await;
 }

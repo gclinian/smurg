@@ -1206,11 +1206,12 @@ impl Daemon {
     }
 }
 
-/// True when the record of session `s` says it has exited.
+/// True when no record of session `s` says it runs: it has exited, or its record was taken off the
+/// list (removed by hand, or a day after it ended).
 pub(crate) fn session_exited(w: &Ws, s: &SessionId) -> bool {
-    w.sessions
+    !w.sessions
         .iter()
-        .any(|r| &r.info.id == s && r.info.status == SessionStatus::Exited)
+        .any(|r| &r.info.id == s && r.info.status != SessionStatus::Exited)
 }
 
 struct WaiterGuard {

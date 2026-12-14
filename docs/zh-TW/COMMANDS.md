@@ -14,6 +14,7 @@
 | `smurg logout` | 忘掉 relay 帳號 |
 | `smurg workspace create <FOLDER> [--name <NAME>]` | 在一個資料夾建立工作區（沒給名稱就用資料夾名稱） |
 | `smurg workspace list` | 這台機器的工作區 |
+| `smurg workspace remove <ID 或名稱> [--yes]` | 把一個工作區從這台電腦移除。沒有 `--yes` 時只說明會做什麼，什麼都不改。它絕不碰專案資料夾、裡面的檔案、它的 git worktree 或 agent 自己的檔案：它刪除 smurg 在這台電腦上關於這個工作區的狀態（名冊、權限、邀請、收件匣、郵件、任務），結束 smurg 在裡面開的 session，並把自己註冊的 agent 從清單拿掉（它們會在自己的終端機裡繼續執行）。在成員的電腦上，它會先請擁有者的電腦把這台電腦從名冊拿掉；之後可以用新的邀請再加入。擁有者的電腦離線時，這裡仍然會移除工作區，輸出會說擁有者的名冊仍列著這台電腦，擁有者可以執行 `smurg machine remove`。在擁有者的電腦（持有工作區金鑰的那台）上，**工作區會對所有成員結束**：再也沒有人能邀請或被加入，其他電腦會收到通知並保留各自的資料夾，之後各自可以用同樣的方式移除。已被移出、或工作區已結束的電腦只會把它忘掉。這是給人用的指令：只有使用者在對話裡要求時，agent 才會執行它 |
 | `smurg invite [--uses <N>] [--days <N>]` | 產生邀請連結（只能在擁有者的機器上） |
 | `smurg invite list` | 這台機器保存的邀請 |
 | `smurg invite revoke <ID>` | 撤銷一個邀請 |
@@ -34,7 +35,7 @@
 | `smurg inbox answer <ITEM> allow\|always\|deny\|dismiss` | 回覆收件匣裡的一個項目：`allow`、`always`、`deny`（被擋下的 mail 和任務、機器加入）或 `dismiss` |
 | `smurg session start [--kind claude\|codex\|antigravity\|shell] [--name <N>] [--worktree <W>] [--title <T>] [--prompt-file <FILE>]` | 開一個 session（沒加 `--kind` 就用這台機器的預設 agent；沒給名稱就叫 `claude-1`、`codex-1`、`agy-1` …；標題就是 `claude --name`，只用於 Claude Code）。Codex 或 Antigravity 的 session 需要那個 agent 裡已經裝好 plugin：沒裝的話，回覆會指向 `smurg setup` |
 | `smurg session list` | 這台機器的 session；類型那一欄寫 `claude`、`codex`、`antigravity` 或 `shell`，使用者自己啟動的 agent 會加上 `(registered)` |
-| `smurg session close <SESSION>` | 結束一個 session（自己註冊的 agent 只會從清單拿掉） |
+| `smurg session close <SESSION>` | 結束一個 session；用 `<machine>/<session>`（`smurg agents` 顯示的位址）可以處理工作區裡另一台電腦上的 session，這需要你在那邊有 `agent` 角色，而且那邊是 smurg 0.9.5 或更新版。smurg 開的 session 會結束，並以已結束的狀態留在清單上；自己註冊的 agent 只會從清單拿掉（它會在自己的終端機裡繼續執行，外掛也不會自己再把它加回來）；已結束的 session 會從清單移除。已結束的 session 在結束一天後也會自己離開清單 |
 | `smurg plugin install [--agent claude\|codex\|antigravity]` | 在每個找得到指令的 agent 裡，為你這個使用者安裝 smurg plugin，給你自己啟動的 agent 和 smurg 啟動的 Codex、Antigravity session 用（`smurg setup` 會裝它）：Claude Code（`claude plugin install smurg@smurg`）、Codex（`codex plugin marketplace add` 和 `codex plugin add smurg@smurg`）、Antigravity（`agy plugin install`）。`--agent`：只裝那一個 |
 | `smurg plugin uninstall [--agent claude\|codex\|antigravity]` | 從每個找得到指令的 agent 把它移除（`--agent`：只移除那一個）。Codex 會把它信任過哪些 hook 的紀錄留在 `~/.codex/config.toml` |
 | `smurg update [--check]` | 把 `smurg` 指令換成最新版。它執行指令本身帶著的安裝程式（[scripts/install.sh](../../scripts/install.sh)）：從 GitHub release 下載，SHA-256 必須和該版 `SHA256SUMS` 列的一樣，下載來的程式也必須回答 `version`，然後一步換掉檔案。release 沒有比較新就什麼都不改；`--check` 只說有沒有新版。接著，如果 daemon 是在背景啟動的、而且沒有 smurg 啟動的 session 在跑，就用新指令把 daemon 重新啟動（你自己啟動、已經成為 agent 的 Claude Code、Codex 或 Antigravity 會在下一次輸入時自己重新加入）；否則輸出會說明怎麼做。某個 agent 裡的 plugin 是舊版時，`Next:` 那一行會要你執行 `smurg setup`。不適用於 smurg app 或 AppImage 裡的指令，這種指令只回答 `--check`（app 大約每天問它一次）；在替其他成員工作的 agent 裡會回 `owner_only`，`--check` 除外。`--json` 的 `newest` 是最新 release 的版本。在 Windows 上，安裝程式是 [scripts/install.ps1](../../scripts/install.ps1)；Windows 不允許寫入正在執行的程式的檔案，所以舊的 `smurg.exe` 會被改名放到一旁（`smurg.exe.<id>.old`），下一次安裝時刪掉 |

@@ -16,7 +16,7 @@ use crate::config::StatePaths;
 use serde::{Deserialize, Serialize};
 use smurg_proto::ids::{InboxItemId, InviteId, MachineId, MailId, SessionId, TaskId, UserId, WorkspaceId};
 use smurg_proto::invite::InviteRecord;
-use smurg_proto::local::{Account, OwnPolicy, Standing, WorkspaceInfo};
+use smurg_proto::local::{Account, OwnPolicy, Standing, WorkspaceGone, WorkspaceInfo};
 use smurg_proto::roster::{Roster, SignedRoster};
 use smurg_proto::types::{
     Grant, InboxItem, InboxItemKind, Mail, MailKind, MailView, SessionInfo, SessionStatus, Task, TaskAgent,
@@ -230,6 +230,10 @@ pub struct SessionRec {
     /// stopped); false when the daemon saw it end, and in older state files.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ended_by_restart: bool,
+    /// When the session ended (ms since the epoch); `None` while it runs, and in older state files
+    /// (the load sets it then). An ended session leaves the list [`ENDED_KEEP_MS`] after this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
 }
 
 /// An inbox item as stored (`inbox.json`): mail and tasks by reference.
@@ -344,6 +348,10 @@ pub struct Ws {
 
 /// The most exited sessions kept in `sessions.json`.
 pub const MAX_EXITED_SESSIONS: usize = 100;
+/// How long an ended session stays in the list (a day): long enough to read its last screen and to
+/// see that it ended, short enough that the list does not fill with sessions of no use. A person (or
+/// a member with the role `agent` here) removes one earlier with `session.close`.
+pub const ENDED_KEEP_MS: u64 = 24 * 3600 * 1000;
 /// Read mail older than this is pruned (30 days).
 pub const PRUNE_AGE_MS: u64 = 30 * 24 * 3600 * 1000;
 /// At most this many read mail and finished tasks are kept per workspace (the oldest go first).
@@ -572,8 +580,8 @@ impl Ws {
         Some(id)
     }
 
-    /// The API view of the workspace.
-    pub fn info(&self, online: bool) -> WorkspaceInfo {
+    /// The API view of the workspace, as machine `me` has it.
+    pub fn info(&self, online: bool, me: &MachineId) -> WorkspaceInfo {
         WorkspaceInfo {
             id: self.meta.id,
             name: self.meta.name.clone(),
@@ -583,7 +591,36 @@ impl Ws {
             online,
             damaged: None,
             problems: self.problems.clone(),
+            gone: self.gone(me),
+            members: Some(u32::try_from(self.roster.members.len()).unwrap_or(u32::MAX)),
         }
+    }
+
+    /// Why machine `me` is no longer part of the workspace, if it is not: a roster that lists no
+    /// machine at all is the last one its owner signed before removing it (the workspace ended).
+    pub fn gone(&self, me: &MachineId) -> Option<WorkspaceGone> {
+        if self.roster.machine(me).is_some() {
+            None
+        } else if self.roster.machines.is_empty() {
+            Some(WorkspaceGone::Ended)
+        } else {
+            Some(WorkspaceGone::Removed)
+        }
+    }
+
+    /// Takes the ended sessions that ended more than [`ENDED_KEEP_MS`] before `now` off the list.
+    /// Returns their ids.
+    pub fn prune_ended(&mut self, now: u64) -> Vec<SessionId> {
+        let mut gone = Vec::new();
+        self.sessions.retain(|r| {
+            let old = r.info.status == SessionStatus::Exited
+                && r.ended_at.is_some_and(|t| now.saturating_sub(t) >= ENDED_KEEP_MS);
+            if old {
+                gone.push(r.info.id);
+            }
+            !old
+        });
+        gone
     }
 
     /// Keeps the session records bounded: every live record, and the newest exited ones.
@@ -844,6 +881,8 @@ impl Damaged {
             online: false,
             damaged: Some(self.message.clone()),
             problems: Vec::new(),
+            gone: None,
+            members: None,
         }
     }
 }
@@ -973,6 +1012,11 @@ pub fn load_workspace(
             s.info.status = SessionStatus::Exited;
             s.ended_by_restart = true;
             was_live.push(s.info.id);
+        }
+        // A record from before `ended_at` (or of a session that ended with the daemon) counts from
+        // now: it leaves the list a day after this start.
+        if s.ended_at.is_none() {
+            s.ended_at = Some(now);
         }
     }
     Ok(LoadedWs::Ok(
@@ -1169,7 +1213,45 @@ pub(crate) mod tests {
             claude_pid: None,
             left: false,
             ended_by_restart: false,
+            ended_at: None,
         }
+    }
+
+    /// An ended session leaves the list a day after it ended; one that runs never does. A record from
+    /// before `ended_at` counts from the load. The roster says whether this machine is still part of
+    /// the workspace.
+    #[test]
+    fn ended_sessions_leave_the_list_and_gone_workspaces_say_why() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join(WorkspaceId::from_random_bytes([1; 16]).to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        fixture(&d);
+        let mut old = rec(&d);
+        old.info.status = SessionStatus::Exited;
+        let mut live = rec(&d);
+        live.info.id = SessionId::from_random_bytes([2; 8]);
+        std::fs::write(d.join("sessions.json"), json_bytes(&vec![old, live])).unwrap();
+        let LoadedWs::Ok(mut ws, _) = load_workspace(&d, &mut || Ok(())).unwrap() else {
+            panic!("damaged")
+        };
+        let loaded_at = ws.sessions[0].ended_at.unwrap();
+        assert!(ws.sessions.iter().all(|r| r.ended_at.is_some()));
+        // The live one was ended by the restart: both count from the load.
+        assert!(ws.prune_ended(loaded_at + ENDED_KEEP_MS - 1).is_empty());
+        assert_eq!(ws.prune_ended(loaded_at + ENDED_KEEP_MS).len(), 2);
+        assert!(ws.sessions.is_empty());
+        let mut runs = rec(&d);
+        runs.ended_at = None;
+        ws.sessions.push(runs);
+        assert!(ws.prune_ended(u64::MAX).is_empty());
+
+        let me = MachineId::from_noise_key(&[7; 32]);
+        assert_eq!(ws.gone(&me), None);
+        assert_eq!(ws.info(false, &me).members, Some(1));
+        let other = MachineId::from_noise_key(&[8; 32]);
+        assert_eq!(ws.gone(&other), Some(WorkspaceGone::Removed));
+        ws.roster.machines.clear();
+        assert_eq!(ws.gone(&me), Some(WorkspaceGone::Ended));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // Small local work-arounds where the generated contract does not (yet) say what the app needs. Each one is listed
 // in the hand-off report so the contract can be fixed; when it is, the adapter goes.
 import type { GrantView, MachineId, MachineView, MemberView, Role, SessionInfo } from './generated/index.ts';
-import { API_SHARED, API_TRANSCRIPT } from './generated/limits.ts';
+import { API_REMOVE, API_SHARED, API_TRANSCRIPT } from './generated/limits.ts';
 
 /**
  * GAP: the contract does not define the `smurg://` link form. Accepted here:
@@ -107,6 +107,29 @@ export function conversationAccess(where: { local: boolean; daemonApi: number; v
  */
 export function mayPrompt(members: readonly MemberView[], thisMachine: MachineId | null, machine: MachineId): boolean {
   return roleOn(members, thisMachine, machine) === 'agent';
+}
+
+/**
+ * Whether this person may end a session, take a registered one off the list, or remove an ended one from it
+ * (`session.close`), and if not, why:
+ *  - `ok`;
+ *  - `update_here`: this computer's smurg is older than the op for another machine (or for an ended session);
+ *  - `offline`: the session's machine is not reachable now;
+ *  - `update_there`: that machine runs a smurg without the peer feature `close_session`;
+ *  - `no_role`: this person does not have the role `agent` there (the machine would refuse).
+ */
+export type CloseAccess = 'ok' | 'update_here' | 'offline' | 'update_there' | 'no_role';
+
+export function closeAccess(where: { members: readonly MemberView[]; thisMachine: MachineId | null; daemonApi: number; session: SessionInfo }): CloseAccess {
+  const { members, thisMachine, daemonApi, session } = where;
+  const local = session.machine === thisMachine;
+  // An older daemon ends a session of its own, and nothing else.
+  if (local) return session.status !== 'exited' || daemonApi >= API_REMOVE ? 'ok' : 'update_here';
+  if (daemonApi < API_REMOVE) return 'update_here';
+  const found = findMachine(members, session.machine);
+  if (!found?.machine.online) return 'offline';
+  if (!(found.machine.features ?? []).includes('close_session')) return 'update_there';
+  return roleOn(members, thisMachine, session.machine) === 'agent' ? 'ok' : 'no_role';
 }
 
 /** The agent address of a session: `<machine name>/<session name>` (DESIGN.md section 8). */

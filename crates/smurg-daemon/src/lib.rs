@@ -32,6 +32,7 @@ mod own;
 mod peercred;
 mod peers;
 pub mod plugin;
+mod remove;
 mod room;
 mod serve;
 mod server;
@@ -449,14 +450,33 @@ impl Daemon {
         }
     }
 
-    /// Prunes one workspace (section 11) and removes the files of what was pruned.
+    /// Prunes one workspace (section 11) and removes the files of what was pruned. Ended sessions leave
+    /// the list a day after they ended.
     pub(crate) fn prune_ws(&self, ws: &mut Ws) {
-        let (mail, tasks) = ws.prune(util::now_ms());
+        let now = util::now_ms();
+        let (mail, tasks) = ws.prune(now);
         for k in &mail {
             self.save_mail(ws, k);
         }
         for t in &tasks {
             self.save_task(ws, t);
+        }
+        let ended = ws.prune_ended(now);
+        if !ended.is_empty() {
+            self.forget_sessions(&ended);
+            self.save(ws, Save::Sessions);
+            self.publish_sessions(ws);
+        }
+    }
+
+    /// Drops the in-memory side of sessions whose records left the list (an ended terminal keeps its
+    /// screen and output tail in memory until then).
+    pub(crate) fn forget_sessions(&self, ids: &[SessionId]) {
+        let mut map = lock(&self.sessions);
+        for id in ids {
+            if map.get(id).is_some_and(|s| s.pty.has_exited()) {
+                map.remove(id);
+            }
         }
     }
 

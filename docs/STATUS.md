@@ -1,6 +1,6 @@
 # Status: what was and was not verified
 
-For version 0.9.4 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
+For version 0.9.5 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
 whose desktop window somebody used. That test found 18 problems; 0.8.2 fixes 15 of them, and what two more rounds
 in the window found ([CHANGELOG.md](../CHANGELOG.md)). If you have 0.8.0 or 0.8.1, replace it: in 0.8.1 the app's
 buttons that ask for a confirmation do nothing (ending a session, revoking an invite, removing someone). If you
@@ -8,13 +8,29 @@ have the app 0.9.0 or 0.9.1, replace it too: it refuses the `smurg` of its own r
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 482 tests pass on Linux, none fail, and one is ignored (the relay smoke
+- The Rust workspace (`cargo test --workspace`): 491 tests pass on Linux, none fail, and one is ignored (the relay smoke
   test against a relay that is already running). 34 of them are of the site (smurg.ai: its download links, its
   generator and the installer of the command). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
+- What 0.9.5 adds: ending and removing sessions on any computer of the workspace, and taking a workspace off a
+  computer (`docs/design/v0.8.0/DESIGN.md`, sections 4 and 7). Verified by automated tests on Linux with stand-ins
+  only. In the Rust workspace, with two or three daemons and the dev relay: a member with `agent` ends a session on
+  another machine and then removes it from the list; a registered session there only leaves the list, its process
+  untouched; the command takes `<machine>/<session>`; a `viewer` is refused with the command that would allow it
+  (`closing_a_session_on_another_machine`); a peer that announces no `close_session` is never asked
+  (`closing_is_not_asked_of_an_older_machine`). A member's machine removes the workspace: refused while a session
+  smurg started runs, then forced; the owner's roster loses the machine without remembering its key, and it joins
+  again with a new invite; the project folder and its files are untouched (`a_member_removes_the_workspace`). The
+  same with the owner's machine stopped: the output says the owner's roster still lists it and names `smurg
+  machine remove` (`a_member_removes_the_workspace_with_the_owner_offline`). The owner's machine removes it: both
+  other machines take the last roster, show it ended with a note, and remove it themselves
+  (`the_owner_ends_the_workspace`). The interface's tests hold the new buttons, their questions and their
+  disabled reasons against the mock daemon, and one end-to-end scenario ends and removes a session of another
+  computer between two real daemons (below). Not tried: the real Claude Code, Codex or Antigravity, the real
+  desktop window, two real computers, a machine that was offline when the owner ended the workspace.
 - What 0.9.3 adds: the conversation of another member's registered session in the app, and prompts to it
   (`docs/design/v0.8.0/DESIGN.md`, section 7a, "Other members"); the setting `share_conversations`; `agent` as the
   default grant. Verified by automated tests on Linux with stand-ins only. In the Rust workspace, with three
@@ -212,7 +228,7 @@ Verified
   files.
 - The Tauri shell (`cargo test` in `apps/desktop/src-tauri`): 29 tests pass, and clippy is clean. No window was
   opened.
-- End to end (`pnpm check:e2e`, [docs/DEVELOPMENT.md](DEVELOPMENT.md#the-end-to-end-tests)): 15 scenarios
+- End to end (`pnpm check:e2e`, [docs/DEVELOPMENT.md](DEVELOPMENT.md#the-end-to-end-tests)): 16 scenarios
   against a dev relay and real daemons (two, then three, then four) with the stand-in for Claude Code, and the
   built interface in headless system Chrome, one page per daemon. All of them pass, among them:
   1. onboarding: a fresh daemon shows the welcome; after create, invite and join both pages show the same members
@@ -221,23 +237,25 @@ Verified
      the agent role (after A closed the default with `smurg grant --default --role viewer`);
   3. a Claude Code A started herself: B reads its conversation in his own window and writes it a prompt; A's
      window names B as its writer; it gets the prompt at its `Stop` under the sentence for a member (0.9.3);
-  4. mail: B's agent asks A's agent; A allows it once from the inbox; A's agent answers; both mail panels show the
+  4. ending a session on another computer: B, with the agent role on A, ends A's session from his pane, then
+     removes it from the list on both computers (0.9.5);
+  5. mail: B's agent asks A's agent; A allows it once from the inbox; A's agent answers; both mail panels show the
      thread;
-  5. a task: B's agent gives A's machine a task in a new worktree; A runs it from the inbox; the result reaches B's
+  6. a task: B's agent gives A's machine a task in a new worktree; A runs it from the inbox; the result reaches B's
      tasks panel;
-  6. code mode: B reads A's file as a viewer; with the editor role both type in it, see each other, and the file on
+  7. code mode: B reads A's file as a viewer; with the editor role both type in it, see each other, and the file on
      disk merges; a change on disk reaches both;
-  7. A's daemon stops: B shows A offline and its terminal and editor read-only; after the restart they recover and
+  8. A's daemon stops: B shows A offline and its terminal and editor read-only; after the restart they recover and
      the ended session is said so;
-  8. a second computer of an existing member: the join form waits for the owner's approval; the owner sees who,
+  9. a second computer of an existing member: the join form waits for the owner's approval; the owner sees who,
      which computer and its key, and allows it in the inbox; no invite use is taken;
-  9. code mode: an editor changes a normal file but not tool configuration (`.claude/settings.json`); the page says
-     why;
-  10. held mail: a member without the agent role has at most 16 messages waiting; the 17th is refused and B's page
+  10. code mode: an editor changes a normal file but not tool configuration (`.claude/settings.json`); the page says
+      why;
+  11. held mail: a member without the agent role has at most 16 messages waiting; the 17th is refused and B's page
       says why;
-  11. a damaged state file: after A's daemon restarts, A's page lists it as set aside, nothing deleted, and the
+  12. a damaged state file: after A's daemon restarts, A's page lists it as set aside, nothing deleted, and the
       workspace still works;
-  12. hardening: every page ran with `Object.prototype` frozen, and no page raised a script error.
+  13. hardening: every page ran with `Object.prototype` frozen, and no page raised a script error.
 - A release build on Linux x64, made the way the release workflow makes it: the `.deb` and the `.AppImage` each
   contain a `smurg` that says its version. The packages were not installed, and the app in them was not started.
 - A release build on macOS (Apple silicon): `smurg.app` with an ad hoc signature and the `.dmg`. The app was
