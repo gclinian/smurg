@@ -575,6 +575,64 @@ async fn session_status_attach_and_input() {
     );
 }
 
+/// A computer with two workspaces: a terminal of this computer is shown and typed into without the
+/// workspace's name (the app before 0.9.4 sent none), and a request that could mean either workspace
+/// is still refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_needs_no_workspace_name_on_a_computer_with_two() {
+    let e = env().await;
+    let a = e.start("a", None).await;
+    e.wait_status(&a.id, SessionStatus::Idle).await;
+    e.wait_output(&a.id, "fake-claude ready").await;
+
+    let other = e.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let out = e.cli(&["workspace", "create", other.to_str().unwrap()]).await;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(e.d.workspace_ids().len(), 2);
+
+    let mut c = e.conn().await;
+    let id = c
+        .send(
+            SessionAttachParams {
+                workspace: None,
+                machine: None,
+                session: a.id,
+                have_offset: None,
+            },
+            e.owner(),
+        )
+        .await;
+    let r: SessionAttachResult = c.response(&id).await.into_result().unwrap();
+    assert_eq!(r.session.id, a.id);
+    e.api(SessionInputParams {
+        workspace: None,
+        machine: None,
+        session: a.id,
+        data: Base64Bytes::new(b"run: echo two-$((40+2))\r".to_vec()),
+    })
+    .await
+    .unwrap();
+    e.wait_output(&a.id, "two-42").await;
+
+    // Named, it is the same; with the other workspace's name the session is not there.
+    let second = e.d.workspace_ids().into_iter().find(|w| *w != e.ws).unwrap();
+    let wrong = e
+        .api(SessionInputParams {
+            workspace: Some(second),
+            machine: None,
+            session: a.id,
+            data: Base64Bytes::new(b"x".to_vec()),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(wrong.code, ErrorCode::NotFound);
+    // A request that belongs to no session still has to say which workspace.
+    let open = e.api(SessionListParams::default()).await.unwrap_err();
+    assert_eq!(open.code, ErrorCode::NoWorkspace);
+    assert!(open.message.contains("several workspaces"), "{}", open.message);
+}
+
 async fn exchange(e: &Env, b: &SessionInfo, tag: &str) -> SessionInfo {
     let prompt = format!(
         "run: smurg send --to {} --kind question --subject q-{tag} --body 'reply: pong-{tag}'",

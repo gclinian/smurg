@@ -3,15 +3,15 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { M } from '../api/mock/fixtures.ts';
+import { DAMAGED_WORKSPACE, M } from '../api/mock/fixtures.ts';
 import { MockTransport } from '../api/mock/mock-transport.ts';
 import { withApp } from '../testing/render.tsx';
 import { CodeMode } from './CodeMode.tsx';
 
 vi.mock('../editor/monaco-setup.ts', async () => ({ engine: (await import('../testing/fake-engine.ts')).fakeEngine }));
 
-async function codeMode(machine: string | null = null) {
-  const app = await withApp(new MockTransport());
+async function codeMode(machine: string | null = null, mock = new MockTransport()) {
+  const app = await withApp(mock);
   if (machine) app.services.ui.set((s) => ({ ...s, codeMachine: machine }));
   app.renderApp(<CodeMode />);
   return app;
@@ -42,6 +42,20 @@ describe('the shared editor in code mode', () => {
     await waitFor(() => expect(mock.files['src/currency.ts']?.startsWith('// hi\n')).toBe(true), { timeout: 3000 });
     await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Saved'), { timeout: 3000 });
     expect(screen.queryByRole('img', { name: 'Unsaved changes' })).toBeNull();
+  });
+
+  it('opens the files of a computer that has more than one workspace', async () => {
+    const user = userEvent.setup();
+    // The daemon refuses a request that names no workspace as soon as it has two (a damaged one counts).
+    const two = new MockTransport();
+    two.workspaces.push({ ...DAMAGED_WORKSPACE });
+    const { mock } = await codeMode(null, two);
+    const editor = await openFile(user, 'src', 'currency.ts');
+    await waitFor(() => expect(editor.readOnly).toBe(false));
+    expect(editor.value).toBe(mock.files['src/currency.ts']);
+    const asked = mock.log.filter((l) => /^(files|worktree|doc)\./.test(l.op));
+    expect(asked.length).toBeGreaterThan(2);
+    expect(asked.filter((l) => (l.params as { workspace?: string }).workspace !== mock.workspaces[0]?.id)).toEqual([]);
   });
 
   it('is read-only for a viewer, and says whom to ask', async () => {
@@ -173,7 +187,7 @@ describe('the file tree’s actions', () => {
     await user.clear(name);
     await user.type(name, 'decisions.md{Enter}');
     await waitFor(() => expect(mock.files['docs/decisions.md']).toBeDefined());
-    expect(mock.log.find((l) => l.op === 'files.rename')?.params).toEqual({ from: { worktree: null, path: 'docs/notes.md' }, to: 'docs/decisions.md' });
+    expect(mock.log.find((l) => l.op === 'files.rename')?.params).toEqual({ workspace: mock.workspaces[0]?.id, from: { worktree: null, path: 'docs/notes.md' }, to: 'docs/decisions.md' });
     await within(tree()).findByRole('button', { name: 'decisions.md' });
     await screen.findByRole('tab', { name: 'decisions.md' });
     await screen.findByRole('textbox', { name: 'Shared editor: docs/decisions.md' });

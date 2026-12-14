@@ -175,9 +175,13 @@ export class AppModel {
     return this.status.get()?.machine_id ?? null;
   }
 
-  /** `machine` for a request: left out for this machine (the daemon acts locally). */
-  machineParam(machine: MachineId): { machine?: MachineId } {
-    return machine === this.thisMachine() ? {} : { machine };
+  /**
+   * What takes a request to a machine's side of the workspace shown: the workspace, and `machine` unless it is this
+   * machine (the daemon then acts locally). The workspace is always named: a daemon with more than one workspace
+   * refuses a request that names none ("there are several workspaces"), also for a session of its own.
+   */
+  machineParam(machine: MachineId): { workspace?: WorkspaceId; machine?: MachineId } {
+    return { ...this.ws(), ...(machine === this.thisMachine() ? {} : { machine }) };
   }
 
   private ws(): { workspace?: WorkspaceId } {
