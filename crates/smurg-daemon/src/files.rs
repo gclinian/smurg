@@ -322,6 +322,17 @@ impl Daemon {
         *lock(&e.watcher) = w;
     }
 
+    /// A workspace leaves this machine: its open documents are written to their files first (what a
+    /// person typed is kept in the project folder), then its watcher and engine stop.
+    pub(crate) async fn files_forget(&self, ws: &WorkspaceId) {
+        let Some(e) = lock(&self.files.engines).remove(ws) else {
+            return;
+        };
+        e.docs.flush().await;
+        lock(&e.watcher).take();
+        lock(&self.files.remote).retain(|k, _| &k.0 != ws);
+    }
+
     /// Writes every document with unsaved changes now (the daemon stops).
     pub(crate) async fn flush_files(&self) {
         let all: Vec<Arc<Engine>> = lock(&self.files.engines).values().cloned().collect();

@@ -560,6 +560,7 @@ impl Daemon {
                     claude_pid: None,
                     left: false,
                     ended_by_restart: false,
+                    ended_at: None,
                 });
                 ws.trim_sessions();
                 self.save(ws, Save::Sessions);
@@ -890,6 +891,7 @@ impl Daemon {
                         claude_pid: Some(p.claude_pid),
                         left: false,
                         ended_by_restart: false,
+                        ended_at: None,
                     });
                     ws.trim_sessions();
                     self.save(ws, Save::Sessions);
@@ -1339,8 +1341,9 @@ impl Daemon {
             lock(&s.meta).info.status = SessionStatus::Exited;
             if let Some(ws) = st.workspaces.get_mut(&s.workspace) {
                 update_record(ws, s);
-                if by_restart && let Some(r) = ws.sessions.iter_mut().find(|r| r.info.id == s.id) {
-                    r.ended_by_restart = true;
+                if let Some(r) = ws.sessions.iter_mut().find(|r| r.info.id == s.id) {
+                    r.ended_at = Some(crate::util::now_ms());
+                    r.ended_by_restart |= by_restart;
                 }
                 take_status_item(ws, s);
                 self.save(ws, Save::Sessions);
@@ -1730,6 +1733,7 @@ mod tests {
             claude_pid: Some(42),
             left: false,
             ended_by_restart: by_restart,
+            ended_at: None,
         }
     }
 

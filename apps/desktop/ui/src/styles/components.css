@@ -343,12 +343,26 @@
 
 .tree-beside {
   position: absolute;
+  right: 32px;
+  opacity: 0;
+}
+
+/* End, take off or remove: beside "open beside", shown on hover like it (and while it has the focus). */
+.tree-close {
+  position: absolute;
   right: 4px;
   opacity: 0;
 }
 
-.tree-session-row:hover .tree-beside {
+.tree-session-row:hover .tree-beside,
+.tree-session-row:hover .tree-close,
+.tree-close:focus-visible {
   opacity: 1;
+}
+
+.tree-close:disabled {
+  cursor: not-allowed;
+  color: var(--text-3);
 }
 
 .tree-note {

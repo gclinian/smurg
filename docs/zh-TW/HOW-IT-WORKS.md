@@ -43,6 +43,11 @@ git repository。
 設定會在每台機器上列出被移除的機器，以及它原本屬於誰、何時被移除。被移除時在線上的機器會被告知：它的收件匣會說明擁有者
 已把它移除，它也不再連線。當時離線的機器不會被告知，其他機器會拒絕它。
 
+`smurg workspace remove <id 或名稱> --yes`（或 app 設定裡的「把這個工作區從這台電腦移除」）會把一個工作區從一台電腦拿掉。它絕不碰
+專案資料夾、裡面的檔案或它的 worktree：它刪除 smurg 在那台電腦上關於這個工作區的狀態，並結束 smurg 在裡面開的 session。在成員的
+電腦上，會先請擁有者的電腦把這台電腦從名冊拿掉；之後可以用新的邀請再加入。在擁有者的電腦上，工作區會對所有人結束：其他電腦會
+收到通知、保留各自的資料夾，之後各自可以用同樣的方式移除它。
+
 ## 授權
 
 每台機器自己決定其他成員能在上面做什麼。電腦主人用 `smurg grant`、在 app 裡，或請自己的 Claude Code 代勞，為每位成員設定一個
@@ -52,7 +57,7 @@ git repository。
 |---|---|
 | `viewer` | 列出 session、看終端機、閱讀註冊 session 的對話、讀檔案 |
 | `editor` | 另外還能在共用編輯器裡改檔案，但工具設定除外（`.claude/`、`CLAUDE.md`、`.vscode/`、`.github/`、git 和 shell 的設定等等，完整清單見[安全模型](SECURITY-MODEL.md)） |
-| `agent`（預設） | 另外還能改工具設定、在終端機打字、寫提示給註冊的 session、直接要求開 session 和 worktree；他寄來的 mail 和任務不必經過詢問就會送達。在你的終端機打字，就等於在那裡以你的身分做事 |
+| `agent`（預設） | 另外還能改工具設定、在終端機打字、寫提示給註冊的 session、直接要求開或結束 session，以及開 worktree；他寄來的 mail 和任務不必經過詢問就會送達。在你的終端機打字，就等於在那裡以你的身分做事 |
 
 mail 的設定是 `allow` 或 `ask`，同時管 mail 和任務。設成 `allow` 時，mail 會送達並叫醒 agent，任務會執行；設成 `ask` 時，
 沒有 `agent` 角色的成員寄來的 mail 和任務會先放在主人的收件匣裡。成員自己的其他機器，一律視為 `agent` 加上 `allow`。
@@ -88,6 +93,10 @@ smurg 會給每個 Claude Code session 一個 plugin 目錄（放在 smurg 的�
 
 離開這台機器的只有狀態、標題、資料夾、分支和終端機大小。來看終端機的隊友看得到它的輸出；他們那邊的終端機會自動縮放，
 但永遠不會改變這個終端機的大小。
+
+`smurg session close <session>`（或 app 裡的「結束 session」）會結束一個 session；用 `<machine>/<session>` 可以指定另一台電腦上的
+session，這需要你在那邊有 `agent` 角色。已結束的 session 會帶著最後的畫面留在清單上，直到你用同樣的方式把它移除（「從清單移除」），
+或是過了一天。你自己啟動的 Claude Code、Codex 或 Antigravity 只會從清單拿掉：它會在自己的終端機裡繼續執行。
 
 ### 你自己啟動的 Claude Code
 

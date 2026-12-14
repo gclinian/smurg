@@ -100,6 +100,7 @@ mod tests {
         "`smurg join`",
         "`smurg member remove`",
         "`smurg machine remove`",
+        "`smurg workspace remove`",
         "`smurg login`",
         "`smurg logout`",
         "`smurg stop`",

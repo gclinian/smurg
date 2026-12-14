@@ -274,6 +274,21 @@ enum WorkspaceCmd {
     },
     /// The workspaces of this machine.
     List,
+    /// Take a workspace off this computer. Its folder, the files in it, its git worktrees and the
+    /// agents' own files stay as they are; smurg's state of it here goes (roster, grants, invites,
+    /// inbox, mail, tasks). On a member's computer it leaves the workspace (the owner's computer is
+    /// told to take it out of the roster; it can join again with a new invite). On the owner's
+    /// computer the workspace ends for every member. Sessions smurg started in it end; agents that
+    /// registered themselves keep running but leave it. A people command: an agent runs it only when
+    /// its user asks in the conversation.
+    Remove {
+        /// The workspace: its id or its name. (Not called `workspace`: that is the global option.)
+        #[arg(value_name = "WORKSPACE")]
+        which: String,
+        /// Do it. Without it the command only says what would happen.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -363,9 +378,12 @@ enum SessionCmd {
     },
     /// The sessions of this machine.
     List,
-    /// End a session. An agent that registered itself is only taken off the list.
+    /// End a session smurg started (for everyone who watches it), take an agent that registered
+    /// itself off the list (it keeps running in its own terminal, but leaves the workspace), or remove
+    /// an ended session from the list. Also on another computer of the workspace with the role agent
+    /// there.
     Close {
-        /// The session (name or id).
+        /// The session: its name or id on this computer, or <machine>/<session> on another one.
         session: String,
     },
     /// Inside a Claude Code, Codex or Antigravity you started yourself: make it an agent of the
@@ -1088,9 +1106,228 @@ fn with_retry_hint(e: CliError, rid: &str) -> CliError {
     }
 }
 
-/// Finds a session by name or id among this machine's sessions.
-fn find_session(c: &mut Client, ws: Option<WorkspaceId>, who: &str) -> Result<SessionId, CliError> {
-    find_session_on(c, ws, None, who)
+/// `smurg session close <SESSION>`: a session of this machine by name or id, or `<machine>/<session>`
+/// (the address `smurg agents` shows) on another machine of the workspace.
+fn session_close(ws: Option<WorkspaceId>, who: &str, json: bool) -> Result<(), CliError> {
+    let mut c = Client::connect()?;
+    let (machine, name) = match who.split_once('/') {
+        Some((m, s)) => {
+            let (id, this) = find_machine_here(&mut c, ws, m)?;
+            ((!this).then_some(id), s)
+        }
+        None => (None, who),
+    };
+    if machine.is_some() {
+        c.require_api(smurg_proto::local::API_REMOVE)?;
+    }
+    let (id, shown) = find_any_session_on(&mut c, ws, machine, name)?;
+    let r = c.call(SessionCloseParams {
+        workspace: ws,
+        machine,
+        session: id,
+    })?;
+    if json {
+        return print_json(&r);
+    }
+    let shown = render::l(&shown);
+    match r.outcome {
+        Some(CloseOutcome::Ended) => say!("ended {shown} ({id}) for everyone who watches it"),
+        Some(CloseOutcome::Left) => {
+            say!("{shown} ({id}) is no agent of the workspace any more; it keeps running in its own terminal")
+        }
+        Some(CloseOutcome::Removed) => say!("removed the ended session {shown} ({id}) from the list"),
+        None => say!("closing {id}"),
+    }
+    Ok(())
+}
+
+/// A session by name or id among a machine's sessions, also an ended one (a running one of that name
+/// first, else the newest ended one): its id and its name.
+fn find_any_session_on(
+    c: &mut Client,
+    ws: Option<WorkspaceId>,
+    machine: Option<smurg_proto::ids::MachineId>,
+    who: &str,
+) -> Result<(SessionId, String), CliError> {
+    if let Ok(id) = who.parse::<SessionId>() {
+        return Ok((id, who.to_string()));
+    }
+    let list = c.call(SessionListParams {
+        workspace: ws,
+        machine,
+    })?;
+    let named = || list.sessions.iter().filter(|s| s.name == who);
+    let found = named()
+        .find(|s| s.status != smurg_proto::types::SessionStatus::Exited)
+        .or_else(|| named().max_by_key(|s| s.created_at));
+    match found {
+        Some(s) => Ok((s.id, s.name.clone())),
+        None => Err(CliError::new(
+            ErrorCode::NotFound,
+            format!(
+                "no session named {:?} on {}",
+                sanitize::show_line(who),
+                if machine.is_some() {
+                    "that machine"
+                } else {
+                    "this machine"
+                }
+            ),
+        )),
+    }
+}
+
+/// `smurg workspace remove <ID or NAME> [--yes]`. Without `--yes` it says what would happen and
+/// changes nothing.
+fn workspace_remove(which: &str, yes: bool, json: bool) -> Result<(), CliError> {
+    let mut c = Client::connect()?;
+    c.require_api(smurg_proto::local::API_REMOVE)?;
+    let list = c.call(WorkspaceListParams {})?.workspaces;
+    let w = match list.iter().find(|w| w.id.to_string() == which) {
+        Some(w) => w.clone(),
+        None => {
+            let named: Vec<&WorkspaceInfo> = list.iter().filter(|w| w.name == which).collect();
+            match named.as_slice() {
+                [w] => (*w).clone(),
+                [] => {
+                    return Err(CliError::new(
+                        ErrorCode::NoWorkspace,
+                        format!(
+                            "no workspace {:?} on this computer (smurg workspace list shows them)",
+                            sanitize::show_line(which)
+                        ),
+                    ));
+                }
+                _ => {
+                    return Err(CliError::new(
+                        ErrorCode::BadRequest,
+                        format!(
+                            "several workspaces are named {:?}: give its id (smurg workspace list)",
+                            sanitize::show_line(which)
+                        ),
+                    ));
+                }
+            }
+        }
+    };
+    if !yes {
+        let plan = removal_plan(&mut c, &w);
+        if json {
+            return print_json(&serde_json::json!({
+                "workspace": w.id,
+                "removed": false,
+                "plan": plan,
+                "command": format!("smurg workspace remove {} --yes", w.id),
+            }));
+        }
+        for line in &plan {
+            say!("{line}");
+        }
+        say!(
+            "nothing was changed. To do it: smurg workspace remove {} --yes",
+            w.id
+        );
+        return Err(CliError::new(
+            ErrorCode::BadRequest,
+            "not removed: add --yes to remove it",
+        ));
+    }
+    let r = c.call(WorkspaceRemoveParams {
+        workspace: w.id,
+        force: true,
+    })?;
+    if json {
+        return print_json(&r);
+    }
+    say!(
+        "removed the workspace {} ({}) from this computer; its folder {} was left as it is",
+        render::l(&r.name),
+        r.workspace,
+        render::l(&r.folder)
+    );
+    match r.roster {
+        RosterOutcome::Left => say!(
+            "the owner's computer took this computer out of the roster; it can join again with a new invite"
+        ),
+        RosterOutcome::OwnerNotTold => say!(
+            "the owner's computer could not be told (offline, or an older smurg): its roster still lists this computer. The owner can take it out with: smurg machine remove {}",
+            r.machine
+        ),
+        RosterOutcome::Ended => say!(
+            "the workspace ended for every member: {} other computer(s) were told, {} were offline and still show it until their person removes it",
+            r.told,
+            r.not_told
+        ),
+        RosterOutcome::WasOut | RosterOutcome::Damaged => {}
+    }
+    if !r.ended_sessions.is_empty() {
+        say!("ended: {}", render::l(&r.ended_sessions.join(", ")));
+    }
+    if !r.left_sessions.is_empty() {
+        say!(
+            "no longer agents of it (they keep running in their terminals): {}",
+            render::l(&r.left_sessions.join(", "))
+        );
+    }
+    Ok(())
+}
+
+/// What `workspace remove` would do, in lines for a person.
+fn removal_plan(c: &mut Client, w: &WorkspaceInfo) -> Vec<String> {
+    let mut plan = vec![format!(
+        "this would remove the workspace {} ({}) from this computer.",
+        render::l(&w.name),
+        w.id
+    )];
+    plan.push(format!(
+        "kept: the folder {}, the files in it, its git worktrees and the agents' own files.",
+        render::l(&w.folder)
+    ));
+    plan.push(
+        "deleted: smurg's state of it on this computer (roster, grants, invites, inbox, mail, tasks)."
+            .to_string(),
+    );
+    if w.damaged.is_some() {
+        plan.push("the workspace is damaged: only its folder of state goes.".to_string());
+        return plan;
+    }
+    match w.gone {
+        Some(_) => plan.push("this computer is no longer part of it: nobody else is told.".into()),
+        None if w.owner => plan.push(format!(
+            "this computer holds the workspace key: the workspace ends for all {} member(s). Nobody can invite or be added any more; their computers keep their folders and are told it ended.",
+            w.members.unwrap_or(1)
+        )),
+        None => plan.push(
+            "this computer leaves the workspace: the owner's computer is asked to take it out of the roster. It can join again later with a new invite."
+                .into(),
+        ),
+    }
+    if let Ok(list) = c.call(SessionListParams {
+        workspace: Some(w.id),
+        machine: None,
+    }) {
+        let live = |ext: bool| -> Vec<String> {
+            list.sessions
+                .iter()
+                .filter(|s| s.status != smurg_proto::types::SessionStatus::Exited && s.external == ext)
+                .map(|s| render::l(&s.name))
+                .collect()
+        };
+        let (started, registered) = (live(false), live(true));
+        if !started.is_empty() {
+            plan.push(format!(
+                "these sessions smurg started end: {}.",
+                started.join(", ")
+            ));
+        }
+        if !registered.is_empty() {
+            plan.push(format!(
+                "these agents keep running in their terminals but leave the workspace: {}.",
+                registered.join(", ")
+            ));
+        }
+    }
+    plan
 }
 
 /// Finds a session by name or id among a machine's sessions (`None`: this machine).
@@ -1351,6 +1588,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             );
             Ok(())
         }
+        Cmd::Workspace(WorkspaceCmd::Remove { which, yes }) => workspace_remove(&which, yes, json),
         Cmd::Workspace(WorkspaceCmd::List) => {
             let r = Client::connect()?.call(WorkspaceListParams {})?;
             if json {
@@ -1768,17 +2006,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             say!("left: this {who} is no longer an agent of the workspace");
             Ok(())
         }
-        Cmd::Session(SessionCmd::Close { session }) => {
-            let mut c = Client::connect()?;
-            let id = find_session(&mut c, ws, &session)?;
-            c.call(SessionCloseParams { session: id })?;
-            if json {
-                print_json(&Empty {})
-            } else {
-                say!("closing {id}");
-                Ok(())
-            }
-        }
+        Cmd::Session(SessionCmd::Close { session }) => session_close(ws, &session, json),
         Cmd::Attach {
             session,
             machine,

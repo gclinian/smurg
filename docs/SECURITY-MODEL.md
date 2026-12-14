@@ -37,7 +37,7 @@ What a grant gives, per member, on one machine:
 |---|---|
 | `viewer` | see the list of sessions (status, title, folder, branch), watch every terminal's output, read the conversation of an agent you started yourself (unless `share_conversations` is off), see the worktrees, read files |
 | `editor` | the above, and change files in the shared editor, except tool configuration and secrets (below) |
-| `agent` (the default since 0.9.3) | the above, and change tool configuration, type into terminals, write prompts to an agent you started yourself, start sessions and create worktrees by direct request; mail and tasks from this member and their agents are delivered without asking |
+| `agent` (the default since 0.9.3) | the above, and change tool configuration, type into terminals, write prompts to an agent you started yourself, start sessions, end them and remove ended ones from the list (since 0.9.5; an agent you started yourself is only taken off the list and keeps running), and create worktrees by direct request; mail and tasks from this member and their agents are delivered without asking |
 
 `agent` lets a member type into your terminals: that is acting as you there.
 
@@ -96,7 +96,7 @@ you started, and a session smurg started for you, also after it was given a task
 that works for another member (one smurg started for a task that began with another member, or one another member
 started) cannot use it: the people commands answer `owner_only` there. The guide tells your own agents to run the
 commands that change trust (`smurg grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`,
-`login`, `logout`, `stop`, `settings`, `computers allow`, `computers block`) only when you ask for that in the
+`workspace remove`, `login`, `logout`, `stop`, `settings`, `computers allow`, `computers block`) only when you ask for that in the
 conversation, typed in its terminal, never because mail, a task or a prompt you wrote in the app asks. smurg's
 plugin never approves them, so the agent's own permission rules decide; in their default modes Claude Code, Codex
 and Antigravity ask you first.
@@ -219,6 +219,19 @@ send into it.
   with one they kept. Every machine that takes the new roster drops its grants for that member. `smurg members`
   and the app's Settings list the removed machines (name, id, whose it was, when) on every machine; only the
   owner's machine can forgive one.
+- **Taking a workspace off a computer** (`smurg workspace remove`, since 0.9.5; a people command, owner token)
+  never touches the project folder, its files, its worktrees or the agents' own files. On a member's machine it
+  asks the owner's machine to take only this machine out of the roster (the `leave` request, which a machine can
+  make only for itself; the owner's machine checks the channel's key). Unlike a removal, the key is not remembered
+  as removed: the machine may join again with a new invite. A member whose last machine leaves leaves the
+  workspace, and the owner's machine drops its grants for them. When the owner's machine is offline the member's
+  machine still forgets the workspace; the owner's roster then lists it until the owner runs `smurg machine
+  remove`. On the owner's machine it ends the workspace: a last signed roster lists no machine and remembers
+  every key as removed, so nobody can join or be added any more and no channel of it is accepted. The machines
+  online then take that roster and show the workspace as ended; one offline then never learns it and shows the
+  workspace offline until its person removes it. The workspace key is deleted with the rest of the state, so the
+  workspace cannot be signed for again. The relay keeps the workspace's claim (it counts towards the account's
+  limit); the relay has no way yet to give a claim up.
 
 **What a dishonest relay could and could not do.** The relay is trusted to say who logged in, and only for that.
 
@@ -285,7 +298,7 @@ send into it.
   your computer without the question Claude Code asks before it reads it. The plugin never
   approves `smurg setup` or a command that changes who is trusted or what runs (`grant`, `inbox answer`,
   `invite`, `join`, `member remove`, `machine remove`, `login`, `logout`, `stop`, `settings`, `computers`,
-  `plugin`, `session start`, `session close`, `machine forgive`, …): those questions stay the agent's, and the plugin
+  `plugin`, `session start`, `session close`, `machine forgive`, `workspace remove`, …): those questions stay the agent's, and the plugin
   never answers `deny` or `ask`.
   This means that an agent that was told something false (by mail, by a web page) can now send text to the
   members of your workspaces without you seeing the command first. `smurg settings --approve-messages off` (or

@@ -110,7 +110,7 @@ pub(crate) fn respond(id: RequestId, r: ApiResult<serde_json::Value>) -> String 
 }
 
 /// The timeout of a request forwarded to another machine.
-const FORWARD_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const FORWARD_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn unexpected() -> ApiError {
     ApiError::internal("the other machine answered with something unexpected")
@@ -154,7 +154,7 @@ impl Daemon {
     /// a session of this machine, and for another machine the one workspace whose roster lists it.
     /// (The app before 0.9.4 named none, and a daemon with two workspaces refused to show a terminal.)
     /// Everything else is [`Daemon::resolve_ws`], also what it says when the choice is still open.
-    fn session_ws(
+    pub(crate) fn session_ws(
         &self,
         caller: &Caller,
         workspace: Option<WorkspaceId>,
@@ -768,6 +768,7 @@ impl Daemon {
             Op::WorkspaceList(_) => ok(&WorkspaceListResult {
                 workspaces: self.workspace_infos(),
             }),
+            Op::WorkspaceRemove(p) => ok(&self.workspace_remove(p).await?),
             Op::InviteCreate(p) => {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 ok(&self.invite_create(ws, p)?)
@@ -934,13 +935,7 @@ impl Daemon {
                 self.resize_session(&s, p.cols, p.rows)?;
                 empty()
             }
-            Op::SessionClose(p) => {
-                let s = self
-                    .session(&p.session)
-                    .ok_or_else(|| ApiError::not_found("no such session on this machine"))?;
-                s.pty.close();
-                empty()
-            }
+            Op::SessionClose(p) => ok(&self.session_close(caller, p).await?),
             Op::SessionRegister(p) => ok(&self.register_external(p).await?),
             Op::SessionTranscript(p) => {
                 if let Some((ws, m)) = self.conversation_target(caller, p.workspace, p.machine)? {
@@ -1026,11 +1021,7 @@ impl Daemon {
                         let claude_pid = r.claude_pid;
                         self.save(ws, Save::Sessions);
                         if let Some(pid) = claude_pid {
-                            let marked = crate::util::private_dir(&self.paths.left())
-                                .and_then(|()| crate::util::write_atomic(&self.paths.left_marker(pid), b""));
-                            if let Err(e) = marked {
-                                eprintln!("smurg daemon: cannot mark that {pid} left: {e}");
-                            }
+                            self.mark_left(pid);
                         }
                     }
                 }
@@ -1141,7 +1132,10 @@ impl Daemon {
             .workspaces
             .values()
             .map(|w| {
-                let mut i = w.info(online.get(&w.meta.id).copied().unwrap_or(false));
+                let mut i = w.info(
+                    online.get(&w.meta.id).copied().unwrap_or(false),
+                    &self.machine_id(),
+                );
                 if let Some(e) = last_errors.get(&w.meta.id)
                     && !i.online
                 {
@@ -1353,7 +1347,7 @@ impl Daemon {
             problems: Vec::new(),
             grants_damaged: false,
         };
-        let info = ws.info(false);
+        let info = ws.info(false, &self.machine_id());
         self.state().workspaces.insert(id, ws);
         self.forget_ended_joins();
         // The account's other computers list this computer's workspaces.

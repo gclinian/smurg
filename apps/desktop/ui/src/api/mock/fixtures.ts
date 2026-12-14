@@ -39,6 +39,9 @@ export const WORKSPACE: WorkspaceInfo = {
   online: true,
 };
 
+/** The peer features a machine of smurg 0.9.5 names in its hello (`smurg_proto::peer::FEATURES`). */
+export const PEER_FEATURES = ['task_to_agent', 'agents', 'transcript', 'close_session', 'leave'] as const;
+
 const viewerAsk: Grant = { role: 'viewer', mail: 'ask' };
 /** The machine's built-in default grant for members without a grant of their own (`Grant::MEMBER_DEFAULT`). */
 export const MEMBER_DEFAULT: Grant = { role: 'agent', mail: 'allow' };
@@ -86,6 +89,7 @@ export function members(): MemberView[] {
           online: true,
           this_machine: false,
           grants_for_you: { machine: M.mei, grant: { role: 'agent', mail: 'allow' }, own: false, conversations: true },
+          features: [...PEER_FEATURES],
         },
       ],
     },
@@ -104,6 +108,7 @@ export function members(): MemberView[] {
           online: true,
           this_machine: false,
           grants_for_you: { machine: M.ravi, grant: viewerAsk, own: false, conversations: true },
+          features: [...PEER_FEATURES],
         },
       ],
     },

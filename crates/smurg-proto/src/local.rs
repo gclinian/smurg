@@ -417,11 +417,15 @@ pub const API_AGENTS: u32 = 4;
 /// `session.prompt.drop`, forwarded over the peer channel to a machine with the peer feature
 /// `transcript`; the setting `share_conversations`; [`AppPrompt::from`].
 pub const API_SHARED: u32 = 5;
+/// The `api` from which a daemon removes what is of no use any more: `workspace.remove`, and
+/// `session.close` with `workspace` and `machine` (forwarded to a machine with the peer feature
+/// `close_session`), which also removes an ended session from the list ([`CloseOutcome`]).
+pub const API_REMOVE: u32 = 6;
 /// The local API's capability number, answered in [`StatusResult::api`]. A later change that adds ops
 /// the CLI must not call on an older daemon raises it. A caller asks for the number of the thing it
-/// needs ([`API_SETTINGS`], [`API_COMPUTERS`], [`API_TRANSCRIPT`], [`API_AGENTS`], [`API_SHARED`]),
-/// not for this one: a daemon that is one step behind still does everything it knows.
-pub const LOCAL_API: u32 = API_SHARED;
+/// needs ([`API_SETTINGS`], [`API_COMPUTERS`], [`API_TRANSCRIPT`], [`API_AGENTS`], [`API_SHARED`],
+/// [`API_REMOVE`]), not for this one: a daemon that is one step behind still does everything it knows.
+pub const LOCAL_API: u32 = API_REMOVE;
 
 /// The longest prompt `session.prompt` takes, in bytes.
 pub const PROMPT_MAX_BYTES: usize = 16 * 1024;
@@ -455,6 +459,9 @@ ops! {
     WorkspaceCreate = "workspace.create", Owner, WorkspaceCreateParams => WorkspaceResult;
     /// The workspaces of this machine.
     WorkspaceList = "workspace.list", Owner, WorkspaceListParams => WorkspaceListResult;
+    /// Take a workspace off this machine: smurg's state of it goes, its folder and files stay. A member's
+    /// machine leaves the roster; the owner's machine ends the workspace for everyone.
+    WorkspaceRemove = "workspace.remove", Owner, WorkspaceRemoveParams => WorkspaceRemoveResult;
     /// Make an invite link (owner's machine only).
     InviteCreate = "invite.create", Owner, InviteCreateParams => InviteCreateResult;
     /// The invites the owner's machine keeps (owner's machine only).
@@ -505,8 +512,10 @@ ops! {
     SessionInput = "session.input", Owner, SessionInputParams => Empty;
     /// Set a terminal's size (this machine's sessions only).
     SessionResize = "session.resize", Owner, SessionResizeParams => Empty;
-    /// End a session (this machine's sessions only). A registered session is only taken off the list.
-    SessionClose = "session.close", Owner, SessionCloseParams => Empty;
+    /// End a session smurg started, take a registered session off the list (its agent keeps running),
+    /// or remove an ended session from the list; on this machine or, with `machine`, on another one of
+    /// the workspace (the role `agent` there).
+    SessionClose = "session.close", Owner, SessionCloseParams => SessionCloseResult;
     /// Register a Claude Code that smurg did not start as an agent of a workspace (`smurg session
     /// register`, run inside that Claude Code).
     SessionRegister = "session.register", Owner, SessionRegisterParams => SessionRegisterResult;
@@ -621,6 +630,14 @@ pub struct WorkspaceInfo {
     /// (`<name>.damaged-<time>`), the relay refusing to register the workspace, ...
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
+    /// Set when this machine is no longer part of the workspace: removed from it, or the workspace
+    /// ended. `workspace.remove` takes it off this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gone: Option<WorkspaceGone>,
+    /// How many members the roster lists (none from a daemon before [`API_REMOVE`], or for a damaged
+    /// workspace).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members: Option<u32>,
 }
 
 /// A machine as the members view shows it.
@@ -638,6 +655,10 @@ pub struct MachineView {
     /// The grant you have on that machine, as its last hello said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grants_for_you: Option<GrantView>,
+    /// The peer features its hello named (`close_session`, `leave`, …) while a channel is up; empty
+    /// for this machine and one without a channel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 /// A member as the members view shows it.
@@ -1113,6 +1134,78 @@ pub struct WorkspaceListParams {}
 pub struct WorkspaceListResult {
     /// The workspaces.
     pub workspaces: Vec<WorkspaceInfo>,
+}
+
+/// `workspace.remove`. Never touches the workspace's folder, its files, its git worktrees or the
+/// agents' own files: only smurg's state of the workspace on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorkspaceRemoveParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// End the sessions smurg started in it that still run. Without it, such sessions refuse the
+    /// removal (`conflict`, naming them) and nothing changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
+}
+
+/// What happened to the roster when a workspace was removed from this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RosterOutcome {
+    /// A member's machine left: the owner's machine took it out of the roster. It may join again with
+    /// a new invite.
+    Left,
+    /// The owner's machine could not be told (offline, or a smurg before 0.9.5): its roster still lists
+    /// this machine until the owner removes it (`smurg machine remove <machine id>`).
+    OwnerNotTold,
+    /// This machine held the workspace key: the workspace ended for everyone. The machines that were
+    /// online were told.
+    Ended,
+    /// This machine was no longer in the roster (removed, or the workspace had ended): nothing to tell.
+    WasOut,
+    /// The workspace's essential files were damaged: only its folder of state went.
+    Damaged,
+}
+
+/// `workspace.remove` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WorkspaceRemoveResult {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// Its name.
+    pub name: String,
+    /// Its folder, which was left as it was.
+    pub folder: String,
+    /// This machine's id, for the owner's `smurg machine remove` when it was not told.
+    pub machine: MachineId,
+    /// The roster.
+    pub roster: RosterOutcome,
+    /// With `ended`: how many other machines were told that it ended, and how many were not (offline).
+    #[serde(default)]
+    pub told: u32,
+    /// With `ended`: the other machines that were not told.
+    #[serde(default)]
+    pub not_told: u32,
+    /// The sessions smurg started in it that were ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ended_sessions: Vec<String>,
+    /// The registered sessions taken off the list (their agents keep running).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_sessions: Vec<String>,
+}
+
+/// Why this machine is no longer part of a workspace it still has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceGone {
+    /// The owner removed this machine (or its member) from the roster.
+    Removed,
+    /// The owner removed the workspace from their machine: it ended for everyone.
+    Ended,
 }
 
 /// `invite.create`.
@@ -1647,12 +1740,54 @@ pub struct SessionResizeParams {
     pub rows: u16,
 }
 
-/// `session.close` (this machine only).
+/// `session.close`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionCloseParams {
+    /// The workspace; left out, the one that holds the session on this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// The machine; this one when left out. Another machine is asked over the peer channel, only when
+    /// its smurg has the peer feature `close_session`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineId>,
     /// The session.
     pub session: SessionId,
+}
+
+impl SessionCloseParams {
+    /// A session of this machine, in whichever workspace holds it.
+    pub fn of(session: SessionId) -> Self {
+        SessionCloseParams {
+            workspace: None,
+            machine: None,
+            session,
+        }
+    }
+}
+
+/// What `session.close` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CloseOutcome {
+    /// A session smurg started was ended (for everyone who watches it); its record stays, as ended,
+    /// until it is removed from the list.
+    Ended,
+    /// A registered session was taken off the list: its agent keeps running in its person's terminal,
+    /// but it is no agent of the workspace any more (the plugin does not register it again by itself).
+    Left,
+    /// An ended session was removed from the list.
+    Removed,
+}
+
+/// `session.close` result. A daemon before [`API_REMOVE`] answers `{}`: no outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionCloseResult {
+    /// What was done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<CloseOutcome>,
 }
 
 /// `session.register`.
@@ -3348,5 +3483,28 @@ mod tests {
         ] {
             assert_eq!(grant_command_name(bad), "<member>", "{bad:?}");
         }
+    }
+
+    /// `session.close` keeps reading the old shape and the old answer; `workspace.remove` is a people
+    /// op (the owner token), never an agent's.
+    #[test]
+    fn close_and_remove_wire() {
+        let id = SessionId::from_random_bytes([9; 8]);
+        let old: SessionCloseParams = serde_json::from_value(serde_json::json!({ "session": id })).unwrap();
+        assert_eq!(old, SessionCloseParams::of(id));
+        let r: SessionCloseResult = serde_json::from_str("{}").unwrap();
+        assert_eq!(r.outcome, None);
+        let r: SessionCloseResult = serde_json::from_str(r#"{"outcome":"left"}"#).unwrap();
+        assert_eq!(r.outcome, Some(CloseOutcome::Left));
+        let p = WorkspaceRemoveParams {
+            workspace: WorkspaceId::from_random_bytes([3; 16]),
+            force: false,
+        };
+        let v = serde_json::to_value(&p).unwrap();
+        assert!(v.get("force").is_none(), "{v}");
+        assert_eq!(<WorkspaceRemoveParams as LocalOp>::AUTH, OpAuth::Owner);
+        assert_eq!(<SessionCloseParams as LocalOp>::AUTH, OpAuth::Owner);
+        let gone: WorkspaceGone = serde_json::from_str("\"ended\"").unwrap();
+        assert_eq!(gone, WorkspaceGone::Ended);
     }
 }

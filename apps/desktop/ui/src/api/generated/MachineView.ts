@@ -25,4 +25,9 @@ this_machine: boolean,
 /**
  * The grant you have on that machine, as its last hello said.
  */
-grants_for_you?: GrantView | null, };
+grants_for_you?: GrantView | null, 
+/**
+ * The peer features its hello named (`close_session`, `leave`, …) while a channel is up; empty
+ * for this machine and one without a channel.
+ */
+features?: Array<string>, };

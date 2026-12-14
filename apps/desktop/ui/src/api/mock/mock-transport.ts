@@ -35,7 +35,7 @@ import type {
   WorkspaceInfo,
   WorktreeInfo,
 } from '../generated/index.ts';
-import { API_AGENTS, API_SHARED, API_TRANSCRIPT, PROMPT_MAX_BYTES } from '../generated/limits.ts';
+import { API_AGENTS, API_REMOVE, API_SHARED, API_TRANSCRIPT, PROMPT_MAX_BYTES } from '../generated/limits.ts';
 import { AGENTS, AGENT_COMMAND, AGENT_NAME } from '../agents.ts';
 import { BaseTransport, TransportError, type Params, type RequestOptions, type Result, type Unlisten, type UpdateInfo } from '../transport.ts';
 import { DocHost } from './doc-host.ts';
@@ -90,6 +90,8 @@ export interface MockOptions {
   readonly api3?: boolean;
   /** The daemon runs smurg 0.9.0 to 0.9.2 (`api` 4): no conversations of other computers, no `share_conversations`. */
   readonly api4?: boolean;
+  /** The daemon runs smurg 0.9.3 or 0.9.4 (`api` 5): no `workspace.remove`, `session.close` only for its own sessions. */
+  readonly api5?: boolean;
   /** The agents whose command the daemon finds (`status.agents`); all three by default. */
   readonly agents?: readonly AgentKind[];
   /**
@@ -165,6 +167,7 @@ const NEEDS_WORKSPACE: ReadonlySet<OpName> = new Set<OpName>([
   'session.list',
   'session.attach',
   'session.input',
+  'session.close',
   'agents',
   'worktree.list',
   'worktree.create',
@@ -824,7 +827,7 @@ export class MockTransport extends BaseTransport {
         // smurg 0.8.4 and 0.8.5 have no computers of one account (the fields' defaults are read then).
         if (this.options.api1) return { ...base, api: 1, own_computers: 'allow', computers_online: false };
         const agents = this.hasAgents() ? { agents: [...this.agentsFound()], ...(this.defaultAgent ? { default_agent: this.defaultAgent } : {}) } : {};
-        return { ...base, ...agents, api: this.options.api2 ? 2 : this.options.api3 ? API_TRANSCRIPT : this.options.api4 ? API_AGENTS : API_SHARED, ...(this.hasShared() ? { share_conversations: this.shareConversations } : {}), own_computers: this.ownComputers, computers: this.computerViews(), computers_online: this.computersOnline, ...(this.computersError ? { computers_error: this.computersError } : {}) };
+        return { ...base, ...agents, api: this.options.api2 ? 2 : this.options.api3 ? API_TRANSCRIPT : this.options.api4 ? API_AGENTS : this.options.api5 ? API_SHARED : API_REMOVE, ...(this.hasShared() ? { share_conversations: this.shareConversations } : {}), own_computers: this.ownComputers, computers: this.computerViews(), computers_online: this.computersOnline, ...(this.computersError ? { computers_error: this.computersError } : {}) };
       }
       case 'workspace.list':
         return { workspaces: this.workspaces };
@@ -1063,10 +1066,51 @@ export class MockTransport extends BaseTransport {
       }
       case 'session.close': {
         const s = this.findSession(String(params['session']));
-        if (s.machine !== this.self) throw new TransportError('forbidden', 'only sessions on this machine can be closed here');
+        const removes = this.hasRemove();
+        if (s.machine !== this.self) {
+          // As the daemon: forwarded to the machine, which needs the peer feature and checks the role there.
+          if (!removes) throw new TransportError('forbidden', 'only sessions on this machine can be closed here');
+          const m = this.reachable(s.machine);
+          if (!this.machineFeatures(s.machine).includes('close_session')) throw new TransportError('unavailable', 'that machine runs an older smurg that cannot end or remove its sessions for another machine: update smurg there (smurg 0.9.5 or later)');
+          if (m.role !== 'agent') throw new TransportError('forbidden', `ending or removing a session on ${this.machineName(s.machine)} needs the agent role there; you have ${m.role ?? 'viewer'}`);
+        }
+        const drop = (): void => {
+          this.sessions[s.machine] = (this.sessions[s.machine] ?? []).filter((x) => x.id !== s.id);
+          this.emitSessions(s.machine);
+        };
+        if (s.status === 'exited') {
+          if (!removes) return {};
+          drop();
+          return { outcome: 'removed' };
+        }
+        if (s.external) {
+          drop();
+          return removes ? { outcome: 'left' } : {};
+        }
         this.write(s, enc('\n\x1b[2m[session ended]\x1b[0m\n'));
         this.setStatus(s, 'exited');
-        return {};
+        return removes ? { outcome: 'ended' } : {};
+      }
+      case 'workspace.remove': {
+        if (!this.hasRemove()) throw new TransportError('bad_request', 'unknown op workspace.remove');
+        const id = String(params['workspace']);
+        const ws = this.workspaces.find((w) => w.id === id);
+        if (!ws) throw new TransportError('no_workspace', `no workspace ${id}`);
+        const here = this.sessions[this.self] ?? [];
+        const running = here.filter((x) => x.status !== 'exited' && !x.external).map((x) => x.name).sort();
+        if (running.length > 0 && !params['force']) throw new TransportError('conflict', `sessions smurg started still run in this workspace: ${running.join(', ')}. Removing it ends them: run it again with --yes (the app asks first)`);
+        const ended = running;
+        const left = here.filter((x) => x.status !== 'exited' && x.external).map((x) => x.name).sort();
+        this.workspaces = this.workspaces.filter((w) => w.id !== id);
+        const others = this.roster.flatMap((m) => m.machines).filter((m) => !m.this_machine);
+        const roster = ws.damaged ? 'damaged' : ws.gone ? 'was_out' : ws.owner ? 'ended' : 'left';
+        const told = roster === 'ended' ? others.filter((m) => m.online).length : 0;
+        const notTold = roster === 'ended' ? others.length - told : 0;
+        if (this.workspaces.length === 0) {
+          this.sessions = { [this.self]: [] };
+          this.roster = this.roster.filter((m) => m.you).map((m) => ({ ...m, machines: m.machines.filter((x) => x.this_machine) }));
+        }
+        return { workspace: id, name: ws.name, folder: ws.folder, machine: this.self, roster, told, not_told: notTold, ended_sessions: ended, left_sessions: left };
       }
       case 'session.transcript':
       case 'session.prompt':
@@ -1241,6 +1285,17 @@ export class MockTransport extends BaseTransport {
       c.lines?.push({ kind: 'tool_result', text: '✓ 12 tests passed', time: new Date(now + 2).toISOString() });
       c.lines?.push({ kind: 'assistant', text: '(mock) Done.', time: new Date(now + 3).toISOString() });
     }
+  }
+
+  /** The daemon removes sessions on other machines and workspaces (`api` 6). */
+  private hasRemove(): boolean {
+    return this.hasShared() && !this.options.api5;
+  }
+
+  /** The peer features a machine's hello named (from the roster's machine view). */
+  private machineFeatures(id: MachineId): readonly string[] {
+    for (const member of this.roster) for (const m of member.machines) if (m.machine_id === id) return m.features ?? [];
+    return [];
   }
 
   /** The daemon has `share_conversations` and serves conversations to other computers (`api` 5). */

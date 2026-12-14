@@ -1263,7 +1263,7 @@ impl Daemon {
             problems: Vec::new(),
             grants_damaged: false,
         };
-        let info = w.info(false);
+        let info = w.info(false, &self.machine_id());
         self.state().workspaces.insert(ws, w);
         self.forget_ended_joins();
         // The account's other computers list this computer's workspaces.
@@ -1369,7 +1369,7 @@ impl Daemon {
         self.members(ws)
     }
 
-    fn sign_new(&self, w: &mut Ws, mut r: Roster) -> ApiResult<()> {
+    pub(crate) fn sign_new(&self, w: &mut Ws, mut r: Roster) -> ApiResult<()> {
         let key = w
             .key
             .clone()
@@ -1383,7 +1383,7 @@ impl Daemon {
         Ok(())
     }
 
-    fn after_removal(&self, ws: &WorkspaceId, removed: &[MachineId]) {
+    pub(crate) fn after_removal(&self, ws: &WorkspaceId, removed: &[MachineId]) {
         self.publish_roster(ws);
         // The new roster goes to every listed machine; the removed ones lose their channels.
         self.roster_changed(ws, removed);

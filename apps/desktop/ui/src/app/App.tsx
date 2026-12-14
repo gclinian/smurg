@@ -25,6 +25,7 @@ import { DaemonBanner, UpdateBanner, useUpdateCheck } from './UpdateBanner.tsx';
 import { returnKeyboard } from '../terminal/keyboard.ts';
 import { SELECTABLE_CONTENT, suppressNativeMenu } from './context-menu.ts';
 import { matchShortcut, shortcutText } from './shortcuts.ts';
+import { RemoveWorkspaceButton } from '../screens/settings/RemoveWorkspace.tsx';
 
 export function App() {
   const { model, ui } = useApp();
@@ -251,6 +252,18 @@ export function ConnectionBanner() {
         <div className="banner banner-error banner-warn" role="alert">
           <strong>{t('workspace.damagedTitle', { name: workspace.name })}</strong>
           <span>{t('workspace.damagedBody', { what: workspace.damaged })}</span>
+          <RemoveWorkspaceButton workspace={workspace} />
+        </div>
+      );
+    }
+    // This computer was taken out of the workspace, or the workspace ended: say so, with the way to clear it.
+    if (load.state !== 'error' && workspace?.gone) {
+      const ended = workspace.gone === 'ended';
+      return (
+        <div className="banner banner-warn" role="status">
+          <strong>{t(ended ? 'workspace.goneEndedTitle' : 'workspace.goneRemovedTitle', { name: workspace.name })}</strong>
+          <span>{t(ended ? 'workspace.goneEndedBody' : 'workspace.goneRemovedBody')}</span>
+          <RemoveWorkspaceButton workspace={workspace} />
         </div>
       );
     }

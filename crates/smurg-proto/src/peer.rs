@@ -59,8 +59,16 @@ pub struct Hello {
 /// The features this smurg names in its [`Hello`]. `task_to_agent`: it takes a task for a running
 /// agent ([`TaskSpec::to_agent`]). `agents`: it starts the agent [`PeerReq::StartSession`] names.
 /// `transcript`: it serves the conversations of its registered sessions and takes prompts for them
-/// ([`PeerReq::Transcript`], [`PeerReq::Prompt`], [`PeerReq::PromptDrop`]).
-pub const FEATURES: &[&str] = &[FEATURE_TASK_TO_AGENT, FEATURE_AGENTS, FEATURE_TRANSCRIPT];
+/// ([`PeerReq::Transcript`], [`PeerReq::Prompt`], [`PeerReq::PromptDrop`]). `close_session`: it ends
+/// or removes one of its sessions for another machine ([`PeerReq::CloseSession`]). `leave`: the
+/// workspace owner's machine takes a machine that leaves out of the roster ([`PeerReq::Leave`]).
+pub const FEATURES: &[&str] = &[
+    FEATURE_TASK_TO_AGENT,
+    FEATURE_AGENTS,
+    FEATURE_TRANSCRIPT,
+    FEATURE_CLOSE_SESSION,
+    FEATURE_LEAVE,
+];
 
 /// The feature of a machine that takes a task for a running agent.
 pub const FEATURE_TASK_TO_AGENT: &str = "task_to_agent";
@@ -74,6 +82,15 @@ pub const FEATURE_AGENTS: &str = "agents";
 /// of a workspace and takes their prompts (section 7a, smurg 0.9.3). A machine without it cannot
 /// decode those requests (the channel would close), so it is never sent one.
 pub const FEATURE_TRANSCRIPT: &str = "transcript";
+
+/// The feature of a machine that ends a session, takes a registered one off its list or removes an
+/// ended one from it for another machine ([`PeerReq::CloseSession`], smurg 0.9.5). A machine without
+/// it could not read the request (the channel would close), so it is never sent one.
+pub const FEATURE_CLOSE_SESSION: &str = "close_session";
+
+/// The feature of a machine that, holding the workspace key, takes a machine that leaves the
+/// workspace out of the roster ([`PeerReq::Leave`], smurg 0.9.5). Never sent to a machine without it.
+pub const FEATURE_LEAVE: &str = "leave";
 
 impl Hello {
     /// A hello with this crate's protocol number and [`FEATURES`].
@@ -425,6 +442,18 @@ pub enum PeerReq {
         /// The prompt ([`crate::local::AppPrompt::id`]).
         id: u64,
     },
+    /// End a session smurg started, take a registered session off the list (its agent keeps running
+    /// in its person's terminal), or remove an ended session from the list (`agent` role, like
+    /// typing). Only to a machine with [`FEATURE_CLOSE_SESSION`]. → [`PeerRes::Closed`]
+    CloseSession {
+        /// The session.
+        session: SessionId,
+    },
+    /// The calling machine leaves the workspace: the machine that holds the workspace key signs a
+    /// roster without it (its key is not remembered as removed, so it may join again with an invite).
+    /// A machine asks this only for itself: the request names nobody, the channel says who asks. Only
+    /// to a machine with [`FEATURE_LEAVE`]. → [`PeerRes::Ok`]
+    Leave,
 }
 
 impl PeerReq {
@@ -439,9 +468,13 @@ impl PeerReq {
             | PeerReq::Detach { .. }
             | PeerReq::Transcript { .. }
             | PeerReq::PromptDrop { .. } => Capability::Watch,
-            PeerReq::Input { .. } | PeerReq::Prompt { .. } => Capability::Type,
+            // Ending a session is what typing `exit` into it does: the same role.
+            PeerReq::Input { .. } | PeerReq::Prompt { .. } | PeerReq::CloseSession { .. } => Capability::Type,
             PeerReq::StartSession { .. } => Capability::StartSession,
-            PeerReq::Mail(_) | PeerReq::TaskOffer(_) | PeerReq::TaskUpdate(_) => return None,
+            // A machine of the roster leaves for itself only: no grant of this machine is involved.
+            PeerReq::Mail(_) | PeerReq::TaskOffer(_) | PeerReq::TaskUpdate(_) | PeerReq::Leave => {
+                return None;
+            }
             PeerReq::FilesList { .. }
             | PeerReq::FilesRead { .. }
             | PeerReq::DocOpen { .. }
@@ -546,6 +579,8 @@ pub enum PeerRes {
     Transcript(crate::local::SessionTranscriptResult),
     /// `Prompt` and `PromptDrop`: the session's prompts now.
     Prompts(crate::local::SessionPromptResult),
+    /// `CloseSession`: what was done.
+    Closed(crate::local::CloseOutcome),
 }
 
 /// An event from a machine.
@@ -734,7 +769,7 @@ mod tests {
     use super::*;
     use crate::ids::{MachineId, MailId, TaskId, UserId};
     use crate::roster::{Machine, Member, MemberRole};
-    use crate::types::{Address, Grant, MailKind, WorktreeSpec};
+    use crate::types::{Address, Grant, MailKind, Role, WorktreeSpec};
     use ed25519_dalek::SigningKey;
 
     fn signed() -> (SigningKey, SignedRoster, WorkspaceId) {
@@ -1311,7 +1346,9 @@ mod tests {
             vec![
                 "task_to_agent".to_string(),
                 "agents".to_string(),
-                "transcript".to_string()
+                "transcript".to_string(),
+                "close_session".to_string(),
+                "leave".to_string()
             ]
         );
         // A 0.8.3 machine decodes the new hello and ignores the features.
@@ -1363,5 +1400,33 @@ mod tests {
                 ..spec
             }
         );
+    }
+
+    /// Closing a session needs the role that types (a viewer cannot end what it only watches); leaving
+    /// needs no grant (a machine leaves for itself). Both are behind their features.
+    #[test]
+    fn close_and_leave_messages() {
+        use crate::local::CloseOutcome;
+        let close = PeerReq::CloseSession {
+            session: SessionId::from_random_bytes([5; 8]),
+        };
+        assert_eq!(close.capability(), Some(Capability::Type));
+        assert_eq!(PeerReq::Leave.capability(), None);
+        assert!(!Role::Viewer.allows(Capability::Type));
+        assert!(!Role::Editor.allows(Capability::Type));
+        assert!(Role::Agent.allows(Capability::Type));
+        round_trip(PeerMsg::Req { id: 1, body: close });
+        round_trip(PeerMsg::Req {
+            id: 2,
+            body: PeerReq::Leave,
+        });
+        for outcome in [CloseOutcome::Ended, CloseOutcome::Left, CloseOutcome::Removed] {
+            round_trip(PeerMsg::Res {
+                id: 3,
+                result: Ok(PeerRes::Closed(outcome)),
+            });
+        }
+        assert!(FEATURES.contains(&FEATURE_CLOSE_SESSION));
+        assert!(FEATURES.contains(&FEATURE_LEAVE));
     }
 }

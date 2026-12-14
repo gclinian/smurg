@@ -1089,6 +1089,9 @@ mod tests {
                 "smurg plugin install",
                 "smurg files read x",
                 "smurg workspace create /w",
+                "smurg workspace remove team",
+                "smurg workspace remove team --yes",
+                "smurg session close a-box/a1",
                 "smurg daemon",
             ] {
                 assert!(!m.ok(no), "{no:?} ({on})");

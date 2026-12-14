@@ -3,6 +3,7 @@
 // high-volume and byte-addressed): terminal feeds register for their session with onOutput().
 import { fromBase64 } from '../api/base64.ts';
 import type {
+  CloseOutcome,
   ComputerView,
   Event,
   FilesEvent,
@@ -26,6 +27,7 @@ import type {
   Task,
   Topic,
   WorkspaceId,
+  WorkspaceRemoveResult,
 } from '../api/generated/index.ts';
 import { API_COMPUTERS, API_SETTINGS } from '../api/generated/limits.ts';
 import { toTransportError, type ConnectionState, type Params, type Transport } from '../api/transport.ts';
@@ -511,8 +513,32 @@ export class AppModel {
     return session;
   }
 
-  async closeSession(session: SessionId): Promise<void> {
-    await this.transport.request('session.close', { session });
+  /**
+   * Ends a session, takes a registered one off the list, or removes an ended one from it, on the machine it runs on
+   * (that machine checks the role `agent`). An ended one leaves the list here at once; the machine's `sessions` event
+   * says the same.
+   */
+  async closeSession(machine: MachineId, session: SessionId): Promise<CloseOutcome | null> {
+    const result = await this.transport.request('session.close', { ...this.machineParam(machine), session });
+    const outcome = result.outcome ?? null;
+    if (outcome === 'removed' || outcome === 'left') {
+      this.sessions.set((all) => ({ ...all, [machine]: (all[machine] ?? []).filter((s) => s.id !== session) }));
+    }
+    return outcome;
+  }
+
+  /**
+   * Takes a workspace off this computer (`workspace.remove`; never its folder). Without `force` the daemon refuses
+   * while sessions smurg started run in it (`conflict`, naming them). The app then shows what is left.
+   */
+  async removeWorkspace(workspace: WorkspaceId, force: boolean): Promise<WorkspaceRemoveResult> {
+    const result = await this.transport.request('workspace.remove', { workspace, ...(force ? { force } : {}) });
+    if (this.workspaceId.get() === workspace) {
+      this.workspaceId.set(null);
+      this.clearWorkspace();
+    }
+    await this.reload();
+    return result;
   }
 
   async replyMail(id: MailId, body: string): Promise<void> {

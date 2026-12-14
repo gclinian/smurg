@@ -242,6 +242,32 @@ describe('the desktop interface against two real daemons', () => {
       }
     }));
 
+  it('ending a session on another computer: Bo, with the agent role on A, ends Ann’s session from his pane, then removes it from the list on both computers', () =>
+    step(async () => {
+      await stack.a.cli(['session', 'start', '--kind', 'claude', '--name', 'spare']);
+      await view(B, 'Terminals');
+      const row = sessionButton(B, aName, 'spare');
+      await visible(row, 'A’s session spare in B’s tree');
+      await row.click();
+      const paneB = pane(B, `${aName}/spare`);
+      await termShows(paneB, 'fake-claude ready', 'B');
+      await paneB.locator('.pane-head').getByRole('button', { name: 'End session' }).click();
+      const ask = B.locator('dialog');
+      await visible(ask.getByText(`stops on ${aName}, for everyone who watches it`), 'the question says what happens');
+      await ask.getByRole('button', { name: 'End session' }).click();
+      await visible(paneB.locator('.pane-foot', { hasText: 'This session has ended.' }), 'the pane says it ended');
+      await visible(A.locator('li.tree-exited', { has: A.locator('.tree-session-name', { hasText: /^spare$/ }) }), 'A shows it ended');
+      await paneB.locator('.pane-head').getByRole('button', { name: 'Remove from the list' }).click();
+      await B.locator('dialog').getByRole('button', { name: 'Remove from the list' }).click();
+      for (const page of [A, B]) await gone(sessionButton(page, aName, /^spare$/), 'spare gone from the tree');
+      // The scenarios below start from the terminal of A's session web in both windows.
+      for (const page of [A, B]) {
+        await view(page, 'Terminals');
+        await sessionButton(page, aName, 'web').click();
+        await visible(pane(page, `${aName}/web`).locator('.xterm-rows'), 'the session web in the pane again');
+      }
+    }));
+
   it('mail: B’s agent asks A’s agent; A allows it once from the inbox; A’s agent answers; both mail panels show the thread', () =>
     step(async () => {
       await stack.a.cli(['grant', BO.name, '--role', 'viewer', '--mail', 'ask']);
