@@ -30,4 +30,8 @@ grants_for_you?: GrantView | null,
  * The peer features its hello named (`close_session`, `leave`, …) while a channel is up; empty
  * for this machine and one without a channel.
  */
-features?: Array<string>, };
+features?: Array<string>, 
+/**
+ * A browser that runs the web app: it has no agents, folders or terminals.
+ */
+browser?: boolean, };

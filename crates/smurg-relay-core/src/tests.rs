@@ -1157,3 +1157,212 @@ mod admission {
         assert_eq!(ident().status, 200);
     }
 }
+
+// ---------------------------------------------------------------------------------------------------
+// The web app: the browser's login from an allowed origin, codes
+
+const WEB: &str = "http://web.test";
+// An invite link is https, or of a loopback relay.
+const WEB_ISSUER: &str = "http://localhost:9";
+
+fn web_relay() -> T {
+    let mut t = T::new(true, false);
+    let mut c = t.relay.config().clone();
+    c.issuer = WEB_ISSUER.into();
+    c.web_origins = RelayConfig::parse_web_origins(&format!(" {WEB}/ , nonsense,"));
+    let now = t.clock.clone();
+    t.relay = Relay::new(
+        c,
+        MemoryStorage::new(move || now.load(Ordering::SeqCst)),
+        t.oidc.clone(),
+        Box::new(FakeClock(t.clock.clone())),
+        Box::new(Counter(AtomicU64::new(1))),
+    );
+    t
+}
+
+fn with_cookie(req: Request, token: &str, origin: &str) -> Request {
+    req.header("cookie", &format!("smurg_session={token}"))
+        .header("origin", origin)
+}
+
+fn link_of(w: &WorkspaceId, seed: u8) -> String {
+    let key = SigningKey::from_bytes(&[seed; 32]).verifying_key();
+    smurg_proto::invite::Invite::new(WEB_ISSUER, *w, &key, [seed; smurg_proto::invite::SECRET_LEN])
+        .unwrap()
+        .to_link()
+}
+
+#[test]
+fn only_the_web_app_may_use_the_browsers_login() {
+    let t = web_relay();
+    let tok = t.dev_token("ada@x.test");
+    let me = t.send(with_cookie(Request::new("GET", "/api/me"), &tok, WEB));
+    assert_eq!(me.status, 200, "{}", me.text());
+    assert_eq!(T::json(&me)["email"], "ada@x.test");
+    assert_eq!(me.header_value("access-control-allow-origin"), Some(WEB));
+    assert_eq!(me.header_value("access-control-allow-credentials"), Some("true"));
+    // Another site, no origin at all, and the room socket of another site: the cookie counts for nothing.
+    for origin in [
+        "http://evil.test",
+        "http://web.test.evil.test",
+        "null",
+        WEB_ISSUER,
+    ] {
+        let r = t.send(with_cookie(Request::new("GET", "/api/me"), &tok, origin));
+        assert_eq!(r.status, 401, "{origin}");
+        assert_eq!(r.header_value("access-control-allow-origin"), None);
+    }
+    let bare = Request::new("GET", "/api/me").header("cookie", &format!("smurg_session={tok}"));
+    assert_eq!(t.send(bare).status, 401);
+    let key = smurg_proto::relay::Bytes32([9; 32]).to_base64url();
+    let room = format!("/ws/own?key={key}");
+    let a = |origin| {
+        block_on(
+            t.relay
+                .admit(&with_cookie(Request::new("GET", &room), &tok, origin)),
+        )
+    };
+    assert_eq!(a(WEB).unwrap().account.email, "ada@x.test");
+    assert_eq!(a("http://evil.test").unwrap_err().status, 401);
+    // Not logged in: the page can read the 401.
+    let r = t.send(Request::new("GET", "/api/me").header("origin", WEB));
+    assert_eq!(
+        (r.status, r.header_value("access-control-allow-origin")),
+        (401, Some(WEB))
+    );
+    // The preflight.
+    let p = t.send(Request::new("OPTIONS", "/api/identity").header("origin", WEB));
+    assert_eq!(p.status, 204);
+    assert_eq!(
+        p.header_value("access-control-allow-headers"),
+        Some("content-type")
+    );
+    let p = t.send(Request::new("OPTIONS", "/api/identity").header("origin", "http://evil.test"));
+    assert_eq!(p.header_value("access-control-allow-origin"), None);
+    // Logging out from the page clears the cookie.
+    let out = t.send(with_cookie(Request::new("POST", "/auth/logout"), &tok, WEB));
+    assert_eq!(out.status, 200);
+    assert!(out.header_value("set-cookie").unwrap().contains("Max-Age=0"));
+    let out = t.send(with_cookie(
+        Request::new("POST", "/auth/logout"),
+        &tok,
+        "http://evil.test",
+    ));
+    assert_eq!(out.status, 403);
+}
+
+#[test]
+fn a_login_returns_to_the_web_app_and_nowhere_else() {
+    let t = web_relay();
+    let page = t.send(Request::new(
+        "GET",
+        "/auth/web?return_to=http%3A%2F%2Fweb.test%2Fjoin%2Fx",
+    ));
+    assert_eq!(page.status, 200);
+    assert!(page.text().contains("http://web.test/join/x"));
+    let form = |to: &str| {
+        t.send(
+            Request::new("POST", "/auth/dev")
+                .header("origin", WEB_ISSUER)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(crate::http::encode_urlencoded(&[
+                    ("return_to", to),
+                    ("name", "Ada"),
+                    ("email", "ada@x.test"),
+                ])),
+        )
+    };
+    let r = form("http://web.test/a?b=1");
+    assert_eq!(
+        (r.status, r.header_value("location")),
+        (303, Some("http://web.test/a?b=1"))
+    );
+    for bad in [
+        "http://evil.test/",
+        "http://web.test.evil.test/",
+        "http://web.test@evil.test/",
+        "http://web.test:99/",
+        "//evil.test",
+    ] {
+        assert_eq!(form(bad).status, 400, "{bad}");
+        let q = crate::http::percent_encode(bad);
+        assert_eq!(
+            t.send(Request::new("GET", &format!("/auth/web?return_to={q}")))
+                .status,
+            400
+        );
+    }
+}
+
+#[test]
+fn workspace_codes() {
+    let t = web_relay();
+    let (ada, bob) = (t.dev_token("ada@x.test"), t.dev_token("bob@x.test"));
+    let post = |path: &str, tok: &str, v: Value| t.send(bearer(Request::new("POST", path), tok).json(&v));
+    let link = link_of(&ws(), 1);
+    assert_eq!(
+        post("/api/codes", &ada, json!({ "link": link })).status,
+        404,
+        "not claimed yet"
+    );
+    assert_eq!(
+        post("/api/workspaces", &ada, json!({"workspace_id": ws()})).status,
+        200
+    );
+    assert_eq!(post("/api/codes", &bob, json!({ "link": link })).status, 403);
+    let elsewhere = link.replace("localhost:9", "localhost:99");
+    assert_eq!(post("/api/codes", &ada, json!({ "link": elsewhere })).status, 400);
+    let r = post("/api/codes", &ada, json!({ "link": link }));
+    assert_eq!(r.status, 200, "{}", r.text());
+    let code = T::json(&r)["code"].as_str().unwrap().to_string();
+    assert_eq!(T::json(&r)["page"], WEB);
+    let get = |tok: &str, what: &str| t.send(bearer(Request::new("GET", &format!("/api/codes/{what}")), tok));
+    // By the code as people type it, and by the workspace's id; only when logged in.
+    for what in [
+        code.clone(),
+        code.to_lowercase().replace('-', "%20"),
+        ws().to_string(),
+    ] {
+        let r = get(&bob, &what);
+        assert_eq!(r.status, 200, "{what}");
+        assert_eq!(T::json(&r)["link"], link);
+    }
+    assert_eq!(
+        t.send(Request::new("GET", &format!("/api/codes/{code}"))).status,
+        401
+    );
+    // A new code ends the old one.
+    let second = link_of(&ws(), 2);
+    let r = post("/api/codes", &ada, json!({ "link": second }));
+    let code2 = T::json(&r)["code"].as_str().unwrap().to_string();
+    assert_ne!(code, code2);
+    assert_eq!(get(&bob, &code).status, 404);
+    assert_eq!(T::json(&get(&bob, &ws().to_string()))["link"], second);
+    assert_eq!(
+        post("/api/codes/remove", &bob, json!({"workspace_id": ws()})).status,
+        403
+    );
+    assert_eq!(
+        post("/api/codes/remove", &ada, json!({"workspace_id": ws()})).status,
+        200
+    );
+    assert_eq!(get(&ada, &code2).status, 404);
+    assert_eq!(get(&ada, &ws().to_string()).status, 404);
+    // Guessing is limited, and a blocked account is refused before the lookup.
+    let r = post("/api/codes", &ada, json!({ "link": link }));
+    let code = T::json(&r)["code"].as_str().unwrap().to_string();
+    let eve = t.dev_token("eve@x.test");
+    for _ in 0..crate::router::account_limits::WRONG_WORKSPACE_CODES_PER_ACCOUNT {
+        assert_eq!(get(&eve, "BCDF-GHJK").status, 404);
+    }
+    assert_eq!(get(&eve, &code).status, 429);
+    assert_eq!(get(&bob, &code).status, 200);
+    // The invite link opens in the web app (the browser keeps what follows `#`).
+    let j = t.send(Request::new("GET", &format!("/join/{}", ws())));
+    assert_eq!(j.status, 302);
+    assert_eq!(
+        j.header_value("location"),
+        Some(format!("{WEB}/join/{}", ws()).as_str())
+    );
+}

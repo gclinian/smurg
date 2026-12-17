@@ -412,6 +412,7 @@ impl Daemon {
                                 this_machine: this,
                                 grants_for_you: grants_for_me.get(&mm.machine_id).copied(),
                                 features: features.get(&mm.machine_id).cloned().unwrap_or_default(),
+                                browser: mm.is_browser(),
                             }
                         })
                         .collect(),

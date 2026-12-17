@@ -80,6 +80,9 @@ pub struct RelayConfig {
     pub query_token: bool,
     /// Google login, when configured.
     pub google: Option<GoogleConfig>,
+    /// The origins of the web app (`https://app.smurg.ai`): their pages may use the relay with the
+    /// browser's login (its cookie), and a login may return to them. Every other origin may not.
+    pub web_origins: Vec<String>,
 }
 
 impl fmt::Debug for RelayConfig {
@@ -91,6 +94,7 @@ impl fmt::Debug for RelayConfig {
             .field("dev_login", &self.dev_login)
             .field("query_token", &self.query_token)
             .field("google", &self.google)
+            .field("web_origins", &self.web_origins)
             .finish()
     }
 }
@@ -114,7 +118,21 @@ impl RelayConfig {
             dev_login: false,
             query_token: false,
             google: None,
+            web_origins: Vec::new(),
         }
+    }
+
+    /// The origins of a comma separated list (`WEB_ORIGINS`), without empty ones and trailing slashes.
+    pub fn parse_web_origins(list: &str) -> Vec<String> {
+        list.split(',')
+            .map(|o| o.trim().trim_end_matches('/').to_string())
+            .filter(|o| o.starts_with("https://") || o.starts_with("http://"))
+            .collect()
+    }
+
+    /// True when `origin` (a browser's `Origin` header) is one of the web app's.
+    pub fn is_web_origin(&self, origin: &str) -> bool {
+        self.web_origins.iter().any(|o| o == origin)
     }
 
     /// True when the cookies must be `Secure` (an https issuer).

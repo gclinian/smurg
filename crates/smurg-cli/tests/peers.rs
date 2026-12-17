@@ -7453,3 +7453,84 @@ async fn the_owner_ends_the_workspace() {
     drop((a, b, c));
     r.shutdown().await;
 }
+
+/// The workspace's code: a new person waits for the owner, who lets them in or keeps them out; the
+/// code stays, and a new one ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_code_lets_a_person_in_only_when_the_owner_allows() {
+    let r = relay().await;
+    let quick = |c: &mut Config| c.timings.join_retry = Duration::from_millis(300);
+    let a = node("a-box").await;
+    a.login(&r, "Alice").await;
+    a.create().await;
+    a.wait_online().await;
+    let code = a.api(CodeGetParams::default()).await.unwrap().code.unwrap();
+    assert_eq!(code.len(), 9, "{code}");
+    assert!(
+        a.api(InviteListParams::default())
+            .await
+            .unwrap()
+            .invites
+            .is_empty()
+    );
+
+    let joins = |n: &Node, what: String| {
+        let folder = n.proj.to_string_lossy().into_owned();
+        JoinStartParams {
+            link: what,
+            folder,
+            machine_name: None,
+        }
+    };
+    let asks = |who: &'static str| move |i: &InboxItem| matches!(&i.item, InboxItemKind::MachineJoin { name, new_member: true, .. } if name == who);
+    let answer = |item: &InboxItem, answer| InboxAnswerParams {
+        workspace: None,
+        item: item.id,
+        answer,
+    };
+
+    let b = node_with("b-box", quick).await;
+    b.login(&r, "Bob").await;
+    let started = b.api(joins(&b, code.to_lowercase())).await.unwrap();
+    assert!(!started.joined);
+    let item = a.wait_inbox(asks("Bob")).await;
+    assert_eq!(a.api(MembersParams::default()).await.unwrap().members.len(), 1);
+    a.api(answer(&item, InboxAnswer::Allow)).await.unwrap();
+    wait_for("Bob's workspace", 20, || !b.d.workspace_ids().is_empty()).await;
+    let m = a.api(MembersParams::default()).await.unwrap().members;
+    let bob = m.iter().find(|m| m.name == "Bob").unwrap();
+    assert_eq!(bob.grant.map(|g| g.role), Some(Role::Agent), "the default grant");
+
+    // Carol is refused, and the same code does not ask about her again. The id works like the code.
+    let c = node_with("c-box", quick).await;
+    c.login(&r, "Carol").await;
+    assert!(!c.api(joins(&c, a.ws().to_string())).await.unwrap().joined);
+    let item = a.wait_inbox(asks("Carol")).await;
+    a.api(answer(&item, InboxAnswer::Deny)).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while c
+        .api(StatusParams {})
+        .await
+        .unwrap()
+        .joins
+        .iter()
+        .any(|j| j.waiting)
+    {
+        assert!(Instant::now() < deadline, "Carol's join did not end");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!a.inbox().await.iter().any(asks("Carol")));
+    assert_eq!(a.api(MembersParams::default()).await.unwrap().members.len(), 2);
+
+    // A new code ends the old one; without a code nobody can ask.
+    let next = a.api(CodeNewParams::default()).await.unwrap().code.unwrap();
+    assert_ne!(code, next);
+    let d = node("d-box").await;
+    d.login(&r, "Dora").await;
+    let e = d.api(joins(&d, code)).await.unwrap_err();
+    assert_eq!(e.code, smurg_proto::ErrorCode::NotFound, "{e:?}");
+    assert_eq!(a.api(CodeOffParams::default()).await.unwrap().code, None);
+    assert!(d.api(joins(&d, next)).await.is_err());
+    drop((a, b, c, d));
+    r.shutdown().await;
+}

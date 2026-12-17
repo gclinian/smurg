@@ -70,6 +70,21 @@ pub struct Machine {
     pub added_at: u64,
 }
 
+/// The name a browser joins with: `browser-` and the first 8 hex digits of its machine id. The name is
+/// the mark: a field of its own in [`Machine`] would make every older smurg refuse the roster (its bytes
+/// must be exactly what the reader encodes again).
+pub fn browser_name(id: &MachineId) -> String {
+    let id = id.to_string();
+    format!("browser-{}", id.get(..8).unwrap_or(&id))
+}
+
+impl Machine {
+    /// True for a browser that runs the web app (it has no agents, folders or terminals).
+    pub fn is_browser(&self) -> bool {
+        self.name == browser_name(&self.machine_id)
+    }
+}
+
 /// The list of members and machines of a workspace, at one version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]

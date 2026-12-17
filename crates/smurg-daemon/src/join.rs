@@ -27,13 +27,16 @@ use smurg_proto::ErrorCode;
 use smurg_proto::ids::{InviteId, MachineId, UserId, WorkspaceId};
 use smurg_proto::invite::{Invite, InviteRecord};
 use smurg_proto::local::{
-    INVITE_MAX_DAYS, INVITE_MAX_USES, InviteCreateParams, InviteCreateResult, InviteListResult, InviteView,
-    JoinParams, JoinPending, JoinStartParams, JoinStartResult, MembersResult, WorkspaceResult,
+    CodeResult, INVITE_MAX_DAYS, INVITE_MAX_USES, InviteCreateParams, InviteCreateResult, InviteListResult,
+    InviteView, JoinParams, JoinPending, JoinStartParams, JoinStartResult, MembersResult, WorkspaceResult,
 };
 use smurg_proto::noise::{Handshake, Side};
 use smurg_proto::peer::{JoinAccepted, JoinOffer, JoinRequest, PeerMsg, Wire};
-use smurg_proto::relay::{IdentityClaims, RelayMsg, decode_frame, encode_frame, identity_audience};
-use smurg_proto::roster::{Machine, Member, MemberRole, Roster, SignedRoster};
+use smurg_proto::relay::{
+    CodeCreateRequest, CodeCreateResponse, CodeLookupResponse, CodeRemoveRequest, IdentityClaims, RelayMsg,
+    decode_frame, encode_frame, identity_audience, paths,
+};
+use smurg_proto::roster::{Machine, Member, MemberRole, Roster, SignedRoster, browser_name};
 use smurg_proto::types::{validate_member_name, validate_name};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -112,6 +115,9 @@ pub(crate) enum OfferAnswer {
     /// Refused (the one generic answer).
     Refused,
 }
+
+/// The most browsers of one account in a roster: one more takes the place of the oldest.
+const MAX_BROWSERS_PER_MEMBER: usize = 10;
 
 /// What the owner's machine answers a confirmed join.
 pub(crate) enum JoinAnswer {
@@ -259,6 +265,15 @@ pub(crate) fn unique_member_name(r: &Roster, name: &str) -> String {
         .unwrap_or_else(|| base.clone())
 }
 
+/// The name an account gets as a member: its own when it can be one, else the start of its email.
+fn wanted_member_name(name: &str, email: &str) -> String {
+    if validate_member_name(name).is_ok() {
+        name.to_string()
+    } else {
+        util::sanitize_name(email.split('@').next().unwrap_or(""), "member")
+    }
+}
+
 /// A machine name that no other machine of the roster has.
 fn unique_machine_name(r: &Roster, wanted: &str) -> String {
     let base = if validate_name(wanted).is_ok() {
@@ -331,6 +346,8 @@ impl Daemon {
         let mut invites: Vec<InviteView> = w
             .invites
             .iter()
+            // The invite of the workspace's code is shown as the code (`code.get`).
+            .filter(|i| !i.asks())
             .map(|i| InviteView {
                 invite_id: i.invite_id,
                 created_at: i.created_at,
@@ -354,6 +371,103 @@ impl Daemon {
         }
         self.save(w, Save::Invites);
         Ok(())
+    }
+
+    /// `code.get`: the workspace's code, if it has one.
+    pub(crate) fn code_get(&self, ws: WorkspaceId) -> ApiResult<CodeResult> {
+        let mut st = self.state();
+        let w = self.owned_ws(&mut st, &ws)?;
+        Ok(CodeResult {
+            workspace: ws,
+            code: w.invites.iter().find_map(|i| i.code.clone()),
+            page: w.invites.iter().find_map(|i| i.page.clone()),
+        })
+    }
+
+    /// `code.new`: a new invite that asks the owner about every new member, registered at the relay
+    /// under a short code. The code the workspace had stops working. The relay keeps the invite's link,
+    /// so it could knock at this workspace like everyone who has the code; only the owner lets in.
+    pub(crate) async fn code_new(&self, ws: WorkspaceId) -> ApiResult<CodeResult> {
+        let (c, o) = self.credentials()?;
+        let invite = {
+            let mut st = self.state();
+            let w = self.owned_ws(&mut st, &ws)?;
+            Invite::generate(&c.account.relay, ws, &w.verify_key)?
+        };
+        let r: CodeCreateResponse = net::post_json(
+            &o,
+            paths::CODES,
+            Some(&c.session_token),
+            &CodeCreateRequest {
+                link: invite.to_link(),
+            },
+        )
+        .await?;
+        {
+            let mut st = self.state();
+            let w = self.owned_ws(&mut st, &ws)?;
+            self.drop_code(w);
+            w.invites
+                .push(InviteRecord::of_code(&invite, util::now_ms(), r.code, r.page));
+            self.save(w, Save::Invites);
+        }
+        self.code_get(ws)
+    }
+
+    /// `code.off`: nobody joins with the workspace's code any more.
+    pub(crate) async fn code_off(&self, ws: WorkspaceId) -> ApiResult<CodeResult> {
+        {
+            let mut st = self.state();
+            let w = self.owned_ws(&mut st, &ws)?;
+            self.drop_code(w);
+            self.save(w, Save::Invites);
+        }
+        // The invite is gone here, so the code admits nobody whatever the relay still answers.
+        let (c, o) = self.credentials()?;
+        let _: serde_json::Value = net::post_json(
+            &o,
+            paths::CODES_REMOVE,
+            Some(&c.session_token),
+            &CodeRemoveRequest { workspace_id: ws },
+        )
+        .await?;
+        self.code_get(ws)
+    }
+
+    /// Drops the invite of the workspace's code, and the people who wait with it.
+    fn drop_code(&self, w: &mut Ws) {
+        let Some(old) = w.invites.iter().find(|i| i.asks()).map(|i| i.invite_id) else {
+            return;
+        };
+        w.invites.retain(|i| !i.asks());
+        let before = w.inbox.len();
+        w.inbox.retain(|i| {
+            !matches!(&i.item, StoredKind::MachineJoin { invite, new_member: true, .. } if *invite == old)
+        });
+        if w.inbox.len() != before {
+            self.save(w, Save::Inbox);
+            self.publish_inbox(w);
+        }
+    }
+
+    /// What `join` and `join.start` were given: an invite link as it is, else a workspace's code or id,
+    /// which the relay turns into the link.
+    pub(crate) async fn join_link(&self, given: &str) -> ApiResult<String> {
+        let given = given.trim();
+        if given.contains('/') {
+            return Ok(given.to_string());
+        }
+        if given.is_empty()
+            || !given
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_ ".contains(&b))
+        {
+            return Err(ApiError::bad("give an invite link, or a workspace's code or id"));
+        }
+        let (c, o) = self.credentials()?;
+        let path = format!("{}{}", paths::CODES_PREFIX, given.replace(' ', ""));
+        let r: CodeLookupResponse = net::get_json_as(&o, &path, Some(&c.session_token)).await?;
+        Ok(r.link)
     }
 
     /// The psk for a joiner's handshake: the invite's when it is known, not expired and not used up,
@@ -523,9 +637,46 @@ impl Daemon {
         if !w.invites[idx].usable(now) {
             return Err(ApiError::new(ErrorCode::InvalidInvite, "the invite is used up"));
         }
-        if w.roster.member(&p.user_id).is_some() {
+        let member = w.roster.member(&p.user_id).is_some();
+        let browser = p.machine_name == browser_name(&machine_id);
+        if member && browser {
+            // People are let in, not browsers: the account was allowed before, so each browser it logs
+            // in with comes in without a question, and takes no use of the invite.
+            if commit {
+                let mut r = w.roster.clone();
+                let mut theirs: Vec<(u64, MachineId)> = r
+                    .machines_of(&p.user_id)
+                    .filter(|m| m.is_browser())
+                    .map(|m| (m.added_at, m.machine_id))
+                    .collect();
+                theirs.sort_unstable();
+                let over = (theirs.len() + 1).saturating_sub(MAX_BROWSERS_PER_MEMBER);
+                for (_, old) in theirs.into_iter().take(over) {
+                    r.machines.retain(|m| m.machine_id != old);
+                }
+                r.machines.push(Machine {
+                    machine_id,
+                    user_id: p.user_id.clone(),
+                    name: unique_machine_name(&r, &p.machine_name),
+                    noise_key: p.key,
+                    added_at: now,
+                });
+                self.sign_new(w, r)?;
+                w.invites[idx].note_used_by(machine_id);
+                self.save(w, Save::Invites);
+            }
+            return Ok(Decision::Accepted { changed: commit });
+        }
+        if !member && w.invites[idx].denied.contains(&p.user_id) {
+            return Err(ApiError::new(
+                ErrorCode::InvalidInvite,
+                "the owner refused this account at this code",
+            ));
+        }
+        if member || w.invites[idx].asks() {
             // A machine for an account that is already a member (the owner's own too) is never
-            // added by the join alone: the owner allows it in the inbox first.
+            // added by the join alone: the owner allows it in the inbox first. So does a new member
+            // who came with the workspace's code.
             let waiting = w.inbox.iter().any(|i| {
                 matches!(&i.item, StoredKind::MachineJoin { noise_key, user_id, .. }
                     if noise_key == &p.key && user_id == &p.user_id)
@@ -540,7 +691,11 @@ impl Daemon {
                     return Err(ApiError::conflict("too many machine joins wait for approval"));
                 }
                 if commit {
-                    let name = w.member_name(&p.user_id);
+                    let name = if member {
+                        w.member_name(&p.user_id)
+                    } else {
+                        wanted_member_name(&p.name, &p.email)
+                    };
                     w.push_item(StoredKind::MachineJoin {
                         user_id: p.user_id.clone(),
                         name,
@@ -548,10 +703,16 @@ impl Daemon {
                         noise_key: p.key,
                         machine_name: p.machine_name.chars().take(64).collect(),
                         invite: p.invite,
+                        new_member: !member,
                     });
                     self.save(w, Save::Inbox);
                     self.publish_inbox(w);
                 }
+            }
+            if !member {
+                return Ok(Decision::Pending(
+                    "the owner of the workspace was asked to let you in".into(),
+                ));
             }
             return Ok(Decision::Pending(format!(
                 "the account {} is already a member: this machine ({}) joins when the owner allows it (smurg inbox on the owner's machine)",
@@ -563,11 +724,7 @@ impl Daemon {
             return Ok(Decision::Accepted { changed: false });
         }
         let mut r: Roster = w.roster.clone();
-        let wanted = if validate_member_name(&p.name).is_ok() {
-            p.name.clone()
-        } else {
-            util::sanitize_name(p.email.split('@').next().unwrap_or(""), "member")
-        };
+        let wanted = wanted_member_name(&p.name, &p.email);
         r.members.push(Member {
             user_id: p.user_id.clone(),
             name: unique_member_name(&r, &wanted),
@@ -589,15 +746,18 @@ impl Daemon {
         Ok(Decision::Accepted { changed: true })
     }
 
-    /// The owner's answer to a machine join waiting in the inbox: allowed, the machine is added and
-    /// the roster signed (its next join attempt gets it); refused, its key is remembered as removed.
+    /// The owner's answer to a machine join waiting in the inbox: allowed, the machine is added (and
+    /// its account, when it is new) and the roster signed (its next join attempt gets it); refused, its
+    /// key is remembered as removed, or a new account is not asked about again.
     pub(crate) fn answer_join(&self, ws: WorkspaceId, item: StoredKind, allow: bool) -> ApiResult<()> {
         let StoredKind::MachineJoin {
             user_id,
+            name,
+            email,
             noise_key,
             machine_name,
             invite,
-            ..
+            new_member,
         } = item
         else {
             return Ok(());
@@ -606,13 +766,35 @@ impl Daemon {
         {
             let mut st = self.state();
             let w = self.owned_ws(&mut st, &ws)?;
-            if w.roster.member(&user_id).is_none() {
+            let unknown = w.roster.member(&user_id).is_none();
+            if unknown && !new_member {
                 return Err(ApiError::conflict("that account is no longer a member"));
             }
             if w.roster.machine(&machine_id).is_some() {
                 return Ok(());
             }
+            if unknown && !allow {
+                if let Some(i) = w.invites.iter_mut().find(|i| i.invite_id == invite) {
+                    i.note_denied(&user_id);
+                    self.save(w, Save::Invites);
+                }
+                return Ok(());
+            }
             let mut r = w.roster.clone();
+            if unknown {
+                r.members.push(Member {
+                    user_id: user_id.clone(),
+                    name: unique_member_name(&r, &name),
+                    email,
+                    role: MemberRole::Member,
+                });
+                // Their other browsers that wait are let in by their next try.
+                w.inbox.retain(|i| {
+                    !matches!(&i.item, StoredKind::MachineJoin { user_id: u, new_member: true, .. } if *u == user_id)
+                });
+                self.save(w, Save::Inbox);
+                self.publish_inbox(w);
+            }
             let m = Machine {
                 machine_id,
                 user_id,
@@ -1295,10 +1477,11 @@ impl Daemon {
             self.sign_new(w, r)?;
             w.grants.remove(&user);
             self.save(w, Save::Grants);
-            // Every open invite goes too: a removed member must not come back with one.
-            let open = w.invites.iter().filter(|i| i.usable(now)).count();
+            // Every open invite goes too: a removed member must not come back with one. The workspace's
+            // code stays: it lets nobody in without the owner.
+            let open = w.invites.iter().filter(|i| i.usable(now) && !i.asks()).count();
             let revoked = u32::try_from(open).unwrap_or(u32::MAX);
-            w.invites.clear();
+            w.invites.retain(|i| i.asks());
             self.save(w, Save::Invites);
             // Join requests of that account are moot.
             w.inbox

@@ -421,11 +421,14 @@ pub const API_SHARED: u32 = 5;
 /// `session.close` with `workspace` and `machine` (forwarded to a machine with the peer feature
 /// `close_session`), which also removes an ended session from the list ([`CloseOutcome`]).
 pub const API_REMOVE: u32 = 6;
+/// [`LOCAL_API`] since the workspace codes (`code.get`, `code.new`, `code.off`) and browsers in the roster
+/// ([`MachineView::browser`]).
+pub const API_CODE: u32 = 7;
 /// The local API's capability number, answered in [`StatusResult::api`]. A later change that adds ops
 /// the CLI must not call on an older daemon raises it. A caller asks for the number of the thing it
 /// needs ([`API_SETTINGS`], [`API_COMPUTERS`], [`API_TRANSCRIPT`], [`API_AGENTS`], [`API_SHARED`],
-/// [`API_REMOVE`]), not for this one: a daemon that is one step behind still does everything it knows.
-pub const LOCAL_API: u32 = API_REMOVE;
+/// [`API_REMOVE`], [`API_CODE`]), not for this one: a daemon that is one step behind still does everything it knows.
+pub const LOCAL_API: u32 = API_CODE;
 
 /// The longest prompt `session.prompt` takes, in bytes.
 pub const PROMPT_MAX_BYTES: usize = 16 * 1024;
@@ -468,6 +471,12 @@ ops! {
     InviteList = "invite.list", Owner, InviteListParams => InviteListResult;
     /// Revoke an invite (owner's machine only).
     InviteRevoke = "invite.revoke", Owner, InviteRevokeParams => Empty;
+    /// The workspace's code (owner's machine only).
+    CodeGet = "code.get", Owner, CodeGetParams => CodeResult;
+    /// Give the workspace a new code; the one it had stops working (owner's machine only).
+    CodeNew = "code.new", Owner, CodeNewParams => CodeResult;
+    /// Take the workspace's code away (owner's machine only).
+    CodeOff = "code.off", Owner, CodeOffParams => CodeResult;
     /// Remove a member and all their machines from the roster (owner's machine only).
     MemberRemove = "member.remove", Owner, MemberRemoveParams => MembersResult;
     /// Remove one machine from the roster (owner's machine only).
@@ -659,6 +668,9 @@ pub struct MachineView {
     /// for this machine and one without a channel.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// A browser that runs the web app: it has no agents, folders or terminals.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser: bool,
 }
 
 /// A member as the members view shows it.
@@ -1278,6 +1290,48 @@ pub struct InviteView {
 pub struct InviteListResult {
     /// The invites, newest first.
     pub invites: Vec<InviteView>,
+}
+
+/// `code.get`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CodeGetParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+}
+
+/// `code.new`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CodeNewParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+}
+
+/// `code.off`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CodeOffParams {
+    /// The workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+}
+
+/// The result of the `code.*` ops.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct CodeResult {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The code people type after they log in on the web page; the owner is asked about each new
+    /// person. None when the workspace has no code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The web page where it is typed, when the relay has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 /// `invite.revoke`.
