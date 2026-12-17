@@ -177,6 +177,10 @@ describe('the hosted page', () => {
     await cy.getByText('Log in to join the workspace').waitFor();
     expect(cy.url()).not.toContain('#');
     await logIn(cy, { name: 'Cy', email: 'cy@example.com' });
+    // Opening an address joins nothing by itself: the person is shown it and goes on.
+    await cy.getByText('Go on only if you know who sent it').waitFor();
+    expect((await a.json<{ members: unknown[] }>(['members'])).members).toHaveLength(2);
+    await cy.getByRole('button', { name: 'Ask to join' }).click();
     await cy.locator('.sidebar-new:enabled').waitFor();
   });
 

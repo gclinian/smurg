@@ -35,11 +35,11 @@ machine to a new roster (a link with a wrong fingerprint therefore changes nothi
 number of uses and an expiry (one use and 7 days unless `smurg invite --uses n --days n` says otherwise) and can be
 revoked (`smurg invite revoke`); a spent, expired or revoked invite is refused.
 
-**The workspace's code** is the short way in, for people with nothing installed. The owner makes one (`smurg code`, or
-Settings in the app), the others open [web.smurg.ai](https://web.smurg.ai), log in and type it (the workspace's id
+**The workspace's code** is the short way in, for people with nothing installed. A new workspace
+has one (`smurg code` or Settings in the app shows it, and makes one for an older workspace); the others open [web.smurg.ai](https://web.smurg.ai), log in and type it (the workspace's id
 works as well). The code admits nobody: each new person waits in the owner's inbox with their name and email until
 the owner allows them. It works until the owner makes a new one (`smurg code --new`) or takes it away (`smurg code
---off`); removing a member ends it too.
+--off`).
 
 **A second machine of an existing member** (also the owner's own) joins the same way, with a usable invite, but the
 invite alone does not add it and no use of the invite is taken. The owner's machine puts a `machine_join` item in

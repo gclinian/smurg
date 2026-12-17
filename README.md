@@ -141,7 +141,7 @@ it or type into it, also one they started in their own terminal (you read its co
 > Ask bo-desktop/api which port the API uses.
 
 **In a browser**, with nothing installed: open [web.smurg.ai](https://web.smurg.ai) and log in. You can open your own
-computers that run smurg, or type a workspace's code, which its owner gets with `smurg code`; they let you in from
+computers that run smurg, or type a workspace's code, which its owner sees with `smurg code`; they let you in from
 their inbox.
 
 **With only the command**, on a server for example:

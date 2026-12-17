@@ -15,10 +15,11 @@ at the tag `v0.7.0`.
   account that are online; one with smurg 0.8.6 or later opens without any code. The browser is a machine of its
   own with a key of its own, so what it exchanges with the computers stays end-to-end encrypted and the relay reads
   none of it. One tab at a time is connected; logging out forgets the key and the workspaces in that browser.
-- **Workspace codes.** The owner runs `smurg code` (or opens Settings in the app) and gives out eight letters.
+- **Workspace codes.** A new workspace has a code of eight letters; `smurg code` (or Settings in the app) shows it,
+  and makes one for an older workspace.
   People log in on the page, type them (the workspace's id works as well) and wait; the owner sees their name and
   email in the inbox and allows or refuses each. Nobody new comes in without that. `smurg code --new` ends the old
-  code, `--off` takes it away, and removing a member ends it too. A code needs 0.10.0 on the owner's computer; the
+  code, `--off` takes it away. A code needs 0.10.0 on the owner's computer; the
   other computers of the workspace may be older.
 - An invite link opens on the page as well: whoever has no smurg installed logs in there and joins.
 - For a relay of your own: `WEB_ORIGINS` (the dev relay: `--web-origin`) names the page that may use its login, and
@@ -35,6 +36,8 @@ at the tag `v0.7.0`.
   Whoever can log in as that person can do this, and so can the relay when the workspace has a code. `smurg settings
   --own-computers ask` (or `off`) on the owner's computer makes each new browser wait for the owner. The default stays
   open, like the default grant `agent`.
+- The relay decides which workspace a code leads to, while an invite link carries the fingerprint of the workspace's
+  key. To join with a computer, not a browser, prefer the link.
 - The page's code comes from its server each time it is opened, so a person who uses it trusts that server as well
   ([docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md), "The page in the browser").
 

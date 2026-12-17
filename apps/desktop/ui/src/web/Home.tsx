@@ -57,13 +57,9 @@ export function useWebJoins(): void {
   const ready = status !== null;
   useEffect(() => {
     if (!ready || asked === null) return;
-    pendingJoin.set(null);
+    // Only shown, for the person to confirm: any page can send a browser to such an address.
     homeOpen.set(true);
-    askToJoin(local, asked).then(
-      (id) => id && open(id),
-      (error: unknown) => notify(t('web.joinFailed', { message: explainError(error) }), 'error'),
-    );
-  }, [ready, asked, local, open, t]);
+  }, [ready, asked]);
 }
 
 export function Home() {
@@ -71,7 +67,9 @@ export function Home() {
   const t = useT();
   const open = useOpenWorkspace();
   const status = useStore(local.status);
-  const [code, setCode] = useState('');
+  const asked = useStore(pendingJoin);
+  const [typed, setTyped] = useState<string | null>(null);
+  const code = typed ?? asked ?? '';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const join = async (event: FormEvent): Promise<void> => {
@@ -80,7 +78,8 @@ export function Home() {
     setError(null);
     try {
       const id = await askToJoin(local, code);
-      setCode('');
+      pendingJoin.set(null);
+      setTyped(null);
       if (id) open(id);
     } catch (e) {
       setError(explainError(e));
@@ -102,8 +101,8 @@ export function Home() {
       <div className="onboard-card">
         <h2 className="section-title">{t('web.codeTitle')}</h2>
         <form className="form home-code" onSubmit={(e) => void join(e)}>
-          <Field label={t('web.codeLabel')} hint={t('web.codeHint')} error={error}>
-            {(id, d) => <TextInput id={id} aria-describedby={d} value={code} placeholder="ABCD-EFGH" autoFocus autoComplete="off" spellCheck={false} onChange={(e) => setCode(e.target.value)} />}
+          <Field label={t('web.codeLabel')} hint={asked !== null && typed === null ? t('web.codeFromLink') : t('web.codeHint')} error={error}>
+            {(id, d) => <TextInput id={id} aria-describedby={d} value={code} placeholder="ABCD-EFGH" autoFocus autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} />}
           </Field>
           <div>
             <Button variant="primary" type="submit" disabled={busy || code.trim() === ''}>

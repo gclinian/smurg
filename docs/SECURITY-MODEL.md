@@ -167,7 +167,8 @@ bytes of it as it does between computers and reads none of them. What is differe
 - **The browser's key is in the browser's storage** (`localStorage`), not in the system's key store. Someone who can
   use that browser profile can use smurg as you until the login ends (30 days). On a computer that is not yours, log
   out when you are done: that deletes the key and the list of workspaces. `smurg machine remove browser-…` on the
-  owner's machine takes one browser out of a workspace.
+  owner's machine takes one browser out of a workspace, but whoever still has that browser's login can come back with a new key: to
+  keep them out, remove the member, or set `--own-computers ask` on the owner's computer first.
 - **An account that was let in once needs no new approval for another browser.** The owner approved the person, so
   whoever can log in as that person, and the relay, which says who logged in, can bring a browser of their own into
   the workspace as that person, with that person's grants. An installed computer of a member still waits for the
@@ -219,13 +220,14 @@ send into it.
   workspace at once: `agent` with `mail: allow` unless that machine's owner closed it (`smurg grant --default
   --role viewer`). So an invite is a shell on the computers of every member who kept the default: give one only
   to people all of you would trust that much.
-- **The workspace's code** (`smurg code`, since 0.10.0; off until the owner makes one). Anyone who is logged in at the
+- **The workspace's code** (`smurg code`, since 0.10.0; a new workspace has one, `smurg code --off` takes it
+  away). Anyone who is logged in at the
   relay and has the code, or the workspace's id once there is a code, can ask to come in, and only ask: the owner's
   inbox shows the account's name and email, and nobody is added before the owner allows it. Look at the email, not
   only at the name, which people choose themselves. Allowing a person gives them the default grant of every machine, a
   shell by default, as an invite does. The relay keeps the invite link behind the code, secret included; that invite
   brings in no new person without the owner. An account that types 20 wrong codes waits up to 10
-  minutes. At most 8 people wait at once; `smurg code --new` ends a code that went too far.
+  minutes. At most 8 people wait at once, one place for each account; `smurg code --new` ends a code that went too far.
 - **A new member.** The joining machine proves who logged in (an identity token signed by the relay, bound to the
   machine's key). The owner's machine first answers with the workspace key and the current signed roster, and
   changes nothing yet. The joining machine checks the fingerprint of the workspace key against the link and the
@@ -271,6 +273,11 @@ send into it.
   an identity token that says a key of its own is a computer of your account ([above](#your-other-computers)).
   With `ask` on every computer of yours it cannot: that key waits for your word, and you would see a computer
   you do not know in `smurg computers`. With `off` there is nothing to ask.
+- **It decides which workspace a code leads to.** An invite link carries the fingerprint of the workspace's key; a
+  code does not, and the relay answers the link for it. A dishonest relay could answer with a workspace of its own,
+  and a computer that joins it (`smurg join <code>`) gives that workspace's members its default grant, a shell unless
+  you closed it. On a computer, join with the owner's invite link when that matters. A browser that joins gives nobody
+  anything.
 - It cannot join anyone new without the secret of a usable invite, which it never sees, except the one behind a
   workspace's code, with which it can only ask the owner. With that link it could also bring in a browser as
   an account that is a member already, since it says who logged in, while the owner's computer is set to

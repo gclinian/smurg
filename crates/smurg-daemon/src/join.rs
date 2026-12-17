@@ -683,8 +683,10 @@ impl Daemon {
             // who came with the workspace's code.
             let waiting = w.inbox.iter().any(|i| {
                 matches!(&i.item, StoredKind::MachineJoin { noise_key, user_id, .. }
-                    if noise_key == &p.key && user_id == &p.user_id)
+                    if user_id == &p.user_id && (noise_key == &p.key || !member))
             });
+            // (One question per new person, however many keys they come with: the others are in by
+            // their next try once the person is a member, and nobody fills the places alone.)
             if !waiting {
                 let pending = w
                     .inbox

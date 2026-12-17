@@ -257,8 +257,10 @@ dropped (and logged), never the whole list.
   types the code, or the workspace's id. A join with such an invite never adds anybody by itself: a new member
   too becomes a `machine_join` item in the owner's inbox (`new_member: true`), as a second machine does. The
   relay therefore holds a secret that brings in nobody new without the owner's word. There is at most one code per workspace; a
-  new one ends the old one, and `member.remove` ends it with every other invite. A workspace has no code until
-  the owner asks for one.
+  new one ends the old one. A workspace made while logged in gets its code at once, so that its id works on the page
+  without another step; one from before 0.10.0 has none until the owner asks for it. `member.remove` keeps the code,
+  which lets nobody back in by itself. One new person has one item in the inbox, however many keys they ask with.
+  An address that carries a code or a link only fills in the page's field: the person presses the button.
 - **A browser is a machine** (section 12a) with a key of its own. Its name is `browser-` and the first 8
   characters of its machine id; that name, checked against the id, is what marks it (`Machine::is_browser`), so
   the roster has no new field and a 0.9.5 machine reads it. People are let in, not browsers: a join by a browser

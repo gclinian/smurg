@@ -507,6 +507,15 @@ async fn a_browser_is_refused_or_comes_in_with_a_link() {
     let item = a
         .wait_inbox(|i| matches!(&i.item, InboxItemKind::MachineJoin { .. }))
         .await;
+    // Another browser of hers asks nothing more: one person is one question.
+    let mut c2 = browser(&r, "Carol").await;
+    assert!(!c2.call(join_start(&ws.to_string())).await.unwrap().joined);
+    let asked = a.api(InboxListParams::default()).await.unwrap().items;
+    let asked = asked
+        .iter()
+        .filter(|i| matches!(&i.item, InboxItemKind::MachineJoin { .. }))
+        .count();
+    assert_eq!(asked, 1);
     a.api(InboxAnswerParams {
         workspace: None,
         item: item.id,
@@ -577,7 +586,7 @@ async fn a_browser_is_refused_or_comes_in_with_a_link() {
         assert!(Instant::now() < deadline, "Dora's browser still shows it");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    drop((a, c, d, d2));
+    drop((a, c, c2, d, d2));
     r.shutdown().await;
 }
 
