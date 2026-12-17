@@ -40,6 +40,7 @@ winapi-util.workspace = true
 portable-pty.workspace = true
 rmp-serde.workspace = true
 smurg-relay-dev = { path = "../smurg-relay-dev" }
+smurg-web = { path = "../smurg-web" }
 tempfile.workspace = true
 tokio-tungstenite = { workspace = true, features = ["connect"] }
 futures-util.workspace = true

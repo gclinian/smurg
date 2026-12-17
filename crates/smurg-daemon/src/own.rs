@@ -23,8 +23,8 @@ use crate::room::{self, ACTOR_QUEUE, End, MAX_BACKOFF};
 use crate::server::{Inbound, Peer, serve_conn};
 use crate::state::{Computers, Decision, KnownComputer, json_bytes};
 use crate::{Daemon, lock, util};
-use serde::Deserialize;
 use smurg_proto::ErrorCode;
+use smurg_proto::check::{remote_line, tag_line};
 use smurg_proto::ids::{MachineId, UserId, WorkspaceId};
 use smurg_proto::local::{
     Auth, ComputerView, ComputersEvent, ComputersResult, Event, LOCAL_API, MAX_LINE_BYTES, OwnPolicy,
@@ -268,33 +268,6 @@ fn end_link(machine: &MachineId, l: Link, reason: &str) {
     }
 }
 
-/// A line from another computer's local API, marked with that computer: `{"via":"<machine id>",…`.
-fn tag_line(line: &str, machine: &MachineId) -> String {
-    let body = line.trim_end_matches(['\n', '\r']);
-    match body.strip_prefix('{') {
-        Some(rest) if rest.trim_start() != "}" => format!("{{\"via\":\"{machine}\",{rest}\n"),
-        _ => format!("{{\"via\":\"{machine}\"}}\n"),
-    }
-}
-
-/// A line that another computer's local API sent, made fit for a client of this daemon: `None`
-/// unless it is one JSON object that is an event (it has `event`) or a response (it has an `id`).
-/// The line is written anew from what was parsed, so it is one line whatever bytes came (a line
-/// break inside it would otherwise reach the client as a second line, one that does not say where
-/// it is from), and `via` is that computer whatever the line said. With it: the id of a response
-/// line (none for an event line), which the caller holds against the requests it sent there.
-fn remote_line(line: &str, machine: &MachineId) -> Option<(String, Option<RequestId>)> {
-    let mut obj: serde_json::Map<String, serde_json::Value> = serde_json::from_str(line).ok()?;
-    obj.insert("via".to_string(), serde_json::Value::String(machine.to_string()));
-    let id = match obj.contains_key("event") {
-        true => None,
-        false => Some(RequestId::deserialize(obj.get("id")?).ok()?),
-    };
-    let mut out = serde_json::to_string(&obj).ok()?;
-    out.push('\n');
-    Some((out, id))
-}
-
 /// Which computer the full list forgets for a new one: one that waits before one that is let in,
 /// one without a channel now before one with, the one not seen for the longest first. Never a
 /// blocked one: a block holds until its owner lifts it.
@@ -361,13 +334,7 @@ fn access_of(policy: OwnPolicy, decision: Option<Decision>) -> OwnAccess {
     }
 }
 
-/// The fingerprint of a computer's key, as the people compare it: the hex of the first 8 bytes of
-/// the machine id, in groups of four.
-pub(crate) fn fingerprint(machine: &MachineId) -> String {
-    let hex = machine.to_string();
-    let head: Vec<&str> = (0..4).filter_map(|i| hex.get(i * 4..i * 4 + 4)).collect();
-    head.join("-")
-}
+pub(crate) use smurg_proto::check::fingerprint;
 
 impl Daemon {
     // --- the room ------------------------------------------------------------------------------------

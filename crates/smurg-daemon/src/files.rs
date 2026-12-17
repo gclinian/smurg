@@ -1267,9 +1267,7 @@ pub(crate) fn clean_entries(
     entries
         .into_iter()
         .filter(|e| {
-            let ok = e.path.len() <= 4096
-                && smurg_proto::types::is_clean_line(&e.path, 4096)
-                && smurg_proto::types::validate_rel_path(&e.path).is_ok();
+            let ok = smurg_proto::check::entry_ok(e);
             if !ok {
                 eprintln!("smurg daemon: dropped a file entry of {peer} with a bad name");
             }

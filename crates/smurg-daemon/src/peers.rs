@@ -188,14 +188,7 @@ impl PeerHandle {
     }
 }
 
-/// A peer's text in an error, cut to a sane length.
-pub(crate) fn clip(s: &str) -> String {
-    let mut s: String = s.chars().filter(|c| !c.is_control()).take(300).collect();
-    if s.is_empty() {
-        s.push_str("(no message)");
-    }
-    s
-}
+pub(crate) use smurg_proto::check::clip;
 
 /// A token bucket.
 pub(crate) struct Bucket {
@@ -1137,7 +1130,7 @@ fn permanent(code: ErrorCode) -> bool {
 pub(crate) fn clean_sessions(peer: MachineId, list: Vec<SessionInfo>) -> Vec<SessionInfo> {
     list.into_iter()
         .filter(|s| {
-            let ok = s.machine == peer && s.check().is_ok();
+            let ok = smurg_proto::check::session_ok(&peer, s);
             if !ok {
                 eprintln!(
                     "smurg daemon: dropped a session entry of {peer} with a bad name, title, folder or branch"
