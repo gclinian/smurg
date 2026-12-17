@@ -39,9 +39,9 @@ export function isInviteLink(text: string): boolean {
   return !!fragment.get('k') && !!fragment.get('s');
 }
 
-/** Every machine of the roster with its member. */
+/** Every computer of the roster with its member (not the browsers: nothing runs on those). */
 export function machinesOf(members: readonly MemberView[]): { member: MemberView; machine: MachineView }[] {
-  return members.flatMap((member) => member.machines.map((machine) => ({ member, machine })));
+  return members.flatMap((member) => member.machines.filter((machine) => !machine.browser).map((machine) => ({ member, machine })));
 }
 
 export function findMachine(members: readonly MemberView[], id: MachineId): { member: MemberView; machine: MachineView } | null {

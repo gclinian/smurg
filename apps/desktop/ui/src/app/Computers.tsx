@@ -13,7 +13,8 @@ import { confirmAction } from '../ui/confirm.tsx';
 import { formatAgo } from '../ui/format.ts';
 import { Icon } from '../ui/icons.tsx';
 import { Button, OnlineGlyph, Select } from '../ui/kit.tsx';
-import { useApp } from './context.tsx';
+import { homeOpen } from '../web/home-state.ts';
+import { useApp, useWeb } from './context.tsx';
 
 const selectComputers = memo(computersOf);
 
@@ -71,6 +72,7 @@ const optionValue = (machine: MachineId | null, workspace: WorkspaceId | null): 
  */
 export function ComputerPicker() {
   const { local, model, machine, views } = useApp();
+  const { web } = useWeb();
   const t = useT();
   const computers = useComputers();
   const nameOf = useShownNames();
@@ -94,6 +96,8 @@ export function ComputerPicker() {
   const localName = localStatus?.machine_name ?? '';
   return (
     <Select aria-label={t('computers.pickerLabel')} className="computer-picker" value={current} onChange={(e) => choose(e.target.value)} title={workspace?.folder}>
+      {/* A browser that is in no workspace itself has nothing to list here. */}
+      {(!web || localWorkspaces.length > 0 || machine === null) && (
       <optgroup label={t('computers.groupThis', { name: localName })}>
         {localWorkspaces.map((w) => (
           <option key={w.id} value={optionValue(null, w.id)}>
@@ -102,6 +106,7 @@ export function ComputerPicker() {
         ))}
         {localWorkspaces.length === 0 && <option value={optionValue(null, null)}>{t('sidebar.noWorkspace')}</option>}
       </optgroup>
+      )}
       {computers.map((c) => {
         const closed = closedReason(c) !== null;
         // The computer shown lists its workspaces itself (newer than what it last told this computer).
@@ -144,6 +149,7 @@ export function ComputerPicker() {
 /** In the top bar while another computer is shown: its name, always, and the way back. */
 export function ViewedComputer() {
   const { machine, views } = useApp();
+  const { web } = useWeb();
   const t = useT();
   const name = useViewedName();
   if (machine === null || name === null) return null;
@@ -151,9 +157,12 @@ export function ViewedComputer() {
     <div className="viewed-computer" role="status" title={t('computers.onHint', { name })}>
       <Icon name="laptop" size={14} />
       <strong>{t('computers.on', { name })}</strong>
-      <Button size="sm" onClick={() => views.back()}>
-        {t('computers.back')}
-      </Button>
+      {/* The hosted page has its home button for this. */}
+      {!web && (
+        <Button size="sm" onClick={() => views.back()}>
+          {t('computers.back')}
+        </Button>
+      )}
     </div>
   );
 }
@@ -241,7 +250,13 @@ export function SeenText({ computer }: { computer: ComputerView }) {
  * computer comes to be listed. Only on this computer's own welcome page.
  */
 export function OtherComputersCard() {
-  const { local, views } = useApp();
+  const { local, views: all } = useApp();
+  const views = {
+    open: (machine: MachineId, workspace?: WorkspaceId): void => {
+      homeOpen.set(false);
+      all.open(machine, workspace);
+    },
+  };
   const t = useT();
   const computers = useComputers();
   const nameOf = useShownNames();

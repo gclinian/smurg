@@ -47,7 +47,7 @@ function NewSessionForm({ initialMachine, onClose }: { initialMachine: MachineId
   const thisMachine = useStore(model.status, (s) => s?.machine_id ?? null);
   const status = useStore(model.status);
   const targets = machinesOf(members).filter(({ machine }) => machine.online && roleOn(members, thisMachine, machine.machine_id) === 'agent');
-  const [machine, setMachine] = useState<MachineId>(initialMachine ?? thisMachine ?? targets[0]?.machine.machine_id ?? '');
+  const [machine, setMachine] = useState<MachineId>(initialMachine ?? targets.find(({ machine: m }) => m.machine_id === thisMachine)?.machine.machine_id ?? targets[0]?.machine.machine_id ?? '');
   const machineSessions = useStore(model.sessions, (all) => all[machine]);
   // The agents offered: this computer's (its status says which it found); another machine's are not known here, so
   // all three when this daemon can ask for them (that machine says so when it lacks one), else only Claude Code.

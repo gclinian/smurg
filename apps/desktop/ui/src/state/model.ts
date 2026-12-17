@@ -282,7 +282,7 @@ export class AppModel {
   async refreshAllSessions(): Promise<void> {
     const me = this.thisMachine();
     const machines = new Set<MachineId>(me ? [me] : []);
-    for (const member of this.roster.get().members) for (const m of member.machines) if (m.online) machines.add(m.machine_id);
+    for (const member of this.roster.get().members) for (const m of member.machines) if (m.online && !m.browser) machines.add(m.machine_id);
     await Promise.all([...machines].map((m) => this.refreshSessions(m)));
   }
 
@@ -368,7 +368,7 @@ export class AppModel {
         // The relay connection of this machine (WorkspaceInfo.online) is in `status`, which no event carries.
         void this.refreshStatus();
         for (const member of event.data.members) {
-          for (const m of member.machines) if (m.online && !before.has(m.machine_id) && m.machine_id !== this.thisMachine()) void this.refreshSessions(m.machine_id);
+          for (const m of member.machines) if (m.online && !m.browser && !before.has(m.machine_id) && m.machine_id !== this.thisMachine()) void this.refreshSessions(m.machine_id);
         }
         return;
       }

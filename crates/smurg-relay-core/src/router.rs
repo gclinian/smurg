@@ -550,14 +550,13 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
     }
 
     /// Lets the page of the web app read the answer (it was sent with the browser's login).
-    fn for_web(&self, r: Response, web: Option<&str>) -> Response {
-        match web {
-            Some(o) if r.header_value("access-control-allow-origin").is_none() => r
-                .with_header("access-control-allow-origin", o)
-                .with_header("access-control-allow-credentials", "true")
-                .with_header("vary", "Origin"),
-            _ => r,
-        }
+    fn for_web(&self, mut r: Response, web: Option<&str>) -> Response {
+        let Some(o) = web else { return r };
+        // A browser takes no `*` (the keys have it) for a request with its login.
+        r.headers.retain(|(n, _)| n != "access-control-allow-origin");
+        r.with_header("access-control-allow-origin", o)
+            .with_header("access-control-allow-credentials", "true")
+            .with_header("vary", "Origin")
     }
 
     async fn route(&self, req: &Request) -> Result<Response, Response> {
@@ -811,7 +810,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
     // Device login, the browser side
 
     fn login_page(&self, return_to: &str, status: u16, error: Option<&str>) -> Response {
-        Response::html(
+        let page = Response::html(
             status,
             pages::login(
                 return_to,
@@ -819,7 +818,11 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                 self.config.dev_login,
                 error,
             ),
-        )
+        );
+        // The form's answer goes on to the web app, which a browser allows only when the page names it.
+        let origins = &self.config.web_origins;
+        let web = origins.iter().find(|o| return_to.starts_with(o.as_str()));
+        web.map_or(page.clone(), |o| page.with_form_target(o))
     }
 
     async fn wrong_code_limits(&self, account: &Account, ip: &str) -> Result<Option<u64>, Response> {

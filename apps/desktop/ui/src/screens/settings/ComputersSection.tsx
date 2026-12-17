@@ -5,7 +5,7 @@ import { useId, useState } from 'react';
 import type { ComputerView, OwnAccess, OwnPolicy } from '../../api/generated/index.ts';
 import { explainError } from '../../api/refusals.ts';
 import { SeenText, useComputers } from '../../app/Computers.tsx';
-import { useApp } from '../../app/context.tsx';
+import { useApp, useWeb } from '../../app/context.tsx';
 import { useT, type Key } from '../../i18n/i18n.ts';
 import { fingerprint } from '../../state/computers.ts';
 import { hasComputers } from '../../state/model.ts';
@@ -36,6 +36,7 @@ const LETS_YOU: Record<OwnAccess, Key> = {
 
 export function ComputersSection() {
   const { local } = useApp();
+  const { web } = useWeb();
   const t = useT();
   const status = useStore(local.status);
   const computers = useComputers();
@@ -66,7 +67,7 @@ export function ComputersSection() {
   return (
     <section aria-labelledby="computers-title">
       <h3 id="computers-title" className="section-title">
-        {t('computers.thisTitle')}
+        {web ? t('web.thisBrowser') : t('computers.thisTitle')}
       </h3>
       <dl className="facts">
         <dt>{t('computers.name')}</dt>
@@ -75,6 +76,7 @@ export function ComputersSection() {
         <dd className="mono">{fingerprint(status.machine_id)}</dd>
       </dl>
       <p className="field-hint">{t('computers.fingerprintHint')}</p>
+      {!web && (
       <fieldset className="choice-group computers-policy">
         <legend>{t('computers.policyTitle', { name: machineName })}</legend>
         {POLICIES.map((p) => (
@@ -85,7 +87,8 @@ export function ComputersSection() {
           </label>
         ))}
       </fieldset>
-      <h4 className="field-label computers-list-title">{t('computers.listTitle')}</h4>
+      )}
+      <h4 className="field-label computers-list-title">{web ? t('computers.otherTitle') : t('computers.listTitle')}</h4>
       {!status.computers_online && (
         <p className="panel-note">
           {t('computers.relayOffline')} {status.computers_error && <span className="banner-detail">{status.computers_error}</span>}
@@ -106,6 +109,7 @@ export function ComputersSection() {
 
 function ComputerRow({ computer: c }: { computer: ComputerView }) {
   const { local } = useApp();
+  const { web } = useWeb();
   const t = useT();
   const [busy, setBusy] = useState(false);
   const access = ACCESS[c.access];
@@ -132,10 +136,14 @@ function ComputerRow({ computer: c }: { computer: ComputerView }) {
         <span className="mono muted">{c.fingerprint}</span>
       </div>
       <dl className="facts computer-facts">
-        <dt>{t('computers.mayHereLabel')}</dt>
-        <dd>
-          <Badge tone={access.tone}>{t(access.key)}</Badge>
-        </dd>
+        {!web && (
+          <>
+            <dt>{t('computers.mayHereLabel')}</dt>
+            <dd>
+              <Badge tone={access.tone}>{t(access.key)}</Badge>
+            </dd>
+          </>
+        )}
         <dt>{t('computers.letsYouLabel')}</dt>
         <dd>{c.lets_you ? t(LETS_YOU[c.lets_you]) : t('computers.letsUnknown')}</dd>
         {(c.workspaces ?? []).length > 0 && (
@@ -151,7 +159,7 @@ function ComputerRow({ computer: c }: { computer: ComputerView }) {
             {t('computers.allow')}
           </Button>
         )}
-        {c.access !== 'blocked' && (
+        {!web && c.access !== 'blocked' && (
           <Button size="sm" variant="ghost" disabled={busy} aria-label={t('computers.blockLabel', { name: c.name })} onClick={() => void act(false)}>
             {t('computers.block')}
           </Button>

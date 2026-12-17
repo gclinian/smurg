@@ -1,7 +1,8 @@
-// The one door to the daemon's local API (DESIGN.md sections 11 and 12). Three implementations:
+// The one door to the daemon's local API (DESIGN.md sections 11 and 12). Four implementations:
 //  - TauriTransport: the desktop shell (`invoke('request')` + events); the shell adds the request id and the
 //    owner auth, so the token never enters the webview;
 //  - WsTransport: the daemon's `--ui-bridge` WebSocket (development, tests), exactly the socket's envelope;
+//  - WebTransport (src/web/): the hosted page, a machine of its own with the core in WebAssembly;
 //  - MockTransport: an in-memory fake daemon (unit tests, `pnpm dev:mock`).
 // And one that sits on top of them: ViaTransport (via-transport.ts), the local API of another computer of the
 // owner's account, reached through this computer's daemon (requests with `via`).
@@ -22,7 +23,7 @@ export type ConnectionState =
   /** The Tauri shell found no `smurg` 0.8 to start (none, or only other versions such as a 0.7 on PATH). */
   | { readonly state: 'no_smurg'; readonly message?: string; readonly rejected?: readonly { readonly path: string; readonly version: string }[] };
 
-export type TransportKind = 'tauri' | 'ws' | 'mock';
+export type TransportKind = 'tauri' | 'ws' | 'web' | 'mock';
 
 /** Whether a newer smurg release exists (the desktop shell's `check_update`). */
 export interface UpdateInfo {

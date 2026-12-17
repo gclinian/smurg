@@ -402,31 +402,37 @@ impl Node {
         s.room.stop(&mut self.cx);
         self.dirty = true;
         let Some(rid) = rid else { return };
-        let r = WorkspaceRemoveResult {
-            workspace: ws,
-            name: s.roster.name.clone(),
+        let roster = match (was_out, told) {
+            (true, _) => RosterOutcome::WasOut,
+            (false, true) => RosterOutcome::Left,
+            (false, false) => RosterOutcome::OwnerNotTold,
+        };
+        let r = self.removed(ws, s.roster.name.clone(), roster);
+        self.cx.respond(rid, Ok(r));
+    }
+
+    fn removed(&self, workspace: WorkspaceId, name: String, roster: RosterOutcome) -> WorkspaceRemoveResult {
+        WorkspaceRemoveResult {
+            workspace,
+            name,
             folder: String::new(),
             machine: self.cx.me,
-            roster: match (was_out, told) {
-                (true, _) => RosterOutcome::WasOut,
-                (false, true) => RosterOutcome::Left,
-                (false, false) => RosterOutcome::OwnerNotTold,
-            },
+            roster,
             told: 0,
             not_told: 0,
             ended_sessions: Vec::new(),
             left_sessions: Vec::new(),
-        };
-        self.cx.respond(rid, Ok(r));
+        }
     }
 
     fn leave(&mut self, rid: RequestId, ws: WorkspaceId) {
-        if self.joins.contains_key(&ws) {
+        let asked = self.joins.get(&ws).map(|j| j.view.name.clone());
+        if let Some(name) = asked {
             self.join_cancel(ws);
             if !self.spaces.contains_key(&ws) {
-                // Nothing but the asking to take back: answered like a workspace that was never entered.
-                let e = err(ErrorCode::NotFound, "this browser no longer asks to join");
-                return self.cx.respond::<()>(rid, Err(e));
+                // Nothing but the asking to take back.
+                let r = self.removed(ws, name, RosterOutcome::WasOut);
+                return self.cx.respond(rid, Ok(r));
             }
         }
         let Some(s) = self.spaces.get_mut(&ws) else {

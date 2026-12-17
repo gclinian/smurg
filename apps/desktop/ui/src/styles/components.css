@@ -2342,3 +2342,58 @@
     max-width: 100%;
   }
 }
+
+/* ---- the hosted page ------------------------------------------------------------------------------------ */
+.front {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: var(--space-4);
+  max-width: 420px;
+  min-height: 80vh;
+  margin: 0 auto;
+  padding: var(--space-5);
+}
+
+.front h1,
+.front p {
+  margin: 0;
+}
+
+.front-brand {
+  width: auto;
+  font-size: 18px;
+}
+
+.home {
+  max-width: 720px;
+}
+
+.home-code .input {
+  max-width: 280px;
+  font-family: var(--font-mono);
+  font-size: var(--text-lg);
+}
+
+.home-joins {
+  margin-top: var(--space-4);
+}
+
+.home-join-state {
+  flex: 1;
+  min-width: 0;
+}
+
+.home-connect > summary {
+  margin: 0;
+  cursor: pointer;
+}
+
+.home-connect[open] > summary {
+  margin-bottom: var(--space-3);
+}
+
+.code-section {
+  margin-bottom: var(--space-5);
+}

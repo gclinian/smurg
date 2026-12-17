@@ -42,14 +42,14 @@ export async function freePort(): Promise<number> {
   });
 }
 
-interface Started {
+export interface Started {
   readonly name: string;
   readonly proc: ChildProcess;
   readonly exited: Promise<void>;
 }
 
 /** Starts a program with its output in `log`; remembers its pid. */
-function startProcess(name: string, command: string, args: string[], env: NodeJS.ProcessEnv, log: string): Started {
+export function startProcess(name: string, command: string, args: string[], env: NodeJS.ProcessEnv, log: string): Started {
   const fd = openSync(log, 'a');
   const proc = spawn(command, args, { env, stdio: ['ignore', fd, fd], cwd: REPO });
   closeSync(fd);
@@ -58,7 +58,7 @@ function startProcess(name: string, command: string, args: string[], env: NodeJS
 }
 
 /** SIGTERM to that pid, SIGKILL to the same pid when it has not exited after `graceMs`. */
-async function stopProcess(p: Started, graceMs = 10_000): Promise<void> {
+export async function stopProcess(p: Started, graceMs = 10_000): Promise<void> {
   if (p.proc.exitCode !== null || p.proc.signalCode !== null) return;
   p.proc.kill('SIGTERM');
   const done = await Promise.race([p.exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), graceMs))]);
@@ -74,7 +74,7 @@ async function stopProcess(p: Started, graceMs = 10_000): Promise<void> {
  * another member), and a `CLAUDE_PID` names a Claude Code's link file, so a test run started from a Claude Code
  * terminal must not pass them on.
  */
-function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+export function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (key.startsWith('SMURG_') || key === 'CLAUDECODE' || key === 'CLAUDE_PID' || key.startsWith('CLAUDE_CODE_') || value === undefined) continue;
@@ -178,15 +178,20 @@ const TYPES: Record<string, string> = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.ttf': 'font/ttf',
+  '.wasm': 'application/wasm',
 };
 
-/** A static server for the built interface (what the Tauri shell embeds), on 127.0.0.1. */
-async function serveUi(port: number): Promise<Server> {
+/**
+ * A static server for the built interface (what the Tauri shell embeds), on 127.0.0.1. `fallback`: an address without
+ * a file is the page itself, as the hosted page's Worker answers (`/join/…`).
+ */
+export async function serveUi(port: number, dist = UI_DIST, fallback = false): Promise<Server> {
   const server = createServer((req, res) => {
     const path = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname);
     const rel = normalize(path === '/' ? '/index.html' : path);
-    const file = join(UI_DIST, rel);
-    if (!file.startsWith(UI_DIST) || !existsSync(file)) {
+    const asked = join(dist, rel);
+    const file = fallback && !existsSync(asked) ? join(dist, 'index.html') : asked;
+    if (!file.startsWith(dist) || !existsSync(file)) {
       res.writeHead(404).end('not found');
       return;
     }

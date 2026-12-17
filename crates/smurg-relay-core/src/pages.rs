@@ -44,7 +44,11 @@ pub fn join(workspace: &str) -> String {
 
 /// The login choice in front of `/device` (Google and/or the dev form).
 pub fn login(return_to: &str, google: bool, dev: bool, error: Option<&str>) -> String {
-    let mut body = String::from("<p>Log in to connect the smurg app on your device.</p>");
+    // A whole address is the web app's; a path is a page here, for a computer that logs in.
+    let mut body = String::from(match return_to.starts_with('/') {
+        true => "<p>Log in to connect smurg on your computer.</p>",
+        false => "",
+    });
     if let Some(err) = error {
         body.push_str(&format!("<p class=\"err\">{}</p>", e(err)));
     }

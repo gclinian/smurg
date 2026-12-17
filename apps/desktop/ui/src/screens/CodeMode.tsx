@@ -5,7 +5,7 @@ import { findMachine, machinesOf, roleOn } from '../api/adapters.ts';
 import type { FileEntry, FileRef, MachineId, WorktreeInfo } from '../api/generated/index.ts';
 import { explainError } from '../api/refusals.ts';
 import { toTransportError } from '../api/transport.ts';
-import { useApp } from '../app/context.tsx';
+import { useApp, useWeb } from '../app/context.tsx';
 import { matchShortcut, shortcutText } from '../app/shortcuts.ts';
 import { EditorPane } from '../editor/EditorPane.tsx';
 import { canWriteFiles } from '../editor/rights.ts';
@@ -50,7 +50,10 @@ export function CodeMode() {
   const members = useStore(model.roster, (r) => r.members);
   const thisMachine = useStore(model.status, (s) => s?.machine_id ?? null);
   const chosen = useStore(ui, (s) => s.codeMachine);
-  const machine = chosen ?? thisMachine;
+  const { browser } = useWeb();
+  // A browser has no files of its own: the first computer that is there.
+  const first = browser ? (machinesOf(members).find(({ machine: m }) => m.online)?.machine.machine_id ?? null) : thisMachine;
+  const machine = chosen ?? first;
   const machines = machinesOf(members).filter(({ machine: m }) => m.online || m.machine_id === machine);
   const codeState = codeStateOf(model);
   const kept = useStore(codeState);

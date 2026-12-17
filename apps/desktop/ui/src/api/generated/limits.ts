@@ -18,5 +18,7 @@ export const API_AGENTS = 4;
 export const API_SHARED = 5;
 /** The `status.api` from which a daemon has `workspace.remove`, and `session.close` with `workspace` and `machine` that also removes an ended session from the list. */
 export const API_REMOVE = 6;
+/** `status.api` of a daemon with the workspace's code (`code.*`). */
+export const API_CODE = 7;
 /** The longest prompt `session.prompt` takes, in bytes of UTF-8. */
 export const PROMPT_MAX_BYTES = 16384;

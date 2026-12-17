@@ -144,6 +144,16 @@ impl Response {
         }
     }
 
+    /// Lets the forms of an HTML page lead to another origin as well.
+    pub fn with_form_target(mut self, origin: &str) -> Self {
+        for (n, v) in &mut self.headers {
+            if n == "content-security-policy" {
+                *v = v.replace("form-action 'self'", &format!("form-action 'self' {origin}"));
+            }
+        }
+        self
+    }
+
     /// A redirect (`303 See Other` after a form post or a login, `302` to the identity provider).
     pub fn redirect(status: u16, location: &str) -> Self {
         Response {

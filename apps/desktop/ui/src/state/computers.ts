@@ -64,6 +64,8 @@ function writeViewed(machine: MachineId | null): void {
 }
 
 export interface ComputerViewsOptions {
+  /** The hosted page: its computers come in after the first status, so it waits for the remembered one. */
+  readonly patient?: boolean;
   /** Makes the transport of another computer (tests shorten its waits). */
   readonly via?: (host: HostTransport, machine: MachineId) => ViaTransport;
 }
@@ -73,6 +75,7 @@ export class ComputerViews {
   readonly local: AppModel;
   readonly current: Store<ComputerViewState>;
   private readonly host: HostTransport | null;
+  private readonly patient: boolean;
   private readonly makeVia: (host: HostTransport, machine: MachineId) => ViaTransport;
   /** The computer the window showed when the app was last closed, until it is opened or given up. */
   private remembered: MachineId | null;
@@ -82,6 +85,7 @@ export class ComputerViews {
   constructor(local: AppModel, host: HostTransport | null, options: ComputerViewsOptions = {}) {
     this.local = local;
     this.host = host;
+    this.patient = options.patient ?? false;
     this.makeVia = options.via ?? ((h, machine) => new ViaTransport(h, machine));
     this.current = createStore<ComputerViewState>({ machine: null, model: local, ui: createUiStore() });
     this.remembered = readViewed();
@@ -100,6 +104,7 @@ export class ComputerViews {
       const status = this.local.status.get();
       if (status === null || this.remembered === null) return;
       const machine = this.remembered;
+      if (this.patient && !canOpen(status, machine)) return;
       this.remembered = null;
       this.unwatch?.();
       this.unwatch = null;

@@ -263,31 +263,32 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
     }
     case 'machine_join': {
       const vars = { name: k.name, email: k.email, machine: k.machine_name };
+      const person = k.new_member === true;
       return (
-        <article className="card card-attn" aria-label={t('inbox.machineJoinTitle', vars)}>
+        <article className="card card-attn" aria-label={person ? t('inbox.personJoinTitle', vars) : t('inbox.machineJoinTitle', vars)}>
           <header className="card-head">
-            <Badge tone="warn">{t('inbox.kindMachineJoin')}</Badge>
+            <Badge tone="warn">{person ? t('inbox.kindPersonJoin') : t('inbox.kindMachineJoin')}</Badge>
             {when}
           </header>
-          <p className="card-lead">{k.user_id === me ? t('inbox.machineJoinYou', vars) : t('inbox.machineJoinLead', vars)}</p>
+          <p className="card-lead">{person ? t('inbox.personJoinLead', vars) : k.user_id === me ? t('inbox.machineJoinYou', vars) : t('inbox.machineJoinLead', vars)}</p>
           <dl className="facts card-facts">
             <dt>{t('inbox.machineJoinKey')}</dt>
             <dd>
               <code className="mono card-fingerprint">{k.key_fingerprint}</code>
             </dd>
           </dl>
-          <p className="card-meta">{t('inbox.machineJoinKeyHint')}</p>
+          {!person && <p className="card-meta">{t('inbox.machineJoinKeyHint')}</p>}
           <p className="card-meta">{t('inbox.machineJoinVia', { via: k.via })}</p>
-          <p className="card-text-plain">{t('inbox.machineJoinMeaning', vars)}</p>
+          <p className="card-text-plain">{person ? t('inbox.personJoinMeaning', vars) : t('inbox.machineJoinMeaning', vars)}</p>
           <div className="card-actions">
             <Button variant="primary" size="sm" disabled={busy} onClick={() => void answer('allow')}>
-              {t('inbox.allowOnce')}
+              {person ? t('computers.allow') : t('inbox.allowOnce')}
             </Button>
             <Button variant="danger" size="sm" disabled={busy} onClick={() => void answer('deny')}>
               {t('inbox.deny')}
             </Button>
           </div>
-          <p className="card-note">{t('inbox.machineJoinDenyNote', vars)}</p>
+          <p className="card-note">{person ? t('inbox.personJoinDenyNote', vars) : t('inbox.machineJoinDenyNote', vars)}</p>
         </article>
       );
     }

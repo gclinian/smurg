@@ -1202,6 +1202,10 @@ fn only_the_web_app_may_use_the_browsers_login() {
     assert_eq!(T::json(&me)["email"], "ada@x.test");
     assert_eq!(me.header_value("access-control-allow-origin"), Some(WEB));
     assert_eq!(me.header_value("access-control-allow-credentials"), Some("true"));
+    let keys = t.send(Request::new("GET", smurg_proto::relay::paths::JWKS).header("origin", WEB));
+    assert_eq!(keys.header_value("access-control-allow-origin"), Some(WEB));
+    let keys = t.send(Request::new("GET", smurg_proto::relay::paths::JWKS));
+    assert_eq!(keys.header_value("access-control-allow-origin"), Some("*"));
     // Another site, no origin at all, and the room socket of another site: the cookie counts for nothing.
     for origin in [
         "http://evil.test",
@@ -1261,6 +1265,8 @@ fn a_login_returns_to_the_web_app_and_nowhere_else() {
     ));
     assert_eq!(page.status, 200);
     assert!(page.text().contains("http://web.test/join/x"));
+    let csp = page.header_value("content-security-policy").unwrap();
+    assert!(csp.contains("form-action 'self' http://web.test;"), "{csp}");
     let form = |to: &str| {
         t.send(
             Request::new("POST", "/auth/dev")

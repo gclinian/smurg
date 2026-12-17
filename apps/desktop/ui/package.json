@@ -8,7 +8,9 @@
   "scripts": {
     "dev": "vite",
     "dev:mock": "vite --mode mock",
+    "dev:web": "node ../../../scripts/build-web-core.mjs && vite --mode web",
     "build": "vite build",
+    "build:web": "node ../../../scripts/build-web-core.mjs && vite build --mode web",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "tauri": "TAURI_FRONTEND_PATH=. TAURI_APP_PATH=../src-tauri tauri"

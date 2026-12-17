@@ -19,7 +19,9 @@ import { TerminalArea } from '../screens/TerminalArea.tsx';
 import { examplePath } from '../ui/format.ts';
 import { Icon, type IconName } from '../ui/icons.tsx';
 import { Button, Field, IconButton, TextInput, cx, useInterval } from '../ui/kit.tsx';
-import { useApp } from './context.tsx';
+import { useApp, useWeb } from './context.tsx';
+import { Home, useWebJoins } from '../web/Home.tsx';
+import { homeOpen } from '../web/home-state.ts';
 import { LinkBanner, OtherComputersCard, ViewedComputer, WaitingComputerBanner } from './Computers.tsx';
 import { DaemonBanner, UpdateBanner, useUpdateCheck } from './UpdateBanner.tsx';
 import { returnKeyboard } from '../terminal/keyboard.ts';
@@ -35,6 +37,9 @@ export function App() {
   const load = useStore(model.load);
   const workspaceId = useStore(model.workspaceId);
   const status = useStore(model.status);
+
+  const { web, browser } = useWeb();
+  const home = useStore(homeOpen);
 
   useShortcuts();
   useDeepLinks();
@@ -86,8 +91,13 @@ export function App() {
         <UpdateBanner />
         <DaemonBanner />
         <WaitingComputerBanner />
+        {web && <WebJoins />}
       </div>
-      {onboarding ? (
+      {web && view !== 'settings' && load.state !== 'idle' && (home || (browser && status !== null && workspaceId === null)) ? (
+        <main className="onboarding" id="main">
+          <Home />
+        </main>
+      ) : onboarding ? (
         view === 'settings' ? (
           // Without a workspace: the account, the language and look, and joining one (Settings shows only those).
           <main className="main main-full" id="main" aria-label={t('app.main')}>
@@ -122,18 +132,30 @@ export function App() {
   );
 }
 
+/** The joins the hosted page waits for (nothing to show: the home page lists them). */
+function WebJoins() {
+  useWebJoins();
+  return null;
+}
+
 function TopBar() {
   const { model, ui } = useApp();
   const t = useT();
   const view = useStore(ui, (s) => s.view);
   const drawer = useStore(ui, (s) => s.drawer);
   const inboxCount = useStore(model.inbox, (items) => items.length);
-  const noWorkspace = useNoWorkspace();
-  const setView = (next: MainView): void => ui.set((s) => ({ ...s, view: next }));
+  const none = useNoWorkspace();
+  const { web, browser } = useWeb();
+  const home = useStore(homeOpen);
+  const noWorkspace = none || (web && home);
+  const setView = (next: MainView): void => {
+    homeOpen.set(false);
+    ui.set((s) => ({ ...s, view: next }));
+  };
   // Without a workspace there is nothing to show in code mode or the panels: they say why instead of doing nothing.
   // `terminals` is the welcome page then, and Settings has what needs no workspace.
   const views: { id: MainView; label: string; icon: IconName; key: string; needsWorkspace: boolean }[] = [
-    { id: 'terminals', label: noWorkspace ? t('view.welcome') : t('view.terminals'), icon: 'terminal', key: 'KeyT', needsWorkspace: false },
+    { id: 'terminals', label: none ? t('view.welcome') : t('view.terminals'), icon: 'terminal', key: 'KeyT', needsWorkspace: false },
     { id: 'code', label: t('view.code'), icon: 'code', key: 'KeyE', needsWorkspace: true },
     { id: 'settings', label: t('view.settings'), icon: 'settings', key: 'Comma', needsWorkspace: false },
   ];
@@ -142,7 +164,11 @@ function TopBar() {
     { id: 'mail', label: t('view.mail'), icon: 'mail', key: 'KeyM' },
     { id: 'tasks', label: t('view.tasks'), icon: 'tasks', key: 'KeyK' },
   ];
-  const off = (needsWorkspace: boolean): boolean => noWorkspace && needsWorkspace;
+  const off = (needsWorkspace: boolean): boolean => none && needsWorkspace;
+  const goHome = (): void => {
+    homeOpen.set(true);
+    ui.set((s) => ({ ...s, view: 'terminals', drawer: null }));
+  };
   return (
     <header className="topbar">
       <a className="skip" href="#main">
@@ -153,12 +179,18 @@ function TopBar() {
         smurg
       </span>
       <nav className="views" aria-label={t('app.views')}>
-        {views.map((v) => (
+        {web && (
+          <button type="button" className={cx('view-btn', view !== 'settings' && (home || (browser && none)) && 'view-on')} onClick={goHome}>
+            <Icon name="laptop" />
+            <span>{t('web.home')}</span>
+          </button>
+        )}
+        {(web && none && browser ? views.filter((v) => v.id === 'settings') : views).map((v) => (
           <button
             key={v.id}
             type="button"
-            className={cx('view-btn', view === v.id && !off(v.needsWorkspace) && 'view-on', off(v.needsWorkspace) && 'view-off')}
-            aria-current={view === v.id && !off(v.needsWorkspace) ? 'page' : undefined}
+            className={cx('view-btn', view === v.id && !off(v.needsWorkspace) && !(home && v.id !== 'settings') && 'view-on', off(v.needsWorkspace) && 'view-off')}
+            aria-current={view === v.id && !off(v.needsWorkspace) && !(home && v.id !== 'settings') ? 'page' : undefined}
             aria-disabled={off(v.needsWorkspace) || undefined}
             onClick={() => !off(v.needsWorkspace) && setView(v.id)}
             title={off(v.needsWorkspace) ? t('view.needsWorkspace', { what: v.label }) : `${v.label} (${shortcutText(v.key)})`}
@@ -170,8 +202,9 @@ function TopBar() {
       </nav>
       <ViewedComputer />
       <span className="topbar-gap" />
+      {/* A browser has no inbox, mail or tasks of its own: they are on the person's computer. */}
       <div className="drawer-toggles" role="group" aria-label={t('app.drawers')}>
-        {drawers.map((d) => (
+        {(browser ? [] : drawers).map((d) => (
           <button
             key={d.id}
             type="button"
@@ -210,6 +243,25 @@ function useNoWorkspace(): boolean {
  * the relay (the sidebar's Online/Offline), and it is there before any login.
  */
 function ConnectionPill() {
+  const { web } = useWeb();
+  return web ? <RelayPill /> : <DaemonPill />;
+}
+
+/** The hosted page: whether it reaches the relay. */
+function RelayPill() {
+  const { local } = useApp();
+  const t = useT();
+  const online = useStore(local.status, (s) => s?.computers_online ?? false);
+  const error = useStore(local.status, (s) => s?.computers_error ?? null);
+  return (
+    <span className={cx('conn', online ? 'conn-connected' : 'conn-connecting')} role="status" title={error ?? undefined}>
+      <span className="conn-dot" aria-hidden="true" />
+      <span>{online ? t('web.connected') : t('web.connecting')}</span>
+    </span>
+  );
+}
+
+function DaemonPill() {
   const { local: model } = useApp();
   const t = useT();
   const c = useStore(model.connection);
@@ -472,20 +524,32 @@ function usePrunePanes(): void {
  */
 export function usePaneMemory(): void {
   const { model, ui } = useApp();
+  const { browser } = useWeb();
   const ready = useStore(model.load, (l) => l.state === 'ready');
   const workspaceId = useStore(model.workspaceId);
   // This machine's list is there: the workspace's sessions were listed (a switch of workspace empties them first).
   const listed = useStore(model.sessions, (all) => {
     const me = model.thisMachine();
-    return me !== null && me in all;
+    if (me === null || !(me in all)) return false;
+    // A browser's panes are all of other computers: their lists come as their channels open.
+    const ws = model.workspaceId.get();
+    return !browser || !ws || (readPanes(ws)?.panes ?? []).every((p) => p.machine in all);
   });
+  // The person opened a terminal before that: their panes are the ones to keep.
+  const opened = useStore(ui, (s) => s.panes.length > 0);
   const restored = useRef<string | null>(null);
   useEffect(() => {
-    if (!ready || !listed || !workspaceId || restored.current === workspaceId) return;
+    if (!ready || !workspaceId || restored.current === workspaceId) return;
+    if (browser && opened && !listed) {
+      restored.current = workspaceId;
+      writePanes(workspaceId, savedPanesOf(ui.get()));
+      return;
+    }
+    if (!listed) return;
     restored.current = workspaceId;
     const sessions = model.sessions.get();
     ui.set((s) => restorePanes(s, readPanes(workspaceId), (ref) => (sessions[ref.machine] ?? []).some((x) => x.id === ref.session && x.status !== 'exited')));
-  }, [ready, listed, workspaceId, model, ui]);
+  }, [ready, listed, opened, browser, workspaceId, model, ui]);
   useEffect(() => {
     let last = ui.get();
     return ui.subscribe(() => {
