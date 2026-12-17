@@ -1,6 +1,6 @@
 # Status: what was and was not verified
 
-For version 0.9.5 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
+For version 0.10.0 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
 whose desktop window somebody used. That test found 18 problems; 0.8.2 fixes 15 of them, and what two more rounds
 in the window found ([CHANGELOG.md](../CHANGELOG.md)). If you have 0.8.0 or 0.8.1, replace it: in 0.8.1 the app's
 buttons that ask for a confirmation do nothing (ending a session, revoking an invite, removing someone). If you
@@ -8,13 +8,22 @@ have the app 0.9.0 or 0.9.1, replace it too: it refuses the `smurg` of its own r
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 491 tests pass on Linux, none fail, and one is ignored (the relay smoke
+- The Rust workspace (`cargo test --workspace`): 498 tests pass on Linux, none fail, and one is ignored (the relay smoke
   test against a relay that is already running). 34 of them are of the site (smurg.ai: its download links, its
   generator and the installer of the command). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
+- What 0.10.0 adds: the hosted page web.smurg.ai and workspace codes (`docs/design/v0.8.0/DESIGN.md`, sections 4 and
+  12a). Verified by automated tests on Linux with the dev relay and its dev login. In the Rust workspace, the page's
+  core as a native program against real daemons: a code, the owner's approval, a shell on the owner's computer, the
+  page loaded again, a second tab that takes over, leaving; a person who is refused; an invite link; a removed
+  member; a browser that waits when the owner's computer is set to `--own-computers ask`; the computers of one's own
+  account (`crates/smurg-cli/tests/peers_web`). In Chrome, the built page with the headers it is deployed with
+  against real daemons: the same from the login to the terminal, and a file in the editor
+  (`apps/desktop/e2e/tests/web.e2e.test.ts`, 8 tests). Not tried: Firefox, Safari, a phone, the real agents
+  through the page, two people on two real computers.
 - What 0.9.5 adds: ending and removing sessions on any computer of the workspace, and taking a workspace off a
   computer (`docs/design/v0.8.0/DESIGN.md`, sections 4 and 7). Verified by automated tests on Linux with stand-ins
   only. In the Rust workspace, with two or three daemons and the dev relay: a member with `agent` ends a session on

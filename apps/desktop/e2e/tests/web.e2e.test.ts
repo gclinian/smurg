@@ -1,6 +1,6 @@
 // The hosted page in Chrome against real daemons: log in, type the workspace's code, the owner allows it, and a
 // terminal on the owner's computer is there to type into; the owner reaches their own computer without a code.
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -28,7 +28,8 @@ async function person(): Promise<Page> {
   contexts.push(context);
   const page = await context.newPage();
   page.on('pageerror', (e) => errors.push(e.message));
-  page.on('console', (m) => m.type() === 'error' && console.error('[page]', m.text()));
+  // A refusal of the page's own policy is a line of the console, not an error of a script.
+  page.on('console', (m) => void (m.text().includes('Content Security Policy') && errors.push(m.text())));
   return page;
 }
 
@@ -40,6 +41,12 @@ async function logIn(page: Page, who: Person): Promise<void> {
   await page.locator('input[name=email]').fill(who.email);
   await page.locator('input[name=email]').press('Enter');
   await page.waitForURL((u) => u.href.startsWith(pageUrl));
+}
+
+const SHOTS = process.env['SMURG_E2E_SHOTS'];
+/** A picture of a page for a person to look at, when a folder for them is named. */
+async function shot(page: Page, name: string): Promise<void> {
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`) });
 }
 
 async function screenHas(page: Page, text: string): Promise<void> {
@@ -59,8 +66,13 @@ beforeAll(async () => {
   await a.start();
   await a.cli(['login', '--relay', relayUrl, '--dev-name', ANN.name, '--dev-email', ANN.email]);
   mkdirSync(join(root, 'proj'));
+  writeFileSync(join(root, 'proj', 'notes.md'), 'hello from the owner\n');
   await a.cli(['workspace', 'create', join(root, 'proj'), '--name', 'team']);
-  server = await serveUi(uiPort, DIST, true);
+  // The page with the headers it is deployed with; the relay they name is this test's.
+  const csp = /^ {2}Content-Security-Policy: (.*)$/m.exec(readFileSync(join(DIST, '_headers'), 'utf8'))?.[1] ?? '';
+  const here = csp.replace('https://relay.smurg.ai wss://relay.smurg.ai', `${relayUrl} ${relayUrl.replace('http', 'ws')}`);
+  expect(here).toContain(relayUrl);
+  server = await serveUi(uiPort, DIST, true, { 'content-security-policy': here });
   const chrome = systemChrome();
   if (!chrome) throw new Error('no system Chrome');
   const tmp = join(root, 'chrome-tmp');
@@ -71,9 +83,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  // A step failed: what the pages showed.
-  const dump = process.env['SMURG_E2E_SHOTS'];
-  if (dump) for (const [i, c] of contexts.entries()) for (const [j, p] of c.pages().entries()) await p.screenshot({ path: join(dump, `web-${i}-${j}.png`) }).catch(() => {});
+  // What the pages show at the end, or where a step failed.
+  for (const [i, c] of contexts.entries()) for (const [j, p] of c.pages().entries()) await shot(p, `end-${i}-${j}`).catch(() => {});
   for (const c of contexts) await c.close().catch(() => {});
   await browser?.close().catch(() => {});
   if (savedTmp === undefined) delete process.env['TMPDIR'];
@@ -91,13 +102,18 @@ describe('the hosted page', () => {
   it('shows the owner their computer after the login, and the code', async () => {
     ann = await person();
     await ann.goto(pageUrl);
+    await ann.getByRole('button', { name: 'Log in' }).waitFor();
+    await shot(ann, '1-login');
     await logIn(ann, ANN);
+    await ann.getByRole('button', { name: /^Open team on / }).waitFor();
+    await shot(ann, '2-home-owner');
     await ann.getByRole('button', { name: /^Open team on / }).click();
     await ann.locator('.sidebar-new:enabled').waitFor();
     await ann.getByRole('button', { name: 'Settings' }).click();
     await ann.getByRole('button', { name: 'Invites' }).click();
     const code = ann.locator('.code-section .login-code-value');
     await code.waitFor();
+    await shot(ann, '3-code');
     expect(await code.textContent()).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
   });
 
@@ -112,9 +128,12 @@ describe('the hosted page', () => {
     await bo.getByLabel('Workspace code or id').fill(code);
     await bo.getByRole('button', { name: 'Ask to join' }).click();
     await bo.getByText('Waiting for the owner to let you in').waitFor();
+    await shot(bo, '4-waiting');
 
     // Ann allows it, from her own browser.
     await ann.getByRole('button', { name: /^Inbox/ }).click();
+    await ann.getByRole('article', { name: 'Bo asks to join' }).waitFor();
+    await shot(ann, '5-inbox');
     await ann.getByRole('article', { name: 'Bo asks to join' }).getByRole('button', { name: /Allow/ }).click();
     await bo.getByText('You are in team.').waitFor();
   });
@@ -132,6 +151,17 @@ describe('the hosted page', () => {
     await ann.getByRole('button', { name: 'Terminals' }).click();
     await ann.locator('button.tree-session').first().click();
     await screenHas(ann, 'web-42-bo');
+    await shot(bo, '6-bo-terminal');
+    await shot(ann, '7-ann-terminal');
+  });
+
+  it('opens a file of the owner’s computer in the editor', async () => {
+    await bo.getByRole('button', { name: 'Code', exact: true }).click();
+    await bo.getByText('notes.md').click();
+    await bo.locator('.monaco-editor .view-lines').first().waitFor();
+    await until('the editor shows the file', async () => ((await bo.locator('.monaco-editor .view-lines').first().textContent()) ?? '').includes('hello'));
+    await shot(bo, '8-code');
+    await bo.getByRole('button', { name: 'Terminals' }).click();
   });
 
   it('is back in the same terminal after the page is loaded again', async () => {
@@ -156,8 +186,12 @@ describe('the hosted page', () => {
     await bo.getByText('smurg is open in another tab').waitFor();
     await second.getByRole('button', { name: 'Settings' }).click();
     await second.getByRole('button', { name: 'Account' }).click();
+    const kept = (): Promise<string[]> => second.evaluate(() => Object.keys(localStorage).filter((k) => /"spaces"/.test(localStorage.getItem(k) ?? '')));
+    expect(await kept()).toHaveLength(1);
     await second.getByRole('button', { name: 'Log out' }).click();
     await second.getByRole('button', { name: 'Log in' }).waitFor();
+    // The browser's key and the workspaces are gone with the login.
+    expect(await kept()).toEqual([]);
     await second.reload();
     await second.getByRole('button', { name: 'Log in' }).waitFor();
   });

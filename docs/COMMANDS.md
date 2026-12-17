@@ -18,6 +18,7 @@ For people
 | `smurg invite [--uses <N>] [--days <N>]` | Make an invite link (the owner's machine only) |
 | `smurg invite list` | The invites this machine keeps |
 | `smurg invite revoke <ID>` | Revoke an invite |
+| `smurg code [--new \| --off]` | The workspace's code (the owner's machine only): people log in on the web page, type it, and wait in your inbox until you allow them. Makes one when there is none; `--new` makes another and ends the old one, `--off` takes it away |
 | `smurg join <LINK> <FOLDER> [--machine-name <NAME>]` | Join a workspace with an invite link. Returns at once when the owner's machine must allow this one (a computer of an account that is a member already); smurg keeps trying in the background, and `smurg setup` and `smurg status` say how long it waits and why (`last try: …`, for example that no machine of the workspace's owner is online). A second join of that workspace into another folder is refused while it waits |
 | `smurg members` | The members, their machines and the grants this machine gives them; `(default)` marks a member without a grant of their own |
 | `smurg member remove <MEMBER>` | Remove a member and all their machines (the owner's machine only) |

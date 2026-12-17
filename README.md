@@ -140,6 +140,10 @@ it or type into it, also one they started in their own terminal (you read its co
 
 > Ask bo-desktop/api which port the API uses.
 
+**In a browser**, with nothing installed: open [web.smurg.ai](https://web.smurg.ai) and log in. You can open your own
+computers that run smurg, or type a workspace's code, which its owner gets with `smurg code`; they let you in from
+their inbox.
+
 **With only the command**, on a server for example:
 
 ```sh
@@ -167,7 +171,7 @@ Every command: [docs/COMMANDS.md](docs/COMMANDS.md). What agents can do, with ex
 
 ## Status
 
-**Version 0.9.5.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
+**Version 0.10.0.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
 compatible. The shared relay `https://relay.smurg.ai` (login with Google) is running; you can also deploy a relay
 of your own and name it with `smurg login --relay <origin>`. The app and the command run on macOS and Linux, and,
 new and tested only by automated tests, on Windows (the command since 0.9.1, the app since 0.9.2).
@@ -193,6 +197,8 @@ the shared relay beyond logins.
 - **Your own computers trust your login.** A computer logged in to your account may use your other computers as
   you, by default. So whoever can log in to smurg as you, or controls the relay, can too; `smurg settings
   --own-computers ask` makes a new computer wait for your word, `off` lets none in.
+- **The web page** is end-to-end encrypted like the app, but its code comes from web.smurg.ai each time you open it, so
+  you trust that server too. A workspace's code lets no new person in without the owner's word.
 - **Mail is never typed into a terminal.** smurg only tells an agent that mail waits; the agent reads it with
   `smurg check`, framed with who sent it.
 - **Trust changes only on your word.** Your own agents may run the people commands, but the guide tells them to
@@ -216,9 +222,11 @@ crates/
   smurg-daemon/         the daemon: state, sessions, hooks, mail, tasks, peers, roster, worktrees, inbox, local API
   smurg-files/          the file tree and the shared editor's documents (Yjs), served by the daemon
   smurg-cli/            the smurg executable: daemon, people and agent commands, hook entry, the skill
+  smurg-web/            a browser as a machine of its own: the core of web.smurg.ai, in WebAssembly
   smurg-site/           smurg.ai: the generator of its pages; smurg-site-worker/ serves them
 apps/
   desktop/              the desktop app: src-tauri/ (Tauri 2 shell) and ui/ (React, xterm.js, Monaco)
+  web/                  web.smurg.ai: how the web build of desktop/ui is deployed
   site/                 the pages, words and pictures of smurg.ai
 ```
 

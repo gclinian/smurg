@@ -35,6 +35,12 @@ machine to a new roster (a link with a wrong fingerprint therefore changes nothi
 number of uses and an expiry (one use and 7 days unless `smurg invite --uses n --days n` says otherwise) and can be
 revoked (`smurg invite revoke`); a spent, expired or revoked invite is refused.
 
+**The workspace's code** is the short way in, for people with nothing installed. The owner makes one (`smurg code`, or
+Settings in the app), the others open [web.smurg.ai](https://web.smurg.ai), log in and type it (the workspace's id
+works as well). The code admits nobody: each new person waits in the owner's inbox with their name and email until
+the owner allows them. It works until the owner makes a new one (`smurg code --new`) or takes it away (`smurg code
+--off`); removing a member ends it too.
+
 **A second machine of an existing member** (also the owner's own) joins the same way, with a usable invite, but the
 invite alone does not add it and no use of the invite is taken. The owner's machine puts a `machine_join` item in
 the owner's inbox: who asks (name and email), which machine (its name and id) and its key fingerprint (the first 16
@@ -392,6 +398,21 @@ when smurg there is new enough (see [A Claude Code you started yourself](#a-clau
 and [Codex and Antigravity](#codex-and-antigravity)).
 What stays on that computer itself: the registered session's own terminal, stopping a daemon, and logging it in
 or out.
+
+## In the browser
+
+[web.smurg.ai](https://web.smurg.ai) is the app as a web page. After the login it lists the computers of your
+account that are online and the workspaces this browser joined, and has one field for a workspace's code. What you
+open there works as in the app: sessions, terminals, conversations, files, the inbox.
+
+A browser is a machine of its own, with a key of its own, and has the grants its member has. It runs nothing: a
+session you start from the page runs on the computer you opened, and mail goes to your computers, not to a browser.
+Once the owner let you in, another browser where you log in with the same account comes in without a question
+(unless the owner's computer is set to `--own-computers ask` or `off`).
+Only one tab at a time is connected. Logging out forgets the key and the workspaces in that browser.
+
+Opening your own computer needs no code, and smurg 0.8.6 or later there. A code needs 0.10.0 on the owner's
+computer.
 
 ## The relay
 

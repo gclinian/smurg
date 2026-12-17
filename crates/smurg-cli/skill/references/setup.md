@@ -35,7 +35,8 @@ approves nothing yet: your user is asked for each smurg command.
    - If the join says that the invite was refused (the link may be wrong, expired or used up, or the
      computer that made it is not running smurg now), ask your user for a new link, or to start
      smurg on the computer that made it.
-   - Without one: `smurg workspace create <folder>`. Teammates join with a link from `smurg invite`.
+   - Without one: `smurg workspace create <folder>`. Teammates join with a link from `smurg invite`, or
+     in a browser with the code from `smurg code` (your user allows each person).
 5. Loading the plugin. `smurg setup` installs it in each agent program it finds (Claude Code,
    Codex, Antigravity). Until the one you run in has loaded it, you are an agent, but smurg cannot
    wake you.
@@ -64,7 +65,7 @@ approves nothing yet: your user is asked for each smurg command.
     `todo workspace` after that, run the same `smurg join <link> <folder>` again.
 
 Commands that change who may do what on this computer: `smurg grant`, `smurg inbox answer`,
-`smurg invite`, `smurg join`, `smurg member remove`, `smurg machine remove`,
+`smurg invite`, `smurg code`, `smurg join`, `smurg member remove`, `smurg machine remove`,
 `smurg workspace remove`, `smurg login`,
 `smurg logout`, `smurg stop`, `smurg uninstall`, `smurg settings`, `smurg computers allow`,
 `smurg computers block`. Run them only when your user asked for

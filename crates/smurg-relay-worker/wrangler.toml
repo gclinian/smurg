@@ -48,7 +48,7 @@ GOOGLE_CLIENT_ID = "819065690719-laemboljh72gb0qelt2hk7lqbadlb6du.apps.googleuse
 DEV_LOGIN = "0"
 RELAY_PREVIOUS_JWKS = ""
 # The origins of the web app (comma separated): only their pages may use the relay with a browser's login.
-WEB_ORIGINS = "https://app.smurg.ai"
+WEB_ORIGINS = "https://web.smurg.ai"
 
 # LOCAL development only (`wrangler dev --env dev`): the dev login and `?token=` on the room socket.
 [env.dev]

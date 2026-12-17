@@ -444,6 +444,20 @@ async fn a_browser_with_a_code_is_let_in_and_drives_a_terminal() {
         files.entries
     );
 
+    // Mail to a person goes to their computers: a browser keeps none, and the sender hears it.
+    let e = a
+        .api(MailSendParams {
+            workspace: None,
+            to: "@Bob".parse().unwrap(),
+            kind: MailKind::Status,
+            subject: "hi".into(),
+            body: "are you there?".into(),
+            task: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(e.message.contains("no computer"), "{}", e.message);
+
     // What only a computer can do is refused, not lost.
     let e = b.call(CodeGetParams::default()).await.unwrap_err();
     assert_eq!(e.code, ErrorCode::Forbidden);
@@ -515,6 +529,39 @@ async fn a_browser_is_refused_or_comes_in_with_a_link() {
     assert!(d.call(join_start(&link)).await.unwrap().joined);
     d.reaches(&a).await;
 
+    // An owner who does not trust a login alone is asked about another browser of hers as well.
+    a.api(SettingsSetParams {
+        own_computers: Some(OwnPolicy::Ask),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let mut d2 = browser(&r, "Dora").await;
+    let link = a.invite(1).await.link;
+    assert!(!d2.call(join_start(&link)).await.unwrap().joined);
+    let item = a
+        .wait_inbox(|i| matches!(&i.item, InboxItemKind::MachineJoin { .. }))
+        .await;
+    a.api(InboxAnswerParams {
+        workspace: None,
+        item: item.id,
+        answer: InboxAnswer::Allow,
+    })
+    .await
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while d2
+        .call(WorkspaceListParams {})
+        .await
+        .unwrap()
+        .workspaces
+        .is_empty()
+    {
+        assert!(Instant::now() < deadline, "Dora's second browser is not in");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    d2.reaches(&a).await;
+
     // Out of the roster: the browser hears that too.
     a.api(MemberRemoveParams {
         workspace: None,
@@ -530,7 +577,7 @@ async fn a_browser_is_refused_or_comes_in_with_a_link() {
         assert!(Instant::now() < deadline, "Dora's browser still shows it");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    drop((a, c, d));
+    drop((a, c, d, d2));
     r.shutdown().await;
 }
 

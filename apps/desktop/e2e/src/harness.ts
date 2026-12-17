@@ -185,7 +185,7 @@ const TYPES: Record<string, string> = {
  * A static server for the built interface (what the Tauri shell embeds), on 127.0.0.1. `fallback`: an address without
  * a file is the page itself, as the hosted page's Worker answers (`/join/…`).
  */
-export async function serveUi(port: number, dist = UI_DIST, fallback = false): Promise<Server> {
+export async function serveUi(port: number, dist = UI_DIST, fallback = false, headers: Readonly<Record<string, string>> = {}): Promise<Server> {
   const server = createServer((req, res) => {
     const path = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname);
     const rel = normalize(path === '/' ? '/index.html' : path);
@@ -195,7 +195,7 @@ export async function serveUi(port: number, dist = UI_DIST, fallback = false): P
       res.writeHead(404).end('not found');
       return;
     }
-    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store' });
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store', ...headers });
     res.end(readFileSync(file));
   });
   await new Promise<void>((resolve) => server.listen(port, '127.0.0.1', resolve));

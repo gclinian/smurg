@@ -6,6 +6,44 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.10.0] - 2026-12-18
+
+### Added
+
+- **smurg in the browser: <https://web.smurg.ai>.** Log in, and work with nothing installed: sessions, terminals,
+  agents' conversations, files and the shared editor, the inbox, as in the app. The page lists the computers of your
+  account that are online; one with smurg 0.8.6 or later opens without any code. The browser is a machine of its
+  own with a key of its own, so what it exchanges with the computers stays end-to-end encrypted and the relay reads
+  none of it. One tab at a time is connected; logging out forgets the key and the workspaces in that browser.
+- **Workspace codes.** The owner runs `smurg code` (or opens Settings in the app) and gives out eight letters.
+  People log in on the page, type them (the workspace's id works as well) and wait; the owner sees their name and
+  email in the inbox and allows or refuses each. Nobody new comes in without that. `smurg code --new` ends the old
+  code, `--off` takes it away, and removing a member ends it too. A code needs 0.10.0 on the owner's computer; the
+  other computers of the workspace may be older.
+- An invite link opens on the page as well: whoever has no smurg installed logs in there and joins.
+- For a relay of your own: `WEB_ORIGINS` (the dev relay: `--web-origin`) names the page that may use its login, and
+  `apps/web` deploys the page ([docs/RELEASING.md](docs/RELEASING.md), section 5).
+
+### Changed
+
+- Mail to a person (`@name`) goes to their computers, never to a browser. When a person has only a browser the
+  sender is told.
+
+### Security
+
+- **An account that is a member already comes in with another browser without a question**, with the same grants.
+  Whoever can log in as that person can do this, and so can the relay when the workspace has a code. `smurg settings
+  --own-computers ask` (or `off`) on the owner's computer makes each new browser wait for the owner. The default stays
+  open, like the default grant `agent`.
+- The page's code comes from its server each time it is opened, so a person who uses it trusts that server as well
+  ([docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md), "The page in the browser").
+
+### Known limits
+
+- A terminal of another member's computer that was started from a browser keeps the size it was started with and is
+  scaled to the pane. Your own computers' terminals follow the window.
+- The page was tried in Chrome on Linux only.
+
 ## [0.9.5] - 2026-12-14
 
 ### Added

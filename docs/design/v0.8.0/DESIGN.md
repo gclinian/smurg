@@ -61,6 +61,7 @@ crates/
   smurg-daemon/            the node daemon (library): state, sessions, hooks, mail, tasks, peers, roster,
                            worktrees, files, docs, inbox, the local API server
   smurg-cli/               the `smurg` executable: daemon, agent commands, hook entry, skills
+  smurg-web/               a browser as a machine, for the hosted page (native for tests, WASM for the page; section 12a)
 apps/
   desktop/                 the desktop app: `src-tauri/` (Tauri 2 shell) and `ui/` (React, xterm.js, Monaco)
 ```
@@ -249,6 +250,24 @@ dropped (and logged), never the whole list.
   asks the owner nothing. When the owner allows it, the machine is added, the roster signed and the machine
   noted in the invite's `used_by`; its next attempt gets `JoinAccepted`. No invite use is taken. A denial
   remembers the key as removed.
+- **The workspace's code** (0.10.0: `code.get`, `code.new`, `code.off`; `smurg code`). Eight letters
+  (`BCDF-GHJK`) that a person types on the hosted page (section 12a) after the login. A code is an invite that
+  asks: the owner's daemon makes an invite without an end and without a count of uses, marked as one that asks,
+  and gives its link to the relay (`POST /api/codes`). The relay answers the link to a logged-in account that
+  types the code, or the workspace's id. A join with such an invite never adds anybody by itself: a new member
+  too becomes a `machine_join` item in the owner's inbox (`new_member: true`), as a second machine does. The
+  relay therefore holds a secret that brings in nobody new without the owner's word. There is at most one code per workspace; a
+  new one ends the old one, and `member.remove` ends it with every other invite. A workspace has no code until
+  the owner asks for one.
+- **A browser is a machine** (section 12a) with a key of its own. Its name is `browser-` and the first 8
+  characters of its machine id; that name, checked against the id, is what marks it (`Machine::is_browser`), so
+  the roster has no new field and a 0.9.5 machine reads it. People are let in, not browsers: a join by a browser
+  of an account that is a member already is added without a question and takes no use of the invite (any usable
+  invite, the code's too), as long as the owner's machine has `own_computers: allow` (the default). The relay says
+  whose login it is and holds the code's link, so it could bring in such a browser itself; an owner who set `ask` or
+  `off` does not trust a login alone, and is asked about each browser as about any other machine. The oldest of
+  more than 10 browsers of one member leaves the roster. Mail to a
+  person goes to their computers only, never to a browser.
 - A new member's name is made unique at the join (`Ann`, `Ann (2)`); mail views and the task preamble show the
   sender's email next to the name.
 - **Removal.** The owner signs a roster without the member or machine (`member.remove` drops the member and all
@@ -302,6 +321,14 @@ HTTP
   120 tokens of one account in 10 minutes.
 - `POST /api/identity/own {machine_id}` (bearer) → `{identity_token}` for the caller's own room: the same
   token with `aud: "smurg:own:<userId>"`. No claim is involved; it counts against the same 120 in 10 minutes.
+- `POST /api/codes {link}` (bearer) → `{code, page}`: gives a workspace claimed by the account a code and takes
+  the old one away; `POST /api/codes/remove {workspace_id}`; `GET /api/codes/<code or workspace id>` →
+  `{workspace_id, link}`, or `404`. An account may make 60 codes and type 20 wrong ones in 10 minutes.
+- For the hosted page (section 12a), whose origins are in `WEB_ORIGINS`: `GET /auth/web?return_to=` logs in and goes
+  back there (only to those origins), `GET /api/me`, `POST /auth/logout`. A request with no bearer is the
+  browser's login (the `HttpOnly` cookie) only when its `Origin` is one of them; browsers set that header
+  themselves, so another site's page is refused, on the room sockets too. With a hosted page, `GET /join/<id>`
+  redirects to it; a browser keeps the part after `#` and does not send it.
 - `GET /.well-known/jwks.json`, `GET /join/<id>` (a page that says "open this link in the smurg app").
 - `GET /ws/<workspace_id>?key=<the machine's X25519 public key, 32 bytes base64url>` (bearer in
   `Authorization`, or `?token=` for the dev relay) upgrades to the room socket. The relay derives the machine id
@@ -1367,6 +1394,29 @@ computer was at hand when this was written; only CI's Windows runner ran the cod
   gone have "Remove this workspace from this computer", whose question says what happens in this case and what
   is kept; when sessions run the daemon's refusal names them and a second question ends them.
 - Languages: English and Traditional Chinese, one catalog per language with the same keys.
+
+## 12a. The hosted page (0.10.0)
+
+`https://web.smurg.ai` is the same interface in a browser, with nothing installed there: log in, type a
+workspace's code (or open an invite link), the owner lets you in, and you work on their computer; or open one of
+your own computers, without a code.
+
+- **The browser is a machine of its own.** It makes an X25519 key, proves it to the relay, joins rosters and opens
+  Noise channels like a daemon, so the relay and the computers see nothing new and the content stays end to end
+  encrypted. It has no files, sessions or mail of its own. `crates/smurg-web` is that machine without I/O: `Node`
+  takes what happened (a click, bytes of a socket, an answer of the relay, the clock) and answers what to do. It is
+  tested natively against real daemons and compiled to WebAssembly for the page; `WebTransport`
+  (`apps/desktop/ui/src/web/`) does its sockets, requests and storage and is the interface's third `Transport`.
+- **What is kept in the browser** (`localStorage`): the key, the rosters of the joined workspaces, the waiting joins.
+  The login is the relay's `HttpOnly` cookie, which the page's script cannot read. Logging out forgets all of it.
+- **One tab.** A machine has one socket per room, so a newer tab takes over and the older says "smurg is open in
+  another tab".
+- **What is left out:** a project folder of one's own, tasks and agents on "this computer", the app's update check.
+  The keys that a browser keeps for itself (Ctrl+T, Ctrl+W, …) are Alt+Shift with the same letter.
+- **A terminal of another member's computer** has the size it was started with and is scaled to the pane: the peer
+  protocol has no resize. One's own computers (`via`) resize as in the app.
+- **The page is closed down**: its content security policy (`apps/web/_headers`) allows its own scripts, WebAssembly
+  and one address besides its own, the relay.
 
 ## 13. Build order
 

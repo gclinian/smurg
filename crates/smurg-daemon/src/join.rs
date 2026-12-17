@@ -28,7 +28,8 @@ use smurg_proto::ids::{InviteId, MachineId, UserId, WorkspaceId};
 use smurg_proto::invite::{Invite, InviteRecord};
 use smurg_proto::local::{
     CodeResult, INVITE_MAX_DAYS, INVITE_MAX_USES, InviteCreateParams, InviteCreateResult, InviteListResult,
-    InviteView, JoinParams, JoinPending, JoinStartParams, JoinStartResult, MembersResult, WorkspaceResult,
+    InviteView, JoinParams, JoinPending, JoinStartParams, JoinStartResult, MembersResult, OwnPolicy,
+    WorkspaceResult,
 };
 use smurg_proto::noise::{Handshake, Side};
 use smurg_proto::peer::{JoinAccepted, JoinOffer, JoinRequest, PeerMsg, Wire};
@@ -598,7 +599,8 @@ impl Daemon {
     /// - the invite must be known and unexpired, and usable, except for the machine it already
     ///   brought in (a retry after a lost answer, which gets the roster again and spends nothing);
     /// - a removed machine key is refused until the owner forgives it;
-    /// - a machine of an account that is already a member waits for the owner's approval;
+    /// - a machine of an account that is already a member waits for the owner's approval, but a browser
+    ///   of it comes in at once while the owner's own computers come in by their login;
     /// - a new member takes one use of the invite.
     fn decide_join(&self, w: &mut Ws, p: &JoinPlan, commit: bool) -> ApiResult<Decision> {
         let now = util::now_ms();
@@ -639,9 +641,11 @@ impl Daemon {
         }
         let member = w.roster.member(&p.user_id).is_some();
         let browser = p.machine_name == browser_name(&machine_id);
-        if member && browser {
+        if member && browser && self.settings().own_computers == OwnPolicy::Allow {
             // People are let in, not browsers: the account was allowed before, so each browser it logs
-            // in with comes in without a question, and takes no use of the invite.
+            // in with comes in without a question, and takes no use of the invite. Only the relay says
+            // whose login it is, so an owner who does not trust a login alone for their own computers
+            // (`own_computers` is `ask` or `off`) is asked about each browser, as about any machine.
             if commit {
                 let mut r = w.roster.clone();
                 let mut theirs: Vec<(u64, MachineId)> = r

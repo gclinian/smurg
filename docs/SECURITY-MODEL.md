@@ -15,6 +15,7 @@ is a prototype; see the status section of the [README](../README.md) for what wa
 | The relay | being available; saying who logged in (a signed identity token); by default that also decides which computers count as your own ([below](#your-other-computers)) | content, the roster, any machine's identity in a workspace |
 | Another member's machine | being the machine the roster says it is (its key) | everything it asks for: each request is checked against the grant its member has here |
 | Another computer logged in to your own account | by default: everything you can do on this computer with the app | with `--own-computers ask`: anything, until you allowed it here; with `off`, or once you blocked it: anything |
+| The hosted page (web.smurg.ai) | being the code it says it is: a browser runs what the page's server sends, each time it is opened | (a smurg installed on a computer does not depend on it) |
 | An agent (the model in a Claude Code, Codex or Antigravity session) | nothing more than its program's own permission rules allow on that computer | mail it receives is a claim by another agent, never the user's word |
 
 ## Who can do what
@@ -155,6 +156,26 @@ What it does not change: other members still get only what their grant gives, a 
 a workspace only with the workspace owner's approval, and a request is never handed on from one computer through
 a second to a third.
 
+## The page in the browser
+
+On [web.smurg.ai](https://web.smurg.ai) the browser itself is one end of the encrypted channels: the relay passes
+bytes of it as it does between computers and reads none of them. What is different from the installed app:
+
+- **You trust whoever serves the page, each time you open it.** Changed code could read everything the page can: what
+  you see there, what you type, the browser's key. The page and the shared relay are run by the same maintainer, on
+  one Cloudflare account. The installed command and app take no code from there.
+- **The browser's key is in the browser's storage** (`localStorage`), not in the system's key store. Someone who can
+  use that browser profile can use smurg as you until the login ends (30 days). On a computer that is not yours, log
+  out when you are done: that deletes the key and the list of workspaces. `smurg machine remove browser-…` on the
+  owner's machine takes one browser out of a workspace.
+- **An account that was let in once needs no new approval for another browser.** The owner approved the person, so
+  whoever can log in as that person, and the relay, which says who logged in, can bring a browser of their own into
+  the workspace as that person, with that person's grants. An installed computer of a member still waits for the
+  owner's approval. `smurg settings --own-computers ask` (or `off`) on the owner's computer makes every new browser of a
+  member wait for the owner too.
+- **Your own computers** let the browser in as they let in any computer of your account ([above](#your-other-computers)):
+  by default at once, and with `--own-computers ask` after your word.
+
 ## What the relay sees
 
 The relay passes bytes between machines. Everything between two machines is inside a Noise channel
@@ -163,9 +184,10 @@ The relay passes bytes between machines. Everything between two machines is insi
 - the accounts that log in (name and email from the login), and their IP addresses;
 - workspace ids, machine ids, which machine talks to which, how many bytes and when;
 - which computers are logged in to one account and online at the same time (the account's own room), with the
-  same metadata.
+  same metadata;
+- the code of a workspace that has one, with the invite link it stands for, which lets no new person in without the owner.
 
-It never sees content: terminal output, keystrokes, mail, tasks, file contents and the roster all travel inside the
+Apart from that link it never sees content: terminal output, keystrokes, mail, tasks, file contents and the roster all travel inside the
 channel.
 
 **Admission.** Before a socket joins a workspace's room, the relay sends it a fresh challenge, and the machine must
@@ -197,6 +219,13 @@ send into it.
   workspace at once: `agent` with `mail: allow` unless that machine's owner closed it (`smurg grant --default
   --role viewer`). So an invite is a shell on the computers of every member who kept the default: give one only
   to people all of you would trust that much.
+- **The workspace's code** (`smurg code`, since 0.10.0; off until the owner makes one). Anyone who is logged in at the
+  relay and has the code, or the workspace's id once there is a code, can ask to come in, and only ask: the owner's
+  inbox shows the account's name and email, and nobody is added before the owner allows it. Look at the email, not
+  only at the name, which people choose themselves. Allowing a person gives them the default grant of every machine, a
+  shell by default, as an invite does. The relay keeps the invite link behind the code, secret included; that invite
+  brings in no new person without the owner. An account that types 20 wrong codes waits up to 10
+  minutes. At most 8 people wait at once; `smurg code --new` ends a code that went too far.
 - **A new member.** The joining machine proves who logged in (an identity token signed by the relay, bound to the
   machine's key). The owner's machine first answers with the workspace key and the current signed roster, and
   changes nothing yet. The joining machine checks the fingerprint of the workspace key against the link and the
@@ -242,7 +271,10 @@ send into it.
   an identity token that says a key of its own is a computer of your account ([above](#your-other-computers)).
   With `ask` on every computer of yours it cannot: that key waits for your word, and you would see a computer
   you do not know in `smurg computers`. With `off` there is nothing to ask.
-- It cannot join anyone without the secret of a usable invite, which it never sees.
+- It cannot join anyone new without the secret of a usable invite, which it never sees, except the one behind a
+  workspace's code, with which it can only ask the owner. With that link it could also bring in a browser as
+  an account that is a member already, since it says who logged in, while the owner's computer is set to
+  `--own-computers allow` (the default). With `ask` there, or with no code, it cannot.
 - It can refuse service (drop or delay traffic, refuse logins), and it sees the metadata above.
 - It issues the identity tokens, so for any account it controls it can say whatever it likes: when someone joins
   with a real invite, the relay decides which account that machine joins as. If that account is already a member,
@@ -502,6 +534,8 @@ kept. Removed machine keys: at most 256.
 
 ## What was not verified
 
+- The hosted page was tried in Chrome on Linux by automated tests, with real daemons and the dev relay on one
+  computer. Not tried: Firefox, Safari, a phone, two people on two real computers.
 - The desktop window was used on one Mac only; on Linux it was never opened (no display). The frozen
   `Object.prototype` of its page was checked in Chrome, not in the app's own WebKit view.
 - Cloudflare Durable Object hibernation and the Google login were not exercised (wrangler's local runtime only, dev

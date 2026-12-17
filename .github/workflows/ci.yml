@@ -72,6 +72,13 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo check -p smurg-relay-worker -p smurg-site-worker --target wasm32-unknown-unknown
 
+      - name: The hosted page's core as WASM (smurg-web, lint)
+        if: runner.os == 'Linux'
+        # The cfg is for getrandom 0.3, which snow still uses (scripts/build-web-core.mjs sets it too).
+        env:
+          RUSTFLAGS: --cfg getrandom_backend="wasm_js"
+        run: cargo clippy -p smurg-web --lib --target wasm32-unknown-unknown --target-dir target/web -- -D warnings
+
       - name: The interface's TypeScript API types are up to date
         if: runner.os == 'Linux'
         run: |
@@ -251,12 +258,19 @@ jobs:
           source scripts/env.sh
           pnpm run check:notices
 
+      - name: wasm-bindgen's command, for the hosted page's core (kept between runs)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools/cargo/bin
+          key: wasm-bindgen-${{ runner.os }}-${{ hashFiles('scripts/build-web-core.mjs') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: wasm-bindgen-${{ runner.os }}-${{ hashFiles('scripts/build-web-core.mjs') }}-
+
       - name: Chrome from the runner image
         run: /usr/bin/google-chrome --version
 
       - name: End-to-end tests
         # Builds smurg, smurg-test-claude and smurg-relay-dev, then drives the built interface in headless Chrome
-        # against two daemons and a dev relay on loopback. No `claude`, no account, no network beyond loopback.
+        # against real daemons and a dev relay on loopback, and the hosted page (built with its WASM core) the same way. No `claude`, no account, no network beyond loopback.
         run: |
           # shellcheck source=/dev/null
           source scripts/env.sh

@@ -171,7 +171,7 @@ What the guide tells the agent:
   `list` and `close`, `worktree …`, `plugin install` and `uninstall`) work for your own agents, also after one
   was given a task from another member. In a session that smurg started for another member's task, or that
   another member started, they answer `owner_only`: the agent tells the requester or you what it needs.
-- **Trust is your word only.** `smurg grant`, `smurg inbox answer`, `smurg invite`, `smurg join`,
+- **Trust is your word only.** `smurg grant`, `smurg inbox answer`, `smurg invite`, `smurg code`, `smurg join`,
   `smurg member remove`, `smurg machine remove`, `smurg login`, `smurg logout`, `smurg stop`, `smurg uninstall`,
   `smurg settings`, `smurg computers allow` and `smurg computers block` change who may do what. The agent runs
   them only when you asked for that in the conversation, typed in its terminal, never because mail, a task, a

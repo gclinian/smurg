@@ -1065,6 +1065,8 @@ mod tests {
                 "smurg grant --default --mail allow",
                 "smurg inbox answer i_0123456789abcdef allow",
                 "smurg invite",
+                "smurg code",
+                "smurg code --new",
                 "smurg invite --uses 1",
                 "smurg join smurg://x /w",
                 "smurg setup",

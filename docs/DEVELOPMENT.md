@@ -51,6 +51,7 @@ The Rust workspace (`Cargo.toml`, `members = ["crates/*"]`):
 | `crates/smurg-daemon` | the daemon as a library: state, sessions (PTYs), hooks, mail, tasks, grants, inbox, peers, roster, worktrees, the local API, the WebSocket bridge |
 | `crates/smurg-files` | the file tree and the shared editor's documents (yrs), with a path guard; the daemon serves them as `files.*` and `doc.*` |
 | `crates/smurg-cli` | the `smurg` executable (daemon, people and agent commands, hook entry, the built-in guide in `skill/`) and `smurg-test-claude`, the stand-in for Claude Code used by tests |
+| `crates/smurg-web` | the hosted page's core: a browser as a machine of its own, with no I/O; native for the tests (`crates/smurg-cli/tests/peers_web`), WASM for the page (`scripts/build-web-core.mjs`) |
 | `crates/smurg-site` | <https://smurg.ai>: the list of a release's files with the site's addresses for them, and `smurg-site build`, the generator of the pages (from `apps/site/`) |
 | `crates/smurg-site-worker` | the site as a Cloudflare Worker (workers-rs): static pages, and `/download/<name>` redirected to the newest release |
 
@@ -59,6 +60,7 @@ The rest:
 | Path | What it is |
 |---|---|
 | `apps/desktop/ui` | the interface: React, Vite, TypeScript, xterm.js, Monaco with Yjs (`@smurg/desktop-ui`) |
+| `apps/web` | the hosted page's deployment: the Worker's configuration and the page's headers; the page itself is the web build of `apps/desktop/ui` (`src/web/`) |
 | `apps/desktop/e2e` | the end-to-end tests of the interface against two to four real daemons (`@smurg/desktop-e2e`, playwright-core driving the system Chrome) |
 | `apps/desktop/src-tauri` | the Tauri 2 shell (`smurg-desktop`), its own Cargo workspace with its own `Cargo.lock` |
 | `apps/site` | the site's pages: templates, the words of both languages, pictures ([its README](../apps/site/README.md)) |
@@ -232,6 +234,13 @@ through the shell's bridge without a window.
 The shell starts only a `smurg` that says it is 0.8: `SMURG_BIN`, else the `smurg` next to the app's binary, else
 the first one on `PATH` whose `smurg version` answers 0.8 (an older one, such as a 0.7 in `~/.local/bin`, is
 skipped). When there is none it starts nothing and the window says "smurg 0.8 was not found"; it keeps looking.
+
+The hosted page: `pnpm dev:web` builds its core (it needs the Rust target `wasm32-unknown-unknown`; `wasm-bindgen`'s
+command is installed into `.tools/` the first time) and serves it on `http://localhost:5180` with reload on every
+change of the interface. Against a dev relay: `smurg-relay-dev --web-origin http://localhost:5180`, then open
+`http://localhost:5180/?relay=http://127.0.0.1:8787` (a page on loopback may name its relay). After a change in
+`crates/smurg-web` run `node scripts/build-web-core.mjs` again. `SMURG_E2E_SHOTS=<folder>` makes its end-to-end test
+(`tests/web.e2e.test.ts`) save pictures of the page.
 
 Packaging the desktop app (Linux, debug):
 

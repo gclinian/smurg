@@ -1,7 +1,7 @@
 // What the hosted page shows before and instead of the app: the login, a relay that does not answer, and a tab that
 // another one took over.
 import type { ReactNode } from 'react';
-import { useT } from '../i18n/i18n.ts';
+import { locale, useT } from '../i18n/i18n.ts';
 import { Button } from '../ui/kit.tsx';
 
 function Front({ children }: { children: ReactNode }) {
@@ -19,6 +19,7 @@ function Front({ children }: { children: ReactNode }) {
 /** `joining`: the person came with a code or a link. */
 export function Login({ relay, joining }: { relay: string; joining: boolean }) {
   const t = useT();
+  const site = locale.get() === 'zh-TW' ? 'https://smurg.ai/zh-TW' : 'https://smurg.ai';
   const login = (): void => {
     // Back to the bare page: what the address held is kept in this tab (links.ts), not sent to the relay.
     const back = `${window.location.origin}/${window.location.search}`;
@@ -31,6 +32,11 @@ export function Login({ relay, joining }: { relay: string; joining: boolean }) {
       <Button variant="primary" onClick={login}>
         {t('web.loginButton')}
       </Button>
+      <p className="front-links">
+        <a href={`${site}/`}>{t('web.about')}</a>
+        <a href={`${site}/privacy/`}>{t('web.privacy')}</a>
+        <a href="/third-party-notices.txt">{t('web.licenses')}</a>
+      </p>
     </Front>
   );
 }

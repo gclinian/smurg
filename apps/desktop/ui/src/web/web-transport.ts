@@ -21,8 +21,8 @@ export interface WebTransportOptions {
   readonly node: WebNode;
   /** Keeps what the core wants to find next time (the browser's key, the workspaces). */
   readonly save: (text: string) => void;
-  /** The relay no longer knows the login. */
-  readonly onLoggedOut: () => void;
+  /** The login is over: the person `asked` for it, or the relay no longer knows it. */
+  readonly onLoggedOut: (asked: boolean) => void;
   /** The same browser opened smurg in another tab: this one has stopped. */
   readonly onReplaced: () => void;
 }
@@ -97,7 +97,7 @@ export class WebTransport extends BaseTransport {
         this.options.save(out[1]);
         return;
       case 'logged-out':
-        this.options.onLoggedOut();
+        this.options.onLoggedOut(false);
         return;
       case 'replaced':
         this.options.onReplaced();
@@ -171,7 +171,7 @@ export class WebTransport extends BaseTransport {
   private async logout(): Promise<object> {
     const response = await fetch(`${this.options.relay}/auth/logout`, { method: 'POST', credentials: 'include' }).catch(() => null);
     if (!response?.ok) throw new TransportError('unavailable', 'the relay could not be reached');
-    this.options.onLoggedOut();
+    this.options.onLoggedOut(true);
     return {};
   }
 

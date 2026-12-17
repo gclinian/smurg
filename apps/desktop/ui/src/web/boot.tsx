@@ -57,8 +57,11 @@ export async function startWeb(root: Root, app: (transport: WebTransport) => Rea
     relay,
     node,
     save: (text) => localStorage.setItem(key, text),
-    onLoggedOut: () => {
+    onLoggedOut: (asked) => {
       transport.close();
+      // The person logged out: the key and the workspaces go too, so the next one at this browser finds neither. A
+      // login that only ran out keeps them.
+      if (asked) localStorage.removeItem(key);
       login();
     },
     onReplaced: () => {
