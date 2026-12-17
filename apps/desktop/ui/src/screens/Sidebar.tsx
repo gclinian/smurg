@@ -5,7 +5,7 @@ import type { KeyboardEvent } from 'react';
 import { roleOn, thisMachineName } from '../api/adapters.ts';
 import { AGENT_COMMAND, AGENT_NAME, sessionAgent } from '../api/agents.ts';
 import type { MachineView, MemberView, SessionInfo } from '../api/generated/index.ts';
-import { useApp } from '../app/context.tsx';
+import { useApp, useWeb } from '../app/context.tsx';
 import { useT, type Key } from '../i18n/i18n.ts';
 import { useStore } from '../state/store.ts';
 import { openSession } from '../state/ui.ts';
@@ -16,6 +16,7 @@ import { SessionCloseButton } from '../terminal/SessionClose.tsx';
 
 export function Sidebar() {
   const { model, ui, machine } = useApp();
+  const { browser } = useWeb();
   const t = useT();
   const status = useStore(model.status);
   const workspaceId = useStore(model.workspaceId);
@@ -60,7 +61,7 @@ export function Sidebar() {
       {status && (
         <footer className="sidebar-foot">
           <Icon name="laptop" size={14} />
-          <span className="sidebar-foot-name">{thisMachineName(members, status.machine_name)}</span>
+          <span className="sidebar-foot-name">{browser ? t('web.thisBrowser') : thisMachineName(members, status.machine_name)}</span>
           {machine !== null && <span className="sidebar-foot-other">{t('computers.footOther')}</span>}
           <span className="sidebar-foot-account">{status.account ? status.account.name : t('sidebar.notLoggedIn')}</span>
         </footer>
@@ -71,6 +72,8 @@ export function Sidebar() {
 
 function MemberNode({ member, thisMachine, members }: { member: MemberView; thisMachine: string | null; members: readonly MemberView[] }) {
   const t = useT();
+  // A person at the hosted page: their browsers run nothing, one line says that they are there.
+  const browsers = member.machines.filter((machine) => machine.browser);
   return (
     <section className="tree-member" aria-label={member.name}>
       <h3 className="tree-member-name">
@@ -80,9 +83,19 @@ function MemberNode({ member, thisMachine, members }: { member: MemberView; this
         {member.role === 'owner' && <Badge>{t('sidebar.owner')}</Badge>}
       </h3>
       <ul className="tree-machines">
-        {member.machines.map((machine) => (
-          <MachineNode key={machine.machine_id} machine={machine} thisMachine={thisMachine} members={members} />
-        ))}
+        {member.machines
+          .filter((machine) => !machine.browser)
+          .map((machine) => (
+            <MachineNode key={machine.machine_id} machine={machine} thisMachine={thisMachine} members={members} />
+          ))}
+        {browsers.length > 0 && (
+          <li className="tree-machine">
+            <div className="tree-machine-row">
+              <OnlineGlyph online={browsers.some((b) => b.online)} />
+              <span className="muted">{t('sidebar.browser')}</span>
+            </div>
+          </li>
+        )}
       </ul>
     </section>
   );

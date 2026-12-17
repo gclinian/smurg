@@ -1,6 +1,6 @@
 {
   "name": "@smurg/desktop-ui",
-  "version": "0.9.5",
+  "version": "0.10.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -8,7 +8,9 @@
   "scripts": {
     "dev": "vite",
     "dev:mock": "vite --mode mock",
+    "dev:web": "node ../../../scripts/build-web-core.mjs && vite --mode web",
     "build": "vite build",
+    "build:web": "node ../../../scripts/build-web-core.mjs && vite build --mode web && cp ../../web/_headers dist-web/_headers && cp ../../../THIRD-PARTY-NOTICES.txt dist-web/third-party-notices.txt",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "tauri": "TAURI_FRONTEND_PATH=. TAURI_APP_PATH=../src-tauri tauri"

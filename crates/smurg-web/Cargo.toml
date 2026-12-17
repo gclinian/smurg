@@ -1,0 +1,26 @@
+[package]
+name = "smurg-web"
+description = "The core of the smurg web app: a browser as a machine of a workspace (WASM, no I/O of its own)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smurg-proto = { path = "../smurg-proto" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+# `snow` still uses this older one; a build also needs `--cfg getrandom_backend="wasm_js"` for it.
+getrandom-03 = { package = "getrandom", version = "=0.3.4", features = ["wasm_js"] }
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+
+[lints]
+workspace = true

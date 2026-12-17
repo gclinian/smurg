@@ -153,6 +153,7 @@ fn config(env: &Env) -> Option<RelayConfig> {
     let dev = env_text(env, "DEV_LOGIN").is_some_and(|v| v == "1");
     c.dev_login = dev;
     c.query_token = dev;
+    c.web_origins = RelayConfig::parse_web_origins(&env_text(env, "WEB_ORIGINS").unwrap_or_default());
     if let Some(prev) = env_text(env, "RELAY_PREVIOUS_JWKS").filter(|s| !s.trim().is_empty()) {
         c.previous_keys = serde_json::from_str::<Vec<Jwk>>(&prev).ok()?;
     }

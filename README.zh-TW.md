@@ -129,6 +129,9 @@ irm https://smurg.ai/install.ps1 | iex
 
 > 問 bo-desktop/api，API 用的是哪個 port。
 
+**在瀏覽器裡**，不用安裝任何東西：打開 [web.smurg.ai](https://web.smurg.ai) 並登入。你可以打開自己有跑 smurg 的電腦，或輸入工作區
+代碼（擁有者用 `smurg code` 取得），擁有者在收件匣裡允許之後就能進去。
+
 **只用指令**，例如在伺服器上：
 
 ```sh
@@ -155,7 +158,7 @@ cd ~/code/project && claude         # 照平常的方式啟動；第一次設定
 
 ## 目前狀態
 
-**0.9.5 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
+**0.10.0 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
 relay `https://relay.smurg.ai`（用 Google 登入）已經在運作；你也可以自己部署一個 relay，再用
 `smurg login --relay <origin>` 指定。App 和指令都可以在 macOS 和 Linux 上跑；也能在 Windows 上跑（指令從 0.9.1 起，
 app 從 0.9.2 起），但這是新加入的，只有自動測試驗證過。
@@ -176,6 +179,8 @@ app 從 0.9.2 起），但這是新加入的，只有自動測試驗證過。
 - **relay** 看得到工作區 id、機器 id、帳號、資料大小和時間，看不到內容。
 - **你自己的電腦信任你的登入。** 預設情況下，登入你帳號的電腦可以以你的身分使用你的其他電腦。所以能以你的身分登入 smurg 的人，
   或掌控 relay 的人，也做得到；`smurg settings --own-computers ask` 會讓新的電腦等你點頭，`off` 則一台都不讓進來。
+- **網頁版**和 app 一樣是端對端加密，但每次打開時，程式都來自 web.smurg.ai，所以你也信任那台伺服器。沒有擁有者允許，工作區代碼不會讓
+  新的人進來。
 - **mail 絕不會被當成文字打進終端機。** smurg 只會告訴 agent 有信在等；agent 用 `smurg check` 讀信，每封信都標明是誰寄的。
 - **信任只憑你的一句話改變。** 你自己的 agent 可以執行給人用的指令，但指南要求它們只有在你於對話中開口時，才去改授權、
   回覆收件匣、邀請或加入，絕不因為 mail 或任務要求就照做；agent 的權限提示就是你的那一下點擊。
@@ -196,6 +201,7 @@ crates/
   smurg-daemon/         daemon：狀態、session、hook、mail、task、對端、名冊、worktree、收件匣、本機 API
   smurg-files/          檔案樹和共用編輯器的文件（Yjs），由 daemon 提供
   smurg-cli/            smurg 執行檔：daemon、給人和給 agent 用的指令、hook 入口、skill
+  smurg-web/            把瀏覽器當成一台機器：web.smurg.ai 的核心，編譯成 WebAssembly
   smurg-site/           smurg.ai：頁面的產生器；smurg-site-worker/ 負責提供頁面
 apps/
   desktop/              桌面 app：src-tauri/（Tauri 2 shell）和 ui/（React、xterm.js、Monaco）

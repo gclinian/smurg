@@ -12,7 +12,8 @@ use crate::device::{
     normalize_user_code, record_key, split_device_code, user_code_from,
 };
 use crate::http::{
-    MAX_BODY_BYTES, Request, Response, encode_urlencoded, parse_urlencoded, read_cookie, set_cookie,
+    MAX_BODY_BYTES, Request, Response, encode_urlencoded, parse_urlencoded, percent_decode, read_cookie,
+    set_cookie,
 };
 use crate::pages;
 use crate::platform::{Clock, OidcClient, OutboundRequest, Random, Storage, StorageError};
@@ -23,11 +24,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use smurg_proto::ErrorCode;
 use smurg_proto::ids::{MachineId, UserId, WorkspaceId};
+use smurg_proto::invite::Invite;
 use smurg_proto::relay::{
-    Bytes32, CLOCK_LEEWAY_SECS, ClaimWorkspaceRequest, ClaimWorkspaceResponse, DEVICE_CODE_TTL_SECS,
+    Bytes32, CLOCK_LEEWAY_SECS, ClaimWorkspaceRequest, ClaimWorkspaceResponse, CodeCreateRequest,
+    CodeCreateResponse, CodeLookupResponse, CodeRemoveRequest, DEVICE_CODE_TTL_SECS,
     DEVICE_POLL_INTERVAL_SECS, DevLoginRequest, DevicePollRequest, DevicePollResponse, DeviceStartResponse,
-    IdentityRequest, IdentityResponse, MAX_TOKEN_BYTES, OwnIdentityRequest, SESSION_TOKEN_TTL_SECS,
-    SessionTokenResponse, paths,
+    IdentityRequest, IdentityResponse, MAX_TOKEN_BYTES, MeResponse, OwnIdentityRequest,
+    SESSION_TOKEN_TTL_SECS, SessionTokenResponse, paths,
 };
 use subtle::ConstantTimeEq;
 
@@ -38,7 +41,32 @@ pub const LOGIN_PATH: &str = "/auth/login";
 /// Google's redirect target.
 pub const CALLBACK_PATH: &str = "/auth/callback";
 /// Clears the browser session cookie.
-pub const LOGOUT_PATH: &str = "/auth/logout";
+pub const LOGOUT_PATH: &str = paths::LOGOUT;
+
+/// What the relay stores about a workspace's code, under `code:<CODE>`. The link holds the secret of an
+/// invite that lets nobody in without the workspace's owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeRecord {
+    /// The workspace.
+    pub workspace_id: WorkspaceId,
+    /// The invite link.
+    pub link: String,
+    /// Milliseconds.
+    pub created_at: u64,
+}
+
+/// The storage key of a workspace's code.
+pub fn code_key(code: &str) -> String {
+    format!("code:{code}")
+}
+
+/// The storage key of the code a workspace has now.
+pub fn code_of_key(workspace: &WorkspaceId) -> String {
+    format!("code-of:{workspace}")
+}
+
+/// The longest invite link a code may stand for.
+const MAX_LINK_BYTES: usize = 1024;
 
 /// Who claimed a workspace, stored under `claim:<workspace id>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +94,10 @@ pub mod account_limits {
     pub const CLAIMS_PER_ACCOUNT: u32 = 50;
     /// Identity tokens one account may get per window.
     pub const IDENTITY_TOKENS_PER_ACCOUNT: u32 = 120;
+    /// Workspace codes one account may make per window.
+    pub const CODES_PER_ACCOUNT: u32 = 60;
+    /// Wrong workspace codes one account may type per window.
+    pub const WRONG_WORKSPACE_CODES_PER_ACCOUNT: u32 = 20;
 }
 
 /// How many workspace ids an account claimed, stored under `claims:<hash of the account>`.
@@ -327,14 +359,32 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         Ok(Some(rec.owner_user))
     }
 
-    /// The account of the request's bearer token (`Authorization: Bearer …`).
+    /// The account of the request: its bearer token (`Authorization: Bearer …`), else the browser's
+    /// login when a page of the web app sent it ([`Relay::web_account`]).
     pub fn authenticate(&self, req: &Request) -> Result<Account, Response> {
-        let token = bearer(req)
-            .ok_or_else(|| Response::error(401, ErrorCode::Unauthorized, "a bearer token is required"))?;
+        let Some(token) = bearer(req) else {
+            return self
+                .web_account(req)
+                .ok_or_else(|| Response::error(401, ErrorCode::Unauthorized, "a bearer token is required"));
+        };
         verify_session(&self.config, token, self.now_secs()).map_err(|e| token_error(&e))
     }
 
-    /// The account of the browser's session cookie (only the `/device` pages use it).
+    /// The origin of the web app that sent the request, if one did. Browsers set `Origin` themselves on
+    /// every cross-origin request and WebSocket, so another site's page cannot pass here.
+    fn web_origin<'a>(&self, req: &'a Request) -> Option<&'a str> {
+        req.header_value("origin")
+            .filter(|o| self.config.is_web_origin(o))
+    }
+
+    /// The account of the browser's session cookie, only for a page of the web app.
+    fn web_account(&self, req: &Request) -> Option<Account> {
+        self.web_origin(req)?;
+        self.browser_account(req)
+    }
+
+    /// The account of the browser's session cookie (the `/device` pages; [`Relay::web_account`] after it
+    /// checked the origin).
     fn browser_account(&self, req: &Request) -> Option<Account> {
         let token = read_cookie(req.header_value("cookie"), self.config.session_cookie())?;
         verify_session(&self.config, &token, self.now_secs()).ok()
@@ -448,17 +498,14 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         } else {
             None
         };
-        let token = match (bearer(req), query_token.as_deref()) {
-            (Some(t), _) | (None, Some(t)) => t.to_string(),
-            (None, None) => {
-                return Err(Response::error(
-                    401,
-                    ErrorCode::Unauthorized,
-                    "a bearer token is required",
-                ));
+        let account = match (bearer(req), query_token.as_deref()) {
+            (Some(t), _) | (None, Some(t)) => {
+                verify_session(&self.config, t, self.now_secs()).map_err(|e| token_error(&e))?
             }
+            (None, None) => self
+                .web_account(req)
+                .ok_or_else(|| Response::error(401, ErrorCode::Unauthorized, "a bearer token is required"))?,
         };
-        let account = verify_session(&self.config, &token, self.now_secs()).map_err(|e| token_error(&e))?;
         let (ws, owner_user) = match ws {
             None => (WorkspaceId::own_room(&account.user), account.user.clone()),
             Some(ws) => match self.claim_owner(&ws).await {
@@ -486,9 +533,30 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
 
     /// Answers one HTTP request.
     pub async fn handle(&self, req: &Request) -> Response {
-        match self.route(req).await {
-            Ok(r) | Err(r) => r,
+        let web = self.web_origin(req);
+        if req.method == "OPTIONS" && web.is_some() {
+            let mut r = Response::json(200, &serde_json::json!({}));
+            r.status = 204;
+            r.body.clear();
+            return self
+                .for_web(r, web)
+                .with_header("access-control-allow-methods", "GET, POST")
+                .with_header("access-control-allow-headers", "content-type")
+                .with_header("access-control-max-age", "600");
         }
+        match self.route(req).await {
+            Ok(r) | Err(r) => self.for_web(r, web),
+        }
+    }
+
+    /// Lets the page of the web app read the answer (it was sent with the browser's login).
+    fn for_web(&self, mut r: Response, web: Option<&str>) -> Response {
+        let Some(o) = web else { return r };
+        // A browser takes no `*` (the keys have it) for a request with its login.
+        r.headers.retain(|(n, _)| n != "access-control-allow-origin");
+        r.with_header("access-control-allow-origin", o)
+            .with_header("access-control-allow-credentials", "true")
+            .with_header("vary", "Origin")
     }
 
     async fn route(&self, req: &Request) -> Result<Response, Response> {
@@ -527,6 +595,30 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                 self.dev_form(req)
             }
             paths::WORKSPACES => self.post(m).map(|()| self.claim(req))?.await,
+            paths::ME => match m {
+                "GET" => {
+                    let a = self.authenticate(req)?;
+                    Ok(Response::json(
+                        200,
+                        &MeResponse {
+                            user_id: a.user,
+                            name: a.name,
+                            email: a.email,
+                        },
+                    ))
+                }
+                _ => Err(method_not_allowed()),
+            },
+            paths::CODES => self.post(m).map(|()| self.code_create(req))?.await,
+            paths::CODES_REMOVE => self.post(m).map(|()| self.code_remove(req))?.await,
+            _ if p.starts_with(paths::CODES_PREFIX) => match m {
+                "GET" => self.code_lookup(req).await,
+                _ => Err(method_not_allowed()),
+            },
+            paths::WEB_LOGIN => match m {
+                "GET" => self.web_login(req),
+                _ => Err(method_not_allowed()),
+            },
             paths::IDENTITY => self.post(m).map(|()| self.identity(req))?.await,
             paths::OWN_IDENTITY => self.post(m).map(|()| self.own_identity(req))?.await,
             paths::JWKS => match m {
@@ -548,10 +640,14 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             },
             LOGOUT_PATH => {
                 self.post(m)?;
-                if !self.same_origin(req) {
+                let r = if self.web_origin(req).is_some() {
+                    Response::json(200, &serde_json::json!({}))
+                } else if self.same_origin(req) {
+                    Response::redirect(303, paths::DEVICE_PAGE)
+                } else {
                     return Err(Response::error(403, ErrorCode::Forbidden, "cross-origin logout"));
-                }
-                Ok(Response::redirect(303, paths::DEVICE_PAGE).with_header(
+                };
+                Ok(r.with_header(
                     "set-cookie",
                     set_cookie(self.config.session_cookie(), "", 0, self.config.secure_cookies()),
                 ))
@@ -714,7 +810,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
     // Device login, the browser side
 
     fn login_page(&self, return_to: &str, status: u16, error: Option<&str>) -> Response {
-        Response::html(
+        let page = Response::html(
             status,
             pages::login(
                 return_to,
@@ -722,7 +818,11 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                 self.config.dev_login,
                 error,
             ),
-        )
+        );
+        // The form's answer goes on to the web app, which a browser allows only when the page names it.
+        let origins = &self.config.web_origins;
+        let web = origins.iter().find(|o| return_to.starts_with(o.as_str()));
+        web.map_or(page.clone(), |o| page.with_form_target(o))
     }
 
     async fn wrong_code_limits(&self, account: &Account, ip: &str) -> Result<Option<u64>, Response> {
@@ -917,7 +1017,8 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             ));
         }
         let form = form_body(req)?;
-        let return_to = safe_return_to(field(&form, "return_to"))
+        let return_to = self
+            .return_to(field(&form, "return_to"))
             .ok_or_else(|| Response::html(400, pages::message("Cannot log in", "Bad return address.")))?;
         let Some(account) = dev_account(
             field(&form, "name").unwrap_or(""),
@@ -927,6 +1028,194 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         };
         let cookie = self.session_cookie_for(&account)?;
         Ok(Response::redirect(303, &return_to).with_header("set-cookie", cookie))
+    }
+
+    /// Where a login may go back to: a path on this relay ([`safe_return_to`]) or a page of the web app.
+    fn return_to(&self, raw: Option<&str>) -> Option<String> {
+        let web = raw.filter(|r| {
+            r.len() <= 2048
+                && !r.contains('\\')
+                && !r.chars().any(|c| c.is_control() || c.is_whitespace())
+                && self.config.web_origins.iter().any(|o| {
+                    r.strip_prefix(o.as_str())
+                        .is_some_and(|p| p.is_empty() || p.starts_with('/'))
+                })
+        });
+        match web {
+            Some(w) => Some(w.to_string()),
+            None => safe_return_to(raw),
+        }
+    }
+
+    /// A checked [`Relay::return_to`] as a whole address.
+    fn absolute(&self, return_to: &str) -> String {
+        if return_to.starts_with('/') {
+            format!("{}{return_to}", self.config.issuer)
+        } else {
+            return_to.to_string()
+        }
+    }
+
+    /// `GET /auth/web`: the login of the web app. With only Google configured it goes straight there.
+    fn web_login(&self, req: &Request) -> Result<Response, Response> {
+        let return_to = self
+            .return_to(req.query_param("return_to").as_deref())
+            .ok_or_else(|| Response::html(400, pages::message("Cannot log in", "Bad return address.")))?;
+        if self.config.google.is_some() && !self.config.dev_login {
+            return self.oauth_start(req);
+        }
+        Ok(self.login_page(&return_to, 200, None))
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // Workspace codes
+
+    /// Counts one event of `kind` for the account, refusing it when the window is full.
+    async fn account_limit(
+        &self,
+        account: &Account,
+        kind: &str,
+        max: u32,
+        message: &str,
+    ) -> Result<(), Response> {
+        let now = self.now_ms();
+        let k = limit_key(kind, account.user.as_str());
+        let w: Option<Window> = self.get_json(&k).await?;
+        if let Some(w) = w.filter(|w| w.blocks(max, now)) {
+            return Err(too_many(&w, now, message));
+        }
+        let w = Window::take(w, now);
+        self.put_json(&k, &w, Some(w.end)).await
+    }
+
+    /// The workspace must be claimed by the caller's account.
+    async fn own_claim(&self, account: &Account, workspace: &WorkspaceId) -> Result<(), Response> {
+        match self.claim_owner(workspace).await {
+            Ok(Some(o)) if o == account.user => Ok(()),
+            Ok(Some(_)) => Err(Response::error(
+                403,
+                ErrorCode::Forbidden,
+                "the workspace is claimed by another account",
+            )),
+            Ok(None) => Err(Response::error(
+                404,
+                ErrorCode::NoWorkspace,
+                "the workspace is not claimed",
+            )),
+            Err(e) => Err(unavailable(&e)),
+        }
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), Response> {
+        self.storage.delete(key).await.map_err(|e| unavailable(&e))
+    }
+
+    async fn drop_code(&self, workspace: &WorkspaceId) -> Result<(), Response> {
+        if let Some(old) = self.get_json::<String>(&code_of_key(workspace)).await? {
+            self.delete(&code_key(&old)).await?;
+            self.delete(&code_of_key(workspace)).await?;
+        }
+        Ok(())
+    }
+
+    async fn code_create(&self, req: &Request) -> Result<Response, Response> {
+        let account = self.authenticate(req)?;
+        let body: CodeCreateRequest = json_body(req)?;
+        let bad = |m: &str| Response::error(400, ErrorCode::BadRequest, m);
+        if body.link.len() > MAX_LINK_BYTES {
+            return Err(bad("the link is too long"));
+        }
+        let invite = Invite::parse(&body.link).map_err(|_| bad("not an invite link"))?;
+        if !body.link.starts_with(&format!("{}/", self.config.issuer)) {
+            return Err(bad("the link is for another relay"));
+        }
+        self.own_claim(&account, &invite.workspace_id).await?;
+        self.account_limit(
+            &account,
+            "codes-account",
+            account_limits::CODES_PER_ACCOUNT,
+            "too many new codes for this account; try later",
+        )
+        .await?;
+        self.drop_code(&invite.workspace_id).await?;
+        let rec = CodeRecord {
+            workspace_id: invite.workspace_id,
+            link: body.link,
+            created_at: self.now_ms(),
+        };
+        let v = serde_json::to_string(&rec)
+            .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot encode a record"))?;
+        for _ in 0..4 {
+            let Some(code) = user_code_from(&self.random_bytes::<32>()?) else {
+                continue;
+            };
+            let stored = self
+                .storage
+                .put_if_absent(&code_key(&code), v.clone(), None)
+                .await
+                .map_err(|e| unavailable(&e))?;
+            if stored {
+                self.put_json(&code_of_key(&rec.workspace_id), &code, None)
+                    .await?;
+                return Ok(Response::json(
+                    200,
+                    &CodeCreateResponse {
+                        code: format_user_code(&code),
+                        page: self.config.web_origins.first().cloned(),
+                    },
+                ));
+            }
+        }
+        Err(Response::error(
+            503,
+            ErrorCode::Unavailable,
+            "no free code; try again",
+        ))
+    }
+
+    async fn code_remove(&self, req: &Request) -> Result<Response, Response> {
+        let account = self.authenticate(req)?;
+        let body: CodeRemoveRequest = json_body(req)?;
+        self.own_claim(&account, &body.workspace_id).await?;
+        self.drop_code(&body.workspace_id).await?;
+        Ok(Response::json(200, &serde_json::json!({})))
+    }
+
+    /// `GET /api/codes/<typed>`: the invite link of a code, or of the workspace with that id. Wrong
+    /// ones count against the account; a blocked account learns nothing about any code.
+    async fn code_lookup(&self, req: &Request) -> Result<Response, Response> {
+        let account = self.authenticate(req)?;
+        let now = self.now_ms();
+        let k = limit_key("wrong-code-account", account.user.as_str());
+        let w: Option<Window> = self.get_json(&k).await?;
+        if let Some(w) = w.filter(|w| w.blocks(account_limits::WRONG_WORKSPACE_CODES_PER_ACCOUNT, now)) {
+            return Err(too_many(&w, now, "too many wrong codes; try later"));
+        }
+        let typed = percent_decode(req.path.strip_prefix(paths::CODES_PREFIX).unwrap_or(""));
+        let code = match typed.trim().parse::<WorkspaceId>() {
+            Ok(ws) => self.get_json::<String>(&code_of_key(&ws)).await?,
+            Err(_) => normalize_user_code(&typed),
+        };
+        let rec = match code {
+            Some(c) => self.get_json::<CodeRecord>(&code_key(&c)).await?,
+            None => None,
+        };
+        let Some(rec) = rec else {
+            let w = Window::take(w, now);
+            self.put_json(&k, &w, Some(w.end)).await?;
+            return Err(Response::error(
+                404,
+                ErrorCode::NotFound,
+                "no workspace has that code",
+            ));
+        };
+        Ok(Response::json(
+            200,
+            &CodeLookupResponse {
+                workspace_id: rec.workspace_id,
+                link: rec.link,
+            },
+        ))
     }
 
     // -------------------------------------------------------------------------------------------
@@ -1073,6 +1362,14 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                     pages::message("Not found", "This is not a smurg invite link."),
                 )
             })?;
+        // The web app opens the link. Browsers keep the part after `#` (the secret) across a redirect
+        // and never send it here.
+        if let Some(web) = self.config.web_origins.first() {
+            return Ok(Response::redirect(
+                302,
+                &format!("{web}{}{id}", paths::JOIN_PREFIX),
+            ));
+        }
         Ok(Response::html(200, pages::join(&id.to_string())))
     }
 
@@ -1086,7 +1383,8 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                 pages::message("Cannot log in", "Google login is not configured."),
             ));
         };
-        let return_to = safe_return_to(req.query_param("return_to").as_deref())
+        let return_to = self
+            .return_to(req.query_param("return_to").as_deref())
             .ok_or_else(|| Response::html(400, pages::message("Cannot log in", "Bad return address.")))?;
         let tx = OAuthTx {
             iss: self.config.issuer.clone(),
@@ -1173,11 +1471,9 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         let account = crate::oidc::account_from_token_response(google, &res, &tx.nonce, self.now_secs())
             .map_err(|_| failed(502, "Google's answer could not be verified."))?;
         let cookie = self.session_cookie_for(&account)?;
-        Ok(
-            Response::redirect(303, &format!("{}{}", self.config.issuer, tx.return_to))
-                .with_header("set-cookie", clear)
-                .with_header("set-cookie", cookie),
-        )
+        Ok(Response::redirect(303, &self.absolute(&tx.return_to))
+            .with_header("set-cookie", clear)
+            .with_header("set-cookie", cookie))
     }
 }
 

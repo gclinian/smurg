@@ -18,6 +18,7 @@
 | `smurg invite [--uses <N>] [--days <N>]` | 產生邀請連結（只能在擁有者的機器上） |
 | `smurg invite list` | 這台機器保存的邀請 |
 | `smurg invite revoke <ID>` | 撤銷一個邀請 |
+| `smurg code [--new \| --off]` | 工作區的代碼（只能在擁有者的機器上）：別人在網頁登入後輸入它，就會在你的收件匣裡等你允許。沒有代碼時會產生一個；`--new` 換一個新的並讓舊的失效，`--off` 收回代碼 |
 | `smurg join <LINK> <FOLDER> [--machine-name <NAME>]` | 用邀請連結加入工作區。如果需要擁有者的機器允許這一台（帳號已經是成員的電腦），會立刻回來；smurg 在背景繼續嘗試，`smurg setup` 和 `smurg status` 會說已經等了多久、為什麼還在等（`last try: …`，例如工作區擁有者沒有一台機器在線上）。等待期間，同一個工作區再加入到另一個資料夾會被拒絕 |
 | `smurg members` | 成員、他們的機器，以及這台機器給他們的授權；`(default)` 表示這位成員沒有自己的授權 |
 | `smurg member remove <MEMBER>` | 移除一位成員和他所有的機器（只能在擁有者的機器上） |

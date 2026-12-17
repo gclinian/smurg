@@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
 
 /// The most machines connected to one room.
 pub const MAX_MACHINES_PER_ROOM: usize = 64;
-/// The most machines of one account connected to one room.
-pub const MAX_MACHINES_PER_ACCOUNT: usize = 8;
+/// The most machines of one account connected to one room (each browser of the account is one too).
+pub const MAX_MACHINES_PER_ACCOUNT: usize = 16;
 /// The largest binary or text frame, including the 16-byte machine id: 1 MiB.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 /// The largest payload of a binary frame.
@@ -385,6 +385,18 @@ pub mod paths {
     pub const OWN_ROOM: &str = "/ws/own";
     /// `POST` (bearer): get an identity token for the room of the caller's own computers.
     pub const OWN_IDENTITY: &str = "/api/identity/own";
+    /// `GET`: the account of the caller (`MeResponse`).
+    pub const ME: &str = "/api/me";
+    /// `POST`: give a workspace a code (its owner's account only), replacing the one it had.
+    pub const CODES: &str = "/api/codes";
+    /// `GET`: prefix of the lookup of a code or a workspace id (`/api/codes/<code or ws_...>`).
+    pub const CODES_PREFIX: &str = "/api/codes/";
+    /// `POST`: take the code of a workspace away (its owner's account only).
+    pub const CODES_REMOVE: &str = "/api/codes/remove";
+    /// `GET`: the login for the web app; `?return_to=` is a page of an allowed web origin.
+    pub const WEB_LOGIN: &str = "/auth/web";
+    /// `POST`: clears the browser's login.
+    pub const LOGOUT: &str = "/auth/logout";
 }
 
 /// The path and query of the room socket of an account's own computers: `/ws/own?key=<the machine's
@@ -484,6 +496,51 @@ pub struct ClaimWorkspaceResponse {
     pub workspace_id: WorkspaceId,
     /// The claimant (the caller).
     pub owner_user: UserId,
+}
+
+/// Response of `GET /api/me`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeResponse {
+    /// The account id.
+    pub user_id: UserId,
+    /// The display name.
+    pub name: String,
+    /// The email (empty when the provider did not verify one).
+    pub email: String,
+}
+
+/// Body of `POST /api/codes`: the invite link that the code stands for. Its invite must be one that
+/// asks the owner (the code admits nobody by itself).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeCreateRequest {
+    /// The whole invite link, the secret included.
+    pub link: String,
+}
+
+/// Response of `POST /api/codes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeCreateResponse {
+    /// The code as it is shown, `BCDF-GHJK`.
+    pub code: String,
+    /// The web page where people log in and type it, when the relay has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+}
+
+/// Body of `POST /api/codes/remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeRemoveRequest {
+    /// The workspace.
+    pub workspace_id: WorkspaceId,
+}
+
+/// Response of `GET /api/codes/<code or workspace id>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeLookupResponse {
+    /// The workspace.
+    pub workspace_id: WorkspaceId,
+    /// The invite link of the code.
+    pub link: String,
 }
 
 /// Body of `POST /api/identity`.

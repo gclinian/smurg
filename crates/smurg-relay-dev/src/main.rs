@@ -5,11 +5,13 @@ use std::net::IpAddr;
 use std::process::ExitCode;
 
 const USAGE: &str =
-    "usage: smurg-relay-dev [--port <n>] [--host <ip>] [--issuer <url>] [--no-dev-login] [--print-keys]
+    "usage: smurg-relay-dev [--port <n>] [--host <ip>] [--issuer <url>] [--web-origin <url>] [--no-dev-login]
+                       [--print-keys]
 
   --port <n>        port to listen on (default 8787; 0 picks a free one)
   --host <ip>       address to bind (default 127.0.0.1)
   --issuer <url>    the relay's public origin (default http://<host>:<port>)
+  --web-origin <u>  an origin of the web app (its pages may use a browser's login here)
   --no-dev-login    turn the dev login (POST /api/dev/login) off
   --print-keys      print a new signing key (hex, for SMURG_RELAY_SIGNING_KEY or the Worker's
                     RELAY_SIGNING_KEY secret) and its JWKS, then exit
@@ -35,6 +37,11 @@ fn main() -> ExitCode {
                 Ok(())
             }),
             "--issuer" => value("--issuer").map(|v| config.issuer = Some(v)),
+            "--web-origin" => value("--web-origin").map(|v| {
+                config
+                    .web_origins
+                    .extend(smurg_relay_core::RelayConfig::parse_web_origins(&v));
+            }),
             "--no-dev-login" => {
                 config.dev_login = false;
                 Ok(())

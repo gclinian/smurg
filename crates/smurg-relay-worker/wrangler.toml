@@ -47,6 +47,8 @@ RELAY_ISSUER = "https://relay.smurg.ai"
 GOOGLE_CLIENT_ID = "819065690719-laemboljh72gb0qelt2hk7lqbadlb6du.apps.googleusercontent.com"
 DEV_LOGIN = "0"
 RELAY_PREVIOUS_JWKS = ""
+# The origins of the web app (comma separated): only their pages may use the relay with a browser's login.
+WEB_ORIGINS = "https://web.smurg.ai"
 
 # LOCAL development only (`wrangler dev --env dev`): the dev login and `?token=` on the room socket.
 [env.dev]
@@ -58,6 +60,7 @@ RELAY_ISSUER = "http://127.0.0.1:8787"
 GOOGLE_CLIENT_ID = ""
 DEV_LOGIN = "1"
 RELAY_PREVIOUS_JWKS = ""
+WEB_ORIGINS = "http://127.0.0.1:5180"
 
 [[env.dev.durable_objects.bindings]]
 name = "ROOMS"

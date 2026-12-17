@@ -15,10 +15,11 @@
 //! | [`own`] | 6a | messages between the computers of one account |
 //! | [`local`] | 11 | the local API between the app/CLI and the daemon |
 //! | [`local_tcp`] | 11a | the handshake of the local connection on Windows |
+//! | [`check`] | 3 | the checks of what another machine sent |
 //! | [`error`] | | the crate's error type and the shared error codes |
 //!
 //! Cargo features:
-//! - `noise` (default): the [`noise`] module (needs `snow`, so it is not for `wasm32-unknown-unknown`).
+//! - `noise` (default): the [`noise`] module (needs `snow`, in pure Rust: the web app uses it too).
 //! - `rand` (default): `generate()` helpers that use the operating system's RNG (`getrandom`). Without
 //!   it every random value is passed in by the caller (`from_random_bytes`-style constructors).
 //! - `ts`: `ts_rs::TS` derives on the local API and the shared types; `cargo test -p smurg-proto
@@ -30,6 +31,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod check;
 pub mod error;
 pub mod ids;
 pub mod invite;

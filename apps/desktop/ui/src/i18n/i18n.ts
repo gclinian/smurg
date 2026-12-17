@@ -60,6 +60,13 @@ export function setLocaleChoice(choice: LocaleChoice): void {
   if (typeof document !== 'undefined') document.documentElement.lang = locale.get();
 }
 
+/** Other words for some keys, where the app is not on a computer of the person (the hosted page: web/words.ts). */
+export type Overlay = Record<Locale, Partial<Record<Key, string>>>;
+let overlay: Overlay | null = null;
+export function setOverlay(words: Overlay | null): void {
+  overlay = words;
+}
+
 /** For tests: a fixed language. */
 export function setLocale(next: Locale): void {
   locale.set(next);
@@ -89,7 +96,7 @@ export function interpolate(template: string, vars: Vars | undefined, lang: Loca
 
 export function t(key: Key, vars?: Vars): string {
   const lang = locale.get();
-  return interpolate(CATALOGS[lang][key] ?? en[key], vars, lang);
+  return interpolate(overlay?.[lang][key] ?? CATALOGS[lang][key] ?? en[key], vars, lang);
 }
 
 /** Re-renders the component when the language changes. */

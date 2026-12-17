@@ -14,7 +14,7 @@
 use crate::b64;
 use crate::error::{Error, Result};
 use crate::hash::blake2s;
-use crate::ids::{InviteId, MachineId, WorkspaceId};
+use crate::ids::{InviteId, MachineId, UserId, WorkspaceId};
 use crate::roster::key_fingerprint;
 use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
@@ -188,7 +188,20 @@ pub struct InviteRecord {
     /// lost); that never spends a use and is refused to every other machine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub used_by: Vec<MachineId>,
+    /// The invite of the workspace's code: it never expires or runs out, and a new member waits for the
+    /// owner's approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The web page where the code is typed, as the relay named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+    /// The accounts the owner refused at this code's invite: they are not asked about again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied: Vec<UserId>,
 }
+
+/// The `expires_at` of the invite of a workspace's code: the end of the year 9999.
+pub const CODE_EXPIRES_AT: u64 = 253_402_300_799_000;
 
 /// The most machines an [`InviteRecord`] remembers in `used_by` (the oldest dropped first).
 pub const MAX_INVITE_USED_BY: usize = 128;
@@ -203,6 +216,33 @@ impl InviteRecord {
             expires_at,
             uses_left: uses,
             used_by: Vec::new(),
+            code: None,
+            page: None,
+            denied: Vec::new(),
+        }
+    }
+
+    /// The record of the invite behind a workspace's code.
+    pub fn of_code(invite: &Invite, created_at: u64, code: String, page: Option<String>) -> Self {
+        InviteRecord {
+            code: Some(code),
+            page,
+            ..InviteRecord::new(invite, created_at, CODE_EXPIRES_AT, 1)
+        }
+    }
+
+    /// True when a new member waits for the owner's approval.
+    pub fn asks(&self) -> bool {
+        self.code.is_some()
+    }
+
+    /// Remembers that the owner refused `user` at this invite.
+    pub fn note_denied(&mut self, user: &UserId) {
+        if !self.denied.contains(user) {
+            self.denied.push(user.clone());
+        }
+        while self.denied.len() > MAX_INVITE_USED_BY {
+            self.denied.remove(0);
         }
     }
 

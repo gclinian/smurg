@@ -8,7 +8,7 @@ import { API_SHARED, INVITE_MAX_DAYS, INVITE_MAX_USES } from '../../api/generate
 import { openUrl } from '../../api/open-url.ts';
 import { explainError } from '../../api/refusals.ts';
 import { toTransportError } from '../../api/transport.ts';
-import { useApp } from '../../app/context.tsx';
+import { useApp, useWeb } from '../../app/context.tsx';
 import { SHORTCUTS, shortcutText } from '../../app/shortcuts.ts';
 import { setLocaleChoice, useT, localeChoice, type LocaleChoice } from '../../i18n/i18n.ts';
 import { olderDaemon } from '../../state/model.ts';
@@ -20,11 +20,12 @@ import { Icon } from '../../ui/icons.tsx';
 import { confirmAction } from '../../ui/confirm.tsx';
 import { Badge, Button, Field, IconButton, OnlineGlyph, Select, TextArea, TextInput, cx } from '../../ui/kit.tsx';
 import { DefaultGrantForm, GrantsForm } from './GrantsForm.tsx';
+import { CodeSection } from './CodeSection.tsx';
 import { ComputersSection } from './ComputersSection.tsx';
 import { UpdateSection } from './UpdateSection.tsx';
 import { RemoveWorkspaceSection } from './RemoveWorkspace.tsx';
 
-export type SettingsTab = 'grants' | 'invites' | 'join' | 'computers' | 'account' | 'preferences';
+export type SettingsTab = 'workspace' | 'grants' | 'invites' | 'join' | 'computers' | 'account' | 'preferences';
 export const settingsTab = createStore<SettingsTab>('grants');
 /** An invite link handed to the app (smurg:// link), waiting in the join form. */
 export const pendingInvite = createStore<string | null>(null);
@@ -43,6 +44,7 @@ export function Settings({ noWorkspace = false }: { noWorkspace?: boolean }) {
   const t = useT();
   const chosen = useStore(settingsTab);
   const all: { id: SettingsTab; label: string; needsWorkspace: boolean }[] = [
+    { id: 'workspace', label: t('settings.tabWorkspace'), needsWorkspace: true },
     { id: 'grants', label: t('settings.tabGrants'), needsWorkspace: true },
     { id: 'invites', label: t('settings.tabInvites'), needsWorkspace: true },
     { id: 'join', label: t('settings.tabJoin'), needsWorkspace: false },
@@ -50,7 +52,10 @@ export function Settings({ noWorkspace = false }: { noWorkspace?: boolean }) {
     { id: 'account', label: t('settings.tabAccount'), needsWorkspace: false },
     { id: 'preferences', label: t('settings.tabPreferences'), needsWorkspace: false },
   ];
-  const tabs = noWorkspace ? all.filter((item) => !item.needsWorkspace) : all;
+  const { web, browser } = useWeb();
+  // A browser gives nobody anything, invites nobody and has no folders: its workspace is only there to leave. The
+  // hosted page joins from its home page.
+  const tabs = all.filter((item) => (browser ? (item.id === 'workspace' ? !noWorkspace : item.id === 'computers' || item.id === 'account' || item.id === 'preferences') : item.id !== 'workspace' && !(web && item.id === 'join') && !(noWorkspace && item.needsWorkspace)));
   const tab = tabs.some((item) => item.id === chosen) ? chosen : 'account';
   return (
     <div className="settings">
@@ -65,11 +70,17 @@ export function Settings({ noWorkspace = false }: { noWorkspace?: boolean }) {
             </li>
           ))}
         </ul>
-        {noWorkspace && <p className="field-hint settings-nav-note">{t('settings.noWorkspaceNote')}</p>}
+        {noWorkspace && !web && <p className="field-hint settings-nav-note">{t('settings.noWorkspaceNote')}</p>}
       </nav>
       <div className="settings-body">
+        {tab === 'workspace' && <LeaveSection />}
         {tab === 'grants' && <GrantsSection />}
-        {tab === 'invites' && <InvitesSection />}
+        {tab === 'invites' && (
+          <>
+            <CodeSection />
+            <InvitesSection />
+          </>
+        )}
         {tab === 'join' && <JoinSection />}
         {tab === 'computers' && <ComputersSection />}
         {tab === 'account' && (
@@ -81,6 +92,20 @@ export function Settings({ noWorkspace = false }: { noWorkspace?: boolean }) {
         {tab === 'preferences' && <PreferencesSection />}
       </div>
     </div>
+  );
+}
+
+/** The workspace this browser is in: its name, and leaving it. */
+function LeaveSection() {
+  const { model } = useApp();
+  const workspaceId = useStore(model.workspaceId);
+  const workspace = useStore(model.status, (s) => s?.workspaces.find((w) => w.id === workspaceId) ?? null);
+  if (!workspace) return null;
+  return (
+    <section>
+      <h3 className="section-title">{workspace.name}</h3>
+      <RemoveWorkspaceSection workspace={workspace} />
+    </section>
   );
 }
 

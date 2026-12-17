@@ -2,6 +2,10 @@
 
 import type { AgentsParams } from "./AgentsParams";
 import type { AgentsResult } from "./AgentsResult";
+import type { CodeGetParams } from "./CodeGetParams";
+import type { CodeNewParams } from "./CodeNewParams";
+import type { CodeOffParams } from "./CodeOffParams";
+import type { CodeResult } from "./CodeResult";
 import type { ComputerAllowParams } from "./ComputerAllowParams";
 import type { ComputerBlockParams } from "./ComputerBlockParams";
 import type { ComputerLeaveParams } from "./ComputerLeaveParams";
@@ -124,6 +128,9 @@ export interface OpTypes {
   "invite.create": { params: InviteCreateParams; result: InviteCreateResult; auth: "owner" };
   "invite.list": { params: InviteListParams; result: InviteListResult; auth: "owner" };
   "invite.revoke": { params: InviteRevokeParams; result: Empty; auth: "owner" };
+  "code.get": { params: CodeGetParams; result: CodeResult; auth: "owner" };
+  "code.new": { params: CodeNewParams; result: CodeResult; auth: "owner" };
+  "code.off": { params: CodeOffParams; result: CodeResult; auth: "owner" };
   "member.remove": { params: MemberRemoveParams; result: MembersResult; auth: "owner" };
   "machine.remove": { params: MachineRemoveParams; result: MembersResult; auth: "owner" };
   "machine.forgive": { params: MachineForgiveParams; result: MembersResult; auth: "owner" };

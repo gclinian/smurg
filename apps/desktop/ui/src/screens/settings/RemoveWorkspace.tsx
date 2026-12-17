@@ -8,7 +8,7 @@ import type { WorkspaceInfo, WorkspaceRemoveResult } from '../../api/generated/i
 import { API_REMOVE } from '../../api/generated/limits.ts';
 import { explainError } from '../../api/refusals.ts';
 import { toTransportError } from '../../api/transport.ts';
-import { useApp } from '../../app/context.tsx';
+import { useApp, useWeb } from '../../app/context.tsx';
 import { useT } from '../../i18n/i18n.ts';
 import { notify } from '../../state/notices.ts';
 import { useStore } from '../../state/store.ts';
@@ -26,9 +26,12 @@ export function RemoveWorkspaceButton({ workspace, size = 'sm' }: { workspace: W
   const t = useT();
   const [busy, setBusy] = useState(false);
   const can = useCanRemoveWorkspace();
+  const { browser } = useWeb();
   if (!can) return null;
   const name = workspace.name;
+  const action = browser ? t('removeWs.leave') : t('removeWs.button');
   const body = (): string => {
+    if (browser) return workspace.gone ? t('removeWs.bodyGone') : t('removeWs.bodyBrowser');
     const what = workspace.damaged
       ? t('removeWs.bodyDamaged')
       : workspace.gone
@@ -39,7 +42,7 @@ export function RemoveWorkspaceButton({ workspace, size = 'sm' }: { workspace: W
     return `${what}\n\n${t('removeWs.bodyKept', { folder: workspace.folder })}`;
   };
   const remove = async (): Promise<void> => {
-    const yes = await confirmAction({ title: t('removeWs.confirm', { name }), body: body(), confirm: t('removeWs.button'), danger: true });
+    const yes = await confirmAction({ title: browser ? t('removeWs.leaveConfirm', { name }) : t('removeWs.confirm', { name }), body: body(), confirm: action, danger: true });
     if (!yes) return;
     setBusy(true);
     try {
@@ -54,7 +57,7 @@ export function RemoveWorkspaceButton({ workspace, size = 'sm' }: { workspace: W
         if (!again) return;
         result = await model.removeWorkspace(workspace.id, true);
       }
-      notify(doneText(t, result));
+      notify(browser ? t('removeWs.left', { name: result.name }) : doneText(t, result));
     } catch (error) {
       notify(t('removeWs.failed', { message: explainError(error) }), 'error');
     } finally {
@@ -63,7 +66,7 @@ export function RemoveWorkspaceButton({ workspace, size = 'sm' }: { workspace: W
   };
   return (
     <Button variant="danger" size={size} icon="trash" disabled={busy} onClick={() => void remove()}>
-      {t('removeWs.button')}
+      {action}
     </Button>
   );
 }
@@ -87,13 +90,14 @@ function doneText(t: ReturnType<typeof useT>, r: WorkspaceRemoveResult): string 
 export function RemoveWorkspaceSection({ workspace }: { workspace: WorkspaceInfo }) {
   const t = useT();
   const can = useCanRemoveWorkspace();
+  const { browser } = useWeb();
   if (!can) return null;
   return (
     <section className="remove-box" aria-labelledby="remove-ws-title">
       <h4 id="remove-ws-title" className="field-label">
-        {t('removeWs.title')}
+        {browser ? t('removeWs.leave') : t('removeWs.title')}
       </h4>
-      <p className="field-hint">{workspace.owner ? t('removeWs.hintOwner') : t('removeWs.hintMember')}</p>
+      <p className="field-hint">{browser ? t('removeWs.bodyBrowser') : workspace.owner ? t('removeWs.hintOwner') : t('removeWs.hintMember')}</p>
       <RemoveWorkspaceButton workspace={workspace} />
     </section>
   );

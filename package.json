@@ -1,6 +1,6 @@
 {
   "name": "smurg",
-  "version": "0.9.5",
+  "version": "0.10.0",
   "private": true,
   "license": "MIT",
   "repository": "github:gclinian/smurg",
@@ -20,6 +20,8 @@
     "check:ui": "pnpm run typecheck && pnpm --filter @smurg/desktop-ui run test && pnpm --filter @smurg/desktop-ui run build",
     "check:e2e": "pnpm --filter @smurg/desktop-e2e test",
     "check:rust": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo check -p smurg-relay-worker -p smurg-site-worker --target wasm32-unknown-unknown",
+    "build:web": "pnpm --filter @smurg/desktop-ui run build:web",
+    "dev:web": "pnpm --filter @smurg/desktop-ui run dev:web",
     "check:shell": "cd apps/desktop/src-tauri && cargo fmt -- --check && cargo clippy --all-targets -- -D warnings && cargo test",
     "notices": "node scripts/third-party-notices.mjs",
     "check:notices": "node scripts/third-party-notices.mjs --check",

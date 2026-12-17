@@ -59,6 +59,8 @@ pub struct DevRelayConfig {
     pub signing_key: Option<SigningKey>,
     /// The issuer (default `http://<bound address>`).
     pub issuer: Option<String>,
+    /// The origins of the web app (default none).
+    pub web_origins: Vec<String>,
 }
 
 impl Default for DevRelayConfig {
@@ -70,6 +72,7 @@ impl Default for DevRelayConfig {
             query_token: true,
             signing_key: None,
             issuer: None,
+            web_origins: Vec::new(),
         }
     }
 }
@@ -82,6 +85,7 @@ impl std::fmt::Debug for DevRelayConfig {
             .field("dev_login", &self.dev_login)
             .field("query_token", &self.query_token)
             .field("issuer", &self.issuer)
+            .field("web_origins", &self.web_origins)
             .finish_non_exhaustive()
     }
 }
@@ -218,6 +222,7 @@ pub async fn spawn(config: DevRelayConfig) -> std::io::Result<RelayHandle> {
     let mut rc = RelayConfig::new(issuer, key);
     rc.dev_login = config.dev_login;
     rc.query_token = config.query_token;
+    rc.web_origins = config.web_origins.clone();
     let jwks = rc.jwks();
     let url = rc.issuer.clone();
     let clock = SystemClock;

@@ -123,16 +123,26 @@ enum Cmd {
         #[arg(long)]
         days: Option<u32>,
     },
+    /// The workspace's code: people log in on the web page, type it, and come in when you allow them
+    /// (the owner's machine only).
+    Code {
+        /// Make a new code; the old one stops working.
+        #[arg(long, conflicts_with = "off")]
+        new: bool,
+        /// Take the code away.
+        #[arg(long)]
+        off: bool,
+    },
     /// Remove a member (and all their machines) from the workspace (the owner's machine only).
     #[command(subcommand)]
     Member(MemberCmd),
     /// Remove one machine from the workspace (the owner's machine only).
     #[command(subcommand)]
     Machine(MachineCmd),
-    /// Join a workspace with an invite link (returns at once when the owner's machine must allow this
+    /// Join a workspace with an invite link or its code (returns at once when the owner's machine must allow this
     /// one; smurg keeps trying in the background).
     Join {
-        /// The invite link.
+        /// The invite link, or the workspace's code or id.
         link: String,
         /// The folder for the workspace on this machine.
         folder: PathBuf,
@@ -1639,6 +1649,41 @@ fn run(cli: Cli) -> Result<(), CliError> {
             say!("{}", render::l(&r.link));
             if let Some(app) = &r.app_link {
                 say!("in the app: {}", render::l(app));
+            }
+            Ok(())
+        }
+        Cmd::Code { new, off } => {
+            let mut c = Client::connect()?;
+            let r = if off {
+                c.call(CodeOffParams { workspace: ws })?
+            } else if new {
+                c.call(CodeNewParams { workspace: ws })?
+            } else {
+                let r = c.call(CodeGetParams { workspace: ws })?;
+                match r.code {
+                    Some(_) => r,
+                    None => c.call(CodeNewParams { workspace: ws })?,
+                }
+            };
+            if json {
+                return print_json(&r);
+            }
+            match (&r.code, &r.page) {
+                (Some(code), Some(page)) => {
+                    say!("{}", render::l(code));
+                    say!(
+                        "log in at {} and type it; smurg asks you about each new person (smurg inbox)",
+                        render::l(page)
+                    );
+                }
+                (Some(code), None) => {
+                    say!("{}", render::l(code));
+                    say!(
+                        "smurg join {} <folder>; smurg asks you about each new person (smurg inbox)",
+                        render::l(code)
+                    );
+                }
+                (None, _) => say!("the workspace has no code now"),
             }
             Ok(())
         }

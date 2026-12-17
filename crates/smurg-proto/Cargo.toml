@@ -8,7 +8,7 @@ repository.workspace = true
 
 [features]
 default = ["noise", "rand"]
-# The Noise channel (snow). Not available for wasm32-unknown-unknown.
+# The Noise channel (snow).
 noise = ["dep:snow", "rand"]
 # Random generation helpers (`generate()` functions) through the operating system's RNG.
 rand = ["dep:getrandom"]

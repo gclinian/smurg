@@ -242,11 +242,16 @@ impl Daemon {
                 if Some(&m.user_id) == ws.my_user(&self.machine_id).as_ref() {
                     return Ok(Dest::Person);
                 }
-                let machines: Vec<MachineId> =
-                    ws.roster.machines_of(&m.user_id).map(|m| m.machine_id).collect();
+                // A browser keeps no mail: it would wait there for nobody.
+                let machines: Vec<MachineId> = ws
+                    .roster
+                    .machines_of(&m.user_id)
+                    .filter(|m| !m.is_browser())
+                    .map(|m| m.machine_id)
+                    .collect();
                 if machines.is_empty() {
                     return Err(ApiError::not_found(format!(
-                        "{name} has no machine in this workspace"
+                        "{name} has no computer in this workspace that takes mail (a browser does not)"
                     )));
                 }
                 Ok(Dest::Remote(machines))

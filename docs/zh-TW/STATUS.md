@@ -1,17 +1,23 @@
 # 目前狀態：驗證過和沒驗證過的部分
 
-這裡說的是 0.9.5 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
+這裡說的是 0.10.0 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
 版本。那次測試找到 18 個問題；0.8.2 修了其中 15 個，以及後來兩輪視窗測試找到的問題（[CHANGELOG.md](../../CHANGELOG.md)，
 英文）。如果你裝的是 0.8.0 或 0.8.1，請換成新版：0.8.1 的 app 裡，需要確認的按鈕按了沒反應（結束 session、撤銷邀請、
 移除成員）。如果你裝的是 0.9.0 或 0.9.1 的 app，也請換掉：它不接受自己那一版的 `smurg`，不會啟動 daemon。
 
 驗證過
 
-- Rust workspace（`cargo test --workspace`）：在 Linux 上 491 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
+- Rust workspace（`cargo test --workspace`）：在 Linux 上 498 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
   smoke test）。其中 34 個是網站（smurg.ai：下載連結、頁面產生器和指令的安裝腳本）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
+- 0.10.0 新增的部分：網頁版 web.smurg.ai 和工作區代碼（`docs/design/v0.8.0/DESIGN.md` 第 4 節和第 12a 節）。在 Linux 上用自動測試
+  驗證，使用開發用 relay 和它的開發登入。Rust workspace 裡，把頁面的核心當成原生程式，對真的 daemon 測試：代碼、擁有者核准、在擁有者
+  電腦上的 shell、重新載入頁面、第二個分頁接手、離開；被拒絕的人；邀請連結；被移除的成員；擁有者的電腦設成 `--own-computers ask` 時
+  要等待的瀏覽器；自己帳號的電腦（`crates/smurg-cli/tests/peers_web`）。在 Chrome 裡，用部署時的標頭提供建置好的頁面，對真的 daemon
+  測試從登入到終端機的同一套流程，以及在編輯器裡打開檔案（`apps/desktop/e2e/tests/web.e2e.test.ts`，8 個測試）。沒有試過：Firefox、
+  Safari、手機、透過頁面使用真的 agent、兩個人用兩台真的電腦。
 - 0.9.5 新增的部分：在工作區的任何一台電腦上結束和移除 session，以及把工作區從一台電腦移除（`docs/design/v0.8.0/DESIGN.md`
   第 4 節和第 7 節）。只用替身程式在 Linux 上以自動化測試驗證。在 Rust workspace 裡，用兩到三個 daemon 和開發用 relay：有
   `agent` 的成員結束另一台機器上的 session，再把它從清單移除；那邊註冊的 session 只會離開清單，程序不受影響；指令接受

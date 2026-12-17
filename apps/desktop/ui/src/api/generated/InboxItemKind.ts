@@ -81,7 +81,12 @@ key_fingerprint: string,
 /**
  * How the request arrived, for example `invite 0123…`.
  */
-via: string, } | { "kind": "problem", 
+via: string, 
+/**
+ * The account is not a member yet: it came with the workspace's code, and allowing it makes
+ * it one.
+ */
+new_member?: boolean, } | { "kind": "problem", 
 /**
  * What happened, one line.
  */

@@ -371,7 +371,11 @@ impl Daemon {
                 let d = self.clone();
                 let out = conn.out.clone();
                 tokio::spawn(async move {
-                    let r = d.join(p).await.and_then(|v| ok(&v));
+                    let r = match d.join_link(&p.link).await {
+                        Ok(link) => d.join(JoinParams { link, ..p }).await,
+                        Err(e) => Err(e),
+                    };
+                    let r = r.and_then(|v| ok(&v));
                     let _ = out.send(respond(id, r)).await;
                 });
                 None
@@ -381,7 +385,11 @@ impl Daemon {
                 let d = self.clone();
                 let out = conn.out.clone();
                 tokio::spawn(async move {
-                    let r = d.join_start(p).await.and_then(|v| ok(&v));
+                    let r = match d.join_link(&p.link).await {
+                        Ok(link) => d.join_start(JoinStartParams { link, ..p }).await,
+                        Err(e) => Err(e),
+                    };
+                    let r = r.and_then(|v| ok(&v));
                     let _ = out.send(respond(id, r)).await;
                 });
                 None
@@ -760,6 +768,9 @@ impl Daemon {
                 if self.state().credentials.is_some() {
                     if let Err(e) = self.claim_workspace(&r.workspace.id).await {
                         self.claim_failed(&r.workspace.id, &e);
+                    } else if let Err(e) = self.code_new(r.workspace.id).await {
+                        // A relay without codes, or a moment offline: `smurg code` makes one later.
+                        eprintln!("smurg daemon: the workspace has no code yet: {e}");
                     }
                     self.ensure_room(r.workspace.id);
                 }
@@ -781,6 +792,18 @@ impl Daemon {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 self.invite_revoke(ws, p.invite_id)?;
                 empty()
+            }
+            Op::CodeGet(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.code_get(ws)?)
+            }
+            Op::CodeNew(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.code_new(ws).await?)
+            }
+            Op::CodeOff(p) => {
+                let ws = self.resolve_ws(caller, p.workspace)?;
+                ok(&self.code_off(ws).await?)
             }
             Op::MemberRemove(p) => {
                 let ws = self.resolve_ws(caller, p.workspace)?;

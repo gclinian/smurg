@@ -1071,7 +1071,8 @@ pub enum InboxItemKind {
         mail: Mail,
     },
     /// Another machine asks to join for an account that is already a member (or for the owner's own
-    /// account): it is added only when the owner allows it (owner's machine only).
+    /// account), or a person asks to become a member with the workspace's code (`new_member`): it is
+    /// added only when the owner allows it (owner's machine only).
     MachineJoin {
         /// The account.
         user_id: UserId,
@@ -1088,6 +1089,10 @@ pub enum InboxItemKind {
         key_fingerprint: String,
         /// How the request arrived, for example `invite 0123…`.
         via: String,
+        /// The account is not a member yet: it came with the workspace's code, and allowing it makes
+        /// it one.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new_member: bool,
     },
     /// Something smurg could not do by itself and the owner should know (for example the relay
     /// refused to register the workspace).

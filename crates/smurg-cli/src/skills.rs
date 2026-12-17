@@ -97,6 +97,7 @@ mod tests {
         "`smurg grant`",
         "`smurg inbox answer`",
         "`smurg invite`",
+        "`smurg code`",
         "`smurg join`",
         "`smurg member remove`",
         "`smurg machine remove`",

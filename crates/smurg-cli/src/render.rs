@@ -771,10 +771,28 @@ pub fn inbox_item(i: &InboxItem) {
             user_id,
             name,
             email,
+            machine_name,
+            via,
+            new_member: true,
+            ..
+        } => say!(
+            "{id}  {} <{}> ({user_id}) asks to join the workspace with {}, from {}\n    \
+             allow it only if you expect this person: they become a member\n    \
+             answer: smurg inbox answer {id} allow|deny",
+            l(name),
+            l(email),
+            l(via),
+            l(machine_name),
+        ),
+        InboxItemKind::MachineJoin {
+            user_id,
+            name,
+            email,
             machine_id,
             machine_name,
             key_fingerprint,
             via,
+            new_member: false,
         } => say!(
             "{id}  a machine asks to join as {} <{}> ({user_id}): machine {} ({machine_id}), key {}, via {}\n    \
              allow it only if that person just joined from that machine: compare the key with `smurg status` \

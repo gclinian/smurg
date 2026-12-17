@@ -45,6 +45,16 @@ export function ViewsProvider({ views, openLink, children }: { views: ComputerVi
   );
 }
 
+/**
+ * `web`: this is the hosted page (src/web/), with no smurg of its own computer behind it. `browser`: and it shows the
+ * workspaces this browser itself is in, not those of a computer of the account.
+ */
+export function useWeb(): { web: boolean; browser: boolean } {
+  const { local, machine } = useApp();
+  const web = local.transport.kind === 'web';
+  return { web, browser: web && machine === null };
+}
+
 export function useApp(): AppServices {
   const services = useContext(Context);
   if (!services) throw new Error('useApp outside AppProvider');

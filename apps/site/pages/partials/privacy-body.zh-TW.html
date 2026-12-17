@@ -1,5 +1,5 @@
 <h1>隱私權政策</h1>
-<p class="lede">最後更新：2026 年 12 月 12 日。這一頁說明 smurg 的網站和共用中繼站（relay）會處理哪些個人資料、用途是什麼，以及保存多久。<a href="/privacy/" hreflang="en" lang="en">English</a></p>
+<p class="lede">最後更新：2026 年 12 月 18 日。這一頁說明 smurg 的網站和共用中繼站（relay）會處理哪些個人資料、用途是什麼，以及保存多久。<a href="/privacy/" hreflang="en" lang="en">English</a></p>
 
 <h2 id="who">誰負責營運</h2>
 <p>smurg 是開放原始碼專案。下列服務由維護者（<a href="https://github.com/gclinian/smurg">GitHub 上的 gclinian/smurg</a>，以下稱「我」）營運。對個人資料有任何問題或要求，請寄信到 <strong>gclin@smurg.ai</strong>。</p>
@@ -8,6 +8,7 @@
 <ul>
 <li>網站 <strong>smurg.ai</strong>，以及 <strong>downloads.smurg.ai</strong> 的下載服務（smurg 0.7 和更早的版本）；</li>
 <li>共用中繼站 <strong>relay.smurg.ai</strong>（smurg 0.8 以後的版本）；</li>
+<li>網頁版 <strong>web.smurg.ai</strong>（smurg 0.10 以後的版本）；</li>
 <li>共用中繼站和網頁版 <strong>app.smurg.ai</strong>（smurg 0.7 以前的版本，含 0.7）。</li>
 </ul>
 <p>其他人架設的中繼站，以及搭配 smurg 使用的其他服務（例如 Claude Code、Google 或 GitHub），不適用這份政策，請參閱它們各自的政策。</p>
@@ -28,11 +29,12 @@
 <li>工作區 ID、連線或電腦的技術識別碼，以及哪些連線或電腦在線上或互傳資料；</li>
 <li>加密訊息的大小和時間。</li>
 </ul>
-<p>app.smurg.ai 的網頁版程式也由該中繼站提供，所以你也必須信任它傳到瀏覽器的程式碼。0.7 版的詳細說明請見<a href="https://github.com/gclinian/smurg/blob/v0.7.0/docs/zh-TW/SECURITY-MODEL.md">安全模型</a>；0.8 以後的版本請見 <a href="https://github.com/gclinian/smurg/blob/main/docs/zh-TW/SECURITY-MODEL.md">GitHub 上的安全模型</a>。</p>
+<p>使用網頁版時，瀏覽器執行的是服務傳來的程式碼，所以使用 web.smurg.ai 和 app.smurg.ai 時，你也必須信任那些程式碼。0.7 版的詳細說明請見<a href="https://github.com/gclinian/smurg/blob/v0.7.0/docs/zh-TW/SECURITY-MODEL.md">安全模型</a>；0.8 以後的版本請見 <a href="https://github.com/gclinian/smurg/blob/main/docs/zh-TW/SECURITY-MODEL.md">GitHub 上的安全模型</a>。</p>
 
 <h2 id="stored">中繼站保存的資料和期限</h2>
 <ul>
 <li><strong>工作區紀錄：</strong>工作區 ID、建立者的帳號 ID 和建立時間。app.smurg.ai 還會保存連線的技術資料，例如主持人的電腦是否在線上。relay.smurg.ai 還會以帳號 ID 的雜湊值，記錄該帳號建立過幾個工作區。這些紀錄不會自動到期，你可以要求刪除自己的紀錄（請見<a href="#choices">你的選擇</a>）。</li>
+<li><strong>工作區代碼：</strong>擁有者在 relay.smurg.ai 產生代碼時，會保存代碼、工作區 ID、代碼對應的邀請連結和產生時間，直到擁有者換新的代碼或收回代碼。沒有擁有者允許，這個連結不會讓新的人進來。</li>
 <li><strong>等待確認的登入：</strong>登入代碼、相關時間、登入密鑰的雜湊值，以及發起登入的 IP 位址；app.smurg.ai 還會保存大略位置。你允許登入後，這筆紀錄也會包含這次登入使用的帳號資料。程式取得登入結果後就會刪除紀錄；如果沒有取得，紀錄會在登入開始 10 分鐘後到期。</li>
 <li><strong>防止濫用的計數：</strong>以 IP 位址、帳號，或帳號加上工作區的雜湊值來計數。每次以 10 分鐘為一段，之後到期。</li>
 <li><strong>進行中的連線：</strong>維持連線所需的技術資料，例如帳號 ID，以及電腦或連線的識別碼。</li>
@@ -44,6 +46,7 @@
 <ul>
 <li><strong>smurg.ai</strong> 不設定 cookie，也沒有流量分析工具或廣告。</li>
 <li><strong>relay.smurg.ai</strong> 會設定登入 cookie（30 天），以及只在 Google 登入過程中使用的 cookie（10 分鐘）。</li>
+<li><strong>web.smurg.ai</strong> 本身不設定 cookie：你是在 relay.smurg.ai 登入，使用上述的 cookie。它會在瀏覽器的儲存空間保存瀏覽器的金鑰、你的帳號 ID、姓名和電子郵件地址、你加入的工作區和其中成員的姓名與電子郵件地址，以及你的設定。在那裡登出會刪除金鑰和工作區；你也可以在瀏覽器設定中刪除全部資料。</li>
 <li><strong>app.smurg.ai</strong> 會設定登入 cookie（7 天），以及只在 Google 登入過程中使用的 cookie（10 分鐘）；如果你選擇語言，也會設定語言 cookie（1 年）。網頁版還會把需要的資料保存在瀏覽器裡，例如金鑰、待處理的邀請、設定和檔案傳輸資料。你可以在瀏覽器設定中刪除這些資料。</li>
 <li><strong>smurg 的應用程式和指令</strong>會把資料保存在你的電腦，例如登入資料、金鑰、工作區和訊息（預設在 <code>~/.smurg</code>）。桌面版的網頁元件也會把設定保存在系統的應用程式資料夾。</li>
 </ul>

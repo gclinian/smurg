@@ -321,7 +321,16 @@ pub async fn post_json<Req: Serialize, Res: DeserializeOwned>(
 
 /// `GET` a JSON document.
 pub async fn get_json<Res: DeserializeOwned>(o: &Origin, path: &str) -> ApiResult<Res> {
-    let (status, body) = http(o, "GET", path, None, None).await?;
+    get_json_as(o, path, None).await
+}
+
+/// `GET` a JSON document as an account.
+pub async fn get_json_as<Res: DeserializeOwned>(
+    o: &Origin,
+    path: &str,
+    bearer: Option<&str>,
+) -> ApiResult<Res> {
+    let (status, body) = http(o, "GET", path, bearer, None).await?;
     if !(200..300).contains(&status) {
         return Err(relay_error(status, &body));
     }

@@ -297,6 +297,9 @@ pub enum StoredKind {
         machine_name: String,
         /// The invite of the request.
         invite: InviteId,
+        /// The account is not a member yet (it came with the workspace's code).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new_member: bool,
     },
     /// A problem to know about.
     Problem {
@@ -526,6 +529,7 @@ impl Ws {
                 noise_key,
                 machine_name,
                 invite,
+                new_member,
             } => {
                 let machine_id = MachineId::from_noise_key(noise_key);
                 InboxItemKind::MachineJoin {
@@ -535,7 +539,11 @@ impl Ws {
                     machine_id,
                     machine_name: machine_name.clone(),
                     key_fingerprint: machine_id.to_string().chars().take(16).collect(),
-                    via: format!("invite {invite}"),
+                    via: match new_member {
+                        true => "the workspace's code".to_string(),
+                        false => format!("invite {invite}"),
+                    },
+                    new_member: *new_member,
                 }
             }
             StoredKind::Problem { message } => InboxItemKind::Problem {
