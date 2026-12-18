@@ -1,8 +1,8 @@
 packages:
-  # the desktop interface (@smurg/desktop-ui)
-  - apps/desktop/ui
-  # the end-to-end tests of the interface against the real daemon (@smurg/desktop-e2e)
-  - apps/desktop/e2e
+  # the interface: the hosted page https://web.smurg.ai (@smurg/web)
+  - apps/web
+  # the end-to-end tests of the interface against the real daemon (@smurg/e2e)
+  - apps/e2e
 
 # Keep pnpm's content-addressable store and metadata cache inside the repo (docs/DEVELOPMENT.md, working rules: nothing global).
 # Relative to this file. Changing these makes pnpm ask for a full reinstall (ERR_PNPM_UNEXPECTED_STORE).

@@ -9,7 +9,7 @@ import { chromeLaunchOptions, systemChrome } from '../src/chrome.ts';
 import { ANN, BO, Daemon, cleanEnv, freePort, serveUi, startProcess, stopProcess, until, type Person, type Started } from '../src/harness.ts';
 import { RELAY, REPO } from '../src/paths.ts';
 
-const DIST = join(REPO, 'apps', 'desktop', 'ui', 'dist-web');
+const DIST = join(REPO, 'apps', 'web', 'dist-web');
 
 let root = '';
 let relayUrl = '';

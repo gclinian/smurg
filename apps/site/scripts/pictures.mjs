@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const site = join(dirname(fileURLToPath(import.meta.url)), '..');
-const require = createRequire(join(site, '../desktop/e2e/package.json'));
+const require = createRequire(join(site, '../e2e/package.json'));
 const { chromium } = require('playwright-core');
 
 // A picture of the app: the screenshot in shots/ it is cut from, the part of it that is kept (left, top, width

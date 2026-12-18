@@ -1,4 +1,4 @@
-# The hosted page's headers (Cloudflare static assets). `pnpm --filter @smurg/desktop-ui build:web` copies this file
+# The hosted page's headers (Cloudflare static assets). `pnpm --filter @smurg/web build:web` copies this file
 # into dist-web/, and the end-to-end test serves the page with them.
 /*
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' https://relay.smurg.ai wss://relay.smurg.ai; base-uri 'none'; form-action 'none'; frame-ancestors 'none'

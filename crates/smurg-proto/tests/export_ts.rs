@@ -1,4 +1,4 @@
-//! Writes the TypeScript definitions of the local API to `apps/desktop/ui/src/api/generated/`.
+//! Writes the TypeScript definitions of the local API to `apps/web/src/api/generated/`.
 //!
 //! Run: `cargo test -p smurg-proto --features ts --test export_ts`. The files are committed; CI can run
 //! this and check `git diff --exit-code` to catch drift.
@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 #[test]
 fn export_typescript() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/ui/src/api/generated");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/web/src/api/generated");
     std::fs::create_dir_all(&dir).unwrap();
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Builds the core of the web app (crates/smurg-web) to WebAssembly for the interface:
-// apps/desktop/ui/src/web/core/{smurg_web.js,smurg_web_bg.wasm} (not committed).
+// apps/web/src/web/core/{smurg_web.js,smurg_web_bg.wasm} (not committed).
 //
 //   node scripts/build-web-core.mjs
 //
@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = join(ROOT, 'apps', 'desktop', 'ui', 'src', 'web', 'core');
+const OUT = join(ROOT, 'apps', 'web', 'src', 'web', 'core');
 const TARGET = join(ROOT, 'target', 'web');
 
 function run(command, args, env = {}) {
