@@ -45,7 +45,8 @@
   --amber: #e8a84a;
   --amber-ink: #1c2230;
   --amber-text: #a85a04;
-  --glow: rgb(232 168 74 / 0.2);
+  --glow: rgb(236 160 56 / 0.42);
+  --glow-far: rgb(240 128 72 / 0.16);
   --grid: rgb(17 17 19 / 0.045);
   --focus: #2563eb;
   --ok: #15803d;
@@ -75,7 +76,8 @@
     --on-primary: #111113;
     --amber: #f5b041;
     --amber-text: #f5b041;
-    --glow: rgb(245 176 65 / 0.13);
+    --glow: rgb(245 170 60 / 0.3);
+    --glow-far: rgb(236 112 60 / 0.12);
     --grid: rgb(255 255 255 / 0.04);
     --focus: #7aa7f5;
     --ok: #4ade80;
@@ -409,7 +411,8 @@ pre {
   overflow: hidden;
 }
 
-/* a faint grid and an amber light behind the sentence; both fade out before the text below */
+/* a faint grid and an amber light behind the sentence: a bright core at the top edge inside a wider, redder
+   one; both fade out before the text below */
 
 .hero::before,
 .hero::after {
@@ -430,7 +433,9 @@ pre {
 }
 
 .hero::after {
-  background: radial-gradient(ellipse 46% 52% at 50% 0%, var(--glow), transparent 100%);
+  background:
+    radial-gradient(ellipse 42% 48% at 50% 0%, var(--glow), transparent 100%),
+    radial-gradient(ellipse 78% 84% at 50% 0%, var(--glow-far), transparent 100%);
 }
 
 .hero-text {
