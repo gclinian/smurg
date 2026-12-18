@@ -184,7 +184,8 @@ export function Home() {
         </section>
       )}
 
-      <OtherComputersCard />
+      {/* Without a computer yet, the card below says how one comes to be here. */}
+      {computers.length > 0 && <OtherComputersCard />}
 
       <details className="home-connect" open={computers.length === 0 || undefined}>
         <summary>

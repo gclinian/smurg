@@ -263,20 +263,29 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  background: var(--bg-sunk);
 }
 
+/* A notice under the top bar: a rounded strip of its own, not a band across the window. */
 .banner {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: 8px var(--space-4);
+  margin: var(--space-2) var(--space-3) 0;
+  padding: 8px var(--space-3) 8px var(--space-4);
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--line));
+  border-radius: 10px;
   background: var(--warn-soft);
   color: var(--text);
-  border-bottom: 1px solid var(--line);
   font-size: var(--text-sm);
 }
 
+.banner:last-child {
+  margin-bottom: var(--space-2);
+}
+
 .banner-error {
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--line));
   background: var(--danger-soft);
 }
 
