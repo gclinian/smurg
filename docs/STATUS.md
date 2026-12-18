@@ -27,8 +27,9 @@ Verified
   interface's unit tests hold the login, the home and the menu against the mock (`src/web/web-screens.test.tsx`),
   the end-to-end tests log in, join and log out through the new screens, and every screen was looked at in headless
   Chrome with the mock, in both languages, 1440 and 390 pixels wide, light and dark. Nobody has used the new look
-  with a real account yet. Not tried before the release: the release workflow's new builds on GitHub's runners (the command alone,
-  on Linux, macOS and Windows), and an app 0.10.0 on a real computer that follows its update notice to that page.
+  with a real account yet. The release workflow's new builds (the command alone, for
+  the five targets on Linux, macOS and Windows) passed a dry run on GitHub's runners before the release. Not tried:
+  an app 0.10.0 on a real computer that follows its update notice to that page.
 - What 0.10.0 adds: the hosted page web.smurg.ai and workspace codes (`docs/design/v0.8.0/DESIGN.md`, sections 4 and
   12a). Verified by automated tests on Linux with the dev relay and its dev login. In the Rust workspace, the page's
   core as a native program against real daemons: a code, the owner's approval, a shell on the owner's computer, the

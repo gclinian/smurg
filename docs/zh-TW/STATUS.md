@@ -21,8 +21,8 @@ https://web.smurg.ai 。下面提到桌面 app、它的視窗、它的安裝檔�
   網頁換了新的外觀（顏色、字型、含註冊的登入卡片、首頁、帳號選單）：介面的單元測試對著模擬的 daemon 守住登入、首頁和選單
   （`src/web/web-screens.test.tsx`），end-to-end 測試經由新的畫面登入、加入和登出，每個畫面也都用模擬的 daemon 在 headless Chrome
   裡看過，兩種語言、1440 和 390 像素寬、淺色和深色。還沒有人用真的帳號用過新的外觀。
-  發行前沒有試過：release workflow 新的建置在 GitHub 的 runner 上跑（只有指令，Linux、macOS 和 Windows），以及真的電腦上的
-  0.10.0 app 照它的更新通知走到那個頁面。
+  release workflow 新的建置（只有指令，Linux、macOS 和 Windows 共五個目標）發行前在 GitHub 的 runner 上 dry run 通過。
+  沒有試過：真的電腦上的 0.10.0 app 照它的更新通知走到那個頁面。
 - 0.10.0 新增的部分：網頁版 web.smurg.ai 和工作區代碼（`docs/design/v0.8.0/DESIGN.md` 第 4 節和第 12a 節）。在 Linux 上用自動測試
   驗證，使用開發用 relay 和它的開發登入。Rust workspace 裡，把頁面的核心當成原生程式，對真的 daemon 測試：代碼、擁有者核准、在擁有者
   電腦上的 shell、重新載入頁面、第二個分頁接手、離開；被拒絕的人；邀請連結；被移除的成員；擁有者的電腦設成 `--own-computers ask` 時
