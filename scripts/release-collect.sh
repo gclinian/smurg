@@ -89,7 +89,7 @@ tar -C "$work" -czf "$out/$name.tar.gz" "$name"
 # What a person unpacks: exactly that folder with those four files, and its smurg says the version.
 mkdir "$work/unpacked"
 tar -C "$work/unpacked" -xzf "$out/$name.tar.gz"
-listed="$(cd "$work/unpacked" && find . -mindepth 1 | sort | tr '\n' ' ')"
+listed="$(cd "$work/unpacked" && find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')"
 [ "$listed" = "./$name ./$name/LICENSE ./$name/NOTICE ./$name/THIRD-PARTY-NOTICES.txt ./$name/smurg " ] || fail "$name.tar.gz holds: $listed"
 says_version "$work/unpacked/$name/smurg" "smurg of the .tar.gz"
 
