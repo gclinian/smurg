@@ -73,6 +73,8 @@ export const en = {
   'terminal.readOnlyHint': 'You can watch this session. Typing needs the agent role from {member}.',
   'terminal.readOnlyNote': 'You are watching. Only {member}, or someone they give the agent role, can type here.',
   'terminal.scaled': '{percent}%',
+  'terminal.fitHere': 'Fit to this window',
+  'terminal.fitHereHint': 'Another window of yours set the size of this terminal. Press here, or type in the terminal, to give it the size of this one.',
   'terminal.endSession': 'End session',
   'terminal.endConfirm': 'End the session {name}?',
   'terminal.closePane': 'Close this pane (the session keeps running)',

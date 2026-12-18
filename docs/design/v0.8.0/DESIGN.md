@@ -620,7 +620,13 @@ show a terminal of it or type into one; the app shows one machine at a time.
   `have_offset` is still in the raw tail, the bytes since then. Then `Output` events follow. Output is coalesced
   (5 ms or 64 KiB).
 - **Input and size.** The machine's own app types and sets the size. A peer types only with the `agent` role;
-  peers never resize (their terminal scales).
+  peers never resize (their terminal scales). A terminal has one size, and every view renders at the size the
+  machine announces, the machine's own views too: the person may have the page open in two browsers, or `smurg
+  attach` in a terminal, and each of them sets the size. An own view asks for the size that fits its pane when the
+  pane first shows the session, when the pane's room changes, and when the person types or clicks in it; it never
+  asks only because another view set another size (two open windows would take the size from each other without
+  end). A view whose size changed under what it has drawn attaches again for a snapshot: the order of the
+  `sessions` event and the output drawn for the new size is not promised.
 - **Drafts.** The daemon sees every byte typed into a session and keeps a `draft` flag: set when a person's
   input holds anything but a bare Enter or a lone Escape (what a terminal answers by itself, such as focus and
   cursor reports, does not count). The idle wake note is never pasted while `draft` is set. The flag is cleared
@@ -1442,7 +1448,9 @@ your own computers, without a code.
 - **What is left out:** a project folder of one's own, tasks and agents on "this computer", the app's update check.
   The keys that a browser keeps for itself (Ctrl+T, Ctrl+W, …) are Alt+Shift with the same letter.
 - **A terminal of another member's computer** has the size it was started with and is scaled to the pane: the peer
-  protocol has no resize. One's own computers (`via`) resize as in the app.
+  protocol has no resize. One's own computers (`via`) resize as in the app: the window in use sets the size, and a
+  second browser of the same person renders at that size, scaled, with "Fit to this window" in the pane's head
+  (section 7, "Input and size").
 - **The page is closed down**: its content security policy (`apps/web/_headers`) allows its own scripts, WebAssembly
   and one address besides its own, the relay.
 

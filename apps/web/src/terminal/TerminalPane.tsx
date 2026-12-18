@@ -1,8 +1,9 @@
 // One session in a pane: attaches with session.attach, follows `output` by offset (TerminalFeed), types with
 // session.input when this person may (this machine, or the `agent` role there, while that machine is reachable),
-// resizes the PTY only for sessions on this machine, and for every other one renders at the PTY size the machine
-// announces (SessionInfo.cols/rows, kept current by `sessions` events) and scales the terminal to fit. When the
-// other machine goes offline the pane says so, stays read-only, and attaches again when it is back.
+// and renders at the PTY size the machine announces (SessionInfo.cols/rows, kept current by `sessions` events),
+// scaled to fit. Only for a session on this machine does the pane ask for the size that fits it, and it keeps to
+// another size when another window of the person set one (TerminalSizing). When the other machine goes offline the
+// pane says so, stays read-only, and attaches again when it is back.
 // A registered session (`external`: an agent started in its person's own terminal) has no terminal: the pane shows its
 // conversation instead (TranscriptPane), on the computer it runs on and on every other one of the workspace that it is
 // served to (DESIGN.md section 7a); where it is not, a line that says why and what to do.
@@ -26,10 +27,9 @@ import { keyboardHome, mayTakeKeyboard } from './keyboard.ts';
 import { TerminalFeed } from './terminal-feed.ts';
 import { SessionCloseButton } from './SessionClose.tsx';
 import { TranscriptPane } from './TranscriptPane.tsx';
-import { SCROLLBAR_GUTTER, contentBox, fitScale, naturalSize, planLocalSize, sameSize, type TerminalSize } from './terminal-fit.ts';
+import { SCROLLBAR_GUTTER, contentBox, fitScale, naturalSize, planLocalSize, type TerminalSize } from './terminal-fit.ts';
+import { TerminalSizing } from './terminal-sizing.ts';
 import { applyTerminalTheme, createViewerTerminal, type ViewerTerminal } from './xterm.ts';
-
-const RESIZE_DEBOUNCE_MS = 120;
 
 export function TerminalPane({
   pane,
@@ -72,6 +72,9 @@ export function TerminalPane({
   const sizeRef = useRef<TerminalSize | null>(null);
   sizeRef.current = session && session.cols > 0 && session.rows > 0 ? { cols: session.cols, rows: session.rows } : null;
   const feedRef = useRef<{ reattach: () => void } | null>(null);
+  const sizingRef = useRef<TerminalSizing | null>(null);
+  /** This machine's terminal has a size another window set (the page in a second browser, `smurg attach`). */
+  const [foreign, setForeign] = useState(false);
 
   const outerRef = useRef<HTMLDivElement>(null);
   const scalerRef = useRef<HTMLDivElement>(null);
@@ -113,20 +116,13 @@ export function TerminalPane({
     const viewer = createViewerTerminal(host, { theme, onLink: openLink, readOnly: !writableRef.current });
     viewerRef.current = viewer;
     const term = viewer.term;
-    let ptySize: TerminalSize | null = null;
-    // Another machine's terminal: its PTY size, as announced, before any byte is drawn (a tail has no size).
-    const announced = sizeRef.current;
-    if (!local && announced) {
-      ptySize = announced;
-      viewer.resize(announced.cols, announced.rows);
-    }
 
     const target = (): Record<string, unknown> => ({ ...model.machineParam(pane.machine), session: pane.session });
     const feed = new TerminalFeed(
       {
         snapshot(data, cols, rows) {
-          ptySize = { cols, rows };
           viewer.applySnapshot(data, cols, rows);
+          sizing.snapshot({ cols, rows });
           queueMicrotask(layout);
         },
         write(data) {
@@ -134,11 +130,13 @@ export function TerminalPane({
         },
       },
       {
-        attach: (have) =>
-          model.transport.request('session.attach', {
+        attach: (have) => {
+          sizing.attaching();
+          return model.transport.request('session.attach', {
             ...(target() as { session: string }),
             ...(have === null ? {} : { have_offset: have }),
-          }),
+          });
+        },
         detach: () => {
           void model.transport.request('session.detach', target() as { session: string }).catch(() => {});
         },
@@ -151,6 +149,23 @@ export function TerminalPane({
     const attach = (): void => {
       feed.attach().catch(() => {});
     };
+    // The terminal's size (TerminalSizing): the machine's word, before any byte is drawn (a tail has no size).
+    const sizing = new TerminalSizing({
+      resizeView(size) {
+        viewer.resize(size.cols, size.rows);
+        queueMicrotask(layout);
+      },
+      ask: (size) => model.transport.request('session.resize', { session: pane.session, cols: size.cols, rows: size.rows }),
+      redraw() {
+        if (feed.phase !== 'live') return;
+        feed.connectionLost();
+        feed.forgetOffset();
+        attach();
+      },
+      changed: () => setForeign(sizing.foreign),
+    });
+    sizingRef.current = sizing;
+    sizing.announced(sizeRef.current);
 
     // Input: one session.input at a time, everything typed meanwhile goes in the next one (keeps the order).
     let queued = '';
@@ -170,6 +185,8 @@ export function TerminalPane({
     };
     const onData = term.onData((data) => {
       if (!writableRef.current) return;
+      // Typing here: the terminal takes the size that fits this pane, before the keys arrive.
+      sizing.take();
       queued += data;
       flushInput();
     });
@@ -178,9 +195,7 @@ export function TerminalPane({
     // Selected text keeps the webview's right-click menu (Copy) here; the page suppresses it otherwise (context-menu.ts).
     const onSelection = term.onSelectionChange(() => term.element?.setAttribute(TERMINAL_SELECTION_ATTR, term.hasSelection() ? 'true' : 'false'));
 
-    // Size: this machine's PTY follows the pane; everyone else's terminal is scaled to it.
-    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-    let lastSent: TerminalSize | null = null;
+    // Size: this machine's PTY follows the pane it is used in; every other view is scaled to the PTY's size.
     function layout(): void {
       if (disposed) return;
       const screen = host?.querySelector<HTMLElement>('.xterm-screen');
@@ -198,22 +213,15 @@ export function TerminalPane({
       const cells = { width: parseFloat(screen.style.width) || screen.offsetWidth, height: parseFloat(screen.style.height) || screen.offsetHeight };
       const natural = naturalSize(cells);
       if (local && term.cols > 0 && term.rows > 0 && cells.width > 0) {
-        const plan = planLocalSize(
-          { width: room.width, height: room.height, cellWidth: cells.width / term.cols, cellHeight: cells.height / term.rows, reserveX: SCROLLBAR_GUTTER },
-          kindRef.current,
+        sizing.planned(
+          planLocalSize(
+            { width: room.width, height: room.height, cellWidth: cells.width / term.cols, cellHeight: cells.height / term.rows, reserveX: SCROLLBAR_GUTTER },
+            kindRef.current,
+          ),
         );
-        if (plan && !sameSize(plan, ptySize) && !sameSize(plan, lastSent)) {
-          if (resizeTimer) clearTimeout(resizeTimer);
-          resizeTimer = setTimeout(() => {
-            lastSent = plan;
-            ptySize = plan;
-            viewer.resize(plan.cols, plan.rows);
-            void model.transport.request('session.resize', { session: pane.session, cols: plan.cols, rows: plan.rows }).catch(() => {});
-            queueMicrotask(layout);
-          }, RESIZE_DEBOUNCE_MS);
-        }
       }
-      setScale(fitScale(room, natural, !local));
+      // A size that fits this pane is never drawn larger than it is; one set elsewhere is scaled like a remote one.
+      setScale(fitScale(room, natural, !local || sizing.foreign));
     }
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => layout()) : null;
     observer?.observe(outer);
@@ -238,7 +246,9 @@ export function TerminalPane({
     return () => {
       feedRef.current = null;
       disposed = true;
-      if (resizeTimer) clearTimeout(resizeTimer);
+      sizing.dispose();
+      sizingRef.current = null;
+      setForeign(false);
       observer?.disconnect();
       onRender.dispose();
       onData.dispose();
@@ -253,14 +263,13 @@ export function TerminalPane({
     // The terminal is made once per session; theme and writability are applied by the effects above.
   }, [pane.machine, pane.session, local, conversation]);
 
-  // Another machine's PTY was resized there (the `sessions` event): render at its size, the scale follows.
-  const remoteCols = !local ? (session?.cols ?? 0) : 0;
-  const remoteRows = !local ? (session?.rows ?? 0) : 0;
+  // The PTY was resized (the `sessions` event): on another machine, or on this one by another window of this
+  // person. Render at its size, the scale follows.
+  const announcedCols = session?.cols ?? 0;
+  const announcedRows = session?.rows ?? 0;
   useEffect(() => {
-    const viewer = viewerRef.current;
-    if (!viewer || remoteCols <= 0 || remoteRows <= 0) return;
-    if (viewer.term.cols !== remoteCols || viewer.term.rows !== remoteRows) viewer.resize(remoteCols, remoteRows);
-  }, [remoteCols, remoteRows]);
+    if (announcedCols > 0 && announcedRows > 0) sizingRef.current?.announced({ cols: announcedCols, rows: announcedRows });
+  }, [announcedCols, announcedRows]);
 
   // The other machine went away and came back: the daemon dropped the attachment with the channel, attach again.
   const status = session?.status ?? null;
@@ -290,6 +299,8 @@ export function TerminalPane({
 
   const focusTerminal = (): void => {
     onFocus();
+    // A click in the terminal: the person uses this window, so the terminal takes the size that fits it.
+    sizingRef.current?.take();
     viewerRef.current?.term.focus();
   };
 
@@ -335,6 +346,11 @@ export function TerminalPane({
           </span>
         )}
         {!local && !own && <span className="pane-scale">{t('terminal.scaled', { percent: Math.round(scale * 100) })}</span>}
+        {local && foreign && !own && !exited && (
+          <button type="button" className="pane-fit" title={t('terminal.fitHereHint')} onClick={focusTerminal}>
+            {t('terminal.fitHere')}
+          </button>
+        )}
         <span className="pane-actions">
           {session && <SessionCloseButton session={session} look="pane" />}
           <IconButton icon="close" label={t('terminal.closePane')} onClick={onClose} />

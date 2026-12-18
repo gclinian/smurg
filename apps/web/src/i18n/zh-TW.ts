@@ -74,6 +74,8 @@ export const zhTW: Record<Key, string> = {
   'terminal.readOnlyHint': '你可以觀看這個 session；要輸入的話，需要 {member} 給你 agent 權限。',
   'terminal.readOnlyNote': '你正在觀看。只有 {member}，或是拿到 agent 權限的人，才能在這裡輸入。',
   'terminal.scaled': '{percent}%',
+  'terminal.fitHere': '調成這個視窗的大小',
+  'terminal.fitHereHint': '這個終端機的大小是你的另一個視窗設定的。按這裡，或直接在終端機裡打字，就會調成這個視窗的大小。',
   'terminal.endSession': '結束 session',
   'terminal.endConfirm': '要結束 session {name} 嗎？',
   'terminal.closePane': '關閉這個窗格（session 會繼續執行）',
