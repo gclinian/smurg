@@ -3,6 +3,8 @@ import type { ReactNode } from 'react';
 
 const paths: Record<string, ReactNode> = {
   plus: <path d="M8 3v10M3 8h10" />,
+  home: <path d="M2.5 7.25L8 2.5l5.5 4.75M4 6.25v7h3v-3.5h2v3.5h3v-7" />,
+  logout: <path d="M6.25 2.75h-2.5a1 1 0 0 0-1 1v8.5a1 1 0 0 0 1 1h2.5M10 5l3 3-3 3M13 8H6.25" />,
   close: <path d="M4 4l8 8M12 4l-8 8" />,
   power: <path d="M8 1.75v5.5M4.6 3.9a5.25 5.25 0 1 0 6.8 0" />,
   terminal: (

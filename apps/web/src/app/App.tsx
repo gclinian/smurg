@@ -18,6 +18,7 @@ import { TerminalArea } from '../screens/TerminalArea.tsx';
 import { examplePath } from '../ui/format.ts';
 import { Icon, type IconName } from '../ui/icons.tsx';
 import { Button, Field, IconButton, TextInput, cx, useInterval } from '../ui/kit.tsx';
+import { AccountMenu } from './AccountMenu.tsx';
 import { useApp, useWeb } from './context.tsx';
 import { Home, useWebJoins } from '../web/Home.tsx';
 import { homeOpen } from '../web/home-state.ts';
@@ -151,8 +152,8 @@ function TopBar() {
   const views: { id: MainView; label: string; icon: IconName; key: string; needsWorkspace: boolean }[] = [
     { id: 'terminals', label: none ? t('view.welcome') : t('view.terminals'), icon: 'terminal', key: 'KeyT', needsWorkspace: false },
     { id: 'code', label: t('view.code'), icon: 'code', key: 'KeyE', needsWorkspace: true },
-    { id: 'settings', label: t('view.settings'), icon: 'settings', key: 'Comma', needsWorkspace: false },
   ];
+  const settingsOn = view === 'settings';
   const drawers: { id: Exclude<Drawer, null>; label: string; icon: IconName; key: string }[] = [
     { id: 'inbox', label: t('view.inbox'), icon: 'inbox', key: 'KeyI' },
     { id: 'mail', label: t('view.mail'), icon: 'mail', key: 'KeyM' },
@@ -174,12 +175,12 @@ function TopBar() {
       </span>
       <nav className="views" aria-label={t('app.views')}>
         {web && (
-          <button type="button" className={cx('view-btn', view !== 'settings' && (home || (browser && none)) && 'view-on')} onClick={goHome}>
-            <Icon name="laptop" />
+          <button type="button" className={cx('view-btn', view !== 'settings' && (home || (browser && none)) && 'view-on')} aria-current={view !== 'settings' && (home || (browser && none)) ? 'page' : undefined} onClick={goHome}>
+            <Icon name="home" />
             <span>{t('web.home')}</span>
           </button>
         )}
-        {(web && none && browser ? views.filter((v) => v.id === 'settings') : views).map((v) => (
+        {(web && none && browser ? [] : views).map((v) => (
           <button
             key={v.id}
             type="button"
@@ -219,6 +220,17 @@ function TopBar() {
         ))}
       </div>
       <ConnectionPill />
+      <button
+        type="button"
+        className={cx('view-btn', 'view-icon', settingsOn && 'view-on')}
+        aria-label={t('view.settings')}
+        aria-current={settingsOn ? 'page' : undefined}
+        title={`${t('view.settings')} (${shortcutText('Comma')})`}
+        onClick={() => setView('settings')}
+      >
+        <Icon name="settings" />
+      </button>
+      <AccountMenu />
     </header>
   );
 }

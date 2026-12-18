@@ -17,7 +17,9 @@ export async function createTransport(location: Location, env: ImportMetaEnv): P
   const query = new URLSearchParams(location.search);
   if (env.MODE === 'mock' || query.has('mock')) {
     const { MockTransport } = await import('./mock/mock-transport.ts');
-    const mock = new MockTransport({ live: true, latencyMs: 30, empty: query.get('mock') === 'empty' });
+    // `?mock=web`, `?mock=web-empty`: the hosted page's screens on the demo data (a browser, logged in).
+    const what = query.get('mock') ?? '';
+    const mock = new MockTransport({ live: true, latencyMs: 30, empty: what.endsWith('empty'), web: what.startsWith('web') });
     // For trying things out in the browser console: smurgMock.setMachineOnline(…), smurgMock.simulateRestart(), …
     (globalThis as { smurgMock?: unknown }).smurgMock = mock;
     return { transport: mock };

@@ -3,13 +3,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { JoinPending, WorkspaceId } from '../api/generated/index.ts';
 import { explainError } from '../api/refusals.ts';
-import { OtherComputersCard } from '../app/Computers.tsx';
+import { OtherComputersCard, useComputers } from '../app/Computers.tsx';
 import { useApp } from '../app/context.tsx';
 import { useT } from '../i18n/i18n.ts';
 import type { AppModel } from '../state/model.ts';
 import { notify } from '../state/notices.ts';
 import { useStore } from '../state/store.ts';
-import { Button, Field, OnlineGlyph, TextInput, useInterval } from '../ui/kit.tsx';
+import { Icon } from '../ui/icons.tsx';
+import { Button, Field, IconButton, OnlineGlyph, TextInput, cx, useInterval } from '../ui/kit.tsx';
 import { homeOpen, pendingJoin } from './home-state.ts';
 
 const NO_JOINS: readonly JoinPending[] = [];
@@ -62,12 +63,30 @@ export function useWebJoins(): void {
   }, [ready, asked]);
 }
 
+/** A line of a terminal to run on a computer, with the button that copies it. */
+function Command({ text }: { text: string }) {
+  const t = useT();
+  const copy = (): void => {
+    navigator.clipboard.writeText(text).then(
+      () => notify(t('common.copied')),
+      () => notify(t('common.copyFailed'), 'error'),
+    );
+  };
+  return (
+    <div className="command">
+      <code className="command-text">{text}</code>
+      <IconButton icon="copy" label={t('web.copyCommand', { command: text })} onClick={copy} />
+    </div>
+  );
+}
+
 export function Home() {
   const { local } = useApp();
   const t = useT();
   const open = useOpenWorkspace();
   const status = useStore(local.status);
   const asked = useStore(pendingJoin);
+  const computers = useComputers();
   const [typed, setTyped] = useState<string | null>(null);
   const code = typed ?? asked ?? '';
   const [busy, setBusy] = useState(false);
@@ -95,27 +114,40 @@ export function Home() {
   };
   const joins = status?.joins ?? NO_JOINS;
   const workspaces = status?.workspaces ?? [];
+  const name = status?.account?.name ?? '';
   return (
-    <div className="onboard home">
-      <h1>{t('web.homeTitle', { name: status?.account?.name ?? '' })}</h1>
-      <div className="onboard-card">
-        <h2 className="section-title">{t('web.codeTitle')}</h2>
-        <form className="form home-code" onSubmit={(e) => void join(e)}>
+    <div className="home">
+      <header className="page-head">
+        <h1>{name ? t('web.homeTitle', { name }) : t('web.homeTitleNoName')}</h1>
+        <p className="page-lead">{t('web.homeLead')}</p>
+      </header>
+
+      <section className="home-join" aria-labelledby="home-join-title">
+        <div className="home-join-text">
+          <h2 id="home-join-title">{t('web.codeTitle')}</h2>
+          <p>{t('web.codeLead')}</p>
+        </div>
+        <form className="home-code" onSubmit={(e) => void join(e)}>
           <Field label={t('web.codeLabel')} hint={asked !== null && typed === null ? t('web.codeFromLink') : t('web.codeHint')} error={error}>
-            {(id, d) => <TextInput id={id} aria-describedby={d} value={code} placeholder="ABCD-EFGH" autoFocus autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} />}
+            {(id, d) => (
+              <div className="home-code-row">
+                <TextInput id={id} aria-describedby={d} className="home-code-input" value={code} placeholder="ABCD-EFGH" autoFocus autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} />
+                <Button variant="primary" size="lg" type="submit" disabled={busy || code.trim() === ''}>
+                  {busy ? t('join.joining') : t('web.codeSubmit')}
+                </Button>
+              </div>
+            )}
           </Field>
-          <div>
-            <Button variant="primary" type="submit" disabled={busy || code.trim() === ''}>
-              {busy ? t('join.joining') : t('web.codeSubmit')}
-            </Button>
-          </div>
         </form>
         {joins.length > 0 && (
-          <ul className="computer-ws-list home-joins" aria-live="polite">
+          <ul className="home-joins" aria-live="polite">
             {joins.map((j) => (
-              <li key={j.workspace} className="computer-ws">
-                <span className="computer-ws-name">{j.name}</span>
-                <span className="muted home-join-state">{joinState(t, j)}</span>
+              <li key={j.workspace} className={cx('home-waiting', !j.waiting && 'home-waiting-failed')}>
+                {j.waiting ? <span className="spinner" aria-hidden="true" /> : <Icon name="close" />}
+                <span className="home-waiting-text">
+                  <strong>{j.name}</strong>
+                  <span>{joinState(t, j)}</span>
+                </span>
                 <Button size="sm" onClick={() => cancel(j.workspace)}>
                   {j.waiting ? t('common.cancel') : t('common.dismiss')}
                 </Button>
@@ -123,33 +155,66 @@ export function Home() {
             ))}
           </ul>
         )}
-      </div>
+      </section>
+
       {workspaces.length > 0 && (
-        <div className="onboard-card">
-          <h2 className="section-title">{t('web.workspacesTitle')}</h2>
-          <ul className="computer-ws-list">
+        <section className="home-section" aria-labelledby="home-ws-title">
+          <h2 id="home-ws-title" className="home-title">
+            {t('web.workspacesTitle')}
+          </h2>
+          <ul className="tiles">
             {workspaces.map((w) => (
-              <li key={w.id} className="computer-ws">
-                <OnlineGlyph online={w.online} />
-                <span className="computer-ws-name">{w.name}</span>
-                <span className="home-join-state" />
-                <Button size="sm" variant="primary" aria-label={t('web.openWorkspace', { name: w.name })} onClick={() => open(w.id)}>
-                  {t('computers.open')}
-                </Button>
+              <li key={w.id}>
+                <button type="button" className="tile" aria-label={t('web.openWorkspace', { name: w.name })} onClick={() => open(w.id)}>
+                  <span className="tile-icon" aria-hidden="true">
+                    {initial(w.name)}
+                  </span>
+                  <span className="tile-main">
+                    <strong>{w.name}</strong>
+                    <span className="tile-sub">
+                      <OnlineGlyph online={w.online} />
+                      {w.online ? t('sidebar.relayOnline') : t('sidebar.relayOffline')}
+                    </span>
+                  </span>
+                  <Icon name="chevronRight" />
+                </button>
               </li>
             ))}
           </ul>
-        </div>
+        </section>
       )}
+
       <OtherComputersCard />
-      <details className="onboard-card home-connect">
-        <summary className="section-title">{t('web.connectTitle')}</summary>
-        <p className="section-lead">{t('web.connectLead')}</p>
-        <pre className="card-text">{'curl -fsSL https://smurg.ai/install.sh | sh\nsmurg login\nsmurg workspace create <folder>'}</pre>
+
+      <details className="home-connect" open={computers.length === 0 || undefined}>
+        <summary>
+          <span className="home-connect-title">{t('web.connectTitle')}</span>
+          <span className="home-connect-lead">{t('web.connectLead')}</span>
+          <Icon name="chevronDown" />
+        </summary>
+        <ol className="steps">
+          <li>
+            <span className="step-text">{t('web.connectInstall')}</span>
+            <Command text="curl -fsSL https://smurg.ai/install.sh | sh" />
+          </li>
+          <li>
+            <span className="step-text">{t('web.connectLogin')}</span>
+            <Command text="smurg login" />
+          </li>
+          <li>
+            <span className="step-text">{t('web.connectCreate')}</span>
+            <Command text="smurg workspace create ." />
+          </li>
+        </ol>
         <p className="field-hint">{t('web.connectCode')}</p>
       </details>
     </div>
   );
+}
+
+/** The letter of a workspace's tile. */
+function initial(name: string): string {
+  return ([...name.trim()][0] ?? '?').toUpperCase();
 }
 
 function joinState(t: ReturnType<typeof useT>, j: JoinPending): string {

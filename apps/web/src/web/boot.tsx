@@ -8,6 +8,7 @@ import { keepJoin, takeJoin } from './links.ts';
 import { pendingJoin } from './home-state.ts';
 import { setAltShift } from '../app/shortcuts.ts';
 import { setOverlay } from '../i18n/i18n.ts';
+import { terminalFontReady } from '../terminal/fonts.ts';
 import { WebTransport } from './web-transport.ts';
 import { webWords } from './words.ts';
 
@@ -40,10 +41,12 @@ export async function startWeb(root: Root, app: (transport: WebTransport) => Rea
   const relay = relayOrigin();
   keepJoin(relay);
   const show = (what: ReactNode): void => root.render(<StrictMode>{what}</StrictMode>);
-  const login = (): void => show(<Login relay={relay} joining={sessionStorage.getItem('smurg.pendingJoin') !== null} />);
+  // The site's "Sign up" names the page with ?signup: the same login, said as making an account.
+  const signup = new URLSearchParams(window.location.search).has('signup');
+  const login = (): void => show(<Login relay={relay} joining={sessionStorage.getItem('smurg.pendingJoin') !== null} signup={signup} />);
   let me: Me | null;
   try {
-    [me] = await Promise.all([whoAmI(relay), init()]);
+    [me] = await Promise.all([whoAmI(relay), init(), terminalFontReady()]);
   } catch (error) {
     console.error('smurg:', error);
     show(<Unreachable onRetry={() => window.location.reload()} />);

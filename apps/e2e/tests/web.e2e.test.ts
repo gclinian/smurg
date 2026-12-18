@@ -35,7 +35,7 @@ async function person(): Promise<Page> {
 
 /** The relay's development form, as the Google page is in production. */
 async function logIn(page: Page, who: Person): Promise<void> {
-  await page.getByRole('button', { name: 'Log in' }).click();
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
   await page.waitForURL((u) => u.href.startsWith(relayUrl));
   await page.locator('input[name=name]').fill(who.name);
   await page.locator('input[name=email]').fill(who.email);
@@ -102,7 +102,7 @@ describe('the hosted page', () => {
   it('shows the owner their computer after the login, and the code', async () => {
     ann = await person();
     await ann.goto(pageUrl);
-    await ann.getByRole('button', { name: 'Log in' }).waitFor();
+    await ann.getByRole('button', { name: 'Continue with Google' }).waitFor();
     await shot(ann, '1-login');
     await logIn(ann, ANN);
     await ann.getByRole('button', { name: /^Open team on / }).waitFor();
@@ -144,6 +144,8 @@ describe('the hosted page', () => {
     await dialog.getByText('Shell', { exact: true }).click();
     await dialog.getByRole('button', { name: 'Start' }).click();
     await bo.locator('.xterm-rows').first().waitFor();
+    // The new terminal takes the keyboard by itself, a frame after its dialog is gone: typing starts then.
+    await bo.locator('.xterm-helper-textarea:focus').waitFor();
     await bo.keyboard.type('echo web-$((40+2))-bo\n');
     await screenHas(bo, 'web-42-bo');
 
@@ -188,16 +190,18 @@ describe('the hosted page', () => {
     const second = await (contexts[1] as BrowserContext).newPage();
     await second.goto(pageUrl);
     await bo.getByText('smurg is open in another tab').waitFor();
-    await second.getByRole('button', { name: 'Settings' }).click();
-    await second.getByRole('button', { name: 'Account' }).click();
     const kept = (): Promise<string[]> => second.evaluate(() => Object.keys(localStorage).filter((k) => /"spaces"/.test(localStorage.getItem(k) ?? '')));
     expect(await kept()).toHaveLength(1);
-    await second.getByRole('button', { name: 'Log out' }).click();
-    await second.getByRole('button', { name: 'Log in' }).waitFor();
+    // The account's menu at the end of the top bar: who is logged in, and the way out.
+    await second.getByRole('button', { name: `Account: ${BO.name}` }).click();
+    await second.getByRole('menu').getByText(BO.email).waitFor();
+    await shot(second, '9-menu');
+    await second.getByRole('menuitem', { name: 'Log out' }).click();
+    await second.getByRole('button', { name: 'Continue with Google' }).waitFor();
     // The browser's key and the workspaces are gone with the login.
     expect(await kept()).toEqual([]);
     await second.reload();
-    await second.getByRole('button', { name: 'Log in' }).waitFor();
+    await second.getByRole('button', { name: 'Continue with Google' }).waitFor();
   });
 
   it('had no script error', () => {

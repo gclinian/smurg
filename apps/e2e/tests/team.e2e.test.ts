@@ -1,4 +1,4 @@
-// The desktop interface against the real daemon, end to end: a dev relay, two daemons (Ann's machine A, Bo's
+// The interface against the real daemon, end to end: a dev relay, two daemons (Ann's machine A, Bo's
 // machine "bo-box"), the stand-in for Claude Code (smurg-test-claude, scripted by the prompt text), and the built
 // interface in headless Chrome, one page per daemon. Every step is a click or a key in a page, and every check is
 // on what a page shows (the CLI only sets up a starting state and reads the file on disk).
@@ -56,7 +56,9 @@ const gone = async (l: Locator, what: string, timeoutMs = 30_000): Promise<void>
   await until(what, async () => (await l.count()) === 0 || !(await l.first().isVisible()), timeoutMs);
 };
 
-const view = (page: Page, name: 'Terminals' | 'Code' | 'Settings'): Promise<void> => page.locator('nav.views button', { hasText: name }).click();
+// Settings is the gear at the end of the top bar; the views are the tabs at its start.
+const view = (page: Page, name: 'Terminals' | 'Code' | 'Settings'): Promise<void> =>
+  name === 'Settings' ? page.locator('.topbar').getByRole('button', { name: 'Settings', exact: true }).click() : page.locator('nav.views button', { hasText: name }).click();
 const drawer = async (page: Page, name: 'Inbox' | 'Mail' | 'Tasks'): Promise<void> => {
   const button = page.locator('.drawer-toggles button', { hasText: name });
   if ((await button.getAttribute('aria-pressed')) !== 'true') await button.click();
@@ -117,7 +119,7 @@ async function setGrantInUi(page: Page, member: string, role: 'Viewer' | 'Editor
 
 // ---- the scenarios ----------------------------------------------------------------------------------------------
 
-describe('the desktop interface against two real daemons', () => {
+describe('the interface against two real daemons', () => {
   it('onboarding: a fresh daemon shows the welcome; after create, invite and join both pages show the same members and machines, online', () =>
     step(async () => {
       for (const page of [A, B]) await visible(page.getByRole('heading', { name: 'Welcome to smurg' }), 'the onboarding screen');

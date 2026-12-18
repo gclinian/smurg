@@ -17,11 +17,11 @@ export type TerminalTheme = 'dark' | 'light';
 // Matched to the app's tokens (styles/tokens.css): the terminal is the same ink as its frame.
 export const TERMINAL_THEMES: Record<TerminalTheme, ITheme> = {
   dark: {
-    background: '#13161b',
-    foreground: '#e4e1d8',
-    cursor: '#e8a84a',
-    cursorAccent: '#13161b',
-    selectionBackground: '#e8a84a40',
+    background: '#0c0c0e',
+    foreground: '#e7e7ea',
+    cursor: '#f5b041',
+    cursorAccent: '#0c0c0e',
+    selectionBackground: '#f5b04140',
     black: '#1d2129',
     red: '#e5786d',
     green: '#9ac48a',
@@ -40,11 +40,11 @@ export const TERMINAL_THEMES: Record<TerminalTheme, ITheme> = {
     brightWhite: '#f4f1ea',
   },
   light: {
-    background: '#fbfaf7',
-    foreground: '#23262d',
-    cursor: '#a86a12',
-    cursorAccent: '#fbfaf7',
-    selectionBackground: '#a86a1233',
+    background: '#ffffff',
+    foreground: '#18181b',
+    cursor: '#c2700a',
+    cursorAccent: '#ffffff',
+    selectionBackground: '#e8930c33',
     black: '#23262d',
     red: '#b3392f',
     green: '#3f7a32',
@@ -65,7 +65,9 @@ export const TERMINAL_THEMES: Record<TerminalTheme, ITheme> = {
 };
 
 export const TERMINAL_DEFAULTS: ITerminalOptions = {
-  fontFamily: "'JetBrains Mono', 'Cascadia Code', 'SF Mono', ui-monospace, Menlo, Consolas, 'Noto Sans Mono CJK TC', 'PingFang TC', monospace",
+  // As --font-mono (styles/tokens.css). The page's own font is loaded before the first terminal opens (fonts.ts):
+  // xterm.js measures its cells once, with the font that is there.
+  fontFamily: "'JetBrains Mono Variable', 'JetBrains Mono', 'SF Mono', Menlo, 'Cascadia Mono', Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono CJK TC', 'PingFang TC', monospace",
   fontSize: 13,
   lineHeight: 1.15,
   scrollback: 5000,

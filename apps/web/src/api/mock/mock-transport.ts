@@ -15,6 +15,7 @@ import type {
   Grant,
   InboxItem,
   InviteView,
+  JoinPending,
   MachineId,
   MailPolicy,
   MailView,
@@ -100,6 +101,11 @@ export interface MockOptions {
    * sessions, mail or tasks yet.
    */
   readonly computer?: { readonly id: MachineId; readonly name: string; readonly workspaces?: readonly WorkspaceInfo[] };
+  /**
+   * This mock plays the hosted page's own core (`kind` is `web`): a browser, logged in at the relay. With `empty`
+   * it is in no workspace yet and the account stays: the page's home, with the account's computers.
+   */
+  readonly web?: boolean;
 }
 
 /** Ops a computer refuses when another computer of the account asks (as the daemon). */
@@ -186,7 +192,9 @@ const NEEDS_WORKSPACE: ReadonlySet<OpName> = new Set<OpName>([
 ]);
 
 export class MockTransport extends BaseTransport {
-  readonly kind = 'mock' as const;
+  readonly kind: 'mock' | 'web';
+  /** The workspaces this browser asked for and waits to be let into (`join.start`, the hosted page). */
+  joins: JoinPending[] = [];
   readonly options: MockOptions;
   account = fx.ME as typeof fx.ME | null;
   workspaces: WorkspaceInfo[];
@@ -245,13 +253,14 @@ export class MockTransport extends BaseTransport {
   constructor(options: MockOptions = {}) {
     super();
     this.options = options;
+    this.kind = options.web ? 'web' : 'mock';
     this.self = options.computer?.id ?? fx.M.ianLaptop;
     this.selfName = options.computer?.name ?? 'ian-laptop';
     // dev:mock also shows a workspace whose roster file is damaged and a problem of the demo workspace.
     this.grantsDamaged = Boolean((options.damagedGrants ?? options.live) && !options.empty);
     const demo: WorkspaceInfo = this.grantsDamaged ? { ...fx.WORKSPACE, problems: [...fx.DEMO_PROBLEMS] } : { ...fx.WORKSPACE };
     this.workspaces = options.empty ? [] : options.live ? [demo, { ...fx.DAMAGED_WORKSPACE }] : [demo];
-    if (options.empty) this.account = null;
+    if (options.empty && !options.web) this.account = null;
     this.roster = fx.members();
     // As the daemon: a damaged grants.json closes the machine's default (viewer, ask) until the owner opens it.
     if (this.grantsDamaged) {
@@ -282,7 +291,7 @@ export class MockTransport extends BaseTransport {
     if (this.sessions[this.self]?.some((s) => s.id === fx.OWN_SESSION)) this.conversations.set(fx.OWN_SESSION, { id: 'c_1', lines: fx.ownConversation(), prompts: [], nextPrompt: 1, listens: true });
     // A registered Antigravity cannot be woken while idle: no hook of it waits (section 7b).
     if (this.sessions[this.self]?.some((s) => s.id === fx.AGY_SESSION)) this.conversations.set(fx.AGY_SESSION, { id: 'c_1', lines: fx.agyConversation(), prompts: [], nextPrompt: 1, listens: false });
-    if (options.live && !options.computer && !options.empty) this.addDemoComputers();
+    if (options.live && !options.computer && (!options.empty || options.web)) this.addDemoComputers();
     queueMicrotask(() => this.setConnection({ state: 'connected' }));
     if (options.live) {
       this.timers.push(setInterval(() => this.tick(), 900));
@@ -807,7 +816,7 @@ export class MockTransport extends BaseTransport {
         // smurg 0.8.4 and 0.8.5 have no computers of one account (the fields' defaults are read then).
         if (this.options.api1) return { ...base, api: 1, own_computers: 'allow', computers_online: false };
         const agents = this.hasAgents() ? { agents: [...this.agentsFound()], ...(this.defaultAgent ? { default_agent: this.defaultAgent } : {}) } : {};
-        return { ...base, ...agents, api: this.options.api2 ? 2 : this.options.api3 ? API_TRANSCRIPT : this.options.api4 ? API_AGENTS : this.options.api5 ? API_SHARED : API_REMOVE, ...(this.hasShared() ? { share_conversations: this.shareConversations } : {}), own_computers: this.ownComputers, computers: this.computerViews(), computers_online: this.computersOnline, ...(this.computersError ? { computers_error: this.computersError } : {}) };
+        return { ...base, ...agents, api: this.options.api2 ? 2 : this.options.api3 ? API_TRANSCRIPT : this.options.api4 ? API_AGENTS : this.options.api5 ? API_SHARED : API_REMOVE, ...(this.hasShared() ? { share_conversations: this.shareConversations } : {}), own_computers: this.ownComputers, computers: this.computerViews(), computers_online: this.computersOnline, ...(this.joins.length > 0 ? { joins: this.joins } : {}), ...(this.computersError ? { computers_error: this.computersError } : {}) };
       }
       case 'workspace.list':
         return { workspaces: this.workspaces };
@@ -817,6 +826,14 @@ export class MockTransport extends BaseTransport {
         const ws: WorkspaceInfo = { ...fx.WORKSPACE, name: (params['name'] as string | null) || folder.split('/').pop() || 'workspace', folder };
         this.workspaces = [ws];
         return { workspace: ws };
+      }
+      case 'join.start': {
+        // The hosted page: a code, a workspace id or a link; the owner is asked (the mock never answers).
+        const what = String(params['link'] ?? '').trim();
+        if (!/^[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}$/.test(what) && !/ws_[A-Za-z0-9_-]{22}/.test(what)) throw new TransportError('invalid_invite', 'no workspace has this code');
+        const id = /ws_[A-Za-z0-9_-]{22}/.exec(what)?.[0] ?? 'ws_Q29kZUpvaW5lZERlbW9Xb3Jr';
+        if (!this.joins.some((j) => j.workspace === id)) this.joins = [...this.joins, { workspace: id, name: 'design-system', machine: 'mei-desktop', folder: '', since: Date.now(), waiting: true }];
+        return { joined: false };
       }
       case 'join': {
         const link = String(params['link'] ?? '');
@@ -1074,6 +1091,10 @@ export class MockTransport extends BaseTransport {
       case 'workspace.remove': {
         if (!this.hasRemove()) throw new TransportError('bad_request', 'unknown op workspace.remove');
         const id = String(params['workspace']);
+        if (this.joins.some((j) => j.workspace === id)) {
+          this.joins = this.joins.filter((j) => j.workspace !== id);
+          return { workspace: id, name: 'design-system', folder: '', machine: this.self, roster: 'left', told: 0, not_told: 0 };
+        }
         const ws = this.workspaces.find((w) => w.id === id);
         if (!ws) throw new TransportError('no_workspace', `no workspace ${id}`);
         const here = this.sessions[this.self] ?? [];

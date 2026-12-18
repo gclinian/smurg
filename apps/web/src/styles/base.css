@@ -14,8 +14,11 @@ body,
 body {
   background: var(--bg);
   color: var(--text);
-  font: 400 var(--text-md) / 1.45 var(--font-ui);
+  font: 400 var(--text-md) / 1.5 var(--font-ui);
+  font-feature-settings: 'cv11', 'ss03', 'calt';
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   overflow: hidden;
 }
 
@@ -69,7 +72,8 @@ p {
 h1 {
   font-size: var(--text-xl);
   font-weight: 650;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
 }
 
 h2 {
@@ -121,7 +125,13 @@ pre {
 }
 
 a {
-  color: var(--accent-strong);
+  color: var(--text);
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+a:hover {
+  text-decoration-color: currentColor;
 }
 
 /* Visible focus everywhere, never on mouse clicks only. */
