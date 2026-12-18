@@ -90,6 +90,22 @@ fn the_site_of_this_checkout_builds() {
             "{installer}: {block:?}"
         );
     }
+    // The fonts are files of this site: each one the stylesheet names is published with its license, and
+    // the policy lets a page load fonts from this origin only.
+    let style = read(&out, "style.css");
+    let fonts: Vec<&str> = style
+        .split("url('")
+        .skip(1)
+        .filter_map(|rest| rest.split("')").next())
+        .collect();
+    assert_eq!(fonts.len(), 2, "{fonts:?}");
+    for font in fonts {
+        let file = font.strip_prefix("/fonts/").unwrap_or_else(|| panic!("{font} is not of this site"));
+        assert!(report.files.iter().any(|f| f == &format!("fonts/{file}")), "{font} is missing");
+        let license = format!("fonts/{}-LICENSE.txt", file.split("-latin-").next().unwrap());
+        assert!(read(&out, &license).contains("SIL Open Font License"), "{license}");
+    }
+    assert!(headers.contains("font-src 'self';"));
     // The one line stands right under the buttons, before anything else of the page, and the
     // part about agents across computers and accounts follows with its drawing in both sizes. The
     // recording is not on the pages any more.

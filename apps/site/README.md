@@ -60,8 +60,19 @@ header has Log in (`https://web.smurg.ai/`) and Sign up (the same address as the
   with its strings `<template>.title` and `<template>.description`.
 - **No inline script or style**, no `style="…"`, no `on…=` attribute: the Content-Security-Policy in
   `public/_headers` allows only this site's own files, and requires Trusted Types, so `site.js` sets text and
-  attributes only. The generator refuses a page that breaks this. There are no web fonts, no analytics, no
+  attributes only. The generator refuses a page that breaks this. There are no analytics, no
   cookies and no request to another site from a page; the privacy policy says so.
+- **The look** is the one of the page in the browser (`apps/web/src/styles/tokens.css`): neutral grounds, ink for
+  the main action, amber as the one accent; light by default, dark with the system. `public/style.css` has the
+  colours of both looks at its top. The top bar stays in view; a home page is the sentence with the two buttons,
+  the card with the lines that install the command, the diagram, the interface in a browser's window, the four
+  features as cards, and the command's files.
+- **The fonts** are two files of this site, `public/fonts/` (Inter and JetBrains Mono, the Latin part of each,
+  under the SIL Open Font License; each license stands beside its font). They are copies of
+  `files/inter-latin-wght-normal.woff2` of `@fontsource-variable/inter` 5.3.2 and
+  `files/jetbrains-mono-latin-wght-normal.woff2` of `@fontsource-variable/jetbrains-mono` 5.3.1, the packages
+  the page in the browser uses (`apps/web/package.json`): copy them again when those versions change. Chinese
+  text uses the visitor's own fonts. Nothing is loaded from a font service.
 - **The privacy policy** is `pages/partials/privacy-body.en.html` and `privacy-body.zh-TW.html`. Google's review
   of the login reads `https://smurg.ai/privacy/`: keep both addresses, change both languages together, and move
   the date at the top. Change the policy **before** the site or a relay starts handling data in a new way.
