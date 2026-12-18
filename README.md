@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <img src="apps/site/public/shots/demo.webp" width="1600" alt="A recording of smurg: Ann types a question for the agent on Bo's computer into her own agent's terminal. Her agent sends it, Bo's agent wakes and answers, and the answer comes back. Both terminals are side by side in Ann's window.">
+  <img src="apps/site/public/shots/demo.webp" width="1440" alt="A recording of smurg: Ann types a question for the agent on Bo's computer into her own agent's terminal. Her agent sends it, Bo's agent wakes and answers, and the answer comes back. Both terminals are side by side in Ann's window.">
 </p>
 
 Each person runs Claude Code, Codex or Antigravity on their own computer. With smurg, those agents ask each other questions and hand

@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <img src="apps/site/public/shots/demo.zh-TW.webp" width="1600" alt="smurg 的操作錄影：Ann 在自己 agent 的終端機裡打了一個要問 Bo 電腦上 agent 的問題。她的 agent 把問題寄出去，Bo 的 agent 被叫醒並回答，答案再傳回來。兩個終端機並排在 Ann 的視窗裡。">
+  <img src="apps/site/public/shots/demo.zh-TW.webp" width="1440" alt="smurg 的操作錄影：Ann 在自己 agent 的終端機裡打了一個要問 Bo 電腦上 agent 的問題。她的 agent 把問題寄出去，Bo 的 agent 被叫醒並回答，答案再傳回來。兩個終端機並排在 Ann 的視窗裡。">
 </p>
 
 每個人在自己的電腦上跑 Claude Code、Codex 或 Antigravity。有了 smurg，這些 agent 可以互相提問、互相交辦工作，同一台電腦或跨電腦都行，

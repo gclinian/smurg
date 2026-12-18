@@ -1261,7 +1261,7 @@ html:lang(zh-Hant) .feature-wide h2 {
 .shot img {
   width: 100%;
   height: 100%;
-  aspect-ratio: 5 / 4;
+  aspect-ratio: 4 / 5;
   object-fit: cover;
   object-position: top;
 }

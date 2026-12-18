@@ -109,52 +109,68 @@ headless and offline) draws, and you commit the results:
 - `public/shots/*.webp` except `demo*.webp`, the pictures of the interface, cut from the screenshots in `shots/` as
   its `SHOTS` table says. When a picture's size changes, change the `width` and `height` of its `<img>` in `pages/home.html`.
 
-The screenshots in `shots/` (2880 x 1800: 1440 x 900 at twice the density, dark, English, and one in Traditional
-Chinese) show the real interface with real Claude Code sessions, staged: two members (Ann and Bo) with made-up
-addresses, the machine names `ann-laptop` and `bo-desktop`, and a small made-up project (`storefront`). Nothing
-private may be in a pixel of them: no real name, address, host name, home folder, or Claude account or plan.
+The screenshots in `shots/` (dark, twice the density, English, and one in Traditional Chinese) show the real
+interface with real Claude Code sessions, staged: two members (Ann and Bo) with made-up addresses, the machine
+names `ann-laptop` and `bo-desktop`, and a small made-up project (`storefront`). Nothing private may be in a pixel
+of them: no real name, address, host name, home folder, or Claude account or plan.
 
-They show the interface as it was in the desktop app of 0.8.2, before the redesign of 0.11.0; they are to be
-drawn again from the page. They are **not pictures of a window**. The interface is drawn by a browser engine without a screen:
-two daemons started with `smurg daemon --ui-bridge <port>` and `smurg-relay-dev`, the built interface
-(`apps/web`) opened at `?bridge=<port>&token=<owner token>` as the end-to-end tests do
-([docs/DEVELOPMENT.md](../../docs/DEVELOPMENT.md#the-end-to-end-tests)), in Playwright's WebKit on a Mac (with a Mac's fonts). So they have no title bar. The feature pictures
-show only the part their heading is about (`SHOTS` in the script). The screenshots committed were made on 2026-12-01 from 0.8.2 on macOS 27.2 with Claude
-Code 2.1.333. To make them again:
+They show the page of 0.11.0 (the one web.smurg.ai serves), and they are **not pictures of a window**: the stage,
+`scripts/demo-stage.mjs`, starts `smurg-relay-dev` and two daemons, serves the built page (`apps/web/dist-web`),
+and opens it for Ann and for Bo in a browser without a screen, logged in through the dev relay's form. So they
+have no title bar; the home page draws a browser's frame around the first one in CSS. The screenshots committed
+were made on 2026-12-18 from 0.11.0 on Linux with Chrome 159 and Claude Code 2.1.348 to 2.1.352:
 
-- A machine's name: the one that joins takes `smurg join --machine-name` (the join form's "Name of this
-  computer"); the one that creates the workspace takes `{"machine_name": "…"}` in `$SMURG_HOME/config.json`,
-  written before the daemon's first start. Otherwise both use the host name, and it would be in the pictures:
-  the footer of a person's own page shows this machine's name in the workspace.
-- Give Claude Code a project folder whose path shows nothing (its banner prints the working directory and the
-  plan), and tell task workers to finish with `--body`, not `--body-file` (a scratch path would be on screen).
+- `terminals.png` and `terminals.zh-TW.png` (2880 x 1800): Ann's whole page, 1440 x 900, with her session and
+  Bo's side by side, both at work.
+- `mail.png`, `inbox.png` and `task.png` (800 x 1696): only the panel, the page's right 400 pixels under the top
+  bar (`clip` of the screenshot). The rest of the page is left out because a terminal behind the panel may show
+  the banner of Claude Code.
+- `editor.png` (1256 x 1570): only the editor of Ann's page (the page 1180 wide), with a file of Ann's computer
+  that Bo has opened from his page too, and his cursor in it.
+
+To make them again:
+
+- A machine's name: the stage writes `{"machine_name": "…"}` into each `$SMURG_HOME/config.json` before the
+  daemon's first start. Otherwise a daemon uses the host name, and it would be in the pictures: the page's home
+  and the foot of the sidebar show it. (`smurg join --machine-name` names the computer in the workspace only.)
+- Give Claude Code a project folder whose path shows nothing (its banner prints the working directory, the model
+  and the plan), and give each agent enough work that the banner has left the terminal before a picture of it.
+- The person who runs the stage may have the smurg plugin installed for their own Claude Code. `STAGE_CLAUDE`
+  names a wrapper that starts Claude Code with `--settings '{"enabledPlugins":{"smurg@smurg":false}}'` (the
+  daemon gives the session its own copy) and whose `CLAUDE_CODE_SHELL_PREFIX` makes `smurg` in the agent's shell
+  the build under test, not the installed one.
+- Put `{"spinnerTipsEnabled": false}` into `.claude/settings.local.json` of both project folders before the
+  sessions start: a tip under the spinner may say what the account has left of something.
+- The inbox: mail waits for a person only when the sender's role is below `agent`. For that picture Bo ran
+  `smurg grant Ann --role editor --mail ask`, and `smurg grant Ann --reset` after it.
 - smurg keeps ended sessions in the sidebar: use fresh state folders for a clean picture.
 - Read every picture at full size before keeping it, and search the page's text for the names that must not be
   there.
 
 ### The recording in the READMEs
 
-`public/shots/demo.webp` and `demo.zh-TW.webp` (1600 x 925, about 1 MB each, 26 and 29 seconds) are recordings of
+`public/shots/demo.webp` and `demo.zh-TW.webp` (1440 x 832, about 1.7 MB each, 40 seconds) are recordings of
 the same stage, not drawings: Ann types a question for the agent on Bo's computer, and the frames show what her
-window showed until the answer was back. The READMEs show them first. The home pages did until 2026-12-11: the
+page showed until the answer was back. The READMEs show them first. The home pages did until 2026-12-11: the
 owner found the recording too crowded there, so the pages show the diagram above and the still picture
-`terminals*.webp` instead. They were made on 2026-12-03 from 0.8.3 on macOS
-27.2 with Claude Code 2.1.333, at 1280 x 740 CSS pixels and twice the density. To make them again:
+`terminals*.webp` instead. They were made on 2026-12-18 with the pictures above, at 1280 x 740 CSS pixels and
+twice the density. To make them again:
 
-1. `STAGE_DIR=<an empty private folder> VW=1280 VH=740 node apps/site/scripts/demo-stage.mjs` (its header says
-   what it needs) and, through its socket: Ann creates the workspace `storefront` from her project folder, Bo
-   joins with `--machine-name bo-desktop`, each gives the other `smurg grant <name> --role agent --mail allow`
-   (`--mail allow` is now the default; `agent` is for typing), and each starts one session (`checkout`, `api`).
-2. Open the page again when the workspace did not exist at its first load (`openPage('ann', 'zh-TW')` for the
-   Chinese interface). In Ann's page click her session, then Shift+click Bo's; do the same in Bo's page with his
-   own first, so that his terminal has the size of the pane Ann watches it in ("99%" in its header, not "63%").
+1. `STAGE_DIR=<an empty private folder> STAGE_CLAUDE=<the wrapper> VW=1280 VH=740 node
+   apps/site/scripts/demo-stage.mjs` (its header says what it needs) and, through its socket: Ann creates the
+   workspace `storefront` from her project folder, Bo joins, and each starts one session (`checkout`, `api`).
+   What a member may do needs no command: the default is the widest.
+2. `openPage('ann', 'zh-TW')` opens Ann's page in Chinese. In Ann's page click her session, then Shift+click
+   Bo's; do the same in Bo's page with his own first, so that his terminal has the size of the pane Ann watches
+   it in ("99%" in its header).
 3. Let the agents exchange one question first (`say`, then `settle`): the first time, each loads the smurg skill
    and reads its guide, which makes a long take. Then give each some work whose answer fills its terminal
-   (`say`, `settle`), so that the banner of Claude Code, which names the plan and the folder, is out of sight.
+   (`say`, `settle`), so that the banner of Claude Code is out of sight.
 4. `record(page, 'frames', '<the question>')`, then
-   `python3 apps/site/scripts/demo-assemble.py <STAGE_DIR>/frames public/shots/demo.webp 1600 80`.
-5. Look at the first and the last frame at full size, and at the animation in a browser, before you keep it:
-   the same rules as for the pictures. Then `stop`.
+   `python3 apps/site/scripts/demo-assemble.py <STAGE_DIR>/frames public/shots/demo.webp 1440 68`.
+5. Look at a frame of every turn at full size (what stands under the spinner changes from turn to turn), at the
+   first and the last frame, and at the animation in a browser, before you keep it: the same rules as for the
+   pictures. Then `stop`.
 
 ## Checks
 

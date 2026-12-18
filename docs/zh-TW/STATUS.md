@@ -23,6 +23,11 @@ https://web.smurg.ai 。下面提到桌面 app、它的視窗、它的安裝檔�
   裡看過，兩種語言、1440 和 390 像素寬、淺色和深色。還沒有人用真的帳號用過新的外觀。
   release workflow 新的建置（只有指令，Linux、macOS 和 Windows 共五個目標）發行前在 GitHub 的 runner 上 dry run 通過。
   沒有試過：真的電腦上的 0.10.0 app 照它的更新通知走到那個頁面。
+- 0.11.0 之後的 smurg.ai（2026-12-18）：網站換成和網頁一樣的外觀（同一組顏色、Inter 和 JetBrains Mono 是網站自己的檔案、
+  固定在上方的頂列、0.11.0 網頁的圖片）。在 Linux 上用網站的測試驗證（其中包括：樣式表用到的每個字型都連同授權條款一起發布，
+  網站的政策只允許來自網站自己的字型），每一頁也都在 headless Chrome 裡看過，英文和中文、1440、820 和 390 像素寬、淺色和深色，
+  也在 Worker 真正的標頭下看過。圖片和 README 裡的錄影是在 Linux 的 Chrome 上，用真的 Claude Code session 重新拍的
+  （`apps/site/README.md`）。沒有看過：Firefox、Safari、手機。
 - 0.10.0 新增的部分：網頁版 web.smurg.ai 和工作區代碼（`docs/design/v0.8.0/DESIGN.md` 第 4 節和第 12a 節）。在 Linux 上用自動測試
   驗證，使用開發用 relay 和它的開發登入。Rust workspace 裡，把頁面的核心當成原生程式，對真的 daemon 測試：代碼、擁有者核准、在擁有者
   電腦上的 shell、重新載入頁面、第二個分頁接手、離開；被拒絕的人；邀請連結；被移除的成員；擁有者的電腦設成 `--own-computers ask` 時
