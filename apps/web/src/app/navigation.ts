@@ -1,9 +1,10 @@
-// Where the top bar's buttons, the sidebar's way back, the account menu and the shortcuts lead: the home page of the
-// hosted page, code mode and Settings. Code and Settings are toggles: the second press goes back to where the person
-// was (state/ui.ts toggleView; Settings opened from the home page goes back to the home page).
+// Where the top bar's buttons, the sidebar's buttons, the account menu and the shortcuts lead: the home page of the
+// hosted page, code mode, Settings (the person's own: a page with no workspace around it) and the settings of the
+// workspace on screen. Code and both settings are toggles: the second press goes back to where the person was
+// (state/ui.ts toggleView; Settings opened from the home page goes back to the home page).
 import { useCallback, useMemo } from 'react';
 import type { MachineId, WorkspaceId } from '../api/generated/index.ts';
-import { toggleView } from '../state/ui.ts';
+import { isOverView, toggleView } from '../state/ui.ts';
 import { backFromSettings, forgetSettingsOrigin, homeOpen, leaveHomeForSettings } from '../web/home-state.ts';
 import { useApp } from './context.tsx';
 
@@ -16,6 +17,8 @@ export interface Navigation {
   settings(): void;
   /** Settings, from wherever (the account menu). */
   openSettings(): void;
+  /** The settings of the workspace on screen, or back to what was showing before them. */
+  workspaceSettings(): void;
   /** The terminals. */
   terminals(): void;
 }
@@ -32,7 +35,7 @@ export function useNavigation(): Navigation {
       home() {
         forgetSettingsOrigin();
         homeOpen.set(true);
-        ui.set((s) => ({ ...s, view: s.view === 'settings' ? s.under : s.view, drawer: null }));
+        ui.set((s) => ({ ...s, view: isOverView(s.view) ? s.under : s.view, drawer: null }));
       },
       code() {
         forgetSettingsOrigin();
@@ -45,6 +48,11 @@ export function useNavigation(): Navigation {
         backFromSettings();
       },
       openSettings,
+      workspaceSettings() {
+        forgetSettingsOrigin();
+        homeOpen.set(false);
+        ui.set((s) => toggleView(s, 'workspace'));
+      },
       terminals() {
         forgetSettingsOrigin();
         homeOpen.set(false);
@@ -66,7 +74,7 @@ export function useOpenWorkspace(): (machine: MachineId | null, workspace?: Work
       homeOpen.set(false);
       views.open(machine, workspace);
       // Its terminals, also when Settings were last showing there.
-      views.current.get().ui.set((s) => (s.view === 'settings' ? { ...s, view: s.under } : s));
+      views.current.get().ui.set((s) => (isOverView(s.view) ? { ...s, view: s.under } : s));
     },
     [views],
   );

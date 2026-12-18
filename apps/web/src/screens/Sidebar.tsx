@@ -1,5 +1,6 @@
 // The tree: workspace -> members -> their machines (online or not) -> each machine's sessions with their status.
-// On the hosted page its head is the way back to the home page and the workspace's name.
+// On the hosted page its head is the way back to the home page and the workspace's name; beside the name, the
+// button for the workspace's own settings.
 // Enter or click shows a session in the focused pane, Shift+Enter / Shift+click (or the split button) beside it.
 // Up and Down move between the sessions.
 import type { KeyboardEvent } from 'react';
@@ -10,10 +11,12 @@ import { useApp, useWeb } from '../app/context.tsx';
 import { useT, type Key } from '../i18n/i18n.ts';
 import { useStore } from '../state/store.ts';
 import { openSession } from '../state/ui.ts';
+import { hueClass, initialOf } from '../ui/hue.ts';
 import { Icon } from '../ui/icons.tsx';
 import { Badge, IconButton, OnlineGlyph, StatusGlyph, cx } from '../ui/kit.tsx';
 import { ComputerPicker } from '../app/Computers.tsx';
 import { BackHome } from '../app/BackHome.tsx';
+import { useNavigation } from '../app/navigation.ts';
 import { SessionCloseButton } from '../terminal/SessionClose.tsx';
 
 export function Sidebar() {
@@ -25,6 +28,8 @@ export function Sidebar() {
   const members = useStore(model.roster, (r) => r.members);
   const workspaces = status?.workspaces ?? [];
   const workspace = workspaces.find((w) => w.id === workspaceId) ?? null;
+  const go = useNavigation();
+  const settingsOn = useStore(ui, (s) => s.view === 'workspace');
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
@@ -41,11 +46,32 @@ export function Sidebar() {
       {web && <BackHome className="sidebar-back" />}
       <div className="sidebar-head">
         {web ? (
-          <span className="ws-name" title={workspace?.folder}>
-            {workspace?.name ?? t('sidebar.noWorkspace')}
-          </span>
+          <>
+            {/* The workspace's colour, the one its tile has on the home page. */}
+            {workspace && (
+              <span className={cx('chip', 'ws-chip', hueClass(workspace.id))} aria-hidden="true">
+                {initialOf(workspace.name)}
+              </span>
+            )}
+            <span className="ws-name" title={workspace?.folder}>
+              {workspace?.name ?? t('sidebar.noWorkspace')}
+            </span>
+          </>
         ) : (
           <ComputerPicker />
+        )}
+        {/* The workspace's own settings (who may do what here, invites, leaving it): a toggle, beside its name. */}
+        {workspace && (
+          <button
+            type="button"
+            className={cx('icon-btn', 'ws-settings', settingsOn && 'ws-settings-on')}
+            aria-label={t('wsSettings.title')}
+            aria-pressed={settingsOn}
+            title={settingsOn ? t('wsSettings.close') : t('wsSettings.title')}
+            onClick={go.workspaceSettings}
+          >
+            <Icon name="sliders" />
+          </button>
         )}
         {workspace && (
           <span className="ws-relay" title={workspace.online ? t('sidebar.relayOnlineHint') : t('sidebar.relayOfflineHint')}>
@@ -87,10 +113,12 @@ function MemberNode({ member, thisMachine, members }: { member: MemberView; this
   return (
     <section className="tree-member" aria-label={member.name}>
       <h3 className="tree-member-name">
-        <Icon name="person" size={13} />
+        <span className={cx('chip', 'member-chip', hueClass(member.user_id))} aria-hidden="true">
+          {initialOf(member.name)}
+        </span>
         <span>{member.name}</span>
         {member.you && <span className="muted">{t('sidebar.you')}</span>}
-        {member.role === 'owner' && <Badge>{t('sidebar.owner')}</Badge>}
+        {member.role === 'owner' && <Badge tone="accent">{t('sidebar.owner')}</Badge>}
       </h3>
       <ul className="tree-machines">
         {member.machines
@@ -178,15 +206,15 @@ function SessionNode({ session, selected }: { session: SessionInfo; selected: bo
       >
         <StatusGlyph status={session.status} />
         <span className="tree-session-name">{session.name}</span>
-        {session.kind === 'shell' ? <span className="tree-kind">{t('session.kindShellShort')}</span> : null}
+        {session.kind === 'shell' ? <span className="tree-kind tree-kind-shell">{t('session.kindShellShort')}</span> : null}
         {/* Claude Code is the agent of most sessions: only the others are tagged. */}
         {agent && agent !== 'claude' ? (
-          <span className="tree-kind" title={AGENT_NAME[agent]}>
+          <span className={cx('tree-kind', `tree-kind-${agent}`)} title={AGENT_NAME[agent]}>
             {AGENT_COMMAND[agent]}
           </span>
         ) : null}
         {session.external ? (
-          <span className="tree-kind" title={t('session.kindOwnHint')}>
+          <span className="tree-kind tree-kind-own" title={t('session.kindOwnHint')}>
             {t('session.kindOwnShort')}
           </span>
         ) : null}

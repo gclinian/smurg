@@ -1,5 +1,6 @@
 // The window: top bar (code mode, drawers, connection, settings), the sidebar tree, the main area (terminals, code
-// mode or settings) and the side drawer (inbox, mail, tasks). Keyboard shortcuts: app/shortcuts.ts.
+// mode or the workspace's settings) and the side drawer (inbox, mail, tasks); the person's own Settings are a page
+// with no workspace around it. Keyboard shortcuts: app/shortcuts.ts.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { toTransportError } from '../api/transport.ts';
 import { useT } from '../i18n/i18n.ts';
@@ -12,6 +13,7 @@ import { InboxPanel } from '../screens/InboxPanel.tsx';
 import { MailPanel } from '../screens/MailPanel.tsx';
 import { NewSessionDialog } from '../screens/NewSessionDialog.tsx';
 import { AccountSection, JoinSection, Settings } from '../screens/settings/Settings.tsx';
+import { WorkspaceSettings } from '../screens/settings/WorkspaceSettings.tsx';
 import { Sidebar } from '../screens/Sidebar.tsx';
 import { TasksPanel } from '../screens/TasksPanel.tsx';
 import { TerminalArea } from '../screens/TerminalArea.tsx';
@@ -82,8 +84,9 @@ export function App() {
   }, [drawer, ui]);
 
   const onboarding = load.state === 'ready' && status !== null && workspaceId === null;
+  const settings = view === 'settings';
   return (
-    <div className={cx('app', drawer && 'app-drawer')}>
+    <div className={cx('app', drawer && !settings && 'app-drawer')}>
       <TopBar />
       <div className="banners">
         <ConnectionBanner />
@@ -91,14 +94,13 @@ export function App() {
         {web && <WebJoins />}
       </div>
       {web && view !== 'settings' && load.state !== 'idle' && (home || (browser && status !== null && workspaceId === null)) ? (
-        <main className="onboarding" id="main">
+        <main className="onboarding onboarding-home" id="main">
           <Home />
         </main>
       ) : onboarding ? (
         view === 'settings' ? (
-          // Without a workspace: the account, the language and look, and joining one (Settings shows only those).
           <main className="main main-full" id="main" aria-label={t('app.main')}>
-            <Settings noWorkspace />
+            <Settings />
           </main>
         ) : (
           <main className="onboarding" id="main">
@@ -108,13 +110,15 @@ export function App() {
         )
       ) : (
         <>
-          <Sidebar />
-          <main className="main" id="main" aria-label={t('app.main')}>
+          {/* Settings are the person's own: a page with no workspace around it. The terminals stay mounted under it. */}
+          {!settings && <Sidebar />}
+          <main className={cx('main', settings && 'main-full')} id="main" aria-label={t('app.main')}>
             <TerminalArea visible={view === 'terminals'} />
             {view === 'code' && <CodeMode />}
-            {view === 'settings' && <Settings />}
+            {view === 'workspace' && <WorkspaceSettings />}
+            {settings && <Settings />}
           </main>
-          {drawer && (
+          {drawer && !settings && (
             <aside className="drawer" aria-label={t('app.drawer')}>
               <IconButton icon="close" className="drawer-close" label={t('common.close')} onClick={() => ui.set((s) => ({ ...s, drawer: null }))} />
               {drawer === 'inbox' && <InboxPanel />}
@@ -155,7 +159,7 @@ function TopBar() {
   const atHome = web && view !== 'settings' && (home || (browser && none));
   // Without a workspace there is nothing to show in code mode or the panels. The hosted page leaves them out; the
   // window of a computer says why instead of doing nothing.
-  const tools = web ? !none && !atHome : true;
+  const tools = web ? !none && !atHome && view !== 'settings' : true;
   const codeOn = view === 'code' && !none;
   const settingsOn = view === 'settings';
   const drawers: { id: Exclude<Drawer, null>; label: string; icon: IconName; key: string }[] = [
@@ -183,7 +187,7 @@ function TopBar() {
           {brand}
         </span>
       )}
-      {!atHome && <ViewedComputer />}
+      {!atHome && !(web && view === 'settings') && <ViewedComputer />}
       <span className="topbar-gap" />
       {tools && (
         <button
@@ -295,13 +299,16 @@ function DaemonPill() {
  * is another one (LinkBanner), then the shown workspace's damage, problems or failed load.
  */
 export function ConnectionBanner() {
-  const { local, model, machine } = useApp();
+  const { local, model, machine, ui } = useApp();
   const t = useT();
   const c = useStore(local.connection);
   const linked = useStore(model.connection, (s) => s.state === 'connected');
   const load = useStore(model.load);
   const workspace = useStore(model.status, (s) => s?.workspaces.find((w) => w.id === model.workspaceId.get()) ?? null);
   const [seenProblems, setSeenProblems] = useState<string | null>(null);
+  // The person's own Settings show no workspace: what is said about one waits until it is on screen again.
+  const own = useStore(ui, (s) => s.view === 'settings');
+  if (c.state === 'connected' && own) return null;
   if (c.state === 'connected' && machine !== null && !linked) return <LinkBanner />;
   if (c.state === 'connected') {
     if (load.state !== 'error' && workspace?.damaged) {

@@ -1,5 +1,6 @@
-/* smurg's look: clean neutrals, ink for the main action, one amber accent (the mark, what is selected, what waits),
-   the terminal in the same ground as its frame. The scale, the neutral palette and the shapes follow the templates
+/* smurg's look: clean neutrals as the ground, and colour that shows on it: the main action in the mark's amber, what
+   is selected in amber too, a warm light behind the home page, and a hue of its own for each workspace and person.
+   The terminal is in the same ground as its frame. The scale, the neutral palette and the shapes follow the templates
    product pages are built from today (shadcn/ui's blocks, and Linear's and Vercel's own pages).
    Light is the default; dark follows the system unless data-theme is set (state/prefs.ts). */
 :root {
@@ -63,6 +64,21 @@
   --status-exited: #71717a;
   --status-on-waiting: #ffffff;
   --term-bg: #ffffff;
+  /* colour that shows: the main action's warm gradient, the light behind the home page, a cool second tone, and
+     the tags of the agents (the eight hues of workspaces and people are in components.css) */
+  --brand-a: #f9c05a;
+  --brand-b: #f09a1f;
+  --brand-line: #d4860f;
+  --on-brand: #1f1400;
+  --brand-shadow: rgb(168 90 4 / 0.28);
+  --glow: rgb(240 160 48 / 0.36);
+  --glow-far: rgb(238 96 96 / 0.17);
+  --glow-cool: rgb(91 124 250 / 0.13);
+  --cool: #4f6bed;
+  --cool-soft: #e8edff;
+  --kind-codex: #4453e6;
+  --kind-antigravity: #0b8a7f;
+  --kind-own: #7440e0;
   --shadow-sm: 0 1px 2px rgb(17 17 19 / 0.06);
   --shadow: 0 12px 32px rgb(17 17 19 / 0.14), 0 2px 6px rgb(17 17 19 / 0.08);
   color-scheme: light;
@@ -102,6 +118,19 @@
     --status-exited: #7d7d88;
     --status-on-waiting: #1a1206;
     --term-bg: #0c0c0e;
+    --brand-a: #f8bd55;
+    --brand-b: #e8930c;
+    --brand-line: #f6b64a;
+    --on-brand: #1a1206;
+    --brand-shadow: rgb(0 0 0 / 0.5);
+    --glow: rgb(245 170 60 / 0.26);
+    --glow-far: rgb(236 96 96 / 0.14);
+    --glow-cool: rgb(122 150 255 / 0.13);
+    --cool: #8ea2ff;
+    --cool-soft: #1c2340;
+    --kind-codex: #8ea2ff;
+    --kind-antigravity: #5eead4;
+    --kind-own: #c4b5fd;
     --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
     --shadow: 0 14px 36px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.4);
     color-scheme: dark;
@@ -141,6 +170,19 @@
   --status-exited: #7d7d88;
   --status-on-waiting: #1a1206;
   --term-bg: #0c0c0e;
+  --brand-a: #f8bd55;
+  --brand-b: #e8930c;
+  --brand-line: #f6b64a;
+  --on-brand: #1a1206;
+  --brand-shadow: rgb(0 0 0 / 0.5);
+  --glow: rgb(245 170 60 / 0.26);
+  --glow-far: rgb(236 96 96 / 0.14);
+  --glow-cool: rgb(122 150 255 / 0.13);
+  --cool: #8ea2ff;
+  --cool-soft: #1c2340;
+  --kind-codex: #8ea2ff;
+  --kind-antigravity: #5eead4;
+  --kind-own: #c4b5fd;
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
   --shadow: 0 14px 36px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.4);
   color-scheme: dark;

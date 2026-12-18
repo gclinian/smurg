@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DAMAGED_WORKSPACE, M, OWN_SESSION, WORKSPACE } from '../api/mock/fixtures.ts';
 import { MockTransport } from '../api/mock/mock-transport.ts';
 import { App, ConnectionBanner } from '../app/App.tsx';
-import { Settings, settingsTab } from '../screens/settings/Settings.tsx';
+import { WorkspaceSettings, workspaceTab } from '../screens/settings/WorkspaceSettings.tsx';
 import { Sidebar } from '../screens/Sidebar.tsx';
 import { notices } from '../state/notices.ts';
 import { withApp } from '../testing/render.tsx';
@@ -25,7 +25,7 @@ const said = (text: RegExp): Promise<void> => waitFor(() => expect(notices.get()
 afterEach(() => {
   notices.set([]);
   vi.unstubAllGlobals();
-  settingsTab.set('grants');
+  workspaceTab.set('grants');
 });
 
 describe('sessions on the sidebar', () => {
@@ -54,7 +54,7 @@ describe('sessions on the sidebar', () => {
     renderApp(<Sidebar />);
     const viewer = await screen.findByRole('button', { name: 'End the session ravi-linux/infra: the program in it stops' });
     expect((viewer as HTMLButtonElement).disabled).toBe(true);
-    expect(viewer.title).toBe('You need the agent role on ravi-linux for this. Ravi can give it to you in Settings.');
+    expect(viewer.title).toBe('You need the agent role on ravi-linux for this. Ravi can give it to you in their workspace settings.');
     const ended = screen.getByRole('button', { name: 'Remove the ended session ravi-linux/old-migration from the list' });
     expect((ended as HTMLButtonElement).disabled).toBe(true);
     const older = screen.getByRole('button', { name: 'End the session mei-mbp/checkout: the program in it stops' });
@@ -111,7 +111,8 @@ describe('removing a workspace from this computer', () => {
   it('asks exactly what happens, refuses while sessions run, then ends them', async () => {
     const user = userEvent.setup();
     const { renderApp, mock, services } = await withApp();
-    renderApp(<Settings />);
+    workspaceTab.set('workspace');
+    renderApp(<WorkspaceSettings />);
     await user.click(await screen.findByRole('button', { name: 'Remove this workspace from this computer' }));
     const ask = await answer(user, /^Remove the workspace checkout-app from this computer\?/, 'Remove this workspace from this computer');
     expect(ask.textContent).toMatch(/The workspace ends for all \d+ members: nobody can invite or be added any more; their computers keep their folders/);

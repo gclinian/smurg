@@ -36,7 +36,7 @@ describe('without a workspace', () => {
 
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     const nav = screen.getByRole('navigation', { name: 'Settings' });
-    expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['Join a workspace', 'Your computers', 'Account', 'Language and look']);
+    expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['Back', 'Account', 'Your computers', 'Language and look', 'Join a workspace']);
     expect(screen.getByRole('heading', { name: 'Account' })).toBeTruthy();
     await user.click(within(nav).getByRole('button', { name: 'Language and look' }));
     expect(screen.getByLabelText('Language')).toBeTruthy();
@@ -195,8 +195,22 @@ describe('the terminals stay while another view is shown', () => {
     expect(pane.closest('.terminals')?.hasAttribute('hidden')).toBe(true);
     // The terminals are what a workspace shows by itself: the second press of Settings goes back to them.
     expect(screen.queryByRole('button', { name: 'Terminals' })).toBeNull();
+    // Settings are the person's own: no workspace is around them, and no tab of one is in them.
+    expect(screen.queryByRole('navigation', { name: 'Workspace' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'People on this computer' })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     expect(document.querySelector('section.pane')).toBe(pane);
+    expect(pane.closest('.terminals')?.hasAttribute('hidden')).toBe(false);
+    // The workspace's own settings are beside its name, with its sidebar still there; the second press closes them.
+    const own = screen.getByRole('button', { name: 'Workspace settings' });
+    await user.click(own);
+    expect(own.getAttribute('aria-pressed')).toBe('true');
+    const nav = screen.getByRole('navigation', { name: 'Workspace settings' });
+    expect([...nav.querySelectorAll('.settings-tab')].map((b) => b.textContent)).toEqual(['People on this computer', 'Invites', 'This workspace']);
+    expect(screen.getByRole('navigation', { name: 'Workspace' })).toBeTruthy();
+    expect(pane.isConnected).toBe(true);
+    await user.click(own);
+    expect(screen.queryByRole('navigation', { name: 'Workspace settings' })).toBeNull();
     expect(pane.closest('.terminals')?.hasAttribute('hidden')).toBe(false);
     expect(mock.log.filter((l) => l.op === 'session.attach')).toHaveLength(1);
     expect(mock.log.filter((l) => l.op === 'session.detach')).toHaveLength(0);

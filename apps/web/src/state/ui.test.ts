@@ -87,4 +87,17 @@ describe('panes', () => {
     expect(picked.view).toBe('terminals');
     expect(toggleView(toggleView(picked, 'settings'), 'settings').view).toBe('terminals');
   });
+
+  it('the workspace’s settings open over a view and close back to it, also by way of Settings', () => {
+    const code = toggleView(initialUi, 'code');
+    const workspace = toggleView(code, 'workspace');
+    expect(workspace.view).toBe('workspace');
+    expect(toggleView(workspace, 'workspace').view).toBe('code');
+    // Settings opened from the workspace's settings: closing them shows what was under both.
+    const settings = toggleView(workspace, 'settings');
+    expect(settings.view).toBe('settings');
+    expect(toggleView(settings, 'settings').view).toBe('code');
+    // A session picked while they show is shown at once.
+    expect(openSession(toggleView(initialUi, 'workspace'), ref(1)).view).toBe('terminals');
+  });
 });
