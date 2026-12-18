@@ -5,8 +5,8 @@ import { useT } from '../i18n/i18n.ts';
 import { notify } from '../state/notices.ts';
 import { useStore } from '../state/store.ts';
 import { Icon } from '../ui/icons.tsx';
-import { homeOpen } from '../web/home-state.ts';
 import { useApp, useWeb } from './context.tsx';
+import { useNavigation } from './navigation.ts';
 
 /** One or two letters for the round picture of a person: the first letters of the first and the last word. */
 export function initials(name: string): string {
@@ -17,9 +17,10 @@ export function initials(name: string): string {
 }
 
 export function AccountMenu() {
-  const { local, ui } = useApp();
+  const { local } = useApp();
   const { web } = useWeb();
   const t = useT();
+  const nav = useNavigation();
   const account = useStore(local.status, (s) => s?.account ?? null);
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -43,8 +44,8 @@ export function AccountMenu() {
   if (!account) return null;
   const go = (what: 'home' | 'settings'): void => {
     setOpen(false);
-    homeOpen.set(what === 'home');
-    ui.set((s) => (what === 'home' ? { ...s, view: 'terminals', drawer: null } : { ...s, view: 'settings' }));
+    if (what === 'home') nav.home();
+    else nav.openSettings();
   };
   const logOut = (): void => {
     setOpen(false);

@@ -1,12 +1,12 @@
-// The window: top bar (views, drawers, connection), the sidebar tree, the main area (terminals, code mode or
-// settings) and the side drawer (inbox, mail, tasks). Keyboard shortcuts: app/shortcuts.ts.
+// The window: top bar (code mode, drawers, connection, settings), the sidebar tree, the main area (terminals, code
+// mode or settings) and the side drawer (inbox, mail, tasks). Keyboard shortcuts: app/shortcuts.ts.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { toTransportError } from '../api/transport.ts';
 import { useT } from '../i18n/i18n.ts';
 import { dismiss, notices } from '../state/notices.ts';
 import { useStore } from '../state/store.ts';
 import { readPanes, writePanes } from '../state/pane-memory.ts';
-import { closePane, dropMissing, focusPane, restorePanes, savedPanesOf, toggleDrawer, type Drawer, type MainView } from '../state/ui.ts';
+import { closePane, dropMissing, focusPane, restorePanes, savedPanesOf, toggleDrawer, type Drawer } from '../state/ui.ts';
 import { CodeMode } from '../screens/CodeMode.tsx';
 import { InboxPanel } from '../screens/InboxPanel.tsx';
 import { MailPanel } from '../screens/MailPanel.tsx';
@@ -20,6 +20,8 @@ import { Icon, type IconName } from '../ui/icons.tsx';
 import { Button, Field, IconButton, TextInput, cx, useInterval } from '../ui/kit.tsx';
 import { AccountMenu } from './AccountMenu.tsx';
 import { useApp, useWeb } from './context.tsx';
+import { BackHome } from './BackHome.tsx';
+import { useNavigation } from './navigation.ts';
 import { Home, useWebJoins } from '../web/Home.tsx';
 import { homeOpen } from '../web/home-state.ts';
 import { LinkBanner, OtherComputersCard, ViewedComputer, WaitingComputerBanner } from './Computers.tsx';
@@ -100,6 +102,7 @@ export function App() {
           </main>
         ) : (
           <main className="onboarding" id="main">
+            {web && <BackHome />}
             <Onboarding />
           </main>
         )
@@ -133,100 +136,100 @@ function WebJoins() {
   return null;
 }
 
+/**
+ * The top bar: the mark (on the hosted page it leads home), the computer the page works through, and at the right
+ * end code mode, the panels, the connection, Settings and the account. The terminals are what a workspace shows
+ * by itself: Code and Settings are toggles, and the second press goes back (app/navigation.ts).
+ */
 function TopBar() {
   const { model, ui } = useApp();
   const t = useT();
+  const go = useNavigation();
   const view = useStore(ui, (s) => s.view);
   const drawer = useStore(ui, (s) => s.drawer);
   const inboxCount = useStore(model.inbox, (items) => items.length);
   const none = useNoWorkspace();
   const { web, browser } = useWeb();
   const home = useStore(homeOpen);
-  const noWorkspace = none || (web && home);
-  const setView = (next: MainView): void => {
-    homeOpen.set(false);
-    ui.set((s) => ({ ...s, view: next }));
-  };
-  // Without a workspace there is nothing to show in code mode or the panels: they say why instead of doing nothing.
-  // `terminals` is the welcome page then, and Settings has what needs no workspace.
-  const views: { id: MainView; label: string; icon: IconName; key: string; needsWorkspace: boolean }[] = [
-    { id: 'terminals', label: none ? t('view.welcome') : t('view.terminals'), icon: 'terminal', key: 'KeyT', needsWorkspace: false },
-    { id: 'code', label: t('view.code'), icon: 'code', key: 'KeyE', needsWorkspace: true },
-  ];
+  /** The hosted page's home is on screen: nothing of a workspace is in the bar. */
+  const atHome = web && view !== 'settings' && (home || (browser && none));
+  // Without a workspace there is nothing to show in code mode or the panels. The hosted page leaves them out; the
+  // window of a computer says why instead of doing nothing.
+  const tools = web ? !none && !atHome : true;
+  const codeOn = view === 'code' && !none;
   const settingsOn = view === 'settings';
   const drawers: { id: Exclude<Drawer, null>; label: string; icon: IconName; key: string }[] = [
     { id: 'inbox', label: t('view.inbox'), icon: 'inbox', key: 'KeyI' },
     { id: 'mail', label: t('view.mail'), icon: 'mail', key: 'KeyM' },
     { id: 'tasks', label: t('view.tasks'), icon: 'tasks', key: 'KeyK' },
   ];
-  const off = (needsWorkspace: boolean): boolean => none && needsWorkspace;
-  const goHome = (): void => {
-    homeOpen.set(true);
-    ui.set((s) => ({ ...s, view: 'terminals', drawer: null }));
-  };
+  const brand = (
+    <>
+      <span className="brand-mark" aria-hidden="true" />
+      smurg
+    </>
+  );
   return (
     <header className="topbar">
       <a className="skip" href="#main">
         {t('app.skip')}
       </a>
-      <span className="brand" aria-label="smurg">
-        <span className="brand-mark" aria-hidden="true" />
-        smurg
-      </span>
-      <nav className="views" aria-label={t('app.views')}>
-        {web && (
-          <button type="button" className={cx('view-btn', view !== 'settings' && (home || (browser && none)) && 'view-on')} aria-current={view !== 'settings' && (home || (browser && none)) ? 'page' : undefined} onClick={goHome}>
-            <Icon name="home" />
-            <span>{t('web.home')}</span>
-          </button>
-        )}
-        {(web && none && browser ? [] : views).map((v) => (
-          <button
-            key={v.id}
-            type="button"
-            className={cx('view-btn', view === v.id && !off(v.needsWorkspace) && !(home && v.id !== 'settings') && 'view-on', off(v.needsWorkspace) && 'view-off')}
-            aria-current={view === v.id && !off(v.needsWorkspace) && !(home && v.id !== 'settings') ? 'page' : undefined}
-            aria-disabled={off(v.needsWorkspace) || undefined}
-            onClick={() => !off(v.needsWorkspace) && setView(v.id)}
-            title={off(v.needsWorkspace) ? t('view.needsWorkspace', { what: v.label }) : `${v.label} (${shortcutText(v.key)})`}
-          >
-            <Icon name={v.icon} />
-            <span>{v.label}</span>
-          </button>
-        ))}
-      </nav>
-      <ViewedComputer />
+      {web ? (
+        <button type="button" className="brand brand-home" aria-label={t('web.brandHome')} title={t('web.home')} onClick={go.home}>
+          {brand}
+        </button>
+      ) : (
+        <span className="brand" aria-label="smurg">
+          {brand}
+        </span>
+      )}
+      {!atHome && <ViewedComputer />}
       <span className="topbar-gap" />
+      {tools && (
+        <button
+          type="button"
+          className={cx('view-btn', 'view-code', codeOn && 'view-on', none && 'view-off')}
+          aria-pressed={none ? undefined : codeOn}
+          aria-disabled={none || undefined}
+          onClick={() => !none && go.code()}
+          title={none ? t('view.needsWorkspace', { what: t('view.code') }) : `${codeOn ? t('view.codeBack') : t('view.code')} (${shortcutText('KeyE')})`}
+        >
+          <Icon name="code" />
+          <span>{t('view.code')}</span>
+        </button>
+      )}
       {/* A browser has no inbox, mail or tasks of its own: they are on the person's computer. */}
-      <div className="drawer-toggles" role="group" aria-label={t('app.drawers')}>
-        {(browser ? [] : drawers).map((d) => (
-          <button
-            key={d.id}
-            type="button"
-            className={cx('view-btn', drawer === d.id && !noWorkspace && 'view-on', noWorkspace && 'view-off')}
-            aria-pressed={noWorkspace ? undefined : drawer === d.id}
-            aria-disabled={noWorkspace || undefined}
-            onClick={() => !noWorkspace && ui.set((s) => toggleDrawer(s, d.id))}
-            title={noWorkspace ? t('view.needsWorkspace', { what: d.label }) : `${d.label} (${shortcutText(d.key)})`}
-          >
-            <Icon name={d.icon} />
-            <span>{d.label}</span>
-            {d.id === 'inbox' && inboxCount > 0 && (
-              <span className="count" aria-label={t('inbox.countLabel', { n: inboxCount })}>
-                {inboxCount}
-              </span>
-            )}
-          </button>
-        ))}
-      </div>
+      {tools && !browser && (
+        <div className="drawer-toggles" role="group" aria-label={t('app.drawers')}>
+          {drawers.map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              className={cx('view-btn', drawer === d.id && !none && 'view-on', none && 'view-off')}
+              aria-pressed={none ? undefined : drawer === d.id}
+              aria-disabled={none || undefined}
+              onClick={() => !none && ui.set((s) => toggleDrawer(s, d.id))}
+              title={none ? t('view.needsWorkspace', { what: d.label }) : `${d.label} (${shortcutText(d.key)})`}
+            >
+              <Icon name={d.icon} />
+              <span>{d.label}</span>
+              {d.id === 'inbox' && inboxCount > 0 && (
+                <span className="count" aria-label={t('inbox.countLabel', { n: inboxCount })}>
+                  {inboxCount}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
       <ConnectionPill />
       <button
         type="button"
-        className={cx('view-btn', 'view-icon', settingsOn && 'view-on')}
+        className={cx('view-btn', 'view-icon', 'view-settings', settingsOn && 'view-on')}
         aria-label={t('view.settings')}
-        aria-current={settingsOn ? 'page' : undefined}
-        title={`${t('view.settings')} (${shortcutText('Comma')})`}
-        onClick={() => setView('settings')}
+        aria-pressed={settingsOn}
+        title={`${settingsOn ? t('view.settingsBack') : t('view.settings')} (${shortcutText('Comma')})`}
+        onClick={go.settings}
       >
         <Icon name="settings" />
       </button>
@@ -439,6 +442,7 @@ function Onboarding() {
 
 function useShortcuts(): void {
   const { model, ui } = useApp();
+  const go = useNavigation();
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       const id = matchShortcut(event);
@@ -446,16 +450,15 @@ function useShortcuts(): void {
       event.preventDefault();
       // Without a workspace only Settings and the welcome page are there.
       if (model.workspaceId.get() === null && id !== 'settings' && id !== 'terminals') return;
+      // As the top bar's buttons: the second press of Code or Settings goes back.
+      if (id === 'code') return go.code();
+      if (id === 'settings') return go.settings();
       ui.set((s) => {
         switch (id) {
           case 'newSession':
             return { ...s, newSession: { open: true, machine: null } };
           case 'terminals':
             return { ...s, view: 'terminals' };
-          case 'code':
-            return { ...s, view: 'code' };
-          case 'settings':
-            return { ...s, view: 'settings' };
           case 'inbox':
           case 'mail':
           case 'tasks':
@@ -476,7 +479,7 @@ function useShortcuts(): void {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [model, ui]);
+  }, [model, ui, go]);
 }
 
 /**

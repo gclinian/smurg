@@ -224,7 +224,7 @@ in-memory mock, and the address picks the screen:
 |---|---|
 | `http://localhost:5174/?mock` | a workspace with sessions, mail and tasks, as the owner of the computer |
 | `…/?mock=web` | the hosted page inside a workspace |
-| `…/?mock=web-empty` | the hosted page's home, with computers of the account |
+| `…/?mock=web-empty` | the hosted page's home: the workspaces of the account's computers (one of them on two computers), and the computers |
 | `…/?mock=web-new` | the home of a new account: no workspace, no computer |
 | `…/?mock=login`, `…/?mock=signup` | the login card, and the same card from Sign up |
 

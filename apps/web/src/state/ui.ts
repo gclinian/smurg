@@ -18,6 +18,8 @@ export interface UiState {
   /** The session the sidebar highlights and the mail drawer shows. */
   readonly selected: PaneRef | null;
   readonly view: MainView;
+  /** The view Settings was opened over: closing Settings goes back to it. */
+  readonly under: Exclude<MainView, 'settings'>;
   readonly drawer: Drawer;
   /** The machine code mode shows (this machine when null). */
   readonly codeMachine: MachineId | null;
@@ -36,6 +38,7 @@ export const initialUi: UiState = {
   focused: 0,
   selected: null,
   view: 'terminals',
+  under: 'terminals',
   drawer: null,
   codeMachine: null,
   newSession: { open: false, machine: null },
@@ -113,6 +116,15 @@ export function restorePanes(state: UiState, saved: SavedPanes | null, exists: (
 
 export function toggleDrawer(state: UiState, drawer: Exclude<Drawer, null>): UiState {
   return { ...state, drawer: state.drawer === drawer ? null : drawer };
+}
+
+/**
+ * The top bar's Code and Settings buttons: a press shows the view, the next press goes back to where the person was
+ * (from code to the terminals; from Settings to the view it was opened over).
+ */
+export function toggleView(state: UiState, view: Exclude<MainView, 'terminals'>): UiState {
+  if (state.view === view) return { ...state, view: view === 'settings' ? state.under : 'terminals' };
+  return { ...state, view, under: state.view === 'settings' ? state.under : view === 'settings' ? state.view : state.under };
 }
 
 export function createUiStore() {

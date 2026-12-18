@@ -403,9 +403,13 @@ or out.
 ## In the browser
 
 [web.smurg.ai](https://web.smurg.ai) is smurg's window: the page this document calls "the page". (Up to 0.10.0
-there was also a desktop app with the same interface; 0.11.0 removed it.) After the login it lists the computers
-of your account that are online and the workspaces this browser joined, and has one field for a workspace's code.
-What you open there shows its sessions, terminals, conversations, files and the inbox.
+there was also a desktop app with the same interface; 0.11.0 removed it.) After the login its home page lists your
+workspaces: those of the computers of your account that are online and those this browser joined, each one once,
+with the computers of yours that are in it. It has one field for a workspace's code, and your computers are listed
+below the workspaces. What you open there shows its sessions, terminals and conversations; **Code** at the right
+end of the top bar shows the files and the next press goes back; **Home** at the top left leads back to the list.
+A workspace that several computers of yours are in opens through the first of them: the page then shows that
+computer's inbox, mail and tasks, and the top bar lets you choose another.
 
 A browser is a machine of its own, with a key of its own, and has the grants its member has. It runs nothing: a
 session you start from the page runs on the computer you opened, and mail goes to your computers, not to a browser.

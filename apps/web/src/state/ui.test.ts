@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_PANES, closePane, dropMissing, focusPane, initialUi, openSession, toggleDrawer } from './ui.ts';
+import { MAX_PANES, closePane, dropMissing, focusPane, initialUi, openSession, toggleDrawer, toggleView } from './ui.ts';
 
 const ref = (n: number) => ({ machine: 'm', session: `s_${n}` });
 
@@ -67,5 +67,24 @@ describe('panes', () => {
     expect(s.drawer).toBe('inbox');
     expect(toggleDrawer(s, 'mail').drawer).toBe('mail');
     expect(toggleDrawer(s, 'inbox').drawer).toBeNull();
+  });
+
+  it('Code and Settings are toggles: the second press goes back to where the person was', () => {
+    const code = toggleView(initialUi, 'code');
+    expect(code.view).toBe('code');
+    expect(toggleView(code, 'code').view).toBe('terminals');
+    // Settings over code mode: closing them shows code mode again, and from there the terminals.
+    const settings = toggleView(code, 'settings');
+    expect(settings.view).toBe('settings');
+    expect(toggleView(settings, 'settings').view).toBe('code');
+    expect(toggleView(toggleView(initialUi, 'settings'), 'settings').view).toBe('terminals');
+    // Code from Settings: Settings are left, and the next press of Code shows the terminals.
+    const fromSettings = toggleView(toggleView(initialUi, 'settings'), 'code');
+    expect(fromSettings.view).toBe('code');
+    expect(toggleView(fromSettings, 'code').view).toBe('terminals');
+    // A session picked while Settings show is shown at once (openSession), and Settings open over it again.
+    const picked = openSession(settings, ref(1));
+    expect(picked.view).toBe('terminals');
+    expect(toggleView(toggleView(picked, 'settings'), 'settings').view).toBe('terminals');
   });
 });

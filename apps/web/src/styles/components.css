@@ -50,10 +50,57 @@
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
 }
 
-.views,
+/* The hosted page: the mark is the way home. */
+.brand-home {
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  justify-content: flex-start;
+}
+
 .drawer-toggles {
   display: flex;
   gap: 2px;
+}
+
+/* The way back to the hosted page's home: at the top left of a workspace and of a page without a sidebar. */
+.back-home {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 12px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  font-weight: 550;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.back-home:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.sidebar-back {
+  align-self: flex-start;
+  margin: var(--space-3) var(--space-3) 0;
+}
+
+.settings-back {
+  margin: 0 var(--space-2) var(--space-4);
+}
+
+.onboarding > .back-home {
+  margin: var(--space-4) 0 calc(-1 * var(--space-4)) var(--space-4);
 }
 
 .topbar-gap {
@@ -2199,6 +2246,20 @@
   text-overflow: ellipsis;
 }
 
+/* The hosted page, in a workspace several computers of the account are in: which one the page works through. */
+.route-picker {
+  min-width: 0;
+  height: 24px;
+  margin-right: -6px;
+  padding: 0 22px 0 2px;
+  border-color: transparent;
+  background-color: transparent;
+  color: inherit;
+  font-size: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .computer-picker {
   min-width: 0;
   flex: 1;
@@ -2763,8 +2824,7 @@
   font-size: var(--text-sm);
 }
 
-.home-title,
-.home .onboard-card > .section-title {
+.home-title {
   margin: 0 0 var(--space-3);
   font-size: var(--text-lg);
   font-weight: 620;
@@ -2782,6 +2842,8 @@
   align-items: center;
   gap: var(--space-3);
   width: 100%;
+  /* The tiles of a row are as tall as the one that names the most computers. */
+  height: 100%;
   padding: var(--space-3) var(--space-4) var(--space-3) var(--space-3);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
@@ -2830,36 +2892,91 @@
 }
 
 .tile-sub {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 2px 10px;
   color: var(--text-2);
   font-size: var(--text-sm);
 }
 
-/* The account's computers on the home page: the same card as elsewhere, without a frame of its own. */
-.home .onboard-card {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: none;
+/* One computer of the account that is in the workspace. */
+.tile-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+/* No computer of the account lets the page into it now: said, and not pressed. */
+.tile-closed,
+.tile-closed:hover {
+  border-color: var(--line);
   box-shadow: none;
+  transform: none;
+  cursor: not-allowed;
 }
 
-.home .onboard-card > .section-lead {
-  margin-top: calc(-1 * var(--space-2));
+.tile-closed .tile-icon,
+.tile-closed strong {
+  opacity: 0.55;
 }
 
-.home .computer-card {
-  padding: var(--space-4);
+.tile-why {
+  color: var(--text-3);
+  font-size: var(--text-xs);
+}
+
+.home-none {
+  margin: 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px dashed var(--line-strong);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-sm);
+  color: var(--text-2);
 }
 
-.home .computer-ws {
-  padding: 6px 6px 6px var(--space-3);
-  border-radius: var(--radius);
-  background: var(--surface-2);
+/* The account's computers, folded under the workspaces. */
+.home-computers {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0 var(--space-5) var(--space-3);
+  list-style: none;
+}
+
+.home-computer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--space-3);
+  min-height: 44px;
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+}
+
+.home-computer-head {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px var(--space-2);
+  min-width: 0;
+}
+
+.home-computer-note {
+  flex: 1;
+  min-width: 12ch;
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  text-align: right;
+}
+
+.home-sub {
+  margin: 0;
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--line);
+  font-size: var(--text-md);
+  font-weight: 620;
 }
 
 .home-connect {
@@ -2964,6 +3081,48 @@
 }
 
 @media (max-width: 720px) {
+  /* A narrow window: the bar's buttons keep their marks (their words stay for a screen reader), the mark of smurg
+     takes its own width, and the computer's name gives way first. */
+  .topbar {
+    gap: 2px;
+    padding: 0 var(--space-2) 0 var(--space-3);
+  }
+
+  .topbar .brand {
+    width: auto;
+    margin-right: var(--space-1);
+  }
+
+  .topbar .view-btn {
+    padding: 0 8px;
+  }
+
+  .topbar .view-btn > span:not(.count),
+  .topbar .conn > span:not(.conn-dot) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .viewed-computer {
+    flex: 0 1 auto;
+    margin-left: 0;
+    overflow: hidden;
+  }
+
+  .viewed-computer > .icon {
+    flex: none;
+  }
+
+  .route-picker {
+    flex: 1;
+    width: 100%;
+    text-overflow: ellipsis;
+  }
+
   .home {
     padding-top: var(--space-6);
   }

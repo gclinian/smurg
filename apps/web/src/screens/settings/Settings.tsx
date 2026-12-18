@@ -9,6 +9,7 @@ import { openUrl } from '../../api/open-url.ts';
 import { explainError } from '../../api/refusals.ts';
 import { toTransportError } from '../../api/transport.ts';
 import { useApp, useWeb } from '../../app/context.tsx';
+import { BackHome } from '../../app/BackHome.tsx';
 import { SHORTCUTS, shortcutText } from '../../app/shortcuts.ts';
 import { setLocaleChoice, useT, localeChoice, type LocaleChoice } from '../../i18n/i18n.ts';
 import { olderDaemon } from '../../state/model.ts';
@@ -57,6 +58,8 @@ export function Settings({ noWorkspace = false }: { noWorkspace?: boolean }) {
   return (
     <div className="settings">
       <nav className="settings-nav" aria-label={t('settings.title')}>
+        {/* The hosted page without a workspace on screen has no sidebar: the way back is here. */}
+        {noWorkspace && web && <BackHome className="settings-back" />}
         <h2>{t('settings.title')}</h2>
         <ul>
           {tabs.map((item) => (

@@ -56,9 +56,18 @@ const gone = async (l: Locator, what: string, timeoutMs = 30_000): Promise<void>
   await until(what, async () => (await l.count()) === 0 || !(await l.first().isVisible()), timeoutMs);
 };
 
-// Settings is the gear at the end of the top bar; the views are the tabs at its start.
-const view = (page: Page, name: 'Terminals' | 'Code' | 'Settings'): Promise<void> =>
-  name === 'Settings' ? page.locator('.topbar').getByRole('button', { name: 'Settings', exact: true }).click() : page.locator('nav.views button', { hasText: name }).click();
+// Code and Settings are toggles at the end of the top bar; the terminals are what shows when neither is on.
+const view = async (page: Page, name: 'Terminals' | 'Code' | 'Settings'): Promise<void> => {
+  const button = { Code: page.locator('.topbar button.view-code'), Settings: page.locator('.topbar button.view-settings') };
+  const on = async (which: 'Code' | 'Settings'): Promise<boolean> => (await button[which].getAttribute('aria-pressed')) === 'true';
+  if (name !== 'Terminals') {
+    if (!(await on(name))) await button[name].click();
+    return;
+  }
+  // Settings close to what they were opened over, which may be code mode.
+  if (await on('Settings')) await button.Settings.click();
+  if (await on('Code')) await button.Code.click();
+};
 const drawer = async (page: Page, name: 'Inbox' | 'Mail' | 'Tasks'): Promise<void> => {
   const button = page.locator('.drawer-toggles button', { hasText: name });
   if ((await button.getAttribute('aria-pressed')) !== 'true') await button.click();

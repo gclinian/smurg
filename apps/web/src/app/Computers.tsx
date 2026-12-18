@@ -14,9 +14,12 @@ import { formatAgo } from '../ui/format.ts';
 import { Icon } from '../ui/icons.tsx';
 import { Button, OnlineGlyph, Select } from '../ui/kit.tsx';
 import { homeOpen } from '../web/home-state.ts';
+import { homeWorkspaces } from '../web/workspaces.ts';
 import { useApp, useWeb } from './context.tsx';
+import { useOpenWorkspace } from './navigation.ts';
 
 const selectComputers = memo(computersOf);
+const selectWorkspaces = memo(homeWorkspaces);
 
 /** The account's other computers, as this computer's daemon lists them now. */
 export function useComputers(): readonly ComputerView[] {
@@ -152,17 +155,60 @@ export function ViewedComputer() {
   const { web } = useWeb();
   const t = useT();
   const name = useViewedName();
+  // The hosted page goes back by its home page, and says which of the workspace's computers it works through.
+  if (web) return <WorkspaceRoute />;
   if (machine === null || name === null) return null;
   return (
     <div className="viewed-computer" role="status" title={t('computers.onHint', { name })}>
       <Icon name="laptop" size={14} />
       <strong>{t('computers.on', { name })}</strong>
-      {/* The hosted page has its home button for this. */}
-      {!web && (
-        <Button size="sm" onClick={() => views.back()}>
-          {t('computers.back')}
-        </Button>
-      )}
+      <Button size="sm" onClick={() => views.back()}>
+        {t('computers.back')}
+      </Button>
+    </div>
+  );
+}
+
+const BROWSER = 'browser';
+
+/**
+ * The hosted page's top bar, in a workspace: the computer of the account the page works through (its inbox, mail and
+ * tasks are that computer's, and sessions started here run there). A workspace that several computers of the account
+ * are in, or this browser too, gets the choice between them.
+ */
+function WorkspaceRoute() {
+  const { local, model, machine } = useApp();
+  const t = useT();
+  const open = useOpenWorkspace();
+  const name = useViewedName();
+  const nameOf = useShownNames();
+  const workspaceId = useStore(model.workspaceId);
+  const routes = useStore(local.status, selectWorkspaces).find((w) => w.id === workspaceId)?.routes ?? [];
+  const ways = routes.filter((r) => r.closed === null || r.machine === machine);
+  if (workspaceId === null || ways.length < 2 || !ways.some((r) => r.machine === machine)) {
+    if (machine === null || name === null) return null;
+    return (
+      <div className="viewed-computer" role="status" title={t('computers.onHint', { name })}>
+        <Icon name="laptop" size={14} />
+        <strong>{t('computers.on', { name })}</strong>
+      </div>
+    );
+  }
+  return (
+    <div className="viewed-computer" title={name === null ? undefined : t('computers.onHint', { name })}>
+      <Icon name="laptop" size={14} />
+      <Select
+        aria-label={t('web.routeLabel')}
+        className="route-picker"
+        value={machine ?? BROWSER}
+        onChange={(e) => open(e.target.value === BROWSER ? null : e.target.value, workspaceId)}
+      >
+        {ways.map((r) => (
+          <option key={r.machine ?? BROWSER} value={r.machine ?? BROWSER}>
+            {r.computer ? t('computers.on', { name: nameOf(r.computer) }) : t('web.thisBrowser')}
+          </option>
+        ))}
+      </Select>
     </div>
   );
 }
@@ -170,6 +216,7 @@ export function ViewedComputer() {
 /** The link to the computer shown is not up: why (the daemon's words), that it is tried again, and the way back. */
 export function LinkBanner() {
   const { machine, model, views } = useApp();
+  const { web } = useWeb();
   const t = useT();
   const name = useViewedName();
   const c = useStore(model.connection);
@@ -184,7 +231,14 @@ export function LinkBanner() {
     <div className={lost ? 'banner banner-error' : 'banner'} role={lost ? 'alert' : 'status'}>
       <span>{text}</span>
       {lost && c.message && <span className="banner-detail">{c.message}</span>}
-      <Button size="sm" onClick={() => views.back()}>
+      <Button
+        size="sm"
+        onClick={() => {
+          views.back();
+          // The hosted page: to its home, where the other workspaces and computers are.
+          if (web) homeOpen.set(true);
+        }}
+      >
         {t('computers.back')}
       </Button>
     </div>
