@@ -203,7 +203,7 @@ impl Daemon {
             // Session names are smurg's own checked names (letters, digits, `._-`): safe in a sentence.
             return Err(ApiError::conflict(format!(
                 "sessions smurg started still run in this workspace: {}. Removing it ends them: \
-                 run it again with --yes (the app asks first)",
+                 run it again with --yes (the page asks first)",
                 running.join(", ")
             )));
         }

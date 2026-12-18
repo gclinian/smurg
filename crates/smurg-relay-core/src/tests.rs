@@ -381,7 +381,10 @@ fn device_page_forms() {
     let t = T::new(true, false);
     let tok = t.dev_token("ann@example.com");
     let r = t.send(Request::new("GET", "/device").header("cookie", &cookie(&tok)));
-    assert!(r.text().contains("The code that smurg shows on your computer"));
+    assert!(
+        r.text()
+            .contains("The code that smurg shows in the terminal of your computer")
+    );
     // dev form login sets a cookie and goes back
     let r = t.send(form(
         Request::new("POST", "/auth/dev").header("origin", ISSUER),
@@ -425,7 +428,7 @@ fn misc_routes() {
     let t = T::new(false, false);
     let r = t.send(Request::new("GET", &format!("/join/{}", ws())));
     assert_eq!(r.status, 200);
-    assert!(r.text().contains("Open this link in the smurg app"));
+    assert!(r.text().contains("A smurg invite link"));
     assert_eq!(t.send(Request::new("GET", "/join/<script>")).status, 404);
     assert_eq!(t.send(Request::new("GET", "/nope")).status, 404);
     assert_eq!(t.send(Request::new("GET", "/api/device/start")).status, 405);

@@ -318,7 +318,9 @@ mod tests {
     fn a_download_path_redirects_to_the_file_of_that_release() {
         assert_eq!(
             redirect_for("/download/smurg-darwin-arm64.tar.gz", V).as_deref(),
-            Some("https://github.com/gclinian/smurg/releases/download/v0.8.2/smurg-0.8.2-darwin-arm64.tar.gz")
+            Some(
+                "https://github.com/gclinian/smurg/releases/download/v0.8.2/smurg-0.8.2-darwin-arm64.tar.gz"
+            )
         );
         assert_eq!(
             redirect_for(

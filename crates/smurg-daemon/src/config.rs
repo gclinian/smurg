@@ -202,7 +202,7 @@ pub const CHILD_ENV_PREFIXES: &[&str] = &[
 
 /// True for a variable that a process smurg starts must not inherit: one of [`CHILD_ENV`], one that
 /// starts with one of [`CHILD_ENV_PREFIXES`], and `GIT_EDITOR` when it is `true` (Claude Code sets that;
-/// it would make `git commit` without `-m` abort in every terminal of the app). Settings such as
+/// it would make `git commit` without `-m` abort in every terminal of the interface). Settings such as
 /// `SMURG_HOME`, `CLAUDE_CODE_USE_BEDROCK`, `ANTHROPIC_*` or `HTTPS_PROXY` are not in the list.
 pub fn is_child_env(name: &str, value: &str) -> bool {
     CHILD_ENV.contains(&name)

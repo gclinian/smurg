@@ -311,7 +311,12 @@ mod tests {
             }
             let a = answer("HEAD", &format!("/download/{name}"), Some(V)).unwrap();
             assert_eq!((a.status, a.body.as_str()), (302, ""));
-            assert_eq!(answer("POST", &format!("/download/{name}"), Some(V)).unwrap().status, 405);
+            assert_eq!(
+                answer("POST", &format!("/download/{name}"), Some(V))
+                    .unwrap()
+                    .status,
+                405
+            );
         }
     }
 

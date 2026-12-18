@@ -1,6 +1,6 @@
 //! `smurg-proto`: the wire contract of smurg 0.8.0.
 //!
-//! Every other part of smurg (the relay, the daemon, the `smurg` executable and the desktop app) builds
+//! Every other part of smurg (the relay, the daemon, the `smurg` executable and the hosted page's core) builds
 //! against the types in this crate. The modules follow `docs/design/v0.8.0/DESIGN.md`:
 //!
 //! | Module | DESIGN.md | What |
@@ -13,7 +13,7 @@
 //! | [`types`] | 7, 8, 10 | sessions, addresses, mail, tasks, grants, the inbox, worktrees, files |
 //! | [`peer`] | 6, 10 | machine-to-machine messages inside the Noise channel |
 //! | [`own`] | 6a | messages between the computers of one account |
-//! | [`local`] | 11 | the local API between the app/CLI and the daemon |
+//! | [`local`] | 11 | the local API between the interface/CLI and the daemon |
 //! | [`local_tcp`] | 11a | the handshake of the local connection on Windows |
 //! | [`check`] | 3 | the checks of what another machine sent |
 //! | [`error`] | | the crate's error type and the shared error codes |
@@ -23,7 +23,7 @@
 //! - `rand` (default): `generate()` helpers that use the operating system's RNG (`getrandom`). Without
 //!   it every random value is passed in by the caller (`from_random_bytes`-style constructors).
 //! - `ts`: `ts_rs::TS` derives on the local API and the shared types; `cargo test -p smurg-proto
-//!   --features ts --test export_ts` writes the TypeScript definitions for the desktop UI.
+//!   --features ts --test export_ts` writes the TypeScript definitions for the interface (`apps/web`).
 //!
 //! Time values are `u64` milliseconds since the Unix epoch unless a field says otherwise (JWT claims use
 //! seconds, as RFC 7519 does).

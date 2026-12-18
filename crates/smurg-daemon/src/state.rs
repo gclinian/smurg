@@ -61,7 +61,7 @@ pub struct MailRec {
     /// The local session whose mailbox holds it (a mail to an agent of this machine).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mailbox: Option<SessionId>,
-    /// The local session that sent it (for the app's mail view).
+    /// The local session that sent it (for the interface's mail view).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender: Option<SessionId>,
     /// Read by the recipient agent.

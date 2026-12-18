@@ -13,7 +13,7 @@
 //! [`show_body`] keeps `\n` and `\t` (and nothing else: a `\r` could overwrite the start of a line).
 //! `--json` output needs neither: the serializer escapes control characters inside JSON strings.
 //!
-//! These belong in `smurg-proto` (one "clean line" rule for the daemon, the CLI and the app); they
+//! These belong in `smurg-proto` (one "clean line" rule for the daemon, the CLI and the interface); they
 //! live here until it has them.
 
 use std::fmt::Write as _;

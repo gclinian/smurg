@@ -174,13 +174,24 @@ fn the_site_of_this_checkout_builds() {
     // The page that the old addresses of the app's files lead to says that the app ended, in each
     // language, and how the computer keeps its smurg.
     for (file, words, cli) in [
-        ("desktop/index.html", "Version 0.10.0 was its last", "href=\"/#cli\""),
-        ("zh-TW/desktop/index.html", "0.10.0 是最後一版", "href=\"/zh-TW/#cli\""),
+        (
+            "desktop/index.html",
+            "Version 0.10.0 was its last",
+            "href=\"/#cli\"",
+        ),
+        (
+            "zh-TW/desktop/index.html",
+            "0.10.0 是最後一版",
+            "href=\"/zh-TW/#cli\"",
+        ),
     ] {
         let page = read(&out, file);
         assert!(page.contains(words) && page.contains(cli), "{file}");
         assert!(page.contains("<code>smurg setup</code>"), "{file}");
-        assert!(page.contains("<meta name=\"robots\" content=\"noindex\">"), "{file}");
+        assert!(
+            page.contains("<meta name=\"robots\" content=\"noindex\">"),
+            "{file}"
+        );
         assert!(
             page.contains("href=\"https://github.com/gclinian/smurg/releases/tag/v0.10.0\""),
             "{file}"

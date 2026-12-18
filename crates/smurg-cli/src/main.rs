@@ -1647,9 +1647,6 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 return print_json(&r);
             }
             say!("{}", render::l(&r.link));
-            if let Some(app) = &r.app_link {
-                say!("in the app: {}", render::l(app));
-            }
             Ok(())
         }
         Cmd::Code { new, off } => {
@@ -2415,7 +2412,7 @@ fn daemon_background(ui_bridge: Option<u16>, json: bool) -> Result<(), CliError>
     if ui_bridge.is_some() {
         return Err(CliError::new(
             ErrorCode::BadRequest,
-            "--background and --ui-bridge exclude each other (the app starts its own daemon with the bridge)",
+            "--background and --ui-bridge exclude each other (the bridge is for a daemon in the foreground, in development and tests)",
         ));
     }
     let s = setup::start_background()?;
@@ -2491,7 +2488,7 @@ fn run_daemon(ui_bridge: Option<u16>, detached_child: bool) -> Result<(), CliErr
         if !detached_child && let Some(note) = smurg_daemon::os::open_state_note(&d.paths().root) {
             esay!("{note}");
         }
-        // A daemon started in a terminal or by the app is no background start: the plugin must not
+        // A daemon started in a terminal or by the interface is no background start: the plugin must not
         // start one again after it ends (a Ctrl-C is no `smurg stop`).
         if !detached_child {
             match std::fs::remove_file(d.paths().daemon_started()) {

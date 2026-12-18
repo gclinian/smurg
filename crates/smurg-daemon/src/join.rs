@@ -907,7 +907,7 @@ impl Daemon {
         Ok(info)
     }
 
-    /// `join`: the joiner's side (the app): waits up to `join_wait` for the owner's approval of a
+    /// `join`: the joiner's side (the interface): waits up to `join_wait` for the owner's approval of a
     /// machine of an existing member.
     pub(crate) async fn join(self: &Arc<Self>, p: JoinParams) -> ApiResult<WorkspaceResult> {
         let prep = self.join_checks(&p, None).await?;

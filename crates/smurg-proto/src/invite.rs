@@ -8,8 +8,8 @@
 //! - `psk = BLAKE2s-256("smurg-invite-psk" ‖ s)` ([`derive_psk`]), the Noise `XXpsk3` pre-shared key.
 //!
 //! Accepted link forms: `https://<host>[:port]/join/<id>#…`, `http://` only for a loopback host
-//! (`localhost`, `127.0.0.1`, `[::1]`: the dev relay), and `smurg://<host>[:port]/join/<id>#…` (the app's
-//! link scheme, meaning `https://`).
+//! (`localhost`, `127.0.0.1`, `[::1]`: the dev relay), and `smurg://<host>[:port]/join/<id>#…` (the link
+//! scheme of the desktop app that ended with 0.10.0, meaning `https://`).
 
 use crate::b64;
 use crate::error::{Error, Result};
@@ -40,10 +40,10 @@ pub fn derive_psk(secret: &[u8; SECRET_LEN]) -> [u8; 32] {
 ///
 /// Two forms carry the same invite:
 /// - the link people send: `https://<relay host>/join/<workspaceId>#k=…&s=…` ([`Invite::to_link`]; a
-///   browser opens the relay's join page, which says to open the link in the app);
-/// - the app's deep link: `smurg://<relay host>/join/<workspaceId>#k=…&s=…` ([`Invite::to_app_link`]),
-///   registered by the desktop app; `smurg://` always means an `https://` relay, so a loopback dev relay
-///   (`http://`) has no deep link.
+///   browser that opens it is sent by the relay to the hosted page, which keeps the part after `#`);
+/// - the deep link `smurg://<relay host>/join/<workspaceId>#k=…&s=…` ([`Invite::to_app_link`]), which the
+///   desktop app registered up to 0.10.0 (nothing opens it since; `smurg join` still reads it); `smurg://`
+///   always means an `https://` relay, so a loopback dev relay (`http://`) has no deep link.
 ///
 /// [`Invite::parse`] reads both.
 #[derive(Clone, PartialEq, Eq)]
@@ -105,8 +105,8 @@ impl Invite {
         )
     }
 
-    /// The app's deep link `smurg://<relay host>/join/<workspaceId>#k=…&s=…`; `None` when the relay is
-    /// not `https://` (a loopback dev relay).
+    /// The deep link of the desktop app that ended with 0.10.0, `smurg://<relay host>/join/<workspaceId>#k=…&s=…`;
+    /// `None` when the relay is not `https://` (a loopback dev relay).
     pub fn to_app_link(&self) -> Option<String> {
         self.relay
             .strip_prefix("https://")

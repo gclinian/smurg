@@ -6,7 +6,7 @@
 //! Each side first shows an identity token of the relay for its key, so "this key is a computer of my
 //! account" rests on the relay's signature and not on the room alone.
 //!
-//! What the channel is for: the app (or a request with `via`) on one computer drives the local API of
+//! What the channel is for: the interface (or a request with `via`) on one computer drives the local API of
 //! another. The asking side opens a numbered connection and sends request lines; the serving side
 //! runs them like lines from its own socket, as the owner ([`Peer::Own`]), and sends every response
 //! and event line back. Whether a computer serves another is its owner's decision: the setting

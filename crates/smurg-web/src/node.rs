@@ -100,7 +100,7 @@ pub enum Out {
     Save(String),
     /// The relay does not know this browser's login any more.
     LoggedOut,
-    /// The same browser runs the app in another tab: this one stopped.
+    /// The same browser runs the interface in another tab: this one stopped.
     Replaced,
 }
 

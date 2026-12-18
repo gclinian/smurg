@@ -306,7 +306,7 @@ impl Pty {
         let mut t = lock(&self.term);
         let queries = t.queries.feed(data);
         let mut answers = Vec::new();
-        // The daemon always answers: the app's terminal swallows these queries on purpose, and a
+        // The daemon always answers: the interface's terminal swallows these queries on purpose, and a
         // viewer that answered too would only repeat what the program already got.
         if queries.is_empty() {
             t.parser.process(data);
