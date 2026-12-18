@@ -23,15 +23,17 @@ const { chromium } = require('playwright-core');
 const SHOTS = [
   { out: 'terminals.webp', from: 'terminals.png', part: [0, 0, 1, 1], width: 2480 },
   { out: 'terminals.zh-TW.webp', from: 'terminals.zh-TW.png', part: [0, 0, 1, 1], width: 2480 },
-  // The features: only the panel (or the part of the editor) that the heading is about, so that its text can be read.
-  { out: 'mail.webp', from: 'mail.png', part: [0.735, 0.0496, 0.265, 0.468], width: 763 },
-  { out: 'inbox.webp', from: 'inbox.png', part: [0.735, 0.0496, 0.265, 0.468], width: 763 },
-  { out: 'task.webp', from: 'task.png', part: [0.735, 0.0496, 0.265, 0.468], width: 763 },
-  { out: 'editor.webp', from: 'editor.png', part: [0.3725, 0.08, 0.4775, 0.84], width: 1200 },
+  // The features. The three panels are screenshots of the panel alone (800 x 1696: the drawer of 400 CSS pixels at
+  // twice the density), of which the upper 500 CSS pixels are kept; the editor is a screenshot of the editor alone.
+  // All four are 4 to 5, the shape the page shows them in (.shot in style.css).
+  { out: 'mail.webp', from: 'mail.png', part: [0, 0, 1, 1000 / 1696], width: 800 },
+  { out: 'inbox.webp', from: 'inbox.png', part: [0, 0, 1, 1000 / 1696], width: 800 },
+  { out: 'task.webp', from: 'task.png', part: [0, 0, 1, 1000 / 1696], width: 800 },
+  { out: 'editor.webp', from: 'editor.png', part: [0, 0, 1, 1], width: 1200 },
 ];
 
 const LANGUAGES = [
-  { code: 'en', dir: '', font: "system-ui, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif", size: 78 },
+  { code: 'en', dir: '', font: "system-ui, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif", size: 84 },
   { code: 'zh-TW', dir: 'zh-TW', font: "'PingFang TC', 'Noto Sans TC', 'Noto Sans CJK TC', sans-serif", size: 70 },
 ];
 
@@ -43,6 +45,8 @@ const context = await browser.newContext({ deviceScaleFactor: 1 });
 const page = await context.newPage();
 const dataUrl = (type, bytes) => `data:${type};base64,${Buffer.from(bytes).toString('base64')}`;
 const mark = dataUrl('image/svg+xml', await readFile(join(site, 'public/favicon.svg')));
+// The site's own font for the Latin letters of the preview pictures.
+const inter = dataUrl('font/woff2', await readFile(join(site, 'public/fonts/inter-latin-wght-normal.woff2')));
 const escape = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
 // The preview pictures.
@@ -50,14 +54,24 @@ for (const language of LANGUAGES) {
   const strings = JSON.parse(await readFile(join(site, 'strings', `${language.code}.json`), 'utf8'));
   await page.setViewportSize({ width: 1200, height: 630 });
   await page.setContent(`<!doctype html><meta charset="utf-8"><style>
-    body { margin: 0; width: 1200px; height: 630px; box-sizing: border-box; padding: 72px 80px; background: #1c2230;
-      color: #f4f2ed; font-family: ${language.font}; display: flex; flex-direction: column; justify-content: space-between; }
-    .brand { display: flex; align-items: center; gap: 22px; font-size: 44px; font-weight: 650; letter-spacing: -0.01em; }
-    .brand img { width: 76px; height: 76px; border-radius: 18px; box-shadow: 0 0 0 2px #e8a84a; }
-    h1 { margin: 0; max-width: 960px; font-size: ${language.size}px; line-height: 1.14; font-weight: 700;
-      letter-spacing: ${language.code === 'en' ? '-0.03em' : '0'}; text-wrap: balance; }
-    p { margin: 0; color: #e8a84a; font-size: 30px; font-weight: 600; }
+    @font-face { font-family: 'Inter Variable'; font-weight: 100 900; src: url(${inter}) format('woff2-variations'); }
+    body { margin: 0; width: 1200px; height: 630px; box-sizing: border-box; padding: 72px 80px; background: #0a0a0c;
+      color: #f4f4f5; font-family: 'Inter Variable', ${language.font}; display: flex; flex-direction: column;
+      justify-content: space-between; position: relative; overflow: hidden; }
+    /* the page's own ground: a faint grid and an amber light from the top */
+    body::before, body::after { content: ''; position: absolute; inset: 0; }
+    body::before { background-image: linear-gradient(rgb(255 255 255 / 0.05) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(255 255 255 / 0.05) 1px, transparent 1px); background-size: 60px 60px;
+      -webkit-mask-image: radial-gradient(ellipse 80% 90% at 50% 0%, #000 20%, transparent 100%); }
+    body::after { background: radial-gradient(ellipse 60% 70% at 50% 0%, rgb(245 176 65 / 0.22), transparent 100%); }
+    body > * { position: relative; z-index: 1; }
+    .brand { display: flex; align-items: center; gap: 20px; font-size: 42px; font-weight: 650; letter-spacing: -0.02em; }
+    .brand img { width: 72px; height: 72px; border-radius: 18px; box-shadow: 0 0 0 1px rgb(255 255 255 / 0.14); }
+    h1 { margin: 0; max-width: 980px; font-size: ${language.size}px; line-height: 1.1; font-weight: 650;
+      letter-spacing: ${language.code === 'en' ? '-0.04em' : '0'}; text-wrap: balance; }
+    p { margin: 0; color: #a1a1aa; font-size: 28px; font-weight: 500; }
   </style><div class="brand"><img src="${mark}" alt="">smurg</div><h1>${escape(strings['hero.h1'])}</h1><p>smurg.ai</p>`);
+  await page.evaluate(() => document.fonts.ready);
   const out = join(site, 'public', language.dir, 'og.png');
   await mkdir(dirname(out), { recursive: true });
   await page.screenshot({ path: out });

@@ -1,22 +1,25 @@
 // The stage of the site's pictures and of its recording (public/shots/demo*.webp): a dev relay, two daemons (Ann on
-// `ann-laptop`, Bo on `bo-desktop`), the built interface, and a browser engine without a screen with a page for
-// each of them. Sessions run the real Claude Code with the login of whoever runs this.
+// `ann-laptop`, Bo on `bo-desktop`), the built page (apps/web/dist-web, the one web.smurg.ai serves), and a browser
+// without a screen with a page for each of them, logged in at the dev relay as that person. Sessions run the real
+// Claude Code with the login of whoever runs this.
 //
 //   STAGE_DIR=<an empty private folder> VW=1280 VH=740 node apps/site/scripts/demo-stage.mjs
 //
-// Before: `cargo build -p smurg-cli -p smurg-relay-dev`, the interface's `vite build`, and the engine installed for
-// the playwright-core of apps/e2e (PLAYWRIGHT_BROWSERS_PATH; WebKit, as the pictures of 0.8.2 were made).
+// Before: `cargo build -p smurg-cli -p smurg-relay-dev` and `pnpm run build:web`. The browser is the system's
+// Chrome (STAGE_CHROME names another one); STAGE_ENGINE=webkit or firefox takes that engine of the playwright-core
+// of apps/e2e instead (PLAYWRIGHT_BROWSERS_PATH). STAGE_CLAUDE names the program the daemons start as Claude Code.
 // It prints READY, then runs until `stop`. It takes JavaScript over the Unix socket <STAGE_DIR>/ctl.sock (no TCP
 // port: other people may be logged in on the computer) and answers with the result:
 //
 //   printf '%s' "return await cli('ann', 'status')" | nc -U "$STAGE_DIR/ctl.sock"
 //   echo stop | nc -U "$STAGE_DIR/ctl.sock"
 //
-// In that JavaScript: `ann` and `bo` (the pages), `openPage(who, locale)`, `cli(who, ...args)` (the smurg command
+// In that JavaScript: `ann` and `bo` (the pages, at the home of the hosted page after the login),
+// `openPage(who, locale)` (a new page of that person; it replaces S[who]), `cli(who, ...args)` (the smurg command
 // as that person), `say(page, text)` (type into the page's first terminal and press Enter), `status(who)`,
 // `settle()` (until both agents are idle for a while) and `record(page, name, text)` (the take: screenshots of
 // `page` into <STAGE_DIR>/<name>/ while `text` is typed and both agents work, with `times.json` for
-// demo-assemble.py). How the committed recording was made, step by step: apps/site/README.md.
+// demo-assemble.py). How the committed pictures and recording were made, step by step: apps/site/README.md.
 import { createRequire } from 'node:module';
 import { spawn, execFile } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -31,12 +34,13 @@ const SITE = process.env.STAGE_DIR;
 if (!SITE) { console.error('STAGE_DIR is not set'); process.exit(2); }
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const BIN = join(REPO, 'target/debug');
-const DIST = join(REPO, 'apps/web/dist');
+const DIST = join(REPO, 'apps/web/dist-web');
 const require = createRequire(join(REPO, 'apps/e2e/package.json'));
 const pw = require('playwright-core');
 
 const baseEnv = {
-  HOME: process.env.HOME, USER: process.env.USER, LOGNAME: process.env.LOGNAME, LANG: 'en_US.UTF-8', SHELL: '/bin/zsh',
+  HOME: process.env.HOME, USER: process.env.USER, LOGNAME: process.env.LOGNAME, LANG: 'en_US.UTF-8',
+  SHELL: process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash',
   PATH: `${BIN}:${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
 };
 const procs = [];
@@ -60,13 +64,15 @@ async function until(what, check, ms = 30000) {
 const freePort = () => new Promise((r) => { const s = netServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 
 const people = {
-  ann: { home: join(SITE, 'h/ann'), name: 'Ann', email: 'ann@example.com' },
-  bo: { home: join(SITE, 'h/bo'), name: 'Bo', email: 'bo@example.com' },
+  ann: { home: join(SITE, 'h/ann'), name: 'Ann', email: 'ann@example.com', machine: 'ann-laptop' },
+  bo: { home: join(SITE, 'h/bo'), name: 'Bo', email: 'bo@example.com', machine: 'bo-desktop' },
 };
-// The one who creates the workspace has no --machine-name: the name is in the daemon's config, written before its
-// first start. (Bo takes his with `smurg join --machine-name bo-desktop`.)
-for (const p of Object.values(people)) mkdirSync(p.home, { recursive: true });
-if (!existsSync(join(people.ann.home, 'config.json'))) writeFileSync(join(people.ann.home, 'config.json'), '{"machine_name": "ann-laptop"}\n');
+// Each computer's name is in its daemon's config, written before its first start: otherwise it is the host name
+// of the computer the stage runs on, which the home of the hosted page and `smurg status` would show.
+for (const p of Object.values(people)) {
+  mkdirSync(p.home, { recursive: true });
+  if (!existsSync(join(p.home, 'config.json'))) writeFileSync(join(p.home, 'config.json'), `${JSON.stringify({ machine_name: p.machine })}\n`);
+}
 function cli(who, ...args) {
   return new Promise((resolve) => execFile(join(BIN, 'smurg'), args, { env: { ...baseEnv, SMURG_HOME: people[who].home }, timeout: 40000 },
     (error, out, err) => resolve(`${out}${err}${error ? `[exit ${error.code}]` : ''}`)));
@@ -74,22 +80,26 @@ function cli(who, ...args) {
 const ok = async (who, ...args) => (!(await cli(who, ...args)).includes('[exit'));
 
 const relayPort = await freePort();
+const uiPort = await freePort();
 const relay = `http://127.0.0.1:${relayPort}`;
-start('relay', join(BIN, 'smurg-relay-dev'), ['--port', String(relayPort)], {});
+const origin = `http://127.0.0.1:${uiPort}`;
+// A page on loopback may name its relay; the relay lets this origin use its login.
+const pageUrl = `${origin}/?relay=${encodeURIComponent(relay)}`;
+start('relay', join(BIN, 'smurg-relay-dev'), ['--port', String(relayPort), '--web-origin', origin], {});
 await until('relay', async () => (await fetch(`${relay}/.well-known/jwks.json`)).ok);
 for (const [who, p] of Object.entries(people)) {
-  p.port = await freePort();
-  p.proc = start(`daemon-${who}`, join(BIN, 'smurg'), ['daemon', '--ui-bridge', String(p.port)], { SMURG_HOME: p.home, ...(process.env.STAGE_CLAUDE ? { SMURG_CLAUDE_BIN: process.env.STAGE_CLAUDE } : {}) });
+  p.proc = start(`daemon-${who}`, join(BIN, 'smurg'), ['daemon'], { SMURG_HOME: p.home, ...(process.env.STAGE_CLAUDE ? { SMURG_CLAUDE_BIN: process.env.STAGE_CLAUDE } : {}) });
   await until(`daemon ${who}`, () => ok(who, 'status'));
   console.log(await cli(who, 'login', '--relay', relay, '--dev-name', p.name, '--dev-email', p.email));
 }
 
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ttf': 'font/ttf' };
-const uiPort = await freePort();
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.txt': 'text/plain; charset=utf-8' };
+// The built page: a path that is no file is the page itself (/join/…), as the deployed Worker answers.
 const ui = createServer((req, res) => {
   const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-  const file = join(DIST, normalize(path === '/' ? '/index.html' : path));
-  if (!file.startsWith(DIST) || !existsSync(file)) return res.writeHead(404).end();
+  let file = join(DIST, normalize(path === '/' ? '/index.html' : path));
+  if (!file.startsWith(DIST)) return res.writeHead(404).end();
+  if (!existsSync(file) || !extname(file)) file = join(DIST, 'index.html');
   res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store' });
   res.end(readFileSync(file));
 });
@@ -98,19 +108,31 @@ await new Promise((r) => ui.listen(uiPort, '127.0.0.1', r));
 const tmp = join(SITE, 'tmp');
 mkdirSync(tmp, { recursive: true });
 process.env.TMPDIR = tmp;
-const engine = process.env.STAGE_ENGINE ?? 'webkit';
-const browser = await pw[engine].launch({ headless: true });
+const engine = process.env.STAGE_ENGINE ?? 'chromium';
+const chrome = process.env.STAGE_CHROME ?? (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/google-chrome');
+const browser = await pw[engine].launch({ headless: true, ...(engine === 'chromium' ? { executablePath: chrome } : {}) });
 console.log(`engine ${engine} ${browser.version()}`);
 const pageErrors = [];
+// A person's browser: a profile of its own, logged in through the relay's development form (the Google page in
+// production). It ends at the home of the hosted page, which lists that person's computer.
 async function openPage(who, locale = 'en-US') {
   const context = await browser.newContext({ viewport: { width: Number(process.env.VW ?? 1440), height: Number(process.env.VH ?? 900) }, deviceScaleFactor: 2, colorScheme: 'dark', locale });
   const page = await context.newPage();
   page.on('pageerror', (e) => pageErrors.push(`${who}: ${e.message}`));
-  const token = readFileSync(join(people[who].home, 'run/owner.token'), 'utf8').trim();
-  await page.goto(`http://127.0.0.1:${uiPort}/?bridge=${people[who].port}&token=${token}`);
+  await page.goto(pageUrl);
+  await page.locator('.auth-google').click();
+  await page.waitForURL((u) => u.href.startsWith(relay));
+  await page.locator('input[name=name]').fill(people[who].name);
+  await page.locator('input[name=email]').fill(people[who].email);
+  await page.locator('input[name=email]').press('Enter');
+  await page.waitForURL((u) => u.href.startsWith(origin));
+  await page.locator('.home').waitFor();
+  S[who] = page;
   return page;
 }
-const S = { pw, browser, people, cli, until, sleep, openPage, pageErrors, SITE, ann: await openPage('ann'), bo: await openPage('bo') };
+const S = { pw, browser, people, cli, until, sleep, openPage, pageErrors, SITE, relay, pageUrl };
+await openPage('ann');
+await openPage('bo');
 
 // The status of a person's (only) session: idle, working, waiting.
 S.status = async (who) => ((await cli(who, 'session', 'list', '--json')).match(/"status": "(\w+)"/) || [])[1];
@@ -127,7 +149,9 @@ S.settle = async (ms = 240000) => {
   }
   return false;
 };
+// A page takes typed text that is not on a key (Chinese) only while it is the one in front.
 S.say = async (page, text, delay = 5) => {
+  await page.bringToFront();
   await page.locator('.xterm').first().click();
   await sleep(300);
   await page.keyboard.type(text, { delay });
@@ -152,6 +176,7 @@ S.record = async (page, name, text, delay = 36) => {
       if (left > 0) await sleep(left);
     }
   })();
+  await page.bringToFront();
   await sleep(1500);
   await page.locator('.xterm').first().click();
   await sleep(600);

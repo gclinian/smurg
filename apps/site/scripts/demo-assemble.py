@@ -2,7 +2,7 @@
 # WebP: each frame stays as long as it stayed on screen, frames equal to the one before are merged into it, and the
 # last one stays 4.5 seconds longer before the loop starts again. Needs Python 3 with Pillow.
 #   python3 apps/site/scripts/demo-assemble.py <frames dir> <out.webp> <width> <quality>
-#   the committed ones: ... frames public/shots/demo.webp 1600 80
+#   the committed ones: ... frames public/shots/demo.webp 1440 68
 import json, sys, os
 from PIL import Image, ImageChops
 src, out, width, quality = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])

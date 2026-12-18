@@ -30,6 +30,13 @@ Verified
   with a real account yet. The release workflow's new builds (the command alone, for
   the five targets on Linux, macOS and Windows) passed a dry run on GitHub's runners before the release. Not tried:
   an app 0.10.0 on a real computer that follows its update notice to that page.
+- smurg.ai after 0.11.0 (2026-12-18): the site has the look of the page (its colours, Inter and JetBrains Mono as
+  files of the site, a top bar that stays, the pictures of the page of 0.11.0). Verified by the site's tests on
+  Linux (among them: every font the stylesheet names is published with its licence, and the site's policy allows
+  fonts from the site only) and by looking at every page in headless Chrome, in English and Chinese, 1440, 820 and
+  390 pixels wide, light and dark, also under the Worker's real headers. The pictures and the READMEs' recording
+  were staged again with real Claude Code sessions in Chrome on Linux (`apps/site/README.md`). Not looked at:
+  Firefox, Safari, a phone.
 - What 0.10.0 adds: the hosted page web.smurg.ai and workspace codes (`docs/design/v0.8.0/DESIGN.md`, sections 4 and
   12a). Verified by automated tests on Linux with the dev relay and its dev login. In the Rust workspace, the page's
   core as a native program against real daemons: a code, the owner's approval, a shell on the owner's computer, the
