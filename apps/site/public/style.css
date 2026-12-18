@@ -1,4 +1,4 @@
-/* smurg.ai. The look follows the app (apps/desktop/ui/src/styles/tokens.css): warm paper and ink, one amber
+/* smurg.ai: warm paper and ink, one amber
    accent. Light is the default; dark follows the system. No web fonts, no third-party requests. */
 
 :root {
@@ -207,14 +207,58 @@ pre {
 }
 
 .top-nav .lang {
-  margin-left: 6px;
+  margin-inline: 6px;
   border: 1px solid var(--line);
   color: var(--text);
 }
 
+/* the way into smurg in the browser: "Log in" as a plain link, "Sign up" as the bar's one button */
+
+.top-nav .login {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.top-nav .signup {
+  margin-left: 4px;
+  padding: 6px 14px;
+  background: var(--amber);
+  color: var(--amber-ink);
+  font-weight: 650;
+}
+
+.top-nav .signup:hover {
+  background: var(--amber-hover);
+  color: var(--amber-ink);
+}
+
 @media (max-width: 720px) {
-  .top-nav a:not(.lang):not([href$='#download']) {
+  .top-nav .nav-more {
     display: none;
+  }
+}
+
+@media (max-width: 400px) {
+  .top-row {
+    gap: 8px;
+  }
+
+  .top-nav {
+    gap: 0;
+    font-size: 14px;
+  }
+
+  .top-nav a {
+    padding-inline: 8px;
+  }
+
+  .top-nav .lang {
+    margin-inline: 2px;
+  }
+
+  .top-nav .signup {
+    margin-left: 2px;
+    padding-inline: 10px;
   }
 }
 
@@ -292,7 +336,6 @@ html:lang(zh-Hant) h1 {
 }
 
 .cta-note {
-  min-height: 3.2em;
   margin-top: 14px;
   color: var(--text-3);
   font-size: 14.5px;
@@ -962,89 +1005,7 @@ html:lang(zh-Hant) .feature h2 {
   }
 }
 
-/* downloads */
-
-.downloads {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px;
-  margin-top: 40px;
-}
-
-@media (max-width: 1180px) {
-  .downloads {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-.os {
-  padding: 28px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface);
-  font-size: 15.5px;
-}
-
-.os h3 {
-  font-size: 1.4rem;
-}
-
-.os-files {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-top: 16px;
-}
-
-.os-more {
-  margin-top: 12px;
-  color: var(--text-2);
-}
-
-.steps {
-  display: grid;
-  /* A long command scrolls in its own box; it must not widen the list (and, on a phone, the page). */
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  margin-top: 20px;
-  counter-reset: step;
-  color: var(--text-2);
-}
-
-.steps li {
-  position: relative;
-  padding-left: 30px;
-  counter-increment: step;
-}
-
-.steps li::before {
-  content: counter(step);
-  position: absolute;
-  left: 0;
-  top: 0.2em;
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--line-strong);
-  border-radius: 50%;
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 650;
-  line-height: 18px;
-  text-align: center;
-}
-
-html:lang(zh-Hant) .steps li::before {
-  top: 0.36em;
-}
-
-.steps .cmd {
-  margin-top: 10px;
-}
-
-.or {
-  margin-top: 18px;
-  color: var(--text-2);
-}
+/* the command's files, and the boxes of the commands */
 
 .cmd {
   display: flex;
@@ -1099,12 +1060,6 @@ html:lang(zh-Hant) .copy {
 .more-files strong {
   color: var(--text);
   font-weight: 650;
-}
-
-@media (max-width: 900px) {
-  .downloads {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 /* the footer */
@@ -1232,10 +1187,6 @@ html:lang(zh-Hant) .prose h2 {
   .cmd.cmd-big pre {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-  }
-
-  .os {
-    padding: 20px;
   }
 
   .shot img {

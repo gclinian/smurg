@@ -6,6 +6,35 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.11.0] - 2026-12-18
+
+### Removed
+
+- **The desktop app.** 0.10.0 was its last version. smurg's window is now the page in the browser,
+  <https://web.smurg.ai>: the same workspaces, terminals, conversations, inbox and editor, with nothing to install or
+  update. A release carries only the `smurg` command from now on (no `.dmg`, `.deb`, `.AppImage` or Windows
+  installer), and the site and the READMEs no longer offer the app.
+- If you have the app: your computer still needs the `smurg` command, which the app carried. Before you remove the
+  app, install the command with the one line of <https://smurg.ai> and run `smurg setup`. Your login and your
+  workspaces stay (they are in `~/.smurg/node`, not in the app). An app that stays installed keeps working with the
+  daemon it starts, gets no fixes, and its "Download" button now opens a page that says this
+  (<https://smurg.ai/desktop/>).
+- The `smurg` command is unchanged, and so is everything on the computers: the daemon, the agents, mail, tasks,
+  grants.
+
+### Added
+
+- **Log in and Sign up on <https://smurg.ai>.** The top bar of every page has both, and the first button of the home
+  page opens smurg in the browser. Signing up is logging in with Google for the first time: there is no other
+  account.
+<!-- redesign: filled in by the main session -->
+
+### Changed
+
+- The install lines on the site and in the READMEs are now the one way to put smurg on a computer, and the site
+  lists the command's files for every system (the `.zip` for Windows too).
+- The third-party notices now cover the page's core in WebAssembly as well, and no longer the app's shell.
+
 ## [0.10.0] - 2026-12-18
 
 ### Added

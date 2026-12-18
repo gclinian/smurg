@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks, before a release is built, that everything that names the version agrees with it:
 #   scripts/release-check.sh X.Y.Z [--undated-ok]
-# - the Cargo workspace (Cargo.toml, [workspace.package]) and the Tauri shell (apps/desktop/src-tauri/Cargo.toml);
-# - package.json at the root, in apps/desktop/ui and in apps/desktop/e2e, and apps/desktop/src-tauri/tauri.conf.json;
+# - the Cargo workspace (Cargo.toml, [workspace.package]);
+# - package.json at the root, in apps/web and in apps/e2e;
 # - the documents that say which version they are about: the Status line of README.md and README.zh-TW.md, and the
 #   first line of docs/STATUS.md and docs/zh-TW/STATUS.md (not for a version with a pre-release part);
 # - CHANGELOG.md has the section `## [X.Y.Z] - YYYY-MM-DD` (a version's section is its release notes).
@@ -34,8 +34,7 @@ expect() { # what, found
 }
 
 expect "Cargo.toml [workspace.package] version" "$(toml_version Cargo.toml 'workspace\.package')"
-expect "apps/desktop/src-tauri/Cargo.toml [package] version" "$(toml_version apps/desktop/src-tauri/Cargo.toml 'package')"
-for file in package.json apps/desktop/ui/package.json apps/desktop/e2e/package.json apps/desktop/src-tauri/tauri.conf.json; do
+for file in package.json apps/web/package.json apps/e2e/package.json; do
   expect "$file version" "$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version ?? ""' "$file")"
 done
 

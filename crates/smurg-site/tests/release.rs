@@ -50,19 +50,19 @@ fn the_notes_name_every_file_and_say_how_to_install_on_windows() {
             "the checksums in the notes: {name}"
         );
     }
-    // Windows: the app's installer, the one line, the file, and plainly that it is new, tested only by
-    // automated checks and not signed.
+    // Windows: the one line, the file, and plainly that it is new and tested only by automated checks.
     let zip = format!("smurg-{version}-windows-x64.zip");
-    let setup = format!("smurg-desktop-{version}-windows-x64-setup.exe");
     assert!(notes.contains("\nirm https://smurg.ai/install.ps1 | iex\n"));
-    for file in [&zip, &setup] {
-        assert!(notes.contains(&format!(
-            "[{file}](https://github.com/gclinian/smurg/releases/download/v{version}/{file})"
-        )));
-    }
+    assert!(notes.contains(&format!(
+        "[{zip}](https://github.com/gclinian/smurg/releases/download/v{version}/{zip})"
+    )));
     assert!(notes.contains("(Windows is new and tested only by automated checks)"));
-    assert!(notes.contains("The Windows installer is not signed either, so SmartScreen warns"));
-    assert!(!notes.contains("app has no Windows build yet"));
+    // The way to watch and work is the page in the browser; no desktop app is offered.
+    assert!(notes.contains("https://web.smurg.ai"));
+    // (The changelog's own section, which the notes start with, may name the file kinds that are gone.)
+    for gone in ["smurg-desktop-", "setup.exe", "SmartScreen", "xattr"] {
+        assert!(!notes.contains(gone), "the notes still say {gone}");
+    }
     // The line for macOS and Linux is still there.
     assert!(notes.contains(&format!(
         "curl -fsSL https://smurg.ai/install.sh | SMURG_VERSION={version} sh"
@@ -266,51 +266,6 @@ fn only_a_64_bit_x86_console_program_passes() {
         }
         .bytes(),
         "it is not a console program (subsystem 2)",
-    );
-}
-
-/// Runs the check of the desktop app (`--gui`) on `bytes` as `smurg-desktop.exe`.
-fn check_gui(bytes: &[u8]) -> Output {
-    let tmp = tempfile::tempdir().unwrap();
-    let exe = tmp.path().join("smurg-desktop.exe");
-    fs::write(&exe, bytes).unwrap();
-    run("windows-exe-check.sh", &[Path::new("--gui"), &exe])
-}
-
-#[test]
-fn the_app_is_a_program_with_a_window_that_may_use_the_ucrt_of_windows() {
-    let app = |imports: &[&'static str]| Pe {
-        subsystem: 2,
-        ..Pe::program(imports)
-    };
-    let o = check_gui(
-        &app(&[
-            "KERNEL32.dll",
-            "api-ms-win-crt-runtime-l1-1-0.dll",
-            "ucrtbase.dll",
-        ])
-        .bytes(),
-    );
-    assert!(o.status.success(), "{}", text(&o.stderr));
-    assert_eq!(
-        text(&o.stdout),
-        "x86-64 program with a window; imports: KERNEL32.dll api-ms-win-crt-runtime-l1-1-0.dll ucrtbase.dll\n"
-    );
-    // The Visual C++ runtime is not part of Windows: refused.
-    let o = check_gui(&app(&["KERNEL32.dll", "VCRUNTIME140.dll"]).bytes());
-    assert_eq!(o.status.code(), Some(1));
-    assert!(
-        text(&o.stderr).contains("it needs VCRUNTIME140.dll"),
-        "{}",
-        text(&o.stderr)
-    );
-    // A console program is not the app.
-    let o = check_gui(&Pe::program(&["KERNEL32.dll"]).bytes());
-    assert_eq!(o.status.code(), Some(1));
-    assert!(
-        text(&o.stderr).contains("it is not a program with a window (subsystem 3, not 2)"),
-        "{}",
-        text(&o.stderr)
     );
 }
 

@@ -4,7 +4,9 @@
 //! asset server answers without running this Worker. The Worker runs only for `/download` and
 //! `/download/*` (`run_worker_first` in wrangler.toml) and answers `/download/<name>` with a redirect
 //! to that file of the NEWEST release, so the site's download buttons follow every release without a
-//! redeploy. The list of names and the release addresses are `smurg_site::downloads`.
+//! redeploy. The list of names and the release addresses are `smurg_site::downloads`. The names of
+//! the desktop app's files (removed in 0.11.0), which an app that is still installed opens, get a
+//! redirect to the page that says the app ended.
 //!
 //! Every decision is plain Rust here, tested natively:
 //! - [`route`] / [`answer`]: what a request gets (302, 404, 405, or the static assets).
@@ -20,7 +22,10 @@
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
-use smurg_site::downloads::{DOWNLOAD_PREFIX, Download, LATEST_RELEASE, Version, version_of_latest};
+use smurg_site::downloads::{
+    DESKTOP_ENDED_PAGE, DOWNLOAD_PREFIX, Download, LATEST_RELEASE, Version, is_ended_desktop,
+    version_of_latest,
+};
 
 /// Where the visitor is sent when a download name is unknown.
 pub const DOWNLOADS_PAGE: &str = "https://smurg.ai/#download";
@@ -82,7 +87,7 @@ pub enum Route {
     Assets,
     /// A file of the list: the answer needs the newest version ([`download_answer`]).
     Download(&'static Download),
-    /// Answered without asking anything (404, 405).
+    /// Answered without asking anything (404, 405, and the redirect for a file of the desktop app).
     Answer(Answer),
 }
 
@@ -114,6 +119,17 @@ pub fn route(method: &str, target: &str) -> Route {
     }
     match path.strip_prefix(DOWNLOAD_PREFIX).and_then(Download::named) {
         Some(d) => Route::Download(d),
+        // The desktop app ended with 0.10.0: its page says so and what replaces it.
+        None if is_ended_desktop(path) => Route::Answer(Answer {
+            status: 302,
+            location: Some(DESKTOP_ENDED_PAGE.to_owned()),
+            allow: None,
+            body: if head {
+                String::new()
+            } else {
+                format!("The desktop app ended with 0.10.0. Redirecting to {DESKTOP_ENDED_PAGE}\n")
+            },
+        }),
         None => Route::Answer(Answer {
             status: 404,
             location: None,
@@ -271,23 +287,32 @@ mod tests {
             a.body,
             "Redirecting to https://github.com/gclinian/smurg/releases/download/v0.8.2/SHA256SUMS\n"
         );
-        let a = answer("GET", "/download/smurg-desktop-darwin-arm64.dmg", Some(V9)).unwrap();
-        assert_eq!(
-            located(&a),
-            "https://github.com/gclinian/smurg/releases/download/v0.9.1/smurg-desktop-0.9.1-darwin-arm64.dmg"
-        );
-        // The command for Windows has an address although no page links it.
         let a = answer("GET", "/download/smurg-windows-x64.zip", Some(V9)).unwrap();
         assert_eq!(
             located(&a),
             "https://github.com/gclinian/smurg/releases/download/v0.9.1/smurg-0.9.1-windows-x64.zip"
         );
-        // The desktop app for Windows, from 0.9.2 on.
-        let a = answer("GET", "/download/smurg-desktop-windows-x64-setup.exe", Some(V9)).unwrap();
-        assert_eq!(
-            located(&a),
-            "https://github.com/gclinian/smurg/releases/download/v0.9.1/smurg-desktop-0.9.1-windows-x64-setup.exe"
-        );
+    }
+
+    #[test]
+    fn a_file_of_the_desktop_app_redirects_to_the_page_that_says_it_ended() {
+        // What an installed desktop app (0.8.6 to 0.10.0) opens for "Download": never a file that
+        // the newest release does not have, whatever the newest version is or whether it was found.
+        for name in smurg_site::downloads::ENDED_DESKTOP {
+            for newest in [Some(V), Some(V9), None] {
+                let a = answer("GET", &format!("/download/{name}?from=app"), newest).unwrap();
+                assert_eq!(a.status, 302, "{name}");
+                assert_eq!(located(&a), "https://smurg.ai/desktop/");
+                assert_eq!(
+                    a.body,
+                    "The desktop app ended with 0.10.0. Redirecting to https://smurg.ai/desktop/\n"
+                );
+                assert_eq!(a.allow, None);
+            }
+            let a = answer("HEAD", &format!("/download/{name}"), Some(V)).unwrap();
+            assert_eq!((a.status, a.body.as_str()), (302, ""));
+            assert_eq!(answer("POST", &format!("/download/{name}"), Some(V)).unwrap().status, 405);
+        }
     }
 
     #[test]
@@ -340,6 +365,8 @@ mod tests {
             "/download/SMURG-LINUX-X64.TAR.GZ",
             "/download/smurg-desktop-darwin-arm64.DMG",
             "/download/smurg-desktop-0.8.2-darwin-arm64.dmg",
+            "/download/smurg-desktop-darwin-arm64.dmg/",
+            "/download/smurg-desktop-linux-x64.rpm",
             "/download/../x",
             "/download/../download/SHA256SUMS",
             "/download/./SHA256SUMS",

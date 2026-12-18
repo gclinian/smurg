@@ -35,6 +35,8 @@ fn the_site_of_this_checkout_builds() {
         "zh-TW/privacy/index.html",
         "404.html",
         "zh-TW/404.html",
+        "desktop/index.html",
+        "zh-TW/desktop/index.html",
         "sitemap.xml",
         "robots.txt",
         "_headers",
@@ -52,10 +54,10 @@ fn the_site_of_this_checkout_builds() {
         assert!(report.files.iter().any(|f| f == file), "{file} is missing");
     }
 
-    // Each home page offers every file of a release that is on the pages, in its own language.
+    // Each home page offers every file of a release, in its own language.
     let en = read(&out, "index.html");
     let zh = read(&out, "zh-TW/index.html");
-    for d in DOWNLOADS.iter().filter(|d| d.on_pages) {
+    for d in &DOWNLOADS {
         assert!(en.contains(&format!("href=\"{}\"", d.path())), "{}", d.name);
         assert!(zh.contains(&format!("href=\"{}\"", d.path())), "{}", d.name);
     }
@@ -88,7 +90,7 @@ fn the_site_of_this_checkout_builds() {
             "{installer}: {block:?}"
         );
     }
-    // The one line stands right under the download buttons, before anything else of the page, and the
+    // The one line stands right under the buttons, before anything else of the page, and the
     // part about agents across computers and accounts follows with its drawing in both sizes. The
     // recording is not on the pages any more.
     for page in [&en, &zh] {
@@ -132,23 +134,60 @@ fn the_site_of_this_checkout_builds() {
     // The pages name the agents and the systems smurg works with, under the first sentence.
     assert!(en.contains("Works with Claude Code, Codex and Antigravity, on macOS, Linux and Windows."));
     assert!(zh.contains("支援 Claude Code、Codex 和 Antigravity，可在 macOS、Linux 和 Windows 上使用。"));
-    // Windows is offered like the other systems (a button, the one line, a card of its own), and both
-    // pages say that it is new there and little tested.
-    assert!(en.contains("New here, and little tested yet"));
-    assert!(!en.contains("There is no Windows version") && !en.contains("only the command"));
+    // Both pages say that Windows is new and little tested, and give its one line once.
+    assert!(en.contains("Windows is new here, and little tested yet"));
     assert!(zh.contains("與 Anthropic 沒有關係") && zh.contains("Windows 版是新的，測試還不多"));
-    assert!(!zh.contains("Windows 上只有指令"));
+    // The way in is the browser: "Log in" and "Sign up" in the top bar of every page, and the first
+    // button of each home page. No page offers the desktop app, which was removed in 0.11.0.
+    let web = [
+        "<a class=\"login\" href=\"https://web.smurg.ai/\">",
+        "<a class=\"signup\" href=\"https://web.smurg.ai/?signup\">",
+    ];
+    for file in [
+        "index.html",
+        "zh-TW/index.html",
+        "privacy/index.html",
+        "zh-TW/privacy/index.html",
+        "desktop/index.html",
+        "zh-TW/desktop/index.html",
+        "404.html",
+        "zh-TW/404.html",
+    ] {
+        let page = read(&out, file);
+        for link in web {
+            assert_eq!(page.matches(link).count(), 1, "{file}: {link}");
+        }
+        assert!(!page.contains("/download/smurg-desktop-"), "{file}");
+    }
+    assert!(en.contains(">Log in</a>") && en.contains(">Sign up</a>"));
+    assert!(zh.contains(">登入</a>") && zh.contains(">註冊</a>"));
+    let open = "<a class=\"btn btn-primary\" href=\"https://web.smurg.ai/?signup\">";
     for page in [&en, &zh] {
-        assert!(page.contains("id=\"download-windows\""));
-        // The one line for Windows and the line of the Windows card.
-        assert_eq!(page.matches("install.ps1 | iex</code>").count(), 2);
-        // The first button for a Windows computer and the button of the Windows card.
-        assert_eq!(
-            page.matches("href=\"/download/smurg-desktop-windows-x64-setup.exe\"")
-                .count(),
-            2
+        let at = |words: &str| page.find(words).unwrap_or_else(|| panic!("no {words}"));
+        assert!(at("<div class=\"cta\" id=\"get\">") < at(open));
+        assert!(at(open) < at("id=\"get-note\""));
+        assert_eq!(page.matches("install.ps1 | iex</code>").count(), 1);
+        for gone in [".dmg", ".deb", "AppImage", "setup.exe", "data-for="] {
+            assert!(!page.contains(gone), "{gone} is still on a home page");
+        }
+    }
+    // The page that the old addresses of the app's files lead to says that the app ended, in each
+    // language, and how the computer keeps its smurg.
+    for (file, words, cli) in [
+        ("desktop/index.html", "Version 0.10.0 was its last", "href=\"/#cli\""),
+        ("zh-TW/desktop/index.html", "0.10.0 是最後一版", "href=\"/zh-TW/#cli\""),
+    ] {
+        let page = read(&out, file);
+        assert!(page.contains(words) && page.contains(cli), "{file}");
+        assert!(page.contains("<code>smurg setup</code>"), "{file}");
+        assert!(page.contains("<meta name=\"robots\" content=\"noindex\">"), "{file}");
+        assert!(
+            page.contains("href=\"https://github.com/gclinian/smurg/releases/tag/v0.10.0\""),
+            "{file}"
         );
     }
+    assert!(read(&out, "desktop/index.html").contains("href=\"/zh-TW/desktop/\""));
+    assert!(read(&out, "zh-TW/desktop/index.html").contains("href=\"/desktop/\""));
     // The home page is short on purpose: the warnings are in the security model, which each page links.
     let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
     for (page, doc, warning) in [
@@ -197,6 +236,7 @@ fn the_site_of_this_checkout_builds() {
     let sitemap = read(&out, "sitemap.xml");
     assert_eq!(sitemap.matches("<loc>").count(), 4);
     assert!(sitemap.contains("<loc>https://smurg.ai/zh-TW/privacy/</loc>") && !sitemap.contains("404"));
+    assert!(!sitemap.contains("desktop"));
 
     // No page carries the version: the download links follow the newest release by themselves.
     assert!(
@@ -232,6 +272,10 @@ impl Site {
             "<html><body><h2 id=\"who\">{{privacy.title}} {{description}}</h2></body></html>",
         );
         site.write(
+            "pages/desktop.html",
+            "<html><head>{{head_links}}</head><body>{{title}} {{description}} <a href=\"{{other_path}}\">other</a></body></html>",
+        );
+        site.write(
             "pages/404.html",
             "<html><head>{{head_links}}</head><body>{{title}} {{description}}</body></html>",
         );
@@ -245,7 +289,8 @@ impl Site {
                 &format!("strings/{code}.json"),
                 &format!(
                     "{{\"home.title\":\"t\",\"home.description\":\"d\",\"privacy.title\":\"p\",\
-                     \"privacy.description\":\"d\",\"404.title\":\"n\",\"404.description\":\"d\",\"hello\":\"{hello}\"}}"
+                     \"privacy.description\":\"d\",\"404.title\":\"n\",\"404.description\":\"d\",\
+                     \"desktop.title\":\"e\",\"desktop.description\":\"d\",\"hello\":\"{hello}\"}}"
                 ),
             );
         }
@@ -303,11 +348,13 @@ fn a_small_site_builds_in_every_language() {
         [
             "404.html",
             "_redirects",
+            "desktop/index.html",
             "index.html",
             "privacy/index.html",
             "sitemap.xml",
             "style.css",
             "zh-TW/404.html",
+            "zh-TW/desktop/index.html",
             "zh-TW/index.html",
             "zh-TW/privacy/index.html",
         ]
@@ -322,6 +369,9 @@ fn a_small_site_builds_in_every_language() {
     // The 404 page stands for any address, so "itself in the other language" is the other home page.
     assert_eq!(LANGUAGES.len(), 2);
     assert!(read(&site.out(), "zh-TW/404.html").contains("noindex"));
+    // A page with an address of its own links itself in the other language, listed or not.
+    let ended = read(&site.out(), "desktop/index.html");
+    assert!(ended.contains("noindex") && ended.contains("<a href=\"/zh-TW/desktop/\">other</a>"));
 }
 
 #[test]
@@ -468,31 +518,6 @@ fn a_download_link_must_be_a_file_of_a_release_and_the_home_page_links_them_all(
             .any(|p| p.contains("index.html: no link to /download/SHA256SUMS")),
         "{problems:#?}"
     );
-}
-
-#[test]
-fn a_file_that_is_not_on_the_pages_needs_no_link_but_is_still_a_file_of_a_release() {
-    let off = DOWNLOADS
-        .iter()
-        .find(|d| !d.on_pages)
-        .expect("a file off the pages");
-    let site = Site::new();
-    site.edit(
-        "pages/home.html",
-        &format!("<a href=\"{}\">{}</a>\n", off.path(), off.name),
-        "",
-    );
-    site.build()
-        .unwrap_or_else(|problems| panic!("{}", problems.join("\n")));
-
-    let on = DOWNLOADS.iter().find(|d| d.on_pages).unwrap();
-    let site = Site::new();
-    site.edit(
-        "pages/home.html",
-        &format!("<a href=\"{}\">{}</a>\n", on.path(), on.name),
-        "",
-    );
-    site.refuses(&format!("index.html: no link to {}", on.path()));
 }
 
 #[test]

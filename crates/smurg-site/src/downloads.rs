@@ -1,15 +1,16 @@
 //! The files of a smurg release and the site's addresses for them.
 //!
-//! A release on GitHub carries fourteen files whose names hold the version
-//! (`smurg-desktop-0.8.2-darwin-arm64.dmg`). The site has an address for each one without it
-//! (`/download/smurg-desktop-darwin-arm64.dmg`), and the site's Worker answers that address with a
-//! redirect to the file of the newest release. This module is the one list of those files: the
-//! pages are checked against it and the Worker answers from it, so the two cannot disagree.
+//! A release on GitHub carries seven files: the `smurg` command for five kinds of computer, whose
+//! names hold the version (`smurg-0.11.0-linux-x64.tar.gz`), and two texts. The site has an address
+//! for each one without the version (`/download/smurg-linux-x64.tar.gz`), and the site's Worker
+//! answers that address with a redirect to the file of the newest release. This module is the one
+//! list of those files: the pages are checked against it and the Worker answers from it, so the two
+//! cannot disagree. The home page links every file of the list.
 //!
-//! The home page links every file of the list except the ones marked as not on the pages: the
-//! command for Windows (from 0.9.1 on) has its address and its redirect, and the pages give the
-//! PowerShell line that installs it instead. The desktop app for Windows (from 0.9.2 on) is on the
-//! pages.
+//! Until 0.10.0 a release also carried the desktop app (seven more files). The app was removed in
+//! 0.11.0: the interface is the hosted page <https://web.smurg.ai>. An app that is still installed
+//! offers its "download" at the old addresses ([`ENDED_DESKTOP`]), which the Worker now answers
+//! with a redirect to the page that says so ([`DESKTOP_ENDED_PAGE`]).
 
 use std::fmt;
 
@@ -80,8 +81,6 @@ impl fmt::Display for Version {
 /// What a release file is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// The desktop app, which carries the `smurg` command.
-    Desktop,
     /// Only the `smurg` command.
     Command,
     /// A text of the release (the checksums, the third-party notices).
@@ -104,9 +103,6 @@ pub struct Download {
     stem: &'static str,
     /// The part after the version (with its hyphen); empty for a file without a version.
     rest: &'static str,
-    /// Whether the home page must link it. The site's build refuses a home page that misses a
-    /// file that is on the pages.
-    pub on_pages: bool,
 }
 
 const fn file(kind: Kind, name: &'static str, stem: &'static str, rest: &'static str) -> Download {
@@ -125,61 +121,11 @@ const fn file(kind: Kind, name: &'static str, stem: &'static str, rest: &'static
         arch,
         stem,
         rest,
-        on_pages: true,
     }
 }
 
-/// A file that has its address and its redirect but that no page has to link.
-const fn not_on_pages(mut download: Download) -> Download {
-    download.on_pages = false;
-    download
-}
-
 /// Every file of a release, in the order the download list shows them.
-pub const DOWNLOADS: [Download; 14] = [
-    file(
-        Kind::Desktop,
-        "smurg-desktop-darwin-arm64.dmg",
-        "smurg-desktop-",
-        "-darwin-arm64.dmg",
-    ),
-    file(
-        Kind::Desktop,
-        "smurg-desktop-darwin-x64.dmg",
-        "smurg-desktop-",
-        "-darwin-x64.dmg",
-    ),
-    file(
-        Kind::Desktop,
-        "smurg-desktop-linux-x64.deb",
-        "smurg-desktop-",
-        "-linux-x64.deb",
-    ),
-    file(
-        Kind::Desktop,
-        "smurg-desktop-linux-x64.AppImage",
-        "smurg-desktop-",
-        "-linux-x64.AppImage",
-    ),
-    file(
-        Kind::Desktop,
-        "smurg-desktop-linux-arm64.deb",
-        "smurg-desktop-",
-        "-linux-arm64.deb",
-    ),
-    file(
-        Kind::Desktop,
-        "smurg-desktop-linux-arm64.AppImage",
-        "smurg-desktop-",
-        "-linux-arm64.AppImage",
-    ),
-    // From 0.9.2 on: the installer (NSIS) of the desktop app for Windows.
-    file(
-        Kind::Desktop,
-        "smurg-desktop-windows-x64-setup.exe",
-        "smurg-desktop-",
-        "-windows-x64-setup.exe",
-    ),
+pub const DOWNLOADS: [Download; 7] = [
     file(
         Kind::Command,
         "smurg-darwin-arm64.tar.gz",
@@ -204,13 +150,13 @@ pub const DOWNLOADS: [Download; 14] = [
         "smurg-",
         "-linux-arm64.tar.gz",
     ),
-    // From 0.9.1 on. `irm https://smurg.ai/install.ps1 | iex` installs it; the pages show that line.
-    not_on_pages(file(
+    // From 0.9.1 on. `irm https://smurg.ai/install.ps1 | iex` installs it.
+    file(
         Kind::Command,
         "smurg-windows-x64.zip",
         "smurg-",
         "-windows-x64.zip",
-    )),
+    ),
     file(Kind::Text, "SHA256SUMS", "SHA256SUMS", ""),
     file(
         Kind::Text,
@@ -219,6 +165,29 @@ pub const DOWNLOADS: [Download; 14] = [
         "",
     ),
 ];
+
+/// The site names (after [`DOWNLOAD_PREFIX`]) of the desktop app's files, which releases carried
+/// until 0.10.0. A desktop app that is still installed opens one of them when its person asks for
+/// the newest version.
+pub const ENDED_DESKTOP: [&str; 7] = [
+    "smurg-desktop-darwin-arm64.dmg",
+    "smurg-desktop-darwin-x64.dmg",
+    "smurg-desktop-linux-x64.deb",
+    "smurg-desktop-linux-x64.AppImage",
+    "smurg-desktop-linux-arm64.deb",
+    "smurg-desktop-linux-arm64.AppImage",
+    "smurg-desktop-windows-x64-setup.exe",
+];
+
+/// The page that says the desktop app ended and what replaces it.
+pub const DESKTOP_ENDED_PAGE: &str = "https://smurg.ai/desktop/";
+
+/// True for a path `/download/<name>` of a file of the desktop app ([`ENDED_DESKTOP`]); names are
+/// matched exactly.
+pub fn is_ended_desktop(path: &str) -> bool {
+    path.strip_prefix(DOWNLOAD_PREFIX)
+        .is_some_and(|name| ENDED_DESKTOP.contains(&name))
+}
 
 impl Download {
     /// The file with this name on the site (the part of the path after [`DOWNLOAD_PREFIX`]).
@@ -278,24 +247,17 @@ mod tests {
     };
 
     #[test]
-    fn the_list_is_the_twelve_files_of_the_0_8_2_release_and_the_two_for_windows() {
-        // The names GitHub lists for v0.8.2 (gh release view v0.8.2 --json assets), the zip that
-        // release.yml adds from 0.9.1 on, and the app's installer from 0.9.2 on.
+    fn the_list_is_the_seven_files_of_a_release() {
+        // What scripts/release-collect.sh and release-collect-windows.sh write, with the two texts
+        // that release.yml adds.
         let mut released = [
             "SHA256SUMS",
             "smurg-0.8.2-darwin-arm64.tar.gz",
             "smurg-0.8.2-darwin-x64.tar.gz",
             "smurg-0.8.2-linux-arm64.tar.gz",
             "smurg-0.8.2-linux-x64.tar.gz",
-            "smurg-desktop-0.8.2-darwin-arm64.dmg",
-            "smurg-desktop-0.8.2-darwin-x64.dmg",
-            "smurg-desktop-0.8.2-linux-arm64.AppImage",
-            "smurg-desktop-0.8.2-linux-arm64.deb",
-            "smurg-desktop-0.8.2-linux-x64.AppImage",
-            "smurg-desktop-0.8.2-linux-x64.deb",
             "THIRD-PARTY-NOTICES.txt",
             "smurg-0.8.2-windows-x64.zip",
-            "smurg-desktop-0.8.2-windows-x64-setup.exe",
         ]
         .map(str::to_owned);
         let mut ours = DOWNLOADS.map(|d| d.release_name(V));
@@ -318,15 +280,11 @@ mod tests {
     #[test]
     fn each_file_knows_its_system() {
         let of = |name: &str| Download::named(name).map(|d| (d.os, d.arch));
-        assert_eq!(of("smurg-desktop-darwin-arm64.dmg"), Some(("darwin", "arm64")));
-        assert_eq!(of("smurg-desktop-darwin-x64.dmg"), Some(("darwin", "x64")));
-        assert_eq!(of("smurg-desktop-linux-arm64.AppImage"), Some(("linux", "arm64")));
+        assert_eq!(of("smurg-darwin-arm64.tar.gz"), Some(("darwin", "arm64")));
+        assert_eq!(of("smurg-darwin-x64.tar.gz"), Some(("darwin", "x64")));
+        assert_eq!(of("smurg-linux-arm64.tar.gz"), Some(("linux", "arm64")));
         assert_eq!(of("smurg-linux-x64.tar.gz"), Some(("linux", "x64")));
         assert_eq!(of("smurg-windows-x64.zip"), Some(("windows", "x64")));
-        assert_eq!(
-            of("smurg-desktop-windows-x64-setup.exe"),
-            Some(("windows", "x64"))
-        );
         assert_eq!(of("SHA256SUMS"), Some(("", "")));
         for d in DOWNLOADS {
             assert_eq!(d.kind == Kind::Text, d.os.is_empty(), "{}", d.name);
@@ -334,22 +292,33 @@ mod tests {
     }
 
     #[test]
-    fn only_the_command_for_windows_is_off_the_pages() {
-        let off: Vec<_> = DOWNLOADS.iter().filter(|d| !d.on_pages).map(|d| d.name).collect();
-        assert_eq!(off, ["smurg-windows-x64.zip"]);
-        assert_eq!(
-            Download::named("smurg-windows-x64.zip").map(|d| d.kind),
-            Some(Kind::Command)
-        );
+    fn the_files_of_the_desktop_app_are_no_downloads_any_more() {
+        for name in ENDED_DESKTOP {
+            assert_eq!(Download::named(name), None, "{name}");
+            assert!(name.starts_with("smurg-desktop-"), "{name}");
+            assert!(is_ended_desktop(&format!("{DOWNLOAD_PREFIX}{name}")), "{name}");
+            assert_eq!(redirect_for(&format!("{DOWNLOAD_PREFIX}{name}"), V), None);
+        }
+        for path in [
+            "/download/smurg-linux-x64.tar.gz",
+            "/download/smurg-desktop-darwin-arm64.DMG",
+            "/download/smurg-desktop-0.10.0-darwin-arm64.dmg",
+            "/download/smurg-desktop-darwin-arm64.dmg/",
+            "/smurg-desktop-darwin-arm64.dmg",
+            "smurg-desktop-darwin-arm64.dmg",
+            "/download/",
+            "",
+        ] {
+            assert!(!is_ended_desktop(path), "{path:?}");
+        }
+        assert!(DESKTOP_ENDED_PAGE.starts_with("https://smurg.ai/"));
     }
 
     #[test]
     fn a_download_path_redirects_to_the_file_of_that_release() {
         assert_eq!(
-            redirect_for("/download/smurg-desktop-darwin-arm64.dmg", V).as_deref(),
-            Some(
-                "https://github.com/gclinian/smurg/releases/download/v0.8.2/smurg-desktop-0.8.2-darwin-arm64.dmg"
-            )
+            redirect_for("/download/smurg-darwin-arm64.tar.gz", V).as_deref(),
+            Some("https://github.com/gclinian/smurg/releases/download/v0.8.2/smurg-0.8.2-darwin-arm64.tar.gz")
         );
         assert_eq!(
             redirect_for(
@@ -375,20 +344,6 @@ mod tests {
             .as_deref(),
             Some("https://github.com/gclinian/smurg/releases/download/v0.9.1/smurg-0.9.1-windows-x64.zip")
         );
-        assert_eq!(
-            redirect_for(
-                "/download/smurg-desktop-windows-x64-setup.exe",
-                Version {
-                    major: 0,
-                    minor: 9,
-                    patch: 2
-                }
-            )
-            .as_deref(),
-            Some(
-                "https://github.com/gclinian/smurg/releases/download/v0.9.2/smurg-desktop-0.9.2-windows-x64-setup.exe"
-            )
-        );
     }
 
     #[test]
@@ -396,9 +351,10 @@ mod tests {
         for path in [
             "/download/",
             "/download",
-            "/download/smurg-desktop-darwin-arm64.DMG",
-            "/download/smurg-desktop-0.8.2-darwin-arm64.dmg",
-            "/download/smurg-desktop-darwin-arm64.dmg/",
+            "/download/smurg-linux-x64.TAR.GZ",
+            "/download/smurg-0.8.2-linux-x64.tar.gz",
+            "/download/smurg-linux-x64.tar.gz/",
+            "/download/smurg-desktop-darwin-arm64.dmg",
             "/download/../download/SHA256SUMS",
             "/download/%53HA256SUMS",
             "/download//SHA256SUMS",

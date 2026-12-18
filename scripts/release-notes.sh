@@ -38,30 +38,11 @@ $section
 
 ## Install
 
-smurg runs on Linux, macOS and Windows (Windows is new and tested only by automated checks). You also need
-Claude Code (\`claude\`) and git.
+You watch and work in your browser, at https://web.smurg.ai (log in with Google; nothing to install there).
+Each computer that runs agents needs the \`smurg\` command, with Claude Code (\`claude\`), Codex or Antigravity,
+and git. It runs on Linux, macOS and Windows (Windows is new and tested only by automated checks).
 
-**The desktop app** carries the \`smurg\` executable; nothing else is needed.
-
-| Computer | File |
-|---|---|
-| Linux x64, Debian or Ubuntu | [smurg-desktop-$version-linux-x64.deb]($base/smurg-desktop-$version-linux-x64.deb) |
-| Linux x64, any distribution | [smurg-desktop-$version-linux-x64.AppImage]($base/smurg-desktop-$version-linux-x64.AppImage) |
-| Linux arm64, Debian or Ubuntu | [smurg-desktop-$version-linux-arm64.deb]($base/smurg-desktop-$version-linux-arm64.deb) |
-| Linux arm64, any distribution | [smurg-desktop-$version-linux-arm64.AppImage]($base/smurg-desktop-$version-linux-arm64.AppImage) |
-| macOS, Apple silicon | [smurg-desktop-$version-darwin-arm64.dmg]($base/smurg-desktop-$version-darwin-arm64.dmg) |
-| macOS, Intel | [smurg-desktop-$version-darwin-x64.dmg]($base/smurg-desktop-$version-darwin-x64.dmg) |
-| Windows 10 or 11, x64 | [smurg-desktop-$version-windows-x64-setup.exe]($base/smurg-desktop-$version-windows-x64-setup.exe) |
-
-The macOS app has no Apple signature (an ad hoc one only). After copying it to Applications, and before
-you open it for the first time, run:
-\`xattr -dr com.apple.quarantine /Applications/smurg.app\`
-
-The Windows installer is not signed either, so SmartScreen warns before it runs: choose "More info", then
-"Run anyway". It installs for your account only, with no administrator rights.
-
-**Only the \`smurg\` command** (no window), on macOS or Linux: one line puts this version in \`~/.local/bin\`,
-after checking it against \`SHA256SUMS\`:
+**On macOS or Linux**, one line puts this version in \`~/.local/bin\`, after checking it against \`SHA256SUMS\`:
 
 \`\`\`sh
 curl -fsSL https://smurg.ai/install.sh | SMURG_VERSION=$version sh
@@ -77,9 +58,8 @@ tar -xzf smurg-$version-linux-x64.tar.gz
 install -m 755 smurg-$version-linux-x64/smurg ~/.local/bin/smurg
 \`\`\`
 
-**Only the \`smurg\` command on Windows.** Windows is new: 0.9.1 is the first release with the command for it,
-0.9.2 the first with the desktop app. In PowerShell, one line puts the newest \`smurg.exe\` in
-\`%USERPROFILE%\\.local\\bin\` and on your \`PATH\`, after checking it against \`SHA256SUMS\`:
+**On Windows**, in PowerShell, one line puts the newest \`smurg.exe\` in \`%USERPROFILE%\\.local\\bin\` and on
+your \`PATH\`, after checking it against \`SHA256SUMS\`:
 
 \`\`\`powershell
 irm https://smurg.ai/install.ps1 | iex
@@ -92,6 +72,8 @@ runtime) and put \`smurg.exe\` on your \`PATH\`.
 Computers meet through a relay. The default is the shared relay \`https://relay.smurg.ai\` (login with Google),
 which a maintainer deploys by hand. You can also use a relay of your own (\`smurg login --relay <origin>\`) or
 the dev relay ([docs/TRY-FROM-SOURCE.md](https://github.com/gclinian/smurg/blob/main/docs/TRY-FROM-SOURCE.md)).
+
+There is no desktop app any more: 0.10.0 was its last version, and the page in the browser replaces it.
 
 The licenses of everything smurg is built from are in \`THIRD-PARTY-NOTICES.txt\` (in each archive and below).
 

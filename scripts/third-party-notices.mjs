@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // Generates THIRD-PARTY-NOTICES.txt: the license texts of every third-party component that ends up in a distributed
-// build of smurg (the `smurg` executable, the desktop app with its embedded interface, the relay Worker).
+// build of smurg (the `smurg` executable, the relay Worker, and the hosted page https://web.smurg.ai: its interface
+// and its core in WebAssembly).
 //
 //   node scripts/third-party-notices.mjs           # write THIRD-PARTY-NOTICES.txt
 //   node scripts/third-party-notices.mjs --check   # exit 1 when the committed file differs from a fresh generation
 //
-// Sources: `cargo metadata --locked` of the root workspace (roots smurg-cli, smurg-relay-worker) and of
-// apps/desktop/src-tauri (root: its package), following normal and build dependencies on every platform; and
-// `pnpm licenses list --prod` of @smurg/desktop-ui. Needs no network when the cargo registry and node_modules are
-// populated. Plain Node 22, no dependencies.
+// Sources: `cargo metadata --locked` of the workspace (roots smurg-cli, smurg-relay-worker, smurg-web), following
+// normal and build dependencies on every platform; and `pnpm licenses list --prod` of @smurg/web. Needs no network
+// when the cargo registry and node_modules are populated. Plain Node 22, no dependencies.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -18,9 +18,8 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUT = join(ROOT, "THIRD-PARTY-NOTICES.txt");
 const COMMAND = "node scripts/third-party-notices.mjs";
-const RUST_ROOTS = ["smurg-cli", "smurg-relay-worker"];
-const SHELL_MANIFEST = "apps/desktop/src-tauri/Cargo.toml";
-const UI_PACKAGE = "@smurg/desktop-ui";
+const RUST_ROOTS = ["smurg-cli", "smurg-relay-worker", "smurg-web"];
+const UI_PACKAGE = "@smurg/web";
 // What a build links in besides crates. The `smurg` of the Linux .tar.gz is a static program (the target
 // *-unknown-linux-musl): it carries musl libc, the copy that the Rust toolchain ships, and MIT asks that musl's
 // notice travels with it. The text is musl's own COPYRIGHT file (https://git.musl-libc.org/cgit/musl/plain/COPYRIGHT).
@@ -41,6 +40,11 @@ const REVIEWED = new Set([
   // Agreement, Permissive, 2.0 is a permissive data license; it asks only that its text travels with the data.
   // Accepted by the project's owner on 2026-11-30.
   "CDLA-Permissive-2.0",
+  // The fonts of the interface (the npm packages @fontsource-variable/*: Inter, JetBrains Mono). The SIL Open Font
+  // License 1.1 lets a font be used, embedded and redistributed with software; it asks that its text and the
+  // copyright notice travel with the font files, and that the fonts are not sold by themselves. Added on 2026-12-18
+  // with the redesign of the page, for fonts only.
+  "OFL-1.1",
 ]);
 const LICENSE_FILE = /^(licen[cs]e|copying|notice|unlicense|copyright)/i;
 
@@ -188,21 +192,15 @@ function reachable(metadata, rootIds) {
 
 function rustPackages() {
   const root = cargoMetadata([]);
-  const shell = cargoMetadata(["--manifest-path", SHELL_MANIFEST]);
 
   const byName = (metadata, name) => {
     const pkg = metadata.packages.find((p) => p.name === name && metadata.workspace_members.includes(p.id));
     if (!pkg) fail(`workspace package ${name} not found in cargo metadata.`);
     return pkg.id;
   };
-  const shellRoot = shell.resolve.root ?? (shell.workspace_members.length === 1 ? shell.workspace_members[0] : null);
-  if (!shellRoot) fail(`cannot tell the shell package from cargo metadata of ${SHELL_MANIFEST}.`);
 
   const found = new Map();
-  for (const [metadata, roots] of [
-    [root, RUST_ROOTS.map((name) => byName(root, name))],
-    [shell, [shellRoot]],
-  ]) {
+  for (const [metadata, roots] of [[root, RUST_ROOTS.map((name) => byName(root, name))]]) {
     const packages = new Map(metadata.packages.map((p) => [p.id, p]));
     for (const id of reachable(metadata, roots)) {
       const p = packages.get(id);
@@ -347,12 +345,12 @@ function generate() {
   lines.push(`smurg ${version}: third-party notices`);
   lines.push("");
   lines.push("The third-party components built into distributed smurg binaries, with their licenses: the Rust crates of the");
-  lines.push("`smurg` executable (smurg-cli), the relay Worker (smurg-relay-worker) and the desktop app (apps/desktop/src-tauri),");
+  lines.push("`smurg` executable (smurg-cli), the relay Worker (smurg-relay-worker) and the core of the hosted page (smurg-web),");
   lines.push("on every platform at once (normal and build dependencies, not dev-dependencies), and the npm packages of the");
-  lines.push("interface the desktop app embeds (the production dependencies of apps/desktop/ui). smurg itself is MIT-licensed");
+  lines.push("hosted page's interface (the production dependencies of apps/web). smurg itself is MIT-licensed");
   lines.push("(see LICENSE and NOTICE).");
   lines.push("");
-  lines.push(`Generated by \`${COMMAND}\` from Cargo.lock, apps/desktop/src-tauri/Cargo.lock and pnpm-lock.yaml;`);
+  lines.push(`Generated by \`${COMMAND}\` from Cargo.lock and pnpm-lock.yaml;`);
   lines.push(`\`${COMMAND} --check\` fails when this file is out of date. Do not edit it by hand.`);
   lines.push("");
   lines.push(`Rust crates: ${rustCount}. npm packages: ${npmCount}. Distinct license texts: ${sections.length}.`);
