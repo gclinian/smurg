@@ -1099,7 +1099,7 @@ export class MockTransport extends BaseTransport {
         if (!ws) throw new TransportError('no_workspace', `no workspace ${id}`);
         const here = this.sessions[this.self] ?? [];
         const running = here.filter((x) => x.status !== 'exited' && !x.external).map((x) => x.name).sort();
-        if (running.length > 0 && !params['force']) throw new TransportError('conflict', `sessions smurg started still run in this workspace: ${running.join(', ')}. Removing it ends them: run it again with --yes (the app asks first)`);
+        if (running.length > 0 && !params['force']) throw new TransportError('conflict', `sessions smurg started still run in this workspace: ${running.join(', ')}. Removing it ends them: run it again with --yes (the page asks first)`);
         const ended = running;
         const left = here.filter((x) => x.status !== 'exited' && x.external).map((x) => x.name).sort();
         this.workspaces = this.workspaces.filter((w) => w.id !== id);

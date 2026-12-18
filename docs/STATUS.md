@@ -23,7 +23,11 @@ Verified
   that answers `/download`), among them that each file name of the desktop app, which the apps in use still ask
   smurg.ai for, is answered with a redirect to the page https://smurg.ai/desktop/ that says the app ended. The
   site's pages were looked at in headless Chrome, in English and Chinese, 1440 and 390 pixels wide, light and
-  dark. Not tried before the release: the release workflow's new builds on GitHub's runners (the command alone,
+  dark. The page has a new look (colours, fonts, the login card with sign-up, the home, the account's menu): the
+  interface's unit tests hold the login, the home and the menu against the mock (`src/web/web-screens.test.tsx`),
+  the end-to-end tests log in, join and log out through the new screens, and every screen was looked at in headless
+  Chrome with the mock, in both languages, 1440 and 390 pixels wide, light and dark. Nobody has used the new look
+  with a real account yet. Not tried before the release: the release workflow's new builds on GitHub's runners (the command alone,
   on Linux, macOS and Windows), and an app 0.10.0 on a real computer that follows its update notice to that page.
 - What 0.10.0 adds: the hosted page web.smurg.ai and workspace codes (`docs/design/v0.8.0/DESIGN.md`, sections 4 and
   12a). Verified by automated tests on Linux with the dev relay and its dev login. In the Rust workspace, the page's
@@ -243,7 +247,7 @@ Verified
 - The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), one run of the 247 tests of 0.8.2, of which 245 pass
   (the two Linux-only tests are not built there; the site's tests came later), and on GitHub's `macos-15` runner in CI for each release.
 - CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1, 0.8.2, 0.8.3, 0.8.4).
-- The interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 297 pass, in 33
+- The interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 300 pass, in 34
   files.
 - The Tauri shell of the desktop app, up to 0.10.0 (`cargo test` in `apps/desktop/src-tauri`, removed in
   0.11.0): 29 tests passed, and clippy was clean. No window was opened.

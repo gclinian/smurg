@@ -27,7 +27,12 @@ at the tag `v0.7.0`.
 - **Log in and Sign up on <https://smurg.ai>.** The top bar of every page has both, and the first button of the home
   page opens smurg in the browser. Signing up is logging in with Google for the first time: there is no other
   account.
-<!-- redesign: filled in by the main session -->
+- **A new look for the page.** A neutral ground with ink and amber, in light and dark, the fonts Inter and
+  JetBrains Mono carried by the page itself (nothing is fetched from another site). The login is one card with
+  "Continue with Google", and it says "Create your account" when you come from Sign up. The home after the login has
+  the field for a workspace's code first, then your workspaces and the computers of your account, and the three
+  lines that put smurg on a computer, each with a copy button. Your initials at the top right open a menu with
+  Home, Settings and Log out.
 
 ### Changed
 

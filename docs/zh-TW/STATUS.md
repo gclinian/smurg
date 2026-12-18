@@ -18,6 +18,9 @@ https://web.smurg.ai 。下面提到桌面 app、它的視窗、它的安裝檔�
   在 Linux 上用自動測試驗證：網站的測試（頁面產生器、頁面上的連結、下載檔名、對虛構建置跑的 release 腳本，以及回應
   `/download` 的 Worker），其中包括：還在使用中的 app 會向 smurg.ai 要的每一個桌面 app 檔名，都會被轉到說明 app 已經停止的
   頁面 https://smurg.ai/desktop/ 。網站的頁面在 headless Chrome 裡看過，英文和中文、1440 和 390 像素寬、淺色和深色。
+  網頁換了新的外觀（顏色、字型、含註冊的登入卡片、首頁、帳號選單）：介面的單元測試對著模擬的 daemon 守住登入、首頁和選單
+  （`src/web/web-screens.test.tsx`），end-to-end 測試經由新的畫面登入、加入和登出，每個畫面也都用模擬的 daemon 在 headless Chrome
+  裡看過，兩種語言、1440 和 390 像素寬、淺色和深色。還沒有人用真的帳號用過新的外觀。
   發行前沒有試過：release workflow 新的建置在 GitHub 的 runner 上跑（只有指令，Linux、macOS 和 Windows），以及真的電腦上的
   0.10.0 app 照它的更新通知走到那個頁面。
 - 0.10.0 新增的部分：網頁版 web.smurg.ai 和工作區代碼（`docs/design/v0.8.0/DESIGN.md` 第 4 節和第 12a 節）。在 Linux 上用自動測試
@@ -180,7 +183,7 @@ https://web.smurg.ai 。下面提到桌面 app、它的視窗、它的安裝檔�
 - 你自己啟動的 Claude Code 當 agent，不用 app、不用視窗（0.8.3 新增）：在 Linux 上用真的 Claude Code 2.1.333，
   兩個終端機（tmux）裡的兩個 session 聽到白話請求後自己註冊，一個問另一個問題，閒置的那個由 plugin 的 hook 叫醒；
   也試了 daemon 重新啟動、`/clear`、關掉 Claude Code，以及一次 `claude -p`。macOS 上沒有試過。
-- 介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：33 個檔案、297 個測試通過。
+- 介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：34 個檔案、300 個測試通過。
 - 桌面 app 的 Tauri shell（到 0.10.0 為止；在 `apps/desktop/src-tauri` 裡跑 `cargo test`，0.11.0 已移除）：29 個測試通過，
   clippy 沒有警告。沒有打開過視窗。
 - 端對端（`pnpm check:e2e`，見 [docs/DEVELOPMENT.md](../DEVELOPMENT.md#the-end-to-end-tests)）：16 個情境，對象是

@@ -217,6 +217,20 @@ change of the interface. Against a dev relay: `smurg-relay-dev --web-origin http
 `crates/smurg-web` run `node scripts/build-web-core.mjs` again. `SMURG_E2E_SHOTS=<folder>` makes its end-to-end test
 (`tests/web.e2e.test.ts`) save pictures of the page.
 
+The screens without a daemon or a relay: `pnpm --filter @smurg/web dev:mock` (port 5174) runs the interface on the
+in-memory mock, and the address picks the screen:
+
+| Address | Screen |
+|---|---|
+| `http://localhost:5174/?mock` | a workspace with sessions, mail and tasks, as the owner of the computer |
+| `…/?mock=web` | the hosted page inside a workspace |
+| `…/?mock=web-empty` | the hosted page's home, with computers of the account |
+| `…/?mock=web-new` | the home of a new account: no workspace, no computer |
+| `…/?mock=login`, `…/?mock=signup` | the login card, and the same card from Sign up |
+
+The language follows the browser, or the choice in Settings. The build of the hosted page (`--mode web`) has none
+of these addresses.
+
 There is no desktop app any more: 0.11.0 removed the Tauri shell (`apps/desktop/src-tauri`) and its packaging.
 Its last code is at the tag `v0.10.0`.
 

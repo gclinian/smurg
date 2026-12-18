@@ -2,13 +2,13 @@ import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
-// `pnpm dev` (against a daemon's --ui-bridge, or inside `tauri dev`), `pnpm dev:mock` (mode `mock`: the in-memory
-// fake daemon, no daemon needed), `pnpm build` (dist/, embedded by the Tauri shell: src-tauri/tauri.conf.json).
+// `pnpm dev` (against a daemon's --ui-bridge), `pnpm dev:mock` (mode `mock`: the in-memory fake daemon, no daemon
+// needed), `pnpm build` (dist/: the build that talks to a daemon's --ui-bridge, for development and the tests).
 // `--mode web`: the hosted page (src/web/): its own core in WebAssembly (scripts/build-web-core.mjs first), its own
 // dist-web/, served from the root of its origin. VITE_SMURG_RELAY names another relay than https://relay.smurg.ai.
 export default defineConfig(({ mode }) => ({
   plugins: [react()],
-  // Relative asset URLs: the Tauri shell serves dist/ from its own origin. The hosted page answers /join/… too.
+  // Relative asset URLs for dist/ (any static server, any folder). The hosted page answers /join/… too: absolute.
   base: mode === 'web' ? '/' : './',
   clearScreen: false,
   resolve: {
@@ -22,10 +22,10 @@ export default defineConfig(({ mode }) => ({
     dedupe: ['yjs', 'y-protocols', 'lib0'],
   },
   // The Monaco editor worker (`?worker` in editor/monaco-setup.ts) is emitted as its own classic-script file of the
-  // app's origin, which the Tauri CSP allows with worker-src 'self' (no blob:, no inline worker).
+  // page's origin, which the hosted page's CSP allows with worker-src 'self' (no blob:, no inline worker).
   server: {
     host: 'localhost',
-    // tauri.conf.json `devUrl` points here.
+    // Fixed ports: docs/DEVELOPMENT.md and the dev relay's --web-origin name them.
     port: mode === 'web' ? 5180 : 5174,
     strictPort: true,
   },
