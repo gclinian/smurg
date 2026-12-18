@@ -224,8 +224,8 @@ in-memory mock, and the address picks the screen:
 |---|---|
 | `http://localhost:5174/?mock` | a workspace with sessions, mail and tasks, as the owner of the computer |
 | `…/?mock=web` | the hosted page inside a workspace |
-| `…/?mock=web-empty` | the hosted page's home: the workspaces of the account's computers (one of them on two computers), and the computers |
-| `…/?mock=web-new` | the home of a new account: no workspace, no computer |
+| `…/?mock=web-empty` | the hosted page's home: the workspaces of the account's computers (one of them on two computers), and the computers; "Create a workspace" folded, with its three ways |
+| `…/?mock=web-new` | the home of a new account: no workspace, no computer; "Create a workspace" open, with two ways |
 | `…/?mock=login`, `…/?mock=signup` | the login card, and the same card from Sign up |
 
 The language follows the browser, or the choice in Settings. The build of the hosted page (`--mode web`) has none

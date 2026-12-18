@@ -12,7 +12,7 @@ const SRC = join(import.meta.dirname, '..');
 const PLACEHOLDER = /\{([A-Za-z][A-Za-z0-9_]*)\}/g;
 const CJK = /[　-〿㐀-鿿＀-￯]/;
 /** zh-TW values that need no Chinese: names, symbols, the same loanword. */
-const SAME_IN_BOTH = new Set(['session.kindClaude', 'session.kindShell', 'session.kindShellShort', 'terminal.scaled', 'grant.roleAgent', 'account.relay', 'code.worktrees']);
+const SAME_IN_BOTH = new Set(['session.kindClaude', 'session.kindShell', 'session.kindShellShort', 'terminal.scaled', 'grant.roleAgent', 'account.relay', 'code.worktrees', 'web.osUnix', 'web.osWindows']);
 
 const placeholders = (text: string): string[] => [...new Set([...text.matchAll(PLACEHOLDER)].map((m) => m[1] as string))].sort();
 
