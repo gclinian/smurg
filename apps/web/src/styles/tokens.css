@@ -39,7 +39,7 @@
   --line-strong: #d2d2d7;
   --text: #111113;
   --text-2: #52525b;
-  --text-3: #71717a;
+  --text-3: #6b6b74;
   /* the main action */
   --primary: #18181b;
   --primary-hover: #2e2e33;
@@ -56,11 +56,11 @@
   --ok-soft: #dcf5e4;
   --warn: #a85a04;
   --warn-soft: #fdf0d8;
-  --status-starting: #71717a;
+  --status-starting: #6b6b74;
   --status-idle: #15803d;
   --status-working: #1d4ed8;
-  --status-waiting: #c2700a;
-  --status-exited: #a1a1aa;
+  --status-waiting: #b45f06;
+  --status-exited: #71717a;
   --status-on-waiting: #ffffff;
   --term-bg: #ffffff;
   --shadow-sm: 0 1px 2px rgb(17 17 19 / 0.06);
@@ -99,7 +99,7 @@
     --status-idle: #4ade80;
     --status-working: #7aa7f5;
     --status-waiting: #f5b041;
-    --status-exited: #5c5c66;
+    --status-exited: #7d7d88;
     --status-on-waiting: #1a1206;
     --term-bg: #0c0c0e;
     --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
@@ -138,7 +138,7 @@
   --status-idle: #4ade80;
   --status-working: #7aa7f5;
   --status-waiting: #f5b041;
-  --status-exited: #5c5c66;
+  --status-exited: #7d7d88;
   --status-on-waiting: #1a1206;
   --term-bg: #0c0c0e;
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);

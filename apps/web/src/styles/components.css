@@ -2176,17 +2176,6 @@
   margin: 0 var(--space-3) var(--space-3);
 }
 
-/* Settings, Account: the app's version and the check for a newer one. */
-.update-box {
-  margin-top: var(--space-5);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--line);
-}
-
-.update-box .card-actions {
-  margin-bottom: var(--space-3);
-}
-
 /* ---- the computers of one account -------------------------------------------------------------------------- */
 /* The top bar while another computer is shown: always visible, with the way back. */
 .viewed-computer {
