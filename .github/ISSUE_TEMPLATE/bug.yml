@@ -39,7 +39,7 @@ body:
       options:
         - The smurg command or the daemon
         - Between machines (invites, joining, mail, tasks)
-        - The desktop app
+        - The page in the browser (web.smurg.ai)
         - The relay
         - Documentation
     validations:

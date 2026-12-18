@@ -1,20 +1,35 @@
 # Status: what was and was not verified
 
-For version 0.10.0 and the code on `main`. 0.8 is a rewrite in Rust and it is young. 0.8.1 was the first version
-whose desktop window somebody used. That test found 18 problems; 0.8.2 fixes 15 of them, and what two more rounds
-in the window found ([CHANGELOG.md](../CHANGELOG.md)). If you have 0.8.0 or 0.8.1, replace it: in 0.8.1 the app's
-buttons that ask for a confirmation do nothing (ending a session, revoking an invite, removing someone). If you
-have the app 0.9.0 or 0.9.1, replace it too: it refuses the `smurg` of its own release and starts no daemon.
+For version 0.11.0 and the code on `main`. 0.8 is a rewrite in Rust and it is young.
+
+There is no desktop app any more: 0.10.0 was its last version, and 0.11.0 removed it from the code and from the
+releases. The window is the page https://web.smurg.ai in a browser. The entries below that name the desktop app,
+its window, its installers or the Tauri shell are the record of what was tested up to 0.10.0; they are kept as
+they were written. If you still have the app, install the command (`curl -fsSL https://smurg.ai/install.sh | sh`,
+then `smurg setup`) before you remove it: the app carried the command.
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 498 tests pass on Linux, none fail, and one is ignored (the relay smoke
-  test against a relay that is already running). 34 of them are of the site (smurg.ai: its download links, its
-  generator and the installer of the command). They run the `smurg` executable, the daemon and the dev relay on
+- The Rust workspace (`cargo test --workspace`): 497 tests pass on Linux, none fail, and one is ignored (the relay smoke
+  test against a relay that is already running). 46 of them are of the site (smurg.ai: its download links, its
+  generator, the installer of the command, the release scripts and the Worker's answers). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
   JavaScript yjs). They use a stand-in program for Claude Code (`smurg-test-claude`) and the dev relay's dev login.
   One test (`check_acknowledges_only_after_the_output_was_written`) runs on Linux only.
+- What 0.11.0 changes: the desktop app is gone, a release carries only the `smurg` command, and smurg.ai opens
+  the page (Log in, Sign up) where it offered the app. Verified by automated tests on Linux: the site's tests
+  (the generator, the pages' links, the download names, the release scripts on a made-up build and the Worker
+  that answers `/download`), among them that each file name of the desktop app, which the apps in use still ask
+  smurg.ai for, is answered with a redirect to the page https://smurg.ai/desktop/ that says the app ended. The
+  site's pages were looked at in headless Chrome, in English and Chinese, 1440 and 390 pixels wide, light and
+  dark. The page has a new look (colours, fonts, the login card with sign-up, the home, the account's menu): the
+  interface's unit tests hold the login, the home and the menu against the mock (`src/web/web-screens.test.tsx`),
+  the end-to-end tests log in, join and log out through the new screens, and every screen was looked at in headless
+  Chrome with the mock, in both languages, 1440 and 390 pixels wide, light and dark. Nobody has used the new look
+  with a real account yet. The release workflow's new builds (the command alone, for
+  the five targets on Linux, macOS and Windows) passed a dry run on GitHub's runners before the release. Not tried:
+  an app 0.10.0 on a real computer that follows its update notice to that page.
 - What 0.10.0 adds: the hosted page web.smurg.ai and workspace codes (`docs/design/v0.8.0/DESIGN.md`, sections 4 and
   12a). Verified by automated tests on Linux with the dev relay and its dev login. In the Rust workspace, the page's
   core as a native program against real daemons: a code, the owner's approval, a shell on the owner's computer, the
@@ -22,7 +37,7 @@ Verified
   member; a browser that waits when the owner's computer is set to `--own-computers ask`; the computers of one's own
   account (`crates/smurg-cli/tests/peers_web`). In Chrome, the built page with the headers it is deployed with
   against real daemons: the same from the login to the terminal, and a file in the editor
-  (`apps/desktop/e2e/tests/web.e2e.test.ts`, 8 tests). Not tried: Firefox, Safari, a phone, the real agents
+  (`apps/e2e/tests/web.e2e.test.ts`, 8 tests). Not tried: Firefox, Safari, a phone, the real agents
   through the page, two people on two real computers.
 - What 0.9.5 adds: ending and removing sessions on any computer of the workspace, and taking a workspace off a
   computer (`docs/design/v0.8.0/DESIGN.md`, sections 4 and 7). Verified by automated tests on Linux with stand-ins
@@ -233,10 +248,10 @@ Verified
 - The same Rust tests on macOS: on a Mac with Apple silicon (macOS 27), one run of the 247 tests of 0.8.2, of which 245 pass
   (the two Linux-only tests are not built there; the site's tests came later), and on GitHub's `macos-15` runner in CI for each release.
 - CI on GitHub (`.github/workflows/ci.yml`): all five jobs passed on the commit of each release (0.8.0, 0.8.1, 0.8.2, 0.8.3, 0.8.4).
-- The desktop interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 297 pass, in 33
+- The interface's unit tests (vitest in jsdom, against an in-memory mock of the daemon): 300 pass, in 34
   files.
-- The Tauri shell (`cargo test` in `apps/desktop/src-tauri`): 29 tests pass, and clippy is clean. No window was
-  opened.
+- The Tauri shell of the desktop app, up to 0.10.0 (`cargo test` in `apps/desktop/src-tauri`, removed in
+  0.11.0): 29 tests passed, and clippy was clean. No window was opened.
 - End to end (`pnpm check:e2e`, [docs/DEVELOPMENT.md](DEVELOPMENT.md#the-end-to-end-tests)): 16 scenarios
   against a dev relay and real daemons (two, then three, then four) with the stand-in for Claude Code, and the
   built interface in headless system Chrome, one page per daemon. All of them pass, among them:
@@ -265,9 +280,9 @@ Verified
   12. a damaged state file: after A's daemon restarts, A's page lists it as set aside, nothing deleted, and the
       workspace still works;
   13. hardening: every page ran with `Object.prototype` frozen, and no page raised a script error.
-- A release build on Linux x64, made the way the release workflow makes it: the `.deb` and the `.AppImage` each
+- A release build of the desktop app on Linux x64 (up to 0.10.0), made the way the release workflow made it: the `.deb` and the `.AppImage` each
   contain a `smurg` that says its version. The packages were not installed, and the app in them was not started.
-- A release build on macOS (Apple silicon): `smurg.app` with an ad hoc signature and the `.dmg`. The app was
+- A release build of the desktop app on macOS (Apple silicon, up to 0.10.0): `smurg.app` with an ad hoc signature and the `.dmg`. The app was
   started once over ssh with a temporary state directory: it stayed up, started the `smurg` daemon it carries,
   and `smurg status` answered. Its window was not seen.
 
@@ -296,7 +311,9 @@ Verified
 
 Not verified
 
-- The packages of the 0.8.2 release were not looked at in a window: the last window tests used builds made on
+- Of the page in a browser (since 0.10.0): Firefox, Safari, a phone, the real agents through the page, and two
+  people on two real computers. It was tried in Chrome on Linux only, by automated tests.
+- Of the desktop app, which ended with 0.10.0 (the next two entries): the packages of the 0.8.2 release were not looked at in a window: the last window tests used builds made on
   the tester's Mac (with a newer macOS SDK than the release build's; its title bar looked different there).
 - The desktop window was used on one Mac only. Nobody has looked at it on Linux (no display on the test machine)
   or in the light appearance, and no person has typed into it with an input method. The app is not signed
@@ -353,12 +370,10 @@ Not verified
   WebView2 bootstrapper on a computer without WebView2, and the app on a real Windows computer. No Windows
   computer was used at all: only CI's runner ran the code.
 
-Known limits on Windows (0.9.2)
+Known limits on Windows
 
 Each is refused or said by the command itself.
 
-- The installer and the app are not signed: SmartScreen warns before the installer runs ("More info", then
-  "Run anyway").
 - `smurg attach` does not run there.
 - smurg's own commands are not approved automatically (the rules are written for a POSIX shell): the agent asks
   its own permission question for each `smurg` command.
@@ -377,11 +392,11 @@ Known limits of Codex and Antigravity (0.9.0)
 - Codex asks its person once, at its first start after the plugin was installed or changed, to trust smurg's
   hooks ("Hooks need review", then "Trust all and continue"). Until someone answers, its hooks do not run. A Codex
   that smurg starts in the background waits at that question until someone answers it: attach to it once
-  (`smurg attach`, or open it in the app), or answer the question in any Codex first.
+  (`smurg attach`, or open it on the page), or answer the question in any Codex first.
 - Both run their first hook with the first prompt, not when the program opens: a Codex or Antigravity that you
   opened is not an agent before its first prompt.
 - An Antigravity you started yourself cannot be woken while it is idle. It hears of its mail at the end of its
-  next turn or when it runs `smurg check`, and gets a prompt from the app at the end of its next turn.
+  next turn or when it runs `smurg check`, and gets a prompt from the page at the end of its next turn.
 - Codex's shared background server (`codex app-server`, which Codex's app starts and which stays): a Codex in a
   terminal joins it unless it was started with `--no-daemon`, and then its hooks come from the server, not from
   the terminal. smurg then ties the session to the Codex in a terminal in the conversation's folder. With several
@@ -391,5 +406,5 @@ Known limits of Codex and Antigravity (0.9.0)
 - `codex plugin remove` (run by `smurg plugin uninstall` and `smurg uninstall`) leaves Codex's own records of the
   trusted hooks (`[hooks.state…]` entries) in `~/.codex/config.toml`.
 
-Also: the desktop app and the command run on Linux and macOS, and on Windows (the command since 0.9.1, the app
-since 0.9.2), where they are new and tested only by automated checks (above).
+Also: the command runs on Linux and macOS, and on Windows since 0.9.1, where it is new and tested only by
+automated checks (above).

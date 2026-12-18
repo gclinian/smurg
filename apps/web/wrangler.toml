@@ -1,6 +1,6 @@
 # The hosted page (https://web.smurg.ai) as static files on Cloudflare: no Worker script runs, so its requests do not
-# count towards the account's limit, which the shared relay needs. The page is the interface of apps/desktop/ui in
-# its web build (apps/desktop/ui/src/web/) with its core in WebAssembly (crates/smurg-web).
+# count towards the account's limit, which the shared relay needs. The page is the web build of the interface in
+# this folder (src/web/) with its core in WebAssembly (crates/smurg-web).
 #
 # Deploy (docs/RELEASING.md section 5): `pnpm exec wrangler deploy` here. The relay must name this origin in its
 # WEB_ORIGINS (crates/smurg-relay-worker/wrangler.toml), or nobody can log in.
@@ -15,9 +15,9 @@ preview_urls = false
 routes = [{ pattern = "web.smurg.ai", custom_domain = true }]
 
 [build]
-command = "pnpm --filter @smurg/desktop-ui run build:web"
+command = "pnpm --filter @smurg/web run build:web"
 
 [assets]
-directory = "../desktop/ui/dist-web"
+directory = "./dist-web"
 # /join/<workspace> is the page too.
 not_found_handling = "single-page-application"

@@ -415,7 +415,7 @@ fn codex_context(text: &str) -> bool {
 }
 
 /// True for a prompt that smurg put into a Codex (`codex queue`, section 7b), not its person: the
-/// fixed note about unread mail, or the text that hands over what its owner wrote in the app (the
+/// fixed note about unread mail, or the text that hands over what its owner wrote in the interface (the
 /// app shows that prompt by itself).
 fn smurg_note(text: &str) -> bool {
     let t = text.trim();
@@ -425,7 +425,7 @@ fn smurg_note(text: &str) -> bool {
 }
 
 /// The shell command in the script of Codex's `exec` tool, when the script is one call of
-/// `tools.exec_command({cmd:"…", …})`: the app then shows the command, not the script.
+/// `tools.exec_command({cmd:"…", …})`: the interface then shows the command, not the script.
 fn exec_command_of(script: &str) -> Option<String> {
     let rest = script.split_once("tools.exec_command({")?.1.trim_start();
     let rest = rest

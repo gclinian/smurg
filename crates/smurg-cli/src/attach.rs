@@ -506,7 +506,7 @@ pub fn run(mut c: Client, t: Target) -> Result<(), CliError> {
     if cfg!(windows) {
         return Err(CliError::new(
             ErrorCode::BadRequest,
-            "smurg attach does not work on Windows yet: look at the session in the smurg app, or run the \
+            "smurg attach does not work on Windows yet: look at the session on the page https://web.smurg.ai, or run the \
              agent in a terminal of your own (it joins smurg by itself)",
         ));
     }

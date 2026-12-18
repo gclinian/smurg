@@ -221,7 +221,7 @@ impl Daemon {
         self.save(w, Save::Grants);
     }
 
-    /// Tells a member's machines the grant they have here now (`Grants`), and the app the new roster
+    /// Tells a member's machines the grant they have here now (`Grants`), and the interface the new roster
     /// view. Call it without the state lock.
     fn tell_grants(&self, ws: &WorkspaceId, user: &UserId) {
         let (grant, theirs) = {

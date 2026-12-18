@@ -1,7 +1,7 @@
 //! `smurg-daemon`: the node daemon of smurg 0.8.0 (docs/design/v0.8.0/DESIGN.md).
 //!
 //! It owns everything on this machine: the state directory, the local API on the Unix socket (and the
-//! WebSocket bridge for the desktop UI in development), the terminals (`claude` and shell sessions),
+//! WebSocket bridge for the interface in development and tests), the terminals (`claude` and shell sessions),
 //! their hooks and status, mail and tasks between agents, grants, the inbox and git worktrees.
 //!
 //! Between machines (sections 4 to 6): the relay login and the room socket of each workspace
@@ -328,7 +328,7 @@ impl Daemon {
         &self.paths
     }
 
-    /// The owner token (the app and the people commands read it from `run/owner.token`).
+    /// The owner token (the interface and the people commands read it from `run/owner.token`).
     pub fn owner_token(&self) -> &str {
         &self.owner_token
     }
@@ -635,7 +635,7 @@ impl Daemon {
         self.peer_handle(ws, m).is_some()
     }
 
-    /// Sets when an invite expires (tests; the app may use it to shorten an invite).
+    /// Sets when an invite expires (tests; the interface may use it to shorten an invite).
     pub fn set_invite_expiry(
         &self,
         ws: &WorkspaceId,

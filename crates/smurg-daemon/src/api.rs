@@ -152,7 +152,7 @@ impl Daemon {
 
     /// The workspace of a request about one session. When the owner names none: the session's own for
     /// a session of this machine, and for another machine the one workspace whose roster lists it.
-    /// (The app before 0.9.4 named none, and a daemon with two workspaces refused to show a terminal.)
+    /// (The interface before 0.9.4 named none, and a daemon with two workspaces refused to show a terminal.)
     /// Everything else is [`Daemon::resolve_ws`], also what it says when the choice is still open.
     pub(crate) fn session_ws(
         &self,
@@ -355,7 +355,7 @@ impl Daemon {
                 None
             }
             // These two wait for a person (in the browser, or the owner's approval), up to minutes. The
-            // requests after them on this connection (the app has only one), above all `login.cancel`,
+            // requests after them on this connection (the interface has only one), above all `login.cancel`,
             // must not wait for them.
             Op::LoginWait(p) => {
                 // The wait takes its place now, in the order of this connection's requests.

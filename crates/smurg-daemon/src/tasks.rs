@@ -610,7 +610,7 @@ impl Daemon {
                 self.publish_inbox(w);
             }
             // A task given to a running agent right away is published by `give_task`, which may
-            // still remove it (the agent exited): the app never sees an offer that then vanishes.
+            // still remove it (the agent exited): the interface never sees an offer that then vanishes.
             if hold || given.is_none() {
                 self.publish_task(ws, &task);
             }

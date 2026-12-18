@@ -1,6 +1,6 @@
 //! The handshake of the local connection on Windows (DESIGN.md section 11a), as pure functions: the
-//! daemon (`smurg_daemon::local::tcp`) and the desktop app's shell both build on these, so there is one
-//! definition of it.
+//! daemon and the command (`smurg_daemon::local::tcp`) both build on these, so there is one
+//! definition of it. (Up to 0.10.0 the desktop app's shell was a third user.)
 //!
 //! The daemon writes a private address file (`run/daemon.sock`) that names a port on `127.0.0.1`, a key
 //! of this daemon run and the daemon's process ([`Endpoint`]). Each connection starts with three lines

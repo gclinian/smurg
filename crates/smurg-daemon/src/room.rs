@@ -121,7 +121,7 @@ pub(crate) async fn open_socket(
 pub(crate) type ViewKey = (WorkspaceId, MachineId, SessionId);
 
 /// The network side of the daemon: rooms, the relay's keys, a device login in progress, and the
-/// remote terminals the app watches.
+/// remote terminals the interface watches.
 #[derive(Default)]
 pub(crate) struct Net {
     rooms: Mutex<HashMap<WorkspaceId, RoomCtl>>,

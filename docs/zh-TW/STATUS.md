@@ -1,22 +1,33 @@
 # 目前狀態：驗證過和沒驗證過的部分
 
-這裡說的是 0.10.0 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。0.8.1 是第一個有人實際操作過桌面視窗的
-版本。那次測試找到 18 個問題；0.8.2 修了其中 15 個，以及後來兩輪視窗測試找到的問題（[CHANGELOG.md](../../CHANGELOG.md)，
-英文）。如果你裝的是 0.8.0 或 0.8.1，請換成新版：0.8.1 的 app 裡，需要確認的按鈕按了沒反應（結束 session、撤銷邀請、
-移除成員）。如果你裝的是 0.9.0 或 0.9.1 的 app，也請換掉：它不接受自己那一版的 `smurg`，不會啟動 daemon。
+這裡說的是 0.11.0 版和 `main` 上的程式。0.8 是用 Rust 重寫的版本，還很新。
+
+桌面 app 已經沒有了：0.10.0 是它的最後一版，0.11.0 把它從程式碼和 release 裡拿掉。現在的視窗是瀏覽器裡的網頁
+https://web.smurg.ai 。下面提到桌面 app、它的視窗、它的安裝檔或 Tauri shell 的項目，是 0.10.0 以前測試過什麼的紀錄，
+照原樣保留。如果你還裝著 app，移除之前請先裝好指令（`curl -fsSL https://smurg.ai/install.sh | sh`，再執行
+`smurg setup`）：指令原本包在 app 裡。
 
 驗證過
 
-- Rust workspace（`cargo test --workspace`）：在 Linux 上 498 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
-  smoke test）。其中 34 個是網站（smurg.ai：下載連結、頁面產生器和指令的安裝腳本）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
+- Rust workspace（`cargo test --workspace`）：在 Linux 上 497 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
+  smoke test）。其中 46 個是網站（smurg.ai：下載連結、頁面產生器、指令的安裝腳本、release 腳本和 Worker 的回應）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
+- 0.11.0 改變的部分：桌面 app 拿掉了，release 只附 `smurg` 指令，smurg.ai 原本提供 app 的地方改成打開網頁（登入、註冊）。
+  在 Linux 上用自動測試驗證：網站的測試（頁面產生器、頁面上的連結、下載檔名、對虛構建置跑的 release 腳本，以及回應
+  `/download` 的 Worker），其中包括：還在使用中的 app 會向 smurg.ai 要的每一個桌面 app 檔名，都會被轉到說明 app 已經停止的
+  頁面 https://smurg.ai/desktop/ 。網站的頁面在 headless Chrome 裡看過，英文和中文、1440 和 390 像素寬、淺色和深色。
+  網頁換了新的外觀（顏色、字型、含註冊的登入卡片、首頁、帳號選單）：介面的單元測試對著模擬的 daemon 守住登入、首頁和選單
+  （`src/web/web-screens.test.tsx`），end-to-end 測試經由新的畫面登入、加入和登出，每個畫面也都用模擬的 daemon 在 headless Chrome
+  裡看過，兩種語言、1440 和 390 像素寬、淺色和深色。還沒有人用真的帳號用過新的外觀。
+  release workflow 新的建置（只有指令，Linux、macOS 和 Windows 共五個目標）發行前在 GitHub 的 runner 上 dry run 通過。
+  沒有試過：真的電腦上的 0.10.0 app 照它的更新通知走到那個頁面。
 - 0.10.0 新增的部分：網頁版 web.smurg.ai 和工作區代碼（`docs/design/v0.8.0/DESIGN.md` 第 4 節和第 12a 節）。在 Linux 上用自動測試
   驗證，使用開發用 relay 和它的開發登入。Rust workspace 裡，把頁面的核心當成原生程式，對真的 daemon 測試：代碼、擁有者核准、在擁有者
   電腦上的 shell、重新載入頁面、第二個分頁接手、離開；被拒絕的人；邀請連結；被移除的成員；擁有者的電腦設成 `--own-computers ask` 時
   要等待的瀏覽器；自己帳號的電腦（`crates/smurg-cli/tests/peers_web`）。在 Chrome 裡，用部署時的標頭提供建置好的頁面，對真的 daemon
-  測試從登入到終端機的同一套流程，以及在編輯器裡打開檔案（`apps/desktop/e2e/tests/web.e2e.test.ts`，8 個測試）。沒有試過：Firefox、
+  測試從登入到終端機的同一套流程，以及在編輯器裡打開檔案（`apps/e2e/tests/web.e2e.test.ts`，8 個測試）。沒有試過：Firefox、
   Safari、手機、透過頁面使用真的 agent、兩個人用兩台真的電腦。
 - 0.9.5 新增的部分：在工作區的任何一台電腦上結束和移除 session，以及把工作區從一台電腦移除（`docs/design/v0.8.0/DESIGN.md`
   第 4 節和第 7 節）。只用替身程式在 Linux 上以自動化測試驗證。在 Rust workspace 裡，用兩到三個 daemon 和開發用 relay：有
@@ -172,8 +183,9 @@
 - 你自己啟動的 Claude Code 當 agent，不用 app、不用視窗（0.8.3 新增）：在 Linux 上用真的 Claude Code 2.1.333，
   兩個終端機（tmux）裡的兩個 session 聽到白話請求後自己註冊，一個問另一個問題，閒置的那個由 plugin 的 hook 叫醒；
   也試了 daemon 重新啟動、`/clear`、關掉 Claude Code，以及一次 `claude -p`。macOS 上沒有試過。
-- 桌面介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：33 個檔案、297 個測試通過。
-- Tauri shell（在 `apps/desktop/src-tauri` 裡跑 `cargo test`）：29 個測試通過，clippy 沒有警告。沒有打開過視窗。
+- 介面的單元測試（vitest、jsdom，對象是記憶體裡模擬的 daemon）：34 個檔案、300 個測試通過。
+- 桌面 app 的 Tauri shell（到 0.10.0 為止；在 `apps/desktop/src-tauri` 裡跑 `cargo test`，0.11.0 已移除）：29 個測試通過，
+  clippy 沒有警告。沒有打開過視窗。
 - 端對端（`pnpm check:e2e`，見 [docs/DEVELOPMENT.md](../DEVELOPMENT.md#the-end-to-end-tests)）：16 個情境，對象是
   一個開發用 relay 和真的 daemon（先兩個，後來三個、四個，都用 Claude Code 替身），以及在無頭（headless）系統 Chrome 裡跑的
   建置後介面，每個 daemon 一個頁面。全部通過，其中包括：
@@ -194,9 +206,9 @@
   11. 被擋下的 mail：沒有 agent 權限的成員最多只能有 16 封信在等；第 17 封會被拒絕，B 的頁面會說明原因；
   12. 損壞的狀態檔：A 的 daemon 重新啟動後，A 的頁面列出它已被移到一旁、什麼都沒刪除，工作區照常運作；
   13. 強化：每個頁面都在 `Object.prototype` 凍結的狀態下執行，而且沒有任何頁面出現腳本錯誤。
-- Linux x64 的發行版建置，做法和 release workflow 相同：`.deb` 和 `.AppImage` 裡各有一個會回報自己版本的 `smurg`。
+- 桌面 app 在 Linux x64 的發行版建置（到 0.10.0 為止），做法和當時的 release workflow 相同：`.deb` 和 `.AppImage` 裡各有一個會回報自己版本的 `smurg`。
   沒有實際安裝這些套件，也沒有啟動裡面的 app。
-- macOS（Apple silicon）的發行版建置：帶 ad hoc 簽章的 `smurg.app` 和 `.dmg`。這個 app 透過 ssh 用暫存的狀態資料夾
+- 桌面 app 在 macOS（Apple silicon）的發行版建置（到 0.10.0 為止）：帶 ad hoc 簽章的 `smurg.app` 和 `.dmg`。這個 app 透過 ssh 用暫存的狀態資料夾
   啟動過一次：它持續執行、啟動了自己內含的 `smurg` daemon，`smurg status` 也有回應。沒有人看到它的視窗。
 
 - 真的 Claude Code（2.1.332）在那台 Mac 上，兩個 daemon 加開發用 relay，從命令列操作（在 tmux 裡用 `smurg attach`）：
@@ -218,7 +230,9 @@
 
 沒驗證過
 
-- 0.8.2 發行的安裝檔本身沒有在視窗裡看過：最後幾輪視窗測試用的是在測試者的 Mac 上建置的版本（用的 macOS SDK 比發行版
+- 瀏覽器裡的網頁（從 0.10.0 起）：Firefox、Safari、手機、透過頁面使用真的 agent、兩個人用兩台真的電腦。只在 Linux 的
+  Chrome 上用自動測試試過。
+- 停在 0.10.0 的桌面 app（接下來兩項）：0.8.2 發行的安裝檔本身沒有在視窗裡看過：最後幾輪視窗測試用的是在測試者的 Mac 上建置的版本（用的 macOS SDK 比發行版
   新，標題列在那裡看起來不一樣）。
 - 桌面視窗只在一台 Mac 上用過。Linux 上沒有人看過（測試機沒有螢幕），淺色外觀也沒試過，也沒有人用輸入法實際在裡面打過字。
   這個 app 沒有 Apple 簽章，所以用瀏覽器下載後，macOS（Gatekeeper）會擋下它。在中文的 macOS 26.5.1 上，用 Chrome 下載
@@ -261,11 +275,10 @@
   檢查、在沒有 WebView2 的電腦上的 WebView2 安裝程式，以及在真正的 Windows 電腦上的 app。完全沒有用過 Windows 電腦：
   只有 CI 的 runner 跑過這些程式。
 
-Windows 已知的限制（0.9.2）
+Windows 已知的限制
 
 每一項都會被指令本身拒絕或說明。
 
-- 安裝程式和 app 都沒有簽章：安裝程式執行前 SmartScreen 會警告（按「其他資訊」，再按「仍要執行」）。
 - `smurg attach` 在那裡不能用。
 - smurg 自己的指令不會被自動核准（規則是為 POSIX shell 寫的）：agent 對每個 `smurg` 指令都會問它自己的權限詢問。
 - agent 的指令是批次檔時（npm 裝的 `claude.cmd`、`codex.cmd`），smurg 不會為它啟動 session（`cmd.exe` 會把提示當成
@@ -280,10 +293,10 @@ Codex 和 Antigravity 已知的限制（0.9.0）
 
 - plugin 裝好或改過之後，Codex 第一次啟動時會問它的使用者一次，要不要信任 smurg 的 hook（「Hooks need review」，
   選「Trust all and continue」）。有人回答之前，它的 hook 不會執行。smurg 在背景啟動的 Codex 會停在這個問題，直到有人
-  回答：連上它一次（`smurg attach`，或在 app 裡打開它），或先在任何一個 Codex 裡回答這個問題。
+  回答：連上它一次（`smurg attach`，或在網頁上打開它），或先在任何一個 Codex 裡回答這個問題。
 - 兩者都是在第一個提示時才執行第一個 hook，不是程式一打開就執行：你打開的 Codex 或 Antigravity 在第一個提示之前還不是
   agent。
-- 你自己啟動的 Antigravity 閒置時叫不醒。它在下一輪結束時或執行 `smurg check` 時才知道有郵件，app 寫給它的提示也是在
+- 你自己啟動的 Antigravity 閒置時叫不醒。它在下一輪結束時或執行 `smurg check` 時才知道有郵件，在網頁上寫給它的提示也是在
   下一輪結束時才交給它。
 - Codex 共用的背景伺服器（`codex app-server`，Codex 的 app 會啟動它，而且它會一直留著）：終端機裡的 Codex 除非用
   `--no-daemon` 啟動，否則會加入它，這時 hook 來自伺服器，不是來自終端機。smurg 會把 session 綁到對話資料夾裡那個終端機
@@ -292,5 +305,5 @@ Codex 和 Antigravity 已知的限制（0.9.0）
 - `codex plugin remove`（`smurg plugin uninstall` 和 `smurg uninstall` 會執行它）會把 Codex 自己記錄的信任過的 hook
   （`[hooks.state…]` 項目）留在 `~/.codex/config.toml` 裡。
 
-另外：桌面 app 和指令都可以在 Linux 和 macOS 上跑，也能在 Windows 上跑（指令從 0.9.1 起，app 從 0.9.2 起），但在
-那裡是新加入的，只有自動檢查驗證過（見上面）。
+另外：指令可以在 Linux 和 macOS 上跑，也能在 Windows 上跑（從 0.9.1 起），但在那裡是新加入的，只有自動檢查驗證過
+（見上面）。

@@ -23,7 +23,7 @@
 #                       address must hold the same files at `download/vX.Y.Z/<file>` and redirect `latest` to
 #                       `tag/vX.Y.Z`
 #
-# Only the command is installed. The desktop app (which carries the command too) is at https://smurg.ai.
+# Only the command is installed. The window is the page https://web.smurg.ai in a browser.
 # From 0.8.3 the Linux command is a static program: it runs on any Linux of its processor, whatever the libc.
 # The 0.8.0 to 0.8.2 builds are linked to glibc 2.39 (they warn on an older glibc and fail below 2.34).
 #

@@ -24,7 +24,7 @@ let watcher = FileWatcher::start(&tree.roots(), files_tx, WatchOptions::default(
   `.gitmodules`, `.gitconfig`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json`, `.envrc`, `.npmrc`,
   `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `.tool-versions`, `.pre-commit-config.yaml`, `lefthook.yml`,
   `.lefthook.yml`, shell startup files; documents of them open
-  with `writable: false`). See the crate docs (`lib.rs`) for the exact lists. The local app (owner auth):
+  with `writable: false`). See the crate docs (`lib.rs`) for the exact lists. The local interface (owner auth):
   `Role::Agent` (a `Role` converts into an `Access` without either rule). A session auth may not call
   `files.*`/`doc.*` (owner ops in `local.rs`).
 - The daemon still checks the grant first (`PeerReq::capability()`); every function here checks the role
@@ -62,7 +62,7 @@ connection task. `open` and the `tree.*` calls are async (file work runs in `spa
 
 Every `Delivery { to, file, msg }` goes to one client, with the `FileRef` that client used:
 
-| `msg` | local app connection (`App`) | remote peer (`Peer`) |
+| `msg` | local interface connection (`App`) | remote peer (`Peer`) |
 |---|---|---|
 | `DocMsg::Update(u)` | `Event::Doc(DocEvent { kind: Update, data: u, file, workspace, machine: this })` | `PeerEvent::DocUpdate { file, update: u }` |
 | `DocMsg::Awareness(a)` | `DocEvent { kind: Awareness, data: a, .. }` | `PeerEvent::DocAwareness { file, update: a }` |
@@ -75,20 +75,20 @@ Every `Delivery { to, file, msg }` goes to one client, with the `FileRef` that c
 Send the deliveries of a call after its reply. Also run one task per workspace that drains `doc_rx`
 (disk merges, conflicts, closes, save failures) and sends each delivery the same way.
 
-A peer daemon that receives `PeerEvent::DocUpdate`/`DocAwareness` for a document its own app has open
-forwards it to its app as `Event::Doc` with `machine` set to the sending machine.
+A peer daemon that receives `PeerEvent::DocUpdate`/`DocAwareness` for a document its own interface has open
+forwards it to that interface as `Event::Doc` with `machine` set to the sending machine.
 
 ## Files events
 
 Drain `files_rx`: each `FilesChanged { worktree, paths }` becomes
-`Event::Files(FilesEvent { workspace, machine: this, worktree, paths })` to the local app connections that
+`Event::Files(FilesEvent { workspace, machine: this, worktree, paths })` to the local interface connections that
 subscribed to `files`, and `PeerEvent::FilesChanged { worktree, paths }` to every connected peer whose
 grant has `ReadFiles`. A path of `""` means "list again from the top". The UI lists the parent folders of
 the changed paths again.
 
 ## When a connection or a peer goes away
 
-- A local app connection closes: `docs.client_gone(&Client::App(id))`, send the returned deliveries.
+- A local interface connection closes: `docs.client_gone(&Client::App(id))`, send the returned deliveries.
 - A peer channel closes, or its member's grant drops below `viewer`: `docs.client_gone(&Client::Peer(m))`.
 - A grant drops from `editor` to `viewer`: nothing to call; the next `update` is refused (the role is
   checked on every call). The client keeps `writable: true` from its open until it opens again.

@@ -568,7 +568,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                     200,
                     pages::message(
                         "smurg relay",
-                        "This is a smurg relay. Use the smurg app to connect.",
+                        "This is a smurg relay. Use the smurg command to connect.",
                     ),
                 )),
                 _ => Err(method_not_allowed()),
@@ -1362,7 +1362,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                     pages::message("Not found", "This is not a smurg invite link."),
                 )
             })?;
-        // The web app opens the link. Browsers keep the part after `#` (the secret) across a redirect
+        // The hosted page opens the link. Browsers keep the part after `#` (the secret) across a redirect
         // and never send it here.
         if let Some(web) = self.config.web_origins.first() {
             return Ok(Response::redirect(

@@ -205,8 +205,8 @@ when it says so.
 
 ## A prompt written to you in the smurg app
 
-When your user started you themselves, they can read this conversation in the smurg app, on this
-computer or on another of theirs, and write you a prompt there. smurg hands it to you as feedback
+When your user started you themselves, they can read this conversation in the smurg app (the page
+https://web.smurg.ai in their browser) and write you a prompt there. smurg hands it to you as feedback
 of a `Stop` hook when your turn ends (Claude Code also while it is idle), or in Codex as a new
 prompt through its queue. It starts with this sentence, and what your user wrote follows it:
 

@@ -1,7 +1,8 @@
 # smurg.ai
 
 The product page of smurg at <https://smurg.ai> (English) and <https://smurg.ai/zh-TW/> (Traditional Chinese),
-with the download links and the privacy policy (`/privacy/`, `/zh-TW/privacy/`). The guides are not here: the
+with the entry to the page in the browser (<https://web.smurg.ai>: Log in, Sign up), the install line and the
+files of the command, and the privacy policy (`/privacy/`, `/zh-TW/privacy/`). The guides are not here: the
 pages link them in the repository on GitHub.
 
 Three parts make it:
@@ -10,22 +11,23 @@ Three parts make it:
 |---|---|---|
 | The pages' source | `apps/site/` (this directory) | templates (`pages/`), the words of each language (`strings/`), and the files that are served as they are (`public/`) |
 | The generator | `crates/smurg-site` (`smurg-site build`) | writes `apps/site/dist/` (git-ignored) from the source, and refuses to when something is wrong |
-| The Worker | `crates/smurg-site-worker` | a Cloudflare Worker (Rust) with `dist/` as its static assets; its own code answers only `/download/<name>` |
+| The Worker | `crates/smurg-site-worker` | a Cloudflare Worker (Rust) with `dist/` as its static assets; its own code answers only `/download…` |
 
 ## Downloads
 
-A release on GitHub holds fourteen files whose names carry the version (twelve before 0.9.1, which adds the
-command for Windows, and thirteen before 0.9.2, which adds the desktop app for Windows). The pages link each one without it, for example `/download/smurg-desktop-darwin-arm64.dmg`, and the Worker answers with a redirect (302) to that file
-in the **newest release**. So the download buttons follow a new release by themselves, about five minutes after
-it is published, without a deploy of the site.
+A release on GitHub holds seven files: the command for five targets (four `.tar.gz` and the Windows `.zip`,
+whose names carry the version), `SHA256SUMS` and `THIRD-PARTY-NOTICES.txt`. The pages link each one without the
+version, for example `/download/smurg-linux-x64.tar.gz`, and the Worker answers with a redirect (302) to that
+file in the **newest release**. So the links follow a new release by themselves, about five minutes after it is
+published, without a deploy of the site.
 
-- The list of the fourteen names is `DOWNLOADS` in `crates/smurg-site/src/downloads.rs`. The generator and the
+- The list of the seven names is `DOWNLOADS` in `crates/smurg-site/src/downloads.rs`. The generator and the
   Worker both use it: a page cannot link a download the Worker does not answer, and each home page must link
-  every name that is on the pages. One is not: `/download/smurg-windows-x64.zip` redirects like the others, but
-  the pages give the PowerShell line that installs the Windows command instead (`on_pages` is false). While the
-  newest release is older than 0.9.1, that address redirects to a file GitHub does not have (404); the same holds
-  for `/download/smurg-desktop-windows-x64-setup.exe` before 0.9.2. Deploy the site only after 0.9.2 is
-  published, so that the Windows app's link leads to a file.
+  every name.
+- **The desktop app ended with 0.10.0.** The apps still in use open the addresses of its seven files
+  (`/download/smurg-desktop-…`; `ENDED_DESKTOP` in the same file) when they offer an update. The Worker answers
+  each with a redirect (302) to `/desktop/`, a page in both languages that says the app ended, that the browser
+  replaces it, and how to keep the command before removing the app. Keep those addresses answered.
 - The Worker learns the newest version from where `https://github.com/gclinian/smurg/releases/latest` redirects
   to, and remembers it for five minutes. That request carries nothing about the visitor. When it fails, the
   Worker uses the version it was built from, so a download never fails because of it.
@@ -33,17 +35,16 @@ it is published, without a deploy of the site.
 - When a release adds, removes or renames a file, change `DOWNLOADS`, the links in `pages/home.html` and the
   test that lists the names, and deploy the site after the release is published.
 
-The first button of a home page offers the file for the visitor's system (`public/site.js` shows one of the
-buttons that are already in the page; it asks nothing of any server). A Mac does not say which chip it has, so
-a Mac gets the Apple silicon file, with the Intel one beside it. Without scripts the button leads to the list.
+The first button of a home page opens smurg in the browser (`https://web.smurg.ai/?signup`), and every page's
+header has Log in (`https://web.smurg.ai/`) and Sign up (the same address as the button). A test holds both.
 
 ## Editing
 
 - **Words:** `strings/en.json` and `strings/zh-TW.json` have the same keys; a value is HTML. Change both. The
   two home pages are one template, so they always have the same parts in the same order.
-- **Keep the home page short:** the main sentence and one line under it, the download button with the one line that
+- **Keep the home page short:** the main sentence and one line under it, the button that opens smurg in the browser with the one line that
   installs the command right below it (large: it was easy to miss lower down), the diagram of agents working
-  across computers and accounts, the app, four features (a heading and a picture each) and the downloads. Do
+  across computers and accounts, the interface, four features (a heading and a picture each) and the command's files. Do
   not add explanations or warnings to it: they belong in the documents. A test holds
   that each home page links the security model and that it says there is no sandbox.
 - **Say agents, not one agent's name,** in the titles and the main sentence (a test holds this). Claude Code is
@@ -51,7 +52,8 @@ a Mac gets the Apple silicon file, with the Intel one beside it. Without scripts
 - **Say only what is true.** Every sentence of the pages follows `README.md`, `docs/HOW-IT-WORKS.md` and
   `docs/SECURITY-MODEL.md`. What was tested and what was not is in the README. The pages say that Windows is new
   and little tested and that smurg is not affiliated with Anthropic; a test holds these lines.
-- **The pages name no version.** What changed in a version is the changelog's job.
+- **The pages name no version.** What changed in a version is the changelog's job. The one exception is
+  `/desktop/`, which says that the desktop app ended with 0.10.0.
 - **Templates:** `{{name}}` is a value of the page (`title`, `prefix`, `other_path`, …; the list is in
   `crates/smurg-site/src/build.rs`) or else the string of that name; `{{>name}}` is the partial
   `pages/partials/name.<language>.html` or `pages/partials/name.html`. A new page is one entry of `PAGES` there,
@@ -92,8 +94,8 @@ its answer).
 headless and offline) draws, and you commit the results:
 
 - `public/og.png` and `public/zh-TW/og.png`, the preview picture of a link, from each language's `hero.h1`;
-- `public/favicon.ico` and `public/apple-touch-icon.png` from `public/favicon.svg` (the app's icon);
-- `public/shots/*.webp` except `demo*.webp`, the pictures of the app, cut from the screenshots in `shots/` as
+- `public/favicon.ico` and `public/apple-touch-icon.png` from `public/favicon.svg` (smurg's icon);
+- `public/shots/*.webp` except `demo*.webp`, the pictures of the interface, cut from the screenshots in `shots/` as
   its `SHOTS` table says. When a picture's size changes, change the `width` and `height` of its `<img>` in `pages/home.html`.
 
 The screenshots in `shots/` (2880 x 1800: 1440 x 900 at twice the density, dark, English, and one in Traditional
@@ -101,11 +103,11 @@ Chinese) show the real interface with real Claude Code sessions, staged: two mem
 addresses, the machine names `ann-laptop` and `bo-desktop`, and a small made-up project (`storefront`). Nothing
 private may be in a pixel of them: no real name, address, host name, home folder, or Claude account or plan.
 
-They are **not pictures of the app's window**. The app's page is drawn by a browser engine without a screen:
+They show the interface as it was in the desktop app of 0.8.2, before the redesign of 0.11.0; they are to be
+drawn again from the page. They are **not pictures of a window**. The interface is drawn by a browser engine without a screen:
 two daemons started with `smurg daemon --ui-bridge <port>` and `smurg-relay-dev`, the built interface
-(`apps/desktop/ui`) opened at `?bridge=<port>&token=<owner token>` as the end-to-end tests do
-([docs/DEVELOPMENT.md](../../docs/DEVELOPMENT.md#the-end-to-end-tests)), in Playwright's WebKit on a Mac (the
-engine nearest to the app's own web view, with a Mac's fonts). So they have no title bar. The feature pictures
+(`apps/web`) opened at `?bridge=<port>&token=<owner token>` as the end-to-end tests do
+([docs/DEVELOPMENT.md](../../docs/DEVELOPMENT.md#the-end-to-end-tests)), in Playwright's WebKit on a Mac (with a Mac's fonts). So they have no title bar. The feature pictures
 show only the part their heading is about (`SHOTS` in the script). The screenshots committed were made on 2026-12-01 from 0.8.2 on macOS 27.2 with Claude
 Code 2.1.333. To make them again:
 

@@ -22,7 +22,7 @@ use tokio::sync::watch;
 /// Who calls the local API.
 #[derive(Clone)]
 pub(crate) enum Caller {
-    /// The machine owner (the app, the people commands).
+    /// The machine owner (the interface, the people commands).
     Owner,
     /// A session (an agent command or a hook).
     Session(Arc<Session>),
@@ -939,7 +939,7 @@ impl Daemon {
         }
     }
 
-    /// Tells the app that a mail this machine sent changed (its `held`).
+    /// Tells the interface that a mail this machine sent changed (its `held`).
     fn publish_sent(&self, w: &Ws, id: &MailId) {
         if let Some(r) = w.mail_get(&MailKey { id: *id, from: None }) {
             self.publish(Event::Mail(MailEvent {

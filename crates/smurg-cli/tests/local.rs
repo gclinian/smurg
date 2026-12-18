@@ -265,7 +265,7 @@ impl Drop for Env {
     }
 }
 
-/// A daemon started by a desktop app may not have the `PATH` of the person's terminal (macOS, from the Finder):
+/// A daemon started by another program may not have the `PATH` of the person's terminal (macOS, from the Finder):
 /// it says that Claude Code was not found, with a code of its own, before it makes a worktree or a record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_claude_that_is_not_found_is_said_before_anything_is_made() {
@@ -576,7 +576,7 @@ async fn session_status_attach_and_input() {
 }
 
 /// A computer with two workspaces: a terminal of this computer is shown and typed into without the
-/// workspace's name (the app before 0.9.4 sent none), and a request that could mean either workspace
+/// workspace's name (the interface before 0.9.4 sent none), and a request that could mean either workspace
 /// is still refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_session_needs_no_workspace_name_on_a_computer_with_two() {
@@ -1092,7 +1092,7 @@ async fn terminal_queries_are_always_answered_by_the_daemon() {
     e.wait_output(&a.id, "[cpr] ESC[").await;
     assert!(e.output(&a.id).contains("R\r\n"), "{}", e.output(&a.id));
     e.wait_status(&a.id, SessionStatus::Idle).await;
-    // with a viewer of this machine's app attached (the app swallows these queries on purpose) the
+    // with a viewer of this machine's interface attached (the interface swallows these queries on purpose) the
     // daemon still answers
     let mut viewer = e.conn().await;
     let id = viewer
@@ -1958,7 +1958,7 @@ async fn one_bad_client_does_not_hurt_another() {
 // ---------------------------------------------------------------------------------------------------
 // Files and shared documents (section 10). `yrs` plays the part of the browser's Yjs.
 
-/// A shared-editor client: a fresh Y.Doc from `doc.open`'s state, as the app makes one.
+/// A shared-editor client: a fresh Y.Doc from `doc.open`'s state, as the interface makes one.
 struct YDoc {
     doc: yrs::Doc,
 }
@@ -5232,7 +5232,7 @@ async fn a_requester_registered_again_after_a_restart_keeps_its_tasks() {
 
 /// A task that was never held, for a running agent that exits after the checks of the offer and
 /// before the task is given: the caller gets `conflict` "has exited" (what the checks answer) and no
-/// record of it is left (it is no failed task that someone must be told about), and the app was
+/// record of it is left (it is no failed task that someone must be told about), and the interface was
 /// never shown it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_task_for_an_agent_that_exits_before_it_is_given() {
@@ -7448,7 +7448,7 @@ fn update_replaces_the_command_with_the_newest_release() {
 }
 
 /// `smurg update --check` replaces nothing, so it also answers for a command that `smurg update`
-/// would not replace (the desktop app asks the one it carries): `--json` names the newest release,
+/// would not replace (the desktop app, up to 0.10.0, asked the one it carried): `--json` names the newest release,
 /// the text points to https://smurg.ai instead of `smurg update`, and without `--check` the command
 /// is still refused.
 #[test]
@@ -7860,7 +7860,7 @@ async fn a_registered_codex_is_woken_by_codex_queue() {
     assert_eq!(x.hook(&e, "Stop", input("Stop")).await, serde_json::json!({}));
     e.wait_status(&s.id, SessionStatus::Idle).await;
 
-    // The owner's prompt from the app takes the same road; its conversation is read from the rollout.
+    // The owner's prompt from the interface takes the same road; its conversation is read from the rollout.
     let t = e
         .api(SessionTranscriptParams {
             workspace: None,

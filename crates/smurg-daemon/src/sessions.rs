@@ -342,7 +342,7 @@ impl Daemon {
             SessionKind::Claude => req.agent.unwrap_or_else(|| self.default_agent()),
             SessionKind::Shell => AgentKind::Claude,
         };
-        // Said before anything is made (a worktree, a record): a daemon started by a desktop app or a service
+        // Said before anything is made (a worktree, a record): a daemon started by a service or another program
         // may not have the `PATH` of the person's terminal.
         // The agent's program file (Windows only: the system finds only `.exe` files by a bare name).
         let mut program_file: Option<std::path::PathBuf> = None;
@@ -1526,7 +1526,7 @@ impl Daemon {
         }
     }
 
-    /// Types bytes a person sent (the app or `smurg attach`).
+    /// Types bytes a person sent (the interface or `smurg attach`).
     pub(crate) fn type_input(&self, s: &Session, bytes: Vec<u8>) -> ApiResult<()> {
         if s.pty.has_exited() {
             return Err(ApiError::conflict("the session has exited"));

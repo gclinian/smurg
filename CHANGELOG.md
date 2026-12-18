@@ -6,6 +6,45 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.11.0] - 2026-12-18
+
+### Removed
+
+- **The desktop app.** 0.10.0 was its last version. smurg's window is now the page in the browser,
+  <https://web.smurg.ai>: the same workspaces, terminals, conversations, inbox and editor, with nothing to install or
+  update. A release carries only the `smurg` command from now on (no `.dmg`, `.deb`, `.AppImage` or Windows
+  installer), and the site and the READMEs no longer offer the app.
+- If you have the app: your computer still needs the `smurg` command, which the app carried. Before you remove the
+  app, install the command with the one line of <https://smurg.ai> and run `smurg setup`. Your login and your
+  workspaces stay (they are in `~/.smurg/node`, not in the app). An app that stays installed keeps working with the
+  daemon it starts, gets no fixes, and its "Download" button now opens a page that says this
+  (<https://smurg.ai/desktop/>).
+- The `smurg` command works as before, and so does everything on the computers: the daemon, the agents, mail,
+  tasks, grants.
+
+### Added
+
+- **Log in and Sign up on <https://smurg.ai>.** The top bar of every page has both, and the first button of the home
+  page opens smurg in the browser. Signing up is logging in with Google for the first time: there is no other
+  account.
+- **A new look for the page.** A neutral ground with ink and amber, in light and dark, the fonts Inter and
+  JetBrains Mono carried by the page itself (nothing is fetched from another site). The login is one card with
+  "Continue with Google", and it says "Create your account" when you come from Sign up. The home after the login has
+  the field for a workspace's code first, then your workspaces and the computers of your account, and the three
+  lines that put smurg on a computer, each with a copy button. Your initials at the top right open a menu with
+  Home, Settings and Log out.
+
+### Changed
+
+- The install lines on the site and in the READMEs are now the one way to put smurg on a computer, and the site
+  lists the command's files for every system (the `.zip` for Windows too).
+- The third-party notices now cover the page's core in WebAssembly as well, and no longer the app's shell.
+- `smurg invite` prints only the `https://` link. The `smurg://` form of it was the desktop app's; `smurg join`
+  still reads one.
+- The documents and the messages of the command say "the page" where they said "the app". The fixed sentence in
+  front of a prompt you write for an agent you started yourself still says "in the smurg app", so that agents and
+  computers with an older smurg keep recognising it.
+
 ## [0.10.0] - 2026-12-18
 
 ### Added

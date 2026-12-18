@@ -1,0 +1,147 @@
+/* smurg's look: clean neutrals, ink for the main action, one amber accent (the mark, what is selected, what waits),
+   the terminal in the same ground as its frame. The scale, the neutral palette and the shapes follow the templates
+   product pages are built from today (shadcn/ui's blocks, and Linear's and Vercel's own pages).
+   Light is the default; dark follows the system unless data-theme is set (state/prefs.ts). */
+:root {
+  --font-ui: 'Inter Variable', 'Inter', system-ui, -apple-system, 'Segoe UI', 'Noto Sans', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif;
+  /* The page carries JetBrains Mono's Latin; what it lacks (box drawing, CJK) comes from the system's fonts after it. */
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'SF Mono', Menlo, 'Cascadia Mono', Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono CJK TC', 'PingFang TC', monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 22px;
+  --text-2xl: 28px;
+  --radius-sm: 5px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --sidebar-w: 272px;
+  --drawer-w: 400px;
+  --topbar-h: 52px;
+  --control-h: 34px;
+  --control-h-sm: 28px;
+  --control-h-lg: 42px;
+
+  /* light */
+  --bg: #ffffff;
+  --bg-sunk: #f6f6f7;
+  --surface: #ffffff;
+  --surface-2: #f4f4f5;
+  --surface-hover: #ececee;
+  --sidebar: #fafafa;
+  --line: #e6e6e9;
+  --line-strong: #d2d2d7;
+  --text: #111113;
+  --text-2: #52525b;
+  --text-3: #6b6b74;
+  /* the main action */
+  --primary: #18181b;
+  --primary-hover: #2e2e33;
+  --on-primary: #fafafa;
+  /* the accent: amber */
+  --accent: #e8930c;
+  --accent-strong: #a85a04;
+  --accent-soft: #fdf0d8;
+  --on-accent: #1f1400;
+  --focus: #2563eb;
+  --danger: #c81e1e;
+  --danger-soft: #fde8e8;
+  --ok: #15803d;
+  --ok-soft: #dcf5e4;
+  --warn: #a85a04;
+  --warn-soft: #fdf0d8;
+  --status-starting: #6b6b74;
+  --status-idle: #15803d;
+  --status-working: #1d4ed8;
+  --status-waiting: #b45f06;
+  --status-exited: #71717a;
+  --status-on-waiting: #ffffff;
+  --term-bg: #ffffff;
+  --shadow-sm: 0 1px 2px rgb(17 17 19 / 0.06);
+  --shadow: 0 12px 32px rgb(17 17 19 / 0.14), 0 2px 6px rgb(17 17 19 / 0.08);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: #0c0c0e;
+    --bg-sunk: #09090b;
+    --surface: #131316;
+    --surface-2: #1b1b1f;
+    --surface-hover: #25252a;
+    --sidebar: #0f0f12;
+    --line: #26262b;
+    --line-strong: #3a3a42;
+    --text: #f4f4f5;
+    --text-2: #a1a1aa;
+    --text-3: #8b8b95;
+    --primary: #f4f4f5;
+    --primary-hover: #d9d9de;
+    --on-primary: #111113;
+    --accent: #f5b041;
+    --accent-strong: #ffc766;
+    --accent-soft: #33260f;
+    --on-accent: #1a1206;
+    --focus: #7aa7f5;
+    --danger: #f87171;
+    --danger-soft: #3a1a1a;
+    --ok: #4ade80;
+    --ok-soft: #12301d;
+    --warn: #f5b041;
+    --warn-soft: #33260f;
+    --status-starting: #8b8b95;
+    --status-idle: #4ade80;
+    --status-working: #7aa7f5;
+    --status-waiting: #f5b041;
+    --status-exited: #7d7d88;
+    --status-on-waiting: #1a1206;
+    --term-bg: #0c0c0e;
+    --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow: 0 14px 36px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.4);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme='dark'] {
+  --bg: #0c0c0e;
+  --bg-sunk: #09090b;
+  --surface: #131316;
+  --surface-2: #1b1b1f;
+  --surface-hover: #25252a;
+  --sidebar: #0f0f12;
+  --line: #26262b;
+  --line-strong: #3a3a42;
+  --text: #f4f4f5;
+  --text-2: #a1a1aa;
+  --text-3: #8b8b95;
+  --primary: #f4f4f5;
+  --primary-hover: #d9d9de;
+  --on-primary: #111113;
+  --accent: #f5b041;
+  --accent-strong: #ffc766;
+  --accent-soft: #33260f;
+  --on-accent: #1a1206;
+  --focus: #7aa7f5;
+  --danger: #f87171;
+  --danger-soft: #3a1a1a;
+  --ok: #4ade80;
+  --ok-soft: #12301d;
+  --warn: #f5b041;
+  --warn-soft: #33260f;
+  --status-starting: #8b8b95;
+  --status-idle: #4ade80;
+  --status-working: #7aa7f5;
+  --status-waiting: #f5b041;
+  --status-exited: #7d7d88;
+  --status-on-waiting: #1a1206;
+  --term-bg: #0c0c0e;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow: 0 14px 36px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.4);
+  color-scheme: dark;
+}

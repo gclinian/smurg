@@ -1,7 +1,7 @@
-//! The local API between the app or the CLI and the daemon (section 11).
+//! The local API between the interface or the CLI and the daemon (section 11).
 //!
-//! Transport: the Unix socket `<state>/run/daemon.sock` (mode 0600), newline-delimited JSON; the app's
-//! WebSocket bridge carries the same JSON, one message per WebSocket text frame.
+//! Transport: the Unix socket `<state>/run/daemon.sock` (mode 0600), newline-delimited JSON; the daemon's
+//! WebSocket bridge (`--ui-bridge`) carries the same JSON, one message per WebSocket text frame.
 //!
 //! - Request: `{"id": …, "op": "session.start", "params": {…}, "auth": {…}}` ([`Request`]). `params` is
 //!   always an object (`{}` for ops without parameters). `id` is a number or a string the client

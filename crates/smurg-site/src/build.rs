@@ -18,8 +18,8 @@
 //! The build refuses, and lists every problem, when the two languages do not have the same
 //! strings, a mark names nothing, a string is used by no page, a link of a page leads nowhere, a
 //! download link is not in the list of release files ([`crate::downloads`]), a home page misses a
-//! file of that list that is on the pages, or a page holds what the site's Content-Security-Policy
-//! would block (an inline script or style).
+//! file of that list, or a page holds what the site's Content-Security-Policy would block (an
+//! inline script or style).
 //!
 //! The two installers of the command are copied from `scripts/`: `install.sh` (Linux, macOS) and
 //! `install.ps1` (Windows).
@@ -76,7 +76,7 @@ pub struct Page {
 }
 
 /// The pages.
-pub const PAGES: [Page; 3] = [
+pub const PAGES: [Page; 4] = [
     Page {
         template: "home",
         path: "/",
@@ -86,6 +86,13 @@ pub const PAGES: [Page; 3] = [
         template: "privacy",
         path: "/privacy/",
         listed: true,
+    },
+    // Where the addresses of the desktop app's files lead (it was removed in 0.11.0): what an app
+    // that is still installed opens for "Download". It says that the app ended and what replaces it.
+    Page {
+        template: "desktop",
+        path: "/desktop/",
+        listed: false,
     },
     Page {
         template: "404",
@@ -253,9 +260,9 @@ fn page_values(page: Page, language: Language, version: Version) -> BTreeMap<&'s
     } else {
         head_links.push_str("<meta name=\"robots\" content=\"noindex\">");
     }
-    // A page that is not listed (the 404 page) is shown for any address, so it links the other
-    // language's home page instead of "itself" there.
-    let other_path = if page.listed {
+    // The 404 page is shown for any address, so it links the other language's home page instead
+    // of "itself" there.
+    let other_path = if page.path.ends_with('/') {
         format!("{}{}", other.prefix, page.path)
     } else {
         format!("{}/", other.prefix)
@@ -674,9 +681,9 @@ fn check(files: &BTreeMap<String, Vec<u8>>, problems: &mut Vec<String>) {
                 (None, _) => problems.push(format!("{name}: the link {link:?} leads to no file")),
             }
         }
-        // A home page offers every file of a release that is on the pages.
+        // A home page offers every file of a release.
         if LANGUAGES.iter().any(|l| *name == output_file(PAGES[0], *l)) {
-            for d in DOWNLOADS.iter().filter(|d| d.on_pages) {
+            for d in &DOWNLOADS {
                 if !downloads.contains(d.name) {
                     problems.push(format!("{name}: no link to {}", d.path()));
                 }

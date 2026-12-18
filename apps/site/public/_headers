@@ -22,7 +22,7 @@
   Content-Type: text/plain; charset=utf-8
   Cache-Control: public, max-age=300
 
-# The pictures of the app: their names never change their content, but a new release may replace them.
+# The pictures of the interface: their names never change their content, but a new release may replace them.
 /shots/*
   Cache-Control: public, max-age=86400
 

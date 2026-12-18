@@ -1,5 +1,5 @@
 //! `--ui-bridge <port>`: the local API over a WebSocket on 127.0.0.1, one JSON message per text frame,
-//! for the desktop UI in development and tests (section 12). The upgrade needs the owner token as the
+//! for the interface in development and tests (section 12). The upgrade needs the owner token as the
 //! query value `?token=` and an `Origin` that is absent or a loopback origin; every request inside
 //! still carries its own `auth`.
 
@@ -146,7 +146,7 @@ mod tests {
             "null",
             "file://",
             "http://localhost/x",
-            "tauri://localhost",
+            "custom://localhost",
         ] {
             assert!(!loopback_origin(bad), "{bad}");
         }

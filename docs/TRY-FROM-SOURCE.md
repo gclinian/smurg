@@ -88,7 +88,7 @@ Unix socket path is limited to about 100 bytes.
    smurg task done --id t_… --outcome succeeded --body-file result.md
    ```
 
-   Your own Claude Code, in your own terminal, can be an agent too, with no app and no window of smurg.
+   Your own Claude Code, in your own terminal, can be an agent too, with no window of smurg.
    `smurg setup` installs the plugin once per computer (with the dev relay, log in first as above: `smurg setup`
    then finds the account and starts no login). A Claude Code you then start in the workspace folder becomes an
    agent by itself once the plugin is loaded; elsewhere, ask it to join:
@@ -100,7 +100,7 @@ Unix socket path is limited to about 100 bytes.
 
    It is `<machine>/<name>` until you close it. smurg cannot show its
    terminal; mail wakes it through the plugin's hooks. See
-   [docs/AGENTS-GUIDE.md](AGENTS-GUIDE.md#your-own-claude-code-as-an-agent-without-the-app).
+   [docs/AGENTS-GUIDE.md](AGENTS-GUIDE.md#your-own-claude-code-as-an-agent).
 
 8. Mail and tasks from other members are delivered by default. To try the inbox, make them wait on the
    receiving machine first, then send again:
@@ -115,9 +115,9 @@ Unix socket path is limited to about 100 bytes.
 
 9. Stop a daemon with `smurg stop` (its sessions end) and the relay with Ctrl-C.
 
-### The desktop interface
+### The interface
 
-The interface is in `apps/desktop/ui`. It needs Node.js and pnpm through the repository's own setup (nothing is
+The interface is in `apps/web` (it is what <https://web.smurg.ai> serves). It needs Node.js and pnpm through the repository's own setup (nothing is
 installed globally):
 
 ```sh
@@ -130,20 +130,12 @@ Against a running daemon, in a browser:
 
 ```sh
 SMURG_HOME=/tmp/sm-ann smurg daemon --ui-bridge 8790
-pnpm --filter @smurg/desktop-ui dev
+pnpm --filter @smurg/web dev
 ```
 
 Then open `http://localhost:5174/?bridge=8790&token=<token>`, where `<token>` is the content of
-`$SMURG_HOME/run/owner.token`. `pnpm --filter @smurg/desktop-ui dev:mock` runs the interface against a built-in
+`$SMURG_HOME/run/owner.token`. `pnpm --filter @smurg/web dev:mock` runs the interface against a built-in
 mock without a daemon.
 
-As the desktop app (Tauri 2; on Linux it needs the system libraries listed in
-[docs/DEVELOPMENT.md](DEVELOPMENT.md)):
-
-```sh
-SMURG_BIN=$PWD/target/debug/smurg pnpm --filter @smurg/desktop-ui tauri dev
-```
-
-The shell connects to the daemon's socket and starts `smurg daemon` when none runs: `SMURG_BIN`, else the `smurg`
-next to the app, else the first one on `PATH` that says it is 0.8 (`smurg version`). This path was not tried with a
-display (see Status).
+As the hosted page, against the dev relay ([docs/DEVELOPMENT.md](DEVELOPMENT.md), "Running things by hand"):
+`pnpm dev:web`. There is no desktop app any more (0.10.0 was its last version).

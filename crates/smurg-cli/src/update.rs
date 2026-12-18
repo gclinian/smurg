@@ -140,7 +140,8 @@ fn newest_in(line: &str) -> Option<String> {
 }
 
 /// `smurg update [--check]`. `--check` replaces nothing, so it also answers for a command that
-/// `smurg update` would not replace (the one inside the desktop app asks it).
+/// `smurg update` would not replace (one inside the desktop app that ended with 0.10.0, which asked it
+/// this way).
 pub fn run(check: bool, json: bool) -> Result<(), CliError> {
     let from = env!("CARGO_PKG_VERSION");
     // Only an update may restart the daemon; a check does not ask it anything.

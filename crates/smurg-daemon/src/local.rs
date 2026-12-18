@@ -1,4 +1,4 @@
-//! The local connection between the `smurg` command (or the app) and the daemon of the same account.
+//! The local connection between the `smurg` command (or the interface) and the daemon of the same account.
 //!
 //! The address is always the path `run/daemon.sock` (`SMURG_SOCKET` names it in a session):
 //!
@@ -140,8 +140,7 @@ impl Incoming {
 /// every system; only Windows uses it.
 ///
 /// The handshake itself (its lines, the proofs, the address file's text) is
-/// [`smurg_proto::local_tcp`], which the desktop app's shell uses too; this module reads and writes
-/// it.
+/// [`smurg_proto::local_tcp`]; this module reads and writes it.
 pub mod tcp {
     use smurg_proto::local_tcp::{self as hs, MAX_LINE};
     use std::io::{Read, Write};

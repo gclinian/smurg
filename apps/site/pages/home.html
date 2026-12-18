@@ -14,22 +14,11 @@
     <p class="hero-sub">{{hero.sub}}</p>
     <p class="hero-works">{{hero.works}}</p>
     <div class="cta" id="get">
-      <a class="btn btn-primary" data-for="any" href="#download">{{cta.any}}</a>
-      <a class="btn btn-primary" data-for="darwin-arm64" href="/download/smurg-desktop-darwin-arm64.dmg" hidden>{{cta.mac}}</a>
-      <a class="btn btn-primary" data-for="darwin-x64" href="/download/smurg-desktop-darwin-x64.dmg" hidden>{{cta.mac}}</a>
-      <a class="btn btn-primary" data-for="linux-x64" href="/download/smurg-desktop-linux-x64.deb" hidden>{{cta.linux}}</a>
-      <a class="btn btn-primary" data-for="linux-arm64" href="/download/smurg-desktop-linux-arm64.deb" hidden>{{cta.linux}}</a>
-      <a class="btn btn-primary" data-for="windows" href="/download/smurg-desktop-windows-x64-setup.exe" hidden>{{cta.windows}}</a>
+      <a class="btn btn-primary" href="https://web.smurg.ai/?signup">{{cta.open}}</a>
       <a class="btn" href="https://github.com/gclinian/smurg">{{cta.source}}</a>
     </div>
     <div class="cta-note" id="get-note">
-      <p data-for="any">{{note.any}}</p>
-      <p data-for="darwin-arm64" hidden>{{note.macArm}}</p>
-      <p data-for="darwin-x64" hidden>{{note.macIntel}}</p>
-      <p data-for="linux-x64" hidden>{{note.linuxX64}}</p>
-      <p data-for="linux-arm64" hidden>{{note.linuxArm}}</p>
-      <p data-for="windows" hidden>{{note.windows}}</p>
-      <p data-for="mobile" hidden>{{note.mobile}}</p>
+      <p>{{note.any}}</p>
     </div>
     <div class="cli" id="cli">
       <p class="cli-label">{{cli.label}}</p>
@@ -98,61 +87,14 @@
     <h2 class="section-title">{{dl.title}}</h2>
     <p class="section-lead">{{dl.lead}}</p>
 
-    <div class="downloads">
-      <article class="os" id="download-mac">
-        <h3>macOS</h3>
-        <p class="os-files">
-          <a class="btn btn-primary" href="/download/smurg-desktop-darwin-arm64.dmg">{{dl.macArm}}</a>
-          <a class="btn" href="/download/smurg-desktop-darwin-x64.dmg">{{dl.macIntel}}</a>
-        </p>
-        <ol class="steps">
-          <li>{{dl.mac.1}}</li>
-          <li>{{dl.mac.2}}
-            <div class="cmd"><pre><code>xattr -dr com.apple.quarantine /Applications/smurg.app</code></pre></div>
-          </li>
-          <li>{{dl.mac.3}}</li>
-        </ol>
-        <p class="or">{{dl.mac.or}}</p>
-      </article>
-
-      <article class="os" id="download-linux">
-        <h3>Linux</h3>
-        <p class="os-files">
-          <a class="btn btn-primary" href="/download/smurg-desktop-linux-x64.deb">{{dl.linuxDeb}}</a>
-          <a class="btn" href="/download/smurg-desktop-linux-x64.AppImage">{{dl.linuxAppImage}}</a>
-        </p>
-        <p class="os-more">{{dl.linuxArm}}
-          <a href="/download/smurg-desktop-linux-arm64.deb">.deb</a>,
-          <a href="/download/smurg-desktop-linux-arm64.AppImage">.AppImage</a>
-        </p>
-        <p class="or">{{dl.linux.deb}}</p>
-        <div class="cmd"><pre><code>sudo apt install ./smurg-desktop-*.deb</code></pre></div>
-        <p class="or">{{dl.linux.appimage}}</p>
-        <div class="cmd"><pre><code>chmod +x smurg-desktop-*.AppImage &amp;&amp; ./smurg-desktop-*.AppImage</code></pre></div>
-      </article>
-
-      <article class="os" id="download-windows">
-        <h3>Windows</h3>
-        <p class="os-files">
-          <a class="btn btn-primary" href="/download/smurg-desktop-windows-x64-setup.exe">{{dl.winSetup}}</a>
-        </p>
-        <p class="os-more">{{dl.win.new}}</p>
-        <ol class="steps">
-          <li>{{dl.win.1}}</li>
-          <li>{{dl.win.2}}</li>
-        </ol>
-        <p class="or">{{dl.win.cli}}</p>
-        <div class="cmd cmd-ps"><pre><code>irm https://smurg.ai/install.ps1 | iex</code></pre></div>
-      </article>
-    </div>
-
     <div class="more-files">
-      <p><strong>{{dl.cli.title}}</strong> {{dl.cli.p}}</p>
+      <p>{{dl.cli.p}}</p>
       <p>{{dl.cli.or}}
         <a href="/download/smurg-darwin-arm64.tar.gz">{{dl.cli.macArm}}</a>,
         <a href="/download/smurg-darwin-x64.tar.gz">{{dl.cli.macIntel}}</a>,
         <a href="/download/smurg-linux-x64.tar.gz">{{dl.cli.linuxX64}}</a>,
-        <a href="/download/smurg-linux-arm64.tar.gz">{{dl.cli.linuxArm}}</a>
+        <a href="/download/smurg-linux-arm64.tar.gz">{{dl.cli.linuxArm}}</a>,
+        <a href="/download/smurg-windows-x64.zip">{{dl.cli.windows}}</a>
       </p>
       <p>{{dl.more}}
         <a href="/download/SHA256SUMS">SHA256SUMS</a> ·

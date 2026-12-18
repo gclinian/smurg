@@ -667,7 +667,7 @@ async fn create_invite_join_and_rosters() {
         3,
         "nothing added yet"
     );
-    // the app sends everything on one connection: it still answers while the join waits
+    // the interface sends everything on one connection: it still answers while the join waits
     let st = tokio::time::timeout(Duration::from_secs(5), conn.call(StatusParams {}, b2.owner()))
         .await
         .expect("another request is answered while the join waits")
@@ -923,7 +923,7 @@ async fn watching_and_typing_across_machines() {
     assert_eq!((cols, rows), (101, 33));
 
     // Bob makes a second workspace of his own. Alice's machine is in one workspace only, so her terminal
-    // is still shown and typed into without the workspace's name (the app before 0.9.4 sent none); a
+    // is still shown and typed into without the workspace's name (the interface before 0.9.4 sent none); a
     // request that could mean either workspace is refused.
     let own = b.home.parent().unwrap().join("own");
     std::fs::create_dir_all(&own).unwrap();
@@ -994,7 +994,7 @@ async fn mail_across_machines_with_grants() {
     );
     // Bob's copy was acknowledged: nothing left in his outbox
     wait_for("the outbox acknowledged", 20, || b.d.outbox(&b.ws()).is_empty()).await;
-    // and Bob's side knows that it waits for Alice's allow (the app's mail view says so)
+    // and Bob's side knows that it waits for Alice's allow (the interface's mail view says so)
     let sent_held = |subject: &str| {
         futures_block(b.mail())
             .into_iter()
@@ -2020,7 +2020,7 @@ async fn browser_post(r: &RelayHandle, path: &str, form: &str, cookie: Option<&s
     (status, text)
 }
 
-/// The desktop app sends everything on one connection: the requests after `login.wait` are answered while
+/// The interface sends everything on one connection: the requests after `login.wait` are answered while
 /// it runs, so `login.cancel` is in time, and allowing the old code in the browser logs nobody in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_login_is_cancelled_on_the_connection_that_waits_for_it() {

@@ -30,10 +30,10 @@ pub fn message(title: &str, text: &str) -> String {
 /// `/join/<id>`: the invite link was opened in a browser.
 pub fn join(workspace: &str) -> String {
     page(
-        "Open this link in the smurg app",
+        "A smurg invite link",
         &format!(
             "<p>This is an invitation to the smurg workspace <code>{}</code>.</p>\
-             <p>Open this link in the smurg app, or copy the whole address from the address bar \
+             <p>To join with a computer, copy the whole address from the address bar \
              (including the part after <code>#</code>) and run:</p>\
              <p><code>smurg join '&lt;link&gt;' &lt;folder&gt;</code></p>\
              <p class=\"muted\">The secret part of the link never reaches this server.</p>",
@@ -93,7 +93,7 @@ pub fn code_form(account: &Account, error: Option<&str>, typed: &str) -> String 
         body.push_str(&format!("<p class=\"err\">{}</p>", e(err)));
     }
     body.push_str(&format!(
-        "<form method=\"get\" action=\"/device\"><label>The code that smurg shows on your computer (the app or the terminal)<br>\
+        "<form method=\"get\" action=\"/device\"><label>The code that smurg shows in the terminal of your computer<br>\
          <input name=\"code\" value=\"{}\" autocomplete=\"off\" maxlength=\"16\" required></label><br>\
          <button type=\"submit\">Continue</button></form>",
         e(typed)
@@ -111,7 +111,7 @@ pub fn confirm(
 ) -> String {
     let mut body = account_line(account);
     body.push_str(&format!(
-        "<p>A smurg app asks to use your account. Allow it only if smurg on your own computer (the app or the terminal) shows this code:</p>\
+        "<p>smurg on a computer asks to use your account. Allow it only if smurg in the terminal of your own computer shows this code:</p>\
          <p class=\"code\">{}</p>\
          <p class=\"muted\">Started {} minute(s) ago from {}.</p>\
          <form method=\"post\" action=\"/device\">\
