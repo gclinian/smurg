@@ -4,7 +4,7 @@
 //    tokenizers of the languages in editor/language.ts only (each its own lazy chunk); no language-service workers
 //    (the TypeScript worker alone is 6.8 MB and IntelliSense is not a goal);
 //  - the base editor worker is still required (diffing, links, word ranges): a real worker file of the app's own
-//    origin (`?worker`, emitted as its own asset), which the Tauri CSP allows with `worker-src 'self'`, no blob:;
+//    origin (`?worker`, emitted as its own asset), which the page's CSP (_headers) allows with `worker-src 'self'`, no blob:;
 //  - y-monaco 0.1.6 deep-imports monaco-editor/esm/vs/editor/editor.api.js: vite.config.ts maps it onto the module
 //    imported here, so there is one Monaco instance;
 //  - unicodeHighlight allows zh-hant / zh-hans (full-width punctuation would get a warning box otherwise);

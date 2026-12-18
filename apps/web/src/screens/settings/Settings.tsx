@@ -22,13 +22,10 @@ import { Badge, Button, Field, IconButton, OnlineGlyph, Select, TextArea, TextIn
 import { DefaultGrantForm, GrantsForm } from './GrantsForm.tsx';
 import { CodeSection } from './CodeSection.tsx';
 import { ComputersSection } from './ComputersSection.tsx';
-import { UpdateSection } from './UpdateSection.tsx';
 import { RemoveWorkspaceSection } from './RemoveWorkspace.tsx';
 
 export type SettingsTab = 'workspace' | 'grants' | 'invites' | 'join' | 'computers' | 'account' | 'preferences';
 export const settingsTab = createStore<SettingsTab>('grants');
-/** An invite link handed to the app (smurg:// link), waiting in the join form. */
-export const pendingInvite = createStore<string | null>(null);
 
 export async function copyText(text: string): Promise<boolean> {
   try {
@@ -83,12 +80,7 @@ export function Settings({ noWorkspace = false }: { noWorkspace?: boolean }) {
         )}
         {tab === 'join' && <JoinSection />}
         {tab === 'computers' && <ComputersSection />}
-        {tab === 'account' && (
-          <>
-            <AccountSection />
-            <UpdateSection />
-          </>
-        )}
+        {tab === 'account' && <AccountSection />}
         {tab === 'preferences' && <PreferencesSection />}
       </div>
     </div>
@@ -484,19 +476,6 @@ function InvitesSection() {
               onClick={() => void copyText(invite.link).then((ok) => notify(ok ? t('common.copied') : t('common.copyFailed'), ok ? 'info' : 'error'))}
             />
           </div>
-          {invite.app_link && (
-            <>
-              <p className="field-label">{t('invite.appLinkLabel')}</p>
-              <div className="copy-row">
-                <code className="copy-text">{invite.app_link}</code>
-                <IconButton
-                  icon="copy"
-                  label={t('invite.copyAppLink')}
-                  onClick={() => void copyText(invite.app_link ?? '').then((ok) => notify(ok ? t('common.copied') : t('common.copyFailed'), ok ? 'info' : 'error'))}
-                />
-              </div>
-            </>
-          )}
           <p className="field-hint">{inviteHint(invite)}</p>
         </div>
       )}
@@ -531,8 +510,7 @@ export function JoinSection({ onJoined }: { onJoined?: () => void }) {
   const { model, machine } = useApp();
   const t = useT();
   const shownName = useStore(model.status, (s) => s?.machine_name ?? '');
-  const pending = useStore(pendingInvite);
-  const [link, setLink] = useState(pending ?? '');
+  const [link, setLink] = useState('');
   const [folder, setFolder] = useState('');
   const [machineName, setMachineName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -547,7 +525,6 @@ export function JoinSection({ onJoined }: { onJoined?: () => void }) {
     const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
     return () => clearInterval(timer);
   }, [busy]);
-  if (pending && pending !== link && link === '') setLink(pending);
   const linkOk = isInviteLink(link);
   const folderOk = folder.startsWith('/') || /^[A-Za-z]:[\\/]/.test(folder);
   const join = async (): Promise<void> => {
@@ -555,7 +532,6 @@ export function JoinSection({ onJoined }: { onJoined?: () => void }) {
     setError(null);
     try {
       await model.transport.request('join', { link: link.trim(), folder: folder.trim(), ...(machineName.trim() ? { machine_name: machineName.trim() } : {}) });
-      pendingInvite.set(null);
       notify(t('join.done'));
       await model.reload();
       onJoined?.();

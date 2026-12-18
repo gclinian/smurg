@@ -7,7 +7,7 @@
 //  - a chunk that starts beyond what is rendered means bytes are missing: the feed attaches again with
 //    `have_offset` = what is rendered (the daemon answers the missing tail, or a snapshot when it is gone).
 // Output that arrives while an attach is on its way is buffered and placed after the answer, by offset: events and
-// the attach answer may come over different channels (the Tauri shell emits events apart from command results),
+// the attach answer may come over different channels (events come apart from the answers),
 // so their order is never relied upon.
 import type { AttachView, SessionAttachResult } from '../api/generated/index.ts';
 import { fromBase64 } from '../api/base64.ts';

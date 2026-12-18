@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canType, closeAccess, conversationAccess, inviteFromDeepLink, isInviteLink, mayPrompt, roleOn, thisMachineName } from './adapters.ts';
+import { canType, closeAccess, conversationAccess, isInviteLink, mayPrompt, roleOn, thisMachineName } from './adapters.ts';
 import { API_AGENTS, API_REMOVE, API_SHARED, API_TRANSCRIPT } from './generated/limits.ts';
 import { M, members, sessions } from './mock/fixtures.ts';
 
@@ -16,13 +16,6 @@ describe('invite links', () => {
     expect(isInviteLink('javascript:alert(1)')).toBe(false);
   });
 
-  it('reads both smurg:// forms', () => {
-    expect(inviteFromDeepLink(`smurg://join?link=${encodeURIComponent(LINK)}`)).toBe(LINK);
-    expect(inviteFromDeepLink(LINK.replace('https://', 'smurg://'))).toBe(LINK);
-    expect(inviteFromDeepLink('smurg://join?link=https%3A%2F%2Fevil.example%2F')).toBeNull();
-    expect(inviteFromDeepLink(LINK)).toBeNull();
-    expect(inviteFromDeepLink('not a url')).toBeNull();
-  });
 });
 
 describe('what this person may do on a machine', () => {

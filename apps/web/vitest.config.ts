@@ -5,7 +5,7 @@ export default mergeConfig(
   viteConfig({ mode: 'test', command: 'serve' }),
   defineProject({
     test: {
-      name: '@smurg/desktop-ui',
+      name: '@smurg/web',
       environment: 'jsdom',
       setupFiles: ['./src/testing/setup.ts'],
       include: ['src/**/*.test.{ts,tsx}'],

@@ -24,15 +24,14 @@ afterEach(() => {
 });
 
 describe('settings: invites and removals (the owner’s machine)', () => {
-  it('lists the invites, shows the app link, and revokes one', async () => {
+  it('lists the invites, shows the link, and revokes one', async () => {
     const user = userEvent.setup();
     const { renderApp, mock } = await withApp();
     settingsTab.set('invites');
     renderApp(<Settings />);
     await screen.findByText('No invites.');
     await user.click(screen.getByRole('button', { name: 'Create link' }));
-    await screen.findByText('Link for the smurg app');
-    expect(screen.getByText(/^smurg:\/\/relay\.smurg\.ai\/join\//)).toBeTruthy();
+    await screen.findByText(/^https:\/\/relay\.smurg\.ai\/join\//);
     const row = await screen.findByText('1 join(s) left');
     await user.click(within(row.closest('li') as HTMLElement).getByRole('button', { name: 'Revoke' }));
     await answer(user, /^Revoke the invite/, 'Revoke');

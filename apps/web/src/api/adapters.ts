@@ -3,27 +3,6 @@
 import type { GrantView, MachineId, MachineView, MemberView, Role, SessionInfo } from './generated/index.ts';
 import { API_REMOVE, API_SHARED, API_TRANSCRIPT } from './generated/limits.ts';
 
-/**
- * GAP: the contract does not define the `smurg://` link form. Accepted here:
- *  - `smurg://join?link=<the https invite link, URL-encoded>`
- *  - `smurg://<relay host>/join/<workspace id>#k=…&s=…` (the https link with its scheme replaced)
- * Returns the https invite link the `join` op takes, or null.
- */
-export function inviteFromDeepLink(url: string): string | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== 'smurg:') return null;
-  const inner = parsed.searchParams.get('link');
-  if (inner) return isInviteLink(inner) ? inner : null;
-  const rest = url.slice('smurg://'.length);
-  const https = `https://${rest}`;
-  return isInviteLink(https) ? https : null;
-}
-
 /** `https://<relay>/join/<ws_…>#k=<fingerprint>&s=<secret>` (DESIGN.md section 4); http only for a local relay. */
 export function isInviteLink(text: string): boolean {
   let parsed: URL;

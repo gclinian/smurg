@@ -1,7 +1,6 @@
 // The window: top bar (views, drawers, connection), the sidebar tree, the main area (terminals, code mode or
 // settings) and the side drawer (inbox, mail, tasks). Keyboard shortcuts: app/shortcuts.ts.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { inviteFromDeepLink } from '../api/adapters.ts';
 import { toTransportError } from '../api/transport.ts';
 import { useT } from '../i18n/i18n.ts';
 import { dismiss, notices } from '../state/notices.ts';
@@ -12,7 +11,7 @@ import { CodeMode } from '../screens/CodeMode.tsx';
 import { InboxPanel } from '../screens/InboxPanel.tsx';
 import { MailPanel } from '../screens/MailPanel.tsx';
 import { NewSessionDialog } from '../screens/NewSessionDialog.tsx';
-import { AccountSection, JoinSection, Settings, pendingInvite, settingsTab } from '../screens/settings/Settings.tsx';
+import { AccountSection, JoinSection, Settings } from '../screens/settings/Settings.tsx';
 import { Sidebar } from '../screens/Sidebar.tsx';
 import { TasksPanel } from '../screens/TasksPanel.tsx';
 import { TerminalArea } from '../screens/TerminalArea.tsx';
@@ -23,7 +22,6 @@ import { useApp, useWeb } from './context.tsx';
 import { Home, useWebJoins } from '../web/Home.tsx';
 import { homeOpen } from '../web/home-state.ts';
 import { LinkBanner, OtherComputersCard, ViewedComputer, WaitingComputerBanner } from './Computers.tsx';
-import { DaemonBanner, UpdateBanner, useUpdateCheck } from './UpdateBanner.tsx';
 import { returnKeyboard } from '../terminal/keyboard.ts';
 import { SELECTABLE_CONTENT, suppressNativeMenu } from './context-menu.ts';
 import { matchShortcut, shortcutText } from './shortcuts.ts';
@@ -42,11 +40,9 @@ export function App() {
   const home = useStore(homeOpen);
 
   useShortcuts();
-  useDeepLinks();
   usePrunePanes();
   usePaneMemory();
   useStatusWatch();
-  useUpdateCheck();
   useEffect(() => suppressNativeMenu(document), []);
   // The window comes to the front (also right after the app started and restored its panes): the keyboard rule again.
   useEffect(() => {
@@ -88,8 +84,6 @@ export function App() {
       <TopBar />
       <div className="banners">
         <ConnectionBanner />
-        <UpdateBanner />
-        <DaemonBanner />
         <WaitingComputerBanner />
         {web && <WebJoins />}
       </div>
@@ -268,14 +262,10 @@ function DaemonPill() {
   const text =
     c.state === 'connected'
       ? t('conn.connected')
-      : c.state === 'starting_daemon'
-        ? t('conn.starting')
-        : c.state === 'connecting'
-          ? t('conn.connecting')
-          : c.state === 'no_smurg'
-            ? t('conn.noSmurg')
-            : t('conn.disconnected');
-  const hint = (c.state === 'disconnected' || c.state === 'no_smurg') && c.message ? c.message : c.state === 'connected' ? t('conn.connectedHint') : text;
+      : c.state === 'connecting'
+        ? t('conn.connecting')
+        : t('conn.disconnected');
+  const hint = c.state === 'disconnected' && c.message ? c.message : c.state === 'connected' ? t('conn.connectedHint') : text;
   return (
     <span className={cx('conn', `conn-${c.state}`)} role="status" title={hint}>
       <span className="conn-dot" aria-hidden="true" />
@@ -347,22 +337,12 @@ export function ConnectionBanner() {
       </div>
     );
   }
-  if (c.state === 'no_smurg') {
-    return (
-      <div className="banner banner-error" role="alert">
-        <span>{t('conn.bannerNoSmurg')}</span>
-        {c.message && <span className="banner-detail">{c.message}</span>}
-      </div>
-    );
-  }
   const text =
-    c.state === 'starting_daemon'
-      ? t('conn.bannerStarting')
-      : c.state === 'connecting'
-        ? t('conn.bannerConnecting')
-        : c.retry_in_ms !== undefined
-          ? t('conn.bannerRetry', { seconds: Math.max(1, Math.round(c.retry_in_ms / 1000)) })
-          : t('conn.bannerLost');
+    c.state === 'connecting'
+      ? t('conn.bannerConnecting')
+      : c.retry_in_ms !== undefined
+        ? t('conn.bannerRetry', { seconds: Math.max(1, Math.round(c.retry_in_ms / 1000)) })
+        : t('conn.bannerLost');
   return (
     <div className="banner" role="status">
       <span>{text}</span>
@@ -485,22 +465,6 @@ function useShortcuts(): void {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [model, ui]);
-}
-
-function useDeepLinks(): void {
-  const { model, ui } = useApp();
-  const t = useT();
-  useEffect(
-    () =>
-      model.transport.onDeepLink((url) => {
-        const invite = inviteFromDeepLink(url);
-        if (!invite) return;
-        pendingInvite.set(invite);
-        settingsTab.set('join');
-        ui.set((s) => ({ ...s, view: 'settings' }));
-      }),
-    [model, ui, t],
-  );
 }
 
 /**

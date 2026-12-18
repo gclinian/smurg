@@ -1,6 +1,4 @@
-// The one door to the daemon's local API (DESIGN.md sections 11 and 12). Four implementations:
-//  - TauriTransport: the desktop shell (`invoke('request')` + events); the shell adds the request id and the
-//    owner auth, so the token never enters the webview;
+// The one door to the daemon's local API (DESIGN.md sections 11 and 12). Three implementations:
 //  - WsTransport: the daemon's `--ui-bridge` WebSocket (development, tests), exactly the socket's envelope;
 //  - WebTransport (src/web/): the hosted page, a machine of its own with the core in WebAssembly;
 //  - MockTransport: an in-memory fake daemon (unit tests, `pnpm dev:mock`).
@@ -14,30 +12,13 @@ import type { ErrorCode, Event, MachineId, OpName, OpTypes, RequestId, Topic, Wo
 export type Params<O extends OpName> = OpTypes[O]['params'];
 export type Result<O extends OpName> = OpTypes[O]['result'];
 
-/** The connection to the daemon, as every transport reports it (the Tauri shell's own states included). */
+/** The connection to the daemon (the hosted page: to its own core), as every transport reports it. */
 export type ConnectionState =
   | { readonly state: 'connecting' }
-  | { readonly state: 'starting_daemon' }
   | { readonly state: 'connected' }
-  | { readonly state: 'disconnected'; readonly retry_in_ms?: number; readonly message?: string }
-  /** The Tauri shell found no `smurg` 0.8 to start (none, or only other versions such as a 0.7 on PATH). */
-  | { readonly state: 'no_smurg'; readonly message?: string; readonly rejected?: readonly { readonly path: string; readonly version: string }[] };
+  | { readonly state: 'disconnected'; readonly retry_in_ms?: number; readonly message?: string };
 
-export type TransportKind = 'tauri' | 'ws' | 'web' | 'mock';
-
-/** Whether a newer smurg release exists (the desktop shell's `check_update`). */
-export interface UpdateInfo {
-  /** This app's version. */
-  readonly current: string;
-  /** The newest release's version, when it could be read. */
-  readonly newest: string | null;
-  /** `newest` is above `current`. */
-  readonly available: boolean;
-  /** Where the newest app for this computer is downloaded (an https address). */
-  readonly download: string;
-  /** The newest release's page. */
-  readonly notes: string | null;
-}
+export type TransportKind = 'ws' | 'web' | 'mock';
 
 /** A failed request: the daemon's `{code, message}`, or the transport's own (`unavailable`, `daemon_not_running`). */
 export class TransportError extends Error {
@@ -89,12 +70,6 @@ export interface Transport {
   onEvent(listener: (event: Event) => void): Unlisten;
   connection(): ConnectionState;
   onConnection(listener: (state: ConnectionState) => void): Unlisten;
-  /** `smurg://` links handed to the app (Tauri only; the others never call it). */
-  onDeepLink(listener: (url: string) => void): Unlisten;
-  /** The desktop app's own version; null outside the app (the bridge, the mock unless a test set one). */
-  appVersion(): Promise<string | null>;
-  /** Whether a newer release exists. Only the desktop app asks; elsewhere it rejects with `unavailable`. */
-  checkUpdate(): Promise<UpdateInfo>;
   close(): void;
 }
 
@@ -120,7 +95,6 @@ export abstract class BaseTransport implements HostTransport {
   /** machine -> listeners for the lines that came back from that computer */
   private readonly viaListeners = new Map<MachineId, Set<(event: Event) => void>>();
   private readonly connectionListeners = new Set<(state: ConnectionState) => void>();
-  private readonly linkListeners = new Set<(url: string) => void>();
   private state: ConnectionState = { state: 'connecting' };
   /** workspace (or '' for all) -> topics */
   private readonly subscriptions = new Map<string, readonly Topic[]>();
@@ -163,19 +137,6 @@ export abstract class BaseTransport implements HostTransport {
     return () => this.connectionListeners.delete(listener);
   }
 
-  onDeepLink(listener: (url: string) => void): Unlisten {
-    this.linkListeners.add(listener);
-    return () => this.linkListeners.delete(listener);
-  }
-
-  async appVersion(): Promise<string | null> {
-    return null;
-  }
-
-  async checkUpdate(): Promise<UpdateInfo> {
-    throw new TransportError('unavailable', 'only the desktop app checks for new versions');
-  }
-
   /**
    * Hands an event to its listeners. One that carries `via` came from another computer of the account: only that
    * computer's listeners get it (this computer's model must never take another computer's `sessions` for its own).
@@ -190,10 +151,6 @@ export abstract class BaseTransport implements HostTransport {
         console.error('smurg: an event listener failed', error);
       }
     }
-  }
-
-  protected emitLink(url: string): void {
-    for (const listener of [...this.linkListeners]) listener(url);
   }
 
   /** Sets the state; on (re)connect the remembered subscriptions are sent again first. */

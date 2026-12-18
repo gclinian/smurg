@@ -24,7 +24,6 @@ import {
   type Transport,
   type TransportKind,
   type Unlisten,
-  type UpdateInfo,
 } from './transport.ts';
 
 export interface ViaTransportOptions {
@@ -189,18 +188,6 @@ export class ViaTransport implements Transport {
   onConnection(listener: (state: ConnectionState) => void): Unlisten {
     this.connectionListeners.add(listener);
     return () => this.connectionListeners.delete(listener);
-  }
-
-  onDeepLink(listener: (url: string) => void): Unlisten {
-    return this.base.onDeepLink(listener);
-  }
-
-  appVersion(): Promise<string | null> {
-    return this.base.appVersion();
-  }
-
-  checkUpdate(): Promise<UpdateInfo> {
-    return this.base.checkUpdate();
   }
 
   /** Stops trying, forgets the listeners and tells the local daemon to close the link (`computer.leave`). */

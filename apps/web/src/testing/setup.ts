@@ -3,7 +3,6 @@ import { cleanup } from '@testing-library/react';
 import { afterEach, beforeEach } from 'vitest';
 import { setLocale } from '../i18n/i18n.ts';
 import { notices } from '../state/notices.ts';
-import { resetUpdateState } from '../state/update.ts';
 import { pendingConfirm } from '../ui/confirm.tsx';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -23,5 +22,4 @@ afterEach(() => {
   } catch {
     // no storage in this environment
   }
-  resetUpdateState();
 });

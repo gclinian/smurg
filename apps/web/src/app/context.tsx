@@ -16,7 +16,7 @@ export interface AppServices {
   readonly ui: Store<UiState>;
   /** Switches the computer shown. */
   readonly views: ComputerViews;
-  /** Opens a web link from terminal output or a page (Tauri: copied, no opener is exposed to the webview). */
+  /** Opens a web link from terminal output or a page (a new tab). */
   readonly openLink: (url: string) => void;
 }
 

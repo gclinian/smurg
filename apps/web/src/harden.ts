@@ -6,7 +6,7 @@
  * would inherit it (prototype pollution). A frozen `Object.prototype` cannot be changed, so that class of mistake
  * cannot be used.
  *
- * Why not a plain `Object.freeze(Object.prototype)` (which is what Tauri's `freezePrototype` setting does): in
+ * Why not a plain `Object.freeze(Object.prototype)`: in
  * JavaScript, assigning `x.toString = f` to an object that only INHERITS `toString` fails when the inherited property
  * is read-only, and a frozen prototype makes all of its properties read-only. xterm.js and Monaco both make such
  * assignments, and with the plain freeze they throw while starting.

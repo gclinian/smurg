@@ -11,15 +11,12 @@ afterEach(() => {
 });
 
 describe('opening an address in the browser', () => {
-  it('in the desktop app through the shell’s open_url command, elsewhere with window.open; only web addresses', async () => {
-    const invoke = vi.fn(async () => null);
-    await openUrl('https://relay.smurg.ai/device', { tauri: true, invoke });
-    expect(invoke).toHaveBeenCalledWith('open_url', { url: 'https://relay.smurg.ai/device' });
+  it('with window.open; only web addresses', async () => {
     const open = vi.fn();
-    await openUrl('https://relay.smurg.ai/device', { tauri: false, open });
+    await openUrl('https://relay.smurg.ai/device', { open });
     expect(open).toHaveBeenCalledWith('https://relay.smurg.ai/device');
-    await expect(openUrl('file:///etc/passwd', { tauri: true, invoke })).rejects.toThrow();
-    expect(invoke).toHaveBeenCalledTimes(1);
+    await expect(openUrl('file:///etc/passwd', { open })).rejects.toThrow();
+    expect(open).toHaveBeenCalledTimes(1);
     expect(isWebAddress('javascript:alert(1)')).toBe(false);
   });
 });
