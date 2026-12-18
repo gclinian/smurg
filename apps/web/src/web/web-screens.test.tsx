@@ -9,7 +9,8 @@ import { App } from '../app/App.tsx';
 import { WORKSPACE } from '../api/mock/fixtures.ts';
 import { withApp } from '../testing/render.tsx';
 import { Home } from './Home.tsx';
-import { homeOpen, pendingJoin } from './home-state.ts';
+import { agentPrompt, promptText } from './create-steps.ts';
+import { hadWorkspaces, homeOpen, pendingJoin } from './home-state.ts';
 import { Login } from './Login.tsx';
 
 afterEach(() => {
@@ -17,6 +18,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   pendingJoin.set(null);
   homeOpen.set(false);
+  localStorage.removeItem('smurg.home.workspaces');
   window.history.replaceState(null, '', '/');
 });
 
@@ -84,8 +86,88 @@ describe('the home of the hosted page', () => {
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
     const { renderApp } = await withApp(new MockTransport({ empty: true, web: true }));
     renderApp(<Home />);
-    await user.click(screen.getByRole('button', { name: 'Copy: smurg login' }));
-    expect(writeText).toHaveBeenCalledWith('smurg login');
+    const computers = screen.getByText('Your computers').closest('details') as HTMLElement;
+    await user.click(within(computers).getByRole('button', { name: 'Copy: smurg setup' }));
+    expect(writeText).toHaveBeenCalledWith('smurg setup');
+  });
+});
+
+describe('create a workspace, at the top of the home', () => {
+  const head = (): HTMLElement => screen.getByRole('button', { name: /^Create a workspace/ });
+
+  it('a browser that never listed a workspace sees the steps: one prompt for the agent, copied whole', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    const mock = new MockTransport({ empty: true, web: true });
+    mock.computers.clear();
+    const { renderApp } = await withApp(mock);
+    renderApp(<Home />);
+    expect(head().getAttribute('aria-expanded')).toBe('true');
+    // It is the first block of the page, before joining one.
+    const blocks = [...document.querySelectorAll('.home > section')].map((s) => s.getAttribute('aria-labelledby'));
+    expect(blocks.slice(0, 2)).toEqual(['home-create-title', 'home-join-title']);
+    // Without a computer of the account there is nowhere for the page to make one itself.
+    expect(screen.getAllByRole('radio', { name: /agent|terminal|computer/ }).map((r) => r.closest('label')?.textContent)).toEqual(['Ask your agent', 'In a terminal']);
+    await user.click(screen.getByRole('button', { name: 'Copy prompt' }));
+    expect(writeText).toHaveBeenLastCalledWith(promptText(agentPrompt('unix')));
+    await user.click(screen.getByRole('radio', { name: 'Windows' }));
+    await user.click(screen.getByRole('button', { name: 'Copy prompt' }));
+    expect(writeText).toHaveBeenLastCalledWith(promptText(agentPrompt('windows')));
+  });
+
+  it('the commands for a terminal are four lines, each copied by itself, for the system chosen', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    const { renderApp } = await withApp(new MockTransport({ empty: true, web: true }));
+    renderApp(<Home />);
+    await user.click(screen.getByRole('radio', { name: 'In a terminal' }));
+    const block = head().closest('section') as HTMLElement;
+    const lines = (): (string | null)[] => [...block.querySelectorAll('.command-text')].map((c) => c.textContent);
+    expect(lines()).toEqual(['curl -fsSL https://smurg.ai/install.sh | sh', 'smurg setup', 'smurg workspace create .', 'smurg code']);
+    await user.click(within(block).getByRole('radio', { name: 'Windows' }));
+    expect(lines()[0]).toBe('irm https://smurg.ai/install.ps1 | iex');
+    await user.click(within(block).getByRole('button', { name: 'Copy: smurg workspace create .' }));
+    expect(writeText).toHaveBeenLastCalledWith('smurg workspace create .');
+  });
+
+  it('is folded to one line when the account has workspaces, and remembers that for the next visit', async () => {
+    const user = userEvent.setup();
+    const { renderWindow } = await withApp(twoComputers());
+    homeOpen.set(true);
+    renderWindow(<Home />);
+    await waitFor(() => expect(head().getAttribute('aria-expanded')).toBe('false'));
+    expect(screen.queryByRole('radio', { name: 'Ask your agent' })).toBeNull();
+    expect(hadWorkspaces()).toBe(true);
+    await user.click(head());
+    expect(head().getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('radio', { name: 'Ask your agent' })).toBeTruthy();
+  });
+
+  it('on a connected computer the page makes the workspace there and opens it', async () => {
+    const user = userEvent.setup();
+    const host = twoComputers();
+    const { renderWindow, views } = await withApp(host);
+    homeOpen.set(true);
+    renderWindow(<Home />);
+    await user.click(head());
+    await user.click(screen.getByRole('radio', { name: 'On a connected computer' }));
+    // Only the computers that let the page in now: new-mini waits for approval.
+    const computer = screen.getByRole('combobox', { name: 'Computer' }) as HTMLSelectElement;
+    expect([...computer.options].map((o) => o.textContent)).toEqual(['ian-server', 'ian-studio']);
+    const create = screen.getByRole('button', { name: 'Create workspace' }) as HTMLButtonElement;
+    expect(create.disabled).toBe(true);
+    await user.type(screen.getByRole('textbox', { name: 'Project folder on that computer' }), 'src/shop');
+    expect(screen.getByText('Give the full path, starting with /.')).toBeTruthy();
+    expect(create.disabled).toBe(true);
+    await user.clear(screen.getByRole('textbox', { name: 'Project folder on that computer' }));
+    await user.type(screen.getByRole('textbox', { name: 'Project folder on that computer' }), '/srv/shop');
+    await user.selectOptions(computer, 'e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0');
+    await user.click(create);
+    await waitFor(() => expect(views.current.get().machine).toBe('e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0'));
+    expect(host.log.filter((l) => l.op === 'workspace.create')).toEqual([{ op: 'workspace.create', params: { folder: '/srv/shop' }, via: 'e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0' }]);
+    expect(homeOpen.get()).toBe(false);
   });
 });
 
@@ -142,7 +224,9 @@ describe('the home lists workspaces, not computers', () => {
     const { renderApp } = await withApp(new MockTransport({ empty: true, web: true }));
     renderApp(<Home />);
     expect(screen.getByText(/No workspace yet/)).toBeTruthy();
-    expect((screen.getByText('Your computers').closest('details') as HTMLDetailsElement).open).toBe(true);
+    // The steps are in "Create a workspace" above, open; the computers stay folded.
+    expect(screen.getByRole('button', { name: /^Create a workspace/ }).getAttribute('aria-expanded')).toBe('true');
+    expect((screen.getByText('Your computers').closest('details') as HTMLDetailsElement).open).toBe(false);
   });
 });
 

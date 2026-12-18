@@ -1443,6 +1443,13 @@ your own computers, without a code.
   (`apps/desktop/ui/src/web/`) does its sockets, requests and storage and is the interface's third `Transport`.
 - **What is kept in the browser** (`localStorage`): the key, the rosters of the joined workspaces, the waiting joins.
   The login is the relay's `HttpOnly` cookie, which the page's script cannot read. Logging out forgets all of it.
+- **Creating a workspace** stays a computer's act: a workspace is a folder on a computer, and a browser has
+  neither. The home's first block, "Create a workspace", therefore hands over text: one prompt for a coding agent
+  (install, `smurg setup` until `ready: yes`, a workspace in this folder, its code) or the same as four commands,
+  per system (`web/create-steps.ts`). With a computer of the account that lets the page in, a third way sends
+  `workspace.create` to that computer (`via`) with a folder's full path. The block is open for an account without
+  a workspace and folded otherwise; a browser remembers that it listed one (`smurg.home.workspaces`), so the block
+  does not open and close again while the computers arrive.
 - **One tab.** A machine has one socket per room, so a newer tab takes over and the older says "smurg is open in
   another tab".
 - **What is left out:** a project folder of one's own, tasks and agents on "this computer", the app's update check.

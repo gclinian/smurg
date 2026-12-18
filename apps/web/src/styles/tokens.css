@@ -79,6 +79,13 @@
   --kind-codex: #4453e6;
   --kind-antigravity: #0b8a7f;
   --kind-own: #7440e0;
+  /* what is copied to a terminal or an agent: a dark block in both looks */
+  --code-bg: #121217;
+  --code-line: #121217;
+  --code-text: #f4f4f5;
+  --code-accent: #f7b84b;
+  --code-btn: #2a2a31;
+  --code-btn-hover: #3a3a43;
   --shadow-sm: 0 1px 2px rgb(17 17 19 / 0.06);
   --shadow: 0 12px 32px rgb(17 17 19 / 0.14), 0 2px 6px rgb(17 17 19 / 0.08);
   color-scheme: light;
@@ -131,6 +138,12 @@
     --kind-codex: #8ea2ff;
     --kind-antigravity: #5eead4;
     --kind-own: #c4b5fd;
+    --code-bg: #050507;
+    --code-line: #26262b;
+    --code-text: #f4f4f5;
+    --code-accent: #f7b84b;
+    --code-btn: #26262b;
+    --code-btn-hover: #34343b;
     --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
     --shadow: 0 14px 36px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.4);
     color-scheme: dark;
@@ -183,6 +196,12 @@
   --kind-codex: #8ea2ff;
   --kind-antigravity: #5eead4;
   --kind-own: #c4b5fd;
+  --code-bg: #050507;
+  --code-line: #26262b;
+  --code-text: #f4f4f5;
+  --code-accent: #f7b84b;
+  --code-btn: #26262b;
+  --code-btn-hover: #34343b;
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
   --shadow: 0 14px 36px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.4);
   color-scheme: dark;

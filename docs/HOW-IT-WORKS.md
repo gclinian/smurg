@@ -408,8 +408,11 @@ or out.
 [web.smurg.ai](https://web.smurg.ai) is smurg's window: the page this document calls "the page". (Up to 0.10.0
 there was also a desktop app with the same interface; 0.11.0 removed it.) After the login its home page lists your
 workspaces: those of the computers of your account that are online and those this browser joined, each one once,
-with the computers of yours that are in it. It has one field for a workspace's code, and your computers are listed
-below the workspaces. What you open there shows its sessions, terminals and conversations; **Code** at the right
+with the computers of yours that are in it. At its top, **Create a workspace** gives what to copy: one prompt for
+your coding agent, or the commands for a terminal (install, `smurg setup`, `smurg workspace create .`,
+`smurg code`), for macOS and Linux or for Windows; with a computer of yours online, the page can also make the
+workspace there itself, from a folder's path. It is folded to one line once you have a workspace. Below it is one
+field for a workspace's code, and your computers are listed below the workspaces. What you open there shows its sessions, terminals and conversations; **Code** at the right
 end of the top bar shows the files and the next press goes back; **Home** at the top left leads back to the list.
 A workspace that several computers of yours are in opens through the first of them: the page then shows that
 computer's inbox, mail and tasks, and the top bar lets you choose another.

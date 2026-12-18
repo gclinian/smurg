@@ -65,6 +65,16 @@ Verified
   (real daemons, the dev relay, Chrome), and looked at in headless Chrome with the mock, light and dark. Not
   looked at: with a real account, in Chinese at every width, Firefox, Safari, a phone. The pictures on smurg.ai
   still show the look of 0.11.0.
+- "Create a workspace" on the page's home (2026-12-18): the first block of the home gives one prompt for a coding
+  agent, or four commands for a terminal, for macOS and Linux or for Windows, each with a copy button; with a
+  computer of the account online the page also makes the workspace there from a folder's path. Folded to one line
+  for an account that has a workspace. Verified by the interface's unit tests and the end-to-end tests, and once
+  by hand on Linux with the real Claude Code (2.1.352) in a home of its own against the dev relay: the prompt
+  pasted as the page gives it, the released 0.11.0 installed from smurg.ai with `smurg` not on PATH, the login
+  link allowed in a browser, the workspace made and its code told, `ready: yes` after `/reload-plugins`; the
+  workspace appeared on the open home by itself, and the form made a second workspace on that 0.11.0 computer and
+  said so when the folder did not exist. Not tried: the Windows prompt and commands with any agent, the prompt
+  with Codex or Antigravity or a smaller model, macOS, the real relay and a real account.
 - What 0.10.0 adds: the hosted page web.smurg.ai and workspace codes (`docs/design/v0.8.0/DESIGN.md`, sections 4 and
   12a). Verified by automated tests on Linux with the dev relay and its dev login. In the Rust workspace, the page's
   core as a native program against real daemons: a code, the owner's approval, a shell on the owner's computer, the

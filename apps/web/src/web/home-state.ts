@@ -25,3 +25,26 @@ export function backFromSettings(): void {
 export function forgetSettingsOrigin(): void {
   settingsOverHome = false;
 }
+
+const HAD_WORKSPACES_KEY = 'smurg.home.workspaces';
+
+/**
+ * This browser has listed a workspace on the home page before: "Create a workspace" then starts folded. (The
+ * account's computers, and with them their workspaces, come in a moment after the page: without this the block
+ * would open and fold again on every visit.)
+ */
+export function hadWorkspaces(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(HAD_WORKSPACES_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function rememberWorkspaces(): void {
+  try {
+    globalThis.localStorage?.setItem(HAD_WORKSPACES_KEY, '1');
+  } catch {
+    // storage unavailable: the block opens on each visit until a workspace is listed
+  }
+}

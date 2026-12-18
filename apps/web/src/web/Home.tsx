@@ -1,6 +1,6 @@
-// The hosted page's home: type a workspace's code, see whose owner is being asked, open a workspace (each one once,
-// however many computers of the account are in it: web/workspaces.ts), and the account's computers with the way to
-// connect another.
+// The hosted page's home: how to create a workspace (web/CreateWorkspace.tsx), type a workspace's code and see whose
+// owner is being asked, open a workspace (each one once, however many computers of the account are in it:
+// web/workspaces.ts), and the account's computers with the way to connect another.
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { ComputerView, JoinPending, WorkspaceId } from '../api/generated/index.ts';
 import { explainError } from '../api/refusals.ts';
@@ -14,7 +14,10 @@ import { notify } from '../state/notices.ts';
 import { useStore } from '../state/store.ts';
 import { hueClass, initialOf } from '../ui/hue.ts';
 import { Icon } from '../ui/icons.tsx';
-import { Button, Field, IconButton, OnlineGlyph, TextInput, cx, useInterval } from '../ui/kit.tsx';
+import { Button, Field, OnlineGlyph, TextInput, cx, useInterval } from '../ui/kit.tsx';
+import { Command } from './Command.tsx';
+import { CreateWorkspace } from './CreateWorkspace.tsx';
+import { INSTALL, TERMINAL, guessOs, type Os } from './create-steps.ts';
 import { homeOpen, pendingJoin } from './home-state.ts';
 import { homeWorkspaces } from './workspaces.ts';
 
@@ -59,23 +62,6 @@ export function useWebJoins(): void {
   }, [ready, asked]);
 }
 
-/** A line of a terminal to run on a computer, with the button that copies it. */
-function Command({ text }: { text: string }) {
-  const t = useT();
-  const copy = (): void => {
-    navigator.clipboard.writeText(text).then(
-      () => notify(t('common.copied')),
-      () => notify(t('common.copyFailed'), 'error'),
-    );
-  };
-  return (
-    <div className="command">
-      <code className="command-text">{text}</code>
-      <IconButton icon="copy" label={t('web.copyCommand', { command: text })} onClick={copy} />
-    </div>
-  );
-}
-
 export function Home() {
   const { local } = useApp();
   const t = useT();
@@ -113,12 +99,16 @@ export function Home() {
   };
   const joins = status?.joins ?? NO_JOINS;
   const name = status?.account?.name ?? '';
+  // The system of the computer that gets smurg: one choice for every line of the page that depends on it.
+  const [os, setOs] = useState<Os>(guessOs);
   return (
     <div className="home">
       <header className="page-head">
         <h1>{name ? t('web.homeTitle', { name }) : t('web.homeTitleNoName')}</h1>
         <p className="page-lead">{t('web.homeLead')}</p>
       </header>
+
+      {status !== null && <CreateWorkspace hasWorkspaces={list.length > 0} os={os} onOs={setOs} />}
 
       <section className="home-join" aria-labelledby="home-join-title">
         <div className="home-join-text">
@@ -128,8 +118,10 @@ export function Home() {
         <form className="home-code" onSubmit={(e) => void join(e)}>
           <Field label={t('web.codeLabel')} hint={asked !== null && typed === null ? t('web.codeFromLink') : t('web.codeHint')} error={error}>
             {(id, d) => (
+              // The keyboard starts in the field only when a link brought a code: otherwise the page would open
+              // scrolled down to it, past "Create a workspace".
               <div className="home-code-row">
-                <TextInput id={id} aria-describedby={d} className="home-code-input" value={code} placeholder="ABCD-EFGH" autoFocus autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} />
+                <TextInput id={id} aria-describedby={d} className="home-code-input" value={code} placeholder="ABCD-EFGH" autoFocus={asked !== null} autoComplete="off" spellCheck={false} onChange={(e) => setTyped(e.target.value)} />
                 <Button variant="primary" size="lg" type="submit" disabled={busy || code.trim() === ''}>
                   {busy ? t('join.joining') : t('web.codeSubmit')}
                 </Button>
@@ -207,7 +199,7 @@ export function Home() {
         )}
       </section>
 
-      <details className="home-connect" open={computers.length === 0 || list.length === 0 || undefined}>
+      <details className="home-connect">
         <summary>
           <span className="home-connect-title">{t('web.computersTitle')}</span>
           <span className="home-connect-lead">{computers.length === 0 ? t('web.connectLead') : t('web.computersLead', { n: computers.length })}</span>
@@ -242,18 +234,14 @@ export function Home() {
         <ol className="steps">
           <li>
             <span className="step-text">{t('web.connectInstall')}</span>
-            <Command text="curl -fsSL https://smurg.ai/install.sh | sh" />
+            <Command text={INSTALL[os]} />
           </li>
           <li>
-            <span className="step-text">{t('web.connectLogin')}</span>
-            <Command text="smurg login" />
-          </li>
-          <li>
-            <span className="step-text">{t('web.connectCreate')}</span>
-            <Command text="smurg workspace create ." />
+            <span className="step-text">{t('web.connectSetup')}</span>
+            <Command text={TERMINAL.setup} />
           </li>
         </ol>
-        <p className="field-hint">{t('web.connectCode')}</p>
+        <p className="field-hint">{t('web.connectThen')}</p>
       </details>
     </div>
   );

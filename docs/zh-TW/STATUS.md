@@ -47,6 +47,13 @@ https://web.smurg.ai 。下面提到桌面 app、它的視窗、它的安裝檔�
   各有自己的顏色（八種之一，由 id 決定）。用介面的單元測試對著模擬的 daemon 驗證，也用 Linux 上的端對端測試驗證（真的 daemon、
   開發用 relay、Chrome），並在 headless Chrome 裡用模擬資料看過淺色和深色。沒有看過：真的帳號、中文在每一種寬度、Firefox、
   Safari、手機。smurg.ai 上的圖片仍然是 0.11.0 的外觀。
+- 網頁首頁的「建立工作區」（2026-12-18）：首頁的第一塊提供給 coding agent 的一段 prompt，或是在終端機打的四行指令，
+  分 macOS / Linux 和 Windows，每一段都有複製按鈕；帳號裡有電腦在線上時，網頁也可以用資料夾路徑直接在那台電腦上建立工作區。
+  帳號已經有工作區時收成一行。用介面的單元測試和端對端測試驗證，並在 Linux 上用真的 Claude Code（2.1.352）手動跑過一次
+  （獨立的家目錄、開發用 relay）：照網頁給的 prompt 貼上，從 smurg.ai 裝了已發佈的 0.11.0（`smurg` 不在 PATH 上），
+  在瀏覽器同意登入連結，建立工作區並回報代碼，`/reload-plugins` 之後 `ready: yes`；工作區自己出現在開著的首頁上，
+  表單在那台 0.11.0 的電腦上建了第二個工作區，資料夾不存在時也會說明。沒有試過：Windows 的 prompt 和指令、
+  Codex、Antigravity 或較小的模型、macOS、真的 relay 和真的帳號。
 - 0.10.0 新增的部分：網頁版 web.smurg.ai 和工作區代碼（`docs/design/v0.8.0/DESIGN.md` 第 4 節和第 12a 節）。在 Linux 上用自動測試
   驗證，使用開發用 relay 和它的開發登入。Rust workspace 裡，把頁面的核心當成原生程式，對真的 daemon 測試：代碼、擁有者核准、在擁有者
   電腦上的 shell、重新載入頁面、第二個分頁接手、離開；被拒絕的人；邀請連結；被移除的成員；擁有者的電腦設成 `--own-computers ask` 時
