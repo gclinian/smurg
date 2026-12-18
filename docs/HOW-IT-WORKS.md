@@ -119,7 +119,10 @@ conversation, [below](#a-claude-code-you-started-yourself)). The **status** of a
 | `exited` | the program ended |
 
 Only the status, the title, the folder, the branch and the terminal size leave the machine. Teammates who watch a
-terminal see its output; their own terminal is scaled, they never resize it.
+terminal see its output; their own terminal is scaled, they never resize it. A terminal has one size. On your own
+computer the window you use sets it: when you have the page open in a second browser (or `smurg attach` in a
+terminal), the other one shows the terminal at that size, scaled, and takes the size when you type or click in it,
+or press "Fit to this window".
 
 `smurg session close <session>` (or End on the page) ends a session; `<machine>/<session>` names one on another
 computer, where you need the role `agent`. An ended session stays in the list, with its last screen, until you

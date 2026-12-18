@@ -46,6 +46,16 @@ Verified
   Chrome with the mock, in English and Chinese, 1440, 820 and 390 pixels wide, light and dark. Not tried: a real
   account with two computers in one workspace (the tests' second computer is the mock's). The pictures on smurg.ai
   still show the top bar of 0.11.0.
+- The page's terminals keep to the terminal's real size (2026-12-18). In 0.11.0 a terminal of one's own computer kept
+  the size its own window had asked for: with the page open in a second browser of the same account (or `smurg
+  attach`), each set the size and the other drew the program's output for another size, so the list Claude Code opens
+  when a `/` is typed landed all over the screen; and an attach answer that crossed the pane's own request (through
+  the relay) left the view at the old size. Now every view renders at the size the computer announces, only the
+  window in use asks for a size, and a view whose size changed takes a fresh snapshot. Verified by unit tests of the
+  rules (`terminal-sizing.test.ts`, the crossed answer among them), and on Linux with real daemons, the dev relay,
+  Chrome and the real Claude Code 2.1.352: two browsers of one account on one session, each in turn typing `/sk`,
+  and a second person's page watching the same session. Not tried: the crossed answer through the real relay (only
+  its unit test), `smurg attach` next to the page, Codex and Antigravity.
 - What 0.10.0 adds: the hosted page web.smurg.ai and workspace codes (`docs/design/v0.8.0/DESIGN.md`, sections 4 and
   12a). Verified by automated tests on Linux with the dev relay and its dev login. In the Rust workspace, the page's
   core as a native program against real daemons: a code, the owner's approval, a shell on the owner's computer, the

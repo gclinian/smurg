@@ -790,6 +790,25 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* This computer's terminal has the size another window set: one press gives it this pane's. */
+.pane-fit {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pane-fit:hover {
+  color: var(--text);
+  border-color: var(--text-3);
+}
+
 .pane-actions {
   display: flex;
   margin-left: auto;

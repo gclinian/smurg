@@ -1,8 +1,10 @@
 // How big a terminal is and how it fits its pane (pure; the idea of the legacy web app's terminal-fit.ts).
-//  - A session on THIS machine: the PTY follows the pane (columns and rows that fit), never below a floor the
-//    program needs (CLAUDE_FLOOR below; a shell re-flows, so only the daemon's clamp). Below the floor the PTY keeps
-//    the floor and the terminal is scaled down to fit instead; the other dimension is then counted in scaled cells,
-//    so the scaled terminal fills the pane (0.8.1 counted rows at scale 1: a pane scaled to 0.6 stayed 40% empty).
+//  - A session on THIS machine: the PTY follows the pane it is used in (columns and rows that fit; when another
+//    window of the person set the size, this one renders at that size like a remote one: terminal-sizing.ts),
+//    never below a floor the program needs (CLAUDE_FLOOR below; a shell re-flows, so only the daemon's clamp).
+//    Below the floor the PTY keeps the floor and the terminal is scaled down to fit instead; the other dimension
+//    is then counted in scaled cells, so the scaled terminal fills the pane (0.8.1 counted rows at scale 1: a pane
+//    scaled to 0.6 stayed 40% empty).
 //  - A session on another machine: the PTY size is the owner's; the terminal renders at that size and is scaled
 //    to fit the pane (never above 1.25x, so a small remote terminal does not turn into a poster).
 import type { SessionKind } from '../api/generated/index.ts';

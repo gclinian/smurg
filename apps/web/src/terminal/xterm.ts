@@ -3,8 +3,8 @@
 // What a view must do:
 //  - never answer terminal queries: the daemon's own vt100 screen is the terminal the program talks to; a view that
 //    answered DA/DSR/DECRQM/… would type the answers into the session (and every viewer would);
-//  - render at the PTY size the daemon reports; only this machine's own view changes the PTY size
-//    (session.resize), everyone else scales the rendered terminal to fit (TerminalPane);
+//  - render at the PTY size the daemon reports; only this machine's own view asks for a PTY size
+//    (session.resize), and every view scales the rendered terminal to fit (TerminalPane, TerminalSizing);
 //  - apply a snapshot in stream order: reset and resize inside a write callback, then the bytes.
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
