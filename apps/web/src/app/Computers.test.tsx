@@ -22,7 +22,7 @@ const fast = { via: (host: ConstructorParameters<typeof ViaTransport>[0], machin
 
 afterEach(() => {
   laterComputers.set(new Set());
-  settingsTab.set('grants');
+  settingsTab.set('account');
 });
 
 /** This computer with the demo workspace (or none), ian-server with `infra` (or none), ian-desktop offline, new-mini waiting. */

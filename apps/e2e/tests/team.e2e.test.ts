@@ -56,16 +56,21 @@ const gone = async (l: Locator, what: string, timeoutMs = 30_000): Promise<void>
   await until(what, async () => (await l.count()) === 0 || !(await l.first().isVisible()), timeoutMs);
 };
 
-// Code and Settings are toggles at the end of the top bar; the terminals are what shows when neither is on.
-const view = async (page: Page, name: 'Terminals' | 'Code' | 'Settings'): Promise<void> => {
-  const button = { Code: page.locator('.topbar button.view-code'), Settings: page.locator('.topbar button.view-settings') };
-  const on = async (which: 'Code' | 'Settings'): Promise<boolean> => (await button[which].getAttribute('aria-pressed')) === 'true';
+// Code and Settings are toggles at the end of the top bar, the workspace's own settings one beside its name in the
+// sidebar; the terminals are what shows when none is on.
+type Toggle = 'Code' | 'Settings' | 'Workspace';
+const view = async (page: Page, name: 'Terminals' | Toggle): Promise<void> => {
+  const button = { Code: page.locator('.topbar button.view-code'), Settings: page.locator('.topbar button.view-settings'), Workspace: page.locator('.sidebar button.ws-settings') };
+  const on = async (which: Toggle): Promise<boolean> => (await button[which].count()) > 0 && (await button[which].getAttribute('aria-pressed')) === 'true';
   if (name !== 'Terminals') {
+    // The person's own Settings have no sidebar: they close first when the workspace's are asked for.
+    if (name === 'Workspace' && (await on('Settings'))) await button.Settings.click();
     if (!(await on(name))) await button[name].click();
     return;
   }
-  // Settings close to what they were opened over, which may be code mode.
+  // Both settings close to what they were opened over, which may be code mode.
   if (await on('Settings')) await button.Settings.click();
+  if (await on('Workspace')) await button.Workspace.click();
   if (await on('Code')) await button.Code.click();
 };
 const drawer = async (page: Page, name: 'Inbox' | 'Mail' | 'Tasks'): Promise<void> => {
@@ -117,7 +122,7 @@ const activeEditor = (page: Page): Locator => page.locator('.code-editor-slot:no
 const editorText = async (page: Page): Promise<string> => (await activeEditor(page).locator('.editor .view-lines').innerText()).replace(/ /g, ' ');
 
 async function setGrantInUi(page: Page, member: string, role: 'Viewer' | 'Editor' | 'Agent'): Promise<void> {
-  await view(page, 'Settings');
+  await view(page, 'Workspace');
   await settingsTab(page, 'People on this computer');
   const item = page.locator('li.member', { has: page.locator('.member-name', { hasText: member }) });
   if ((await item.locator('form.grant').count()) === 0) await item.locator('button.member-row').click();
@@ -138,7 +143,7 @@ describe('the interface against two real daemons', () => {
       await A.getByRole('button', { name: 'Create workspace' }).click();
       await visible(A.locator('.ws-name', { hasText: 'demo' }), 'the workspace in A’s sidebar');
       // An invite from the Settings, listed there.
-      await view(A, 'Settings');
+      await view(A, 'Workspace');
       await settingsTab(A, 'Invites');
       await A.getByRole('button', { name: 'Create link' }).click();
       const linkBox = A.locator('.invite-result code.copy-text').first();
@@ -360,7 +365,7 @@ describe('the interface against two real daemons', () => {
       await visible(task.filter({ hasText: 'Done' }), 'the always-allowed task done on B', 45_000);
       await closeDrawer(A);
       await closeDrawer(B);
-      await view(A, 'Settings');
+      await view(A, 'Workspace');
       await settingsTab(A, 'People on this computer');
       const row = A.locator('li.member', { has: A.locator('.member-name', { hasText: BO.name }) }).locator('button.member-row');
       await visible(row.filter({ hasText: 'Let it through' }), 'Bo’s row says Let it through');
@@ -368,7 +373,7 @@ describe('the interface against two real daemons', () => {
 
   it('the default: Bo follows the default again, A sets it to Ask me in Settings, and Bo’s next mail waits in A’s inbox', () =>
     step(async () => {
-      await view(A, 'Settings');
+      await view(A, 'Workspace');
       await settingsTab(A, 'People on this computer');
       const bo = A.locator('li.member', { has: A.locator('.member-name', { hasText: BO.name }) });
       if ((await bo.locator('form.grant').count()) === 0) await bo.locator('button.member-row').click();
@@ -475,7 +480,7 @@ describe('the interface against two real daemons', () => {
       const cId = (await third.daemon.json<{ machine_id: string }>(['status'])).machine_id;
       await visible(C.getByRole('heading', { name: 'Welcome to smurg' }), 'the onboarding screen on C');
       // A fresh invite.
-      await view(A, 'Settings');
+      await view(A, 'Workspace');
       await settingsTab(A, 'Invites');
       await A.getByRole('button', { name: 'Create link' }).click();
       const linkBox = A.locator('.invite-result code.copy-text').first();
@@ -607,7 +612,7 @@ describe('the interface against two real daemons', () => {
       // The workspace still works: the members, the machines, the invites list (empty now).
       for (const person of [ANN, BO]) await visible(A.locator('.tree-member-name', { hasText: person.name }), `${person.name} in A’s tree`);
       await visible(machineRow(A, B_NAME).locator('.online-on'), 'B online in A’s tree', 60_000);
-      await view(A, 'Settings');
+      await view(A, 'Workspace');
       await settingsTab(A, 'Invites');
       await visible(A.getByText('No invites.'), 'the invites start empty');
       await banner.getByRole('button', { name: 'Dismiss' }).click();

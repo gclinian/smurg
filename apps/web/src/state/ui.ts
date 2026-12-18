@@ -8,7 +8,17 @@ export interface PaneRef {
   readonly session: SessionId;
 }
 
-export type MainView = 'terminals' | 'code' | 'settings';
+/**
+ * `settings`: the person's own settings (account, computers, language and look), a page of its own with no workspace
+ * around it. `workspace`: the settings of the workspace on screen, beside its sidebar.
+ */
+export type MainView = 'terminals' | 'code' | 'settings' | 'workspace';
+/** The views that are opened over the terminals or code mode, and closed back to them. */
+export type OverView = 'settings' | 'workspace';
+
+export function isOverView(view: MainView): view is OverView {
+  return view === 'settings' || view === 'workspace';
+}
 export type Drawer = 'inbox' | 'mail' | 'tasks' | null;
 
 export interface UiState {
@@ -18,8 +28,8 @@ export interface UiState {
   /** The session the sidebar highlights and the mail drawer shows. */
   readonly selected: PaneRef | null;
   readonly view: MainView;
-  /** The view Settings was opened over: closing Settings goes back to it. */
-  readonly under: Exclude<MainView, 'settings'>;
+  /** The view Settings (or the workspace's settings) was opened over: closing them goes back to it. */
+  readonly under: Exclude<MainView, OverView>;
   readonly drawer: Drawer;
   /** The machine code mode shows (this machine when null). */
   readonly codeMachine: MachineId | null;
@@ -119,12 +129,13 @@ export function toggleDrawer(state: UiState, drawer: Exclude<Drawer, null>): UiS
 }
 
 /**
- * The top bar's Code and Settings buttons: a press shows the view, the next press goes back to where the person was
- * (from code to the terminals; from Settings to the view it was opened over).
+ * The top bar's Code and Settings buttons and the sidebar's workspace settings: a press shows the view, the next
+ * press goes back to where the person was (from code to the terminals; from either settings to the view they were
+ * opened over).
  */
 export function toggleView(state: UiState, view: Exclude<MainView, 'terminals'>): UiState {
-  if (state.view === view) return { ...state, view: view === 'settings' ? state.under : 'terminals' };
-  return { ...state, view, under: state.view === 'settings' ? state.under : view === 'settings' ? state.view : state.under };
+  if (state.view === view) return { ...state, view: isOverView(view) ? state.under : 'terminals' };
+  return { ...state, view, under: isOverView(state.view) ? state.under : isOverView(view) ? state.view : state.under };
 }
 
 export function createUiStore() {

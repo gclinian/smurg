@@ -112,7 +112,7 @@ describe('the hosted page', () => {
     await shot(ann, '2-home-owner');
     await team.click();
     await ann.locator('.sidebar-new:enabled').waitFor();
-    await ann.getByRole('button', { name: 'Settings' }).click();
+    await ann.getByRole('button', { name: 'Workspace settings' }).click();
     await ann.getByRole('button', { name: 'Invites' }).click();
     const code = ann.locator('.code-section .login-code-value');
     await code.waitFor();
@@ -152,8 +152,8 @@ describe('the hosted page', () => {
     await bo.keyboard.type('echo web-$((40+2))-bo\n');
     await screenHas(bo, 'web-42-bo');
 
-    // Ann watches the same terminal: the second press of Settings shows the terminals again.
-    await ann.getByRole('button', { name: 'Settings' }).click();
+    // Ann watches the same terminal: the second press of the workspace's settings shows the terminals again.
+    await ann.getByRole('button', { name: 'Workspace settings' }).click();
     await ann.locator('button.tree-session').first().click();
     await screenHas(ann, 'web-42-bo');
     await shot(bo, '6-bo-terminal');

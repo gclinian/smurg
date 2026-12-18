@@ -56,6 +56,15 @@ Verified
   Chrome and the real Claude Code 2.1.352: two browsers of one account on one session, each in turn typing `/sk`,
   and a second person's page watching the same session. Not tried: the crossed answer through the real relay (only
   its unit test), `smurg attach` next to the page, Codex and Antigravity.
+- The page's settings in two places, and colour (2026-12-18): Settings (the gear) are the person's own, the
+  account, their computers, the language and look, on a page with no workspace around it; what belongs to one
+  workspace (who may do what on this computer, the code and invites, removing or leaving it) is in that workspace,
+  behind the button beside its name in the sidebar. The look has colour that shows: the main action in the mark's
+  amber, a warm light behind the home page and the login, and a hue of its own for each workspace and each person
+  (one of eight, from the id). Verified by the interface's unit tests on the mock and the end-to-end tests on Linux
+  (real daemons, the dev relay, Chrome), and looked at in headless Chrome with the mock, light and dark. Not
+  looked at: with a real account, in Chinese at every width, Firefox, Safari, a phone. The pictures on smurg.ai
+  still show the look of 0.11.0.
 - What 0.10.0 adds: the hosted page web.smurg.ai and workspace codes (`docs/design/v0.8.0/DESIGN.md`, sections 4 and
   12a). Verified by automated tests on Linux with the dev relay and its dev login. In the Rust workspace, the page's
   core as a native program against real daemons: a code, the owner's approval, a shell on the owner's computer, the

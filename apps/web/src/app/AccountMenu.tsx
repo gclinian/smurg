@@ -4,7 +4,9 @@ import { explainError } from '../api/refusals.ts';
 import { useT } from '../i18n/i18n.ts';
 import { notify } from '../state/notices.ts';
 import { useStore } from '../state/store.ts';
+import { hueClass } from '../ui/hue.ts';
 import { Icon } from '../ui/icons.tsx';
+import { cx } from '../ui/kit.tsx';
 import { useApp, useWeb } from './context.tsx';
 import { useNavigation } from './navigation.ts';
 
@@ -54,14 +56,14 @@ export function AccountMenu() {
   return (
     <div className="account" ref={root}>
       <button type="button" className="account-btn" aria-haspopup="menu" aria-expanded={open} aria-label={t('account.menu', { name: account.name })} title={account.name} onClick={() => setOpen(!open)}>
-        <span className="avatar" aria-hidden="true">
+        <span className={cx('avatar', 'chip', hueClass(account.user_id))} aria-hidden="true">
           {initials(account.name)}
         </span>
       </button>
       {open && (
         <div className="menu" role="menu" aria-label={t('account.menu', { name: account.name })}>
           <div className="menu-head">
-            <span className="avatar avatar-lg" aria-hidden="true">
+            <span className={cx('avatar', 'avatar-lg', 'chip', hueClass(account.user_id))} aria-hidden="true">
               {initials(account.name)}
             </span>
             <span className="menu-who">

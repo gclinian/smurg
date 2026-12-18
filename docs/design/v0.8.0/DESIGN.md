@@ -1422,8 +1422,8 @@ bridge for development and the tests. The rest of this section is the record up 
   (a session smurg started), Take off the list (a registered one: it keeps running) or Remove from the list (an
   ended one), each after a question that says what happens. Where it cannot be done it stays, disabled, and its
   title says why: no `agent` role there, an older smurg there (no `close_session`) or here (`api` below 6), the
-  computer offline. Settings, at the end of the grants page, and the banner of a workspace that is damaged or
-  gone have "Remove this workspace from this computer", whose question says what happens in this case and what
+  computer offline. The workspace's settings (their page "This workspace") and the banner of a workspace that
+  is damaged or gone have "Remove this workspace from this computer", whose question says what happens in this case and what
   is kept; when sessions run the daemon's refusal names them and a second question ends them.
 - Languages: English and Traditional Chinese, one catalog per language with the same keys.
 

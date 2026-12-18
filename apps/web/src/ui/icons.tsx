@@ -34,6 +34,8 @@ const paths: Record<string, ReactNode> = {
       <path d="M6.47 3.45L6.58 1.66h2.84L9.53 3.45 11.17 4.4 12.78 3.6 14.2 6.06 12.71 7.05v1.9L14.2 9.94 12.78 12.4 11.17 11.6 9.53 12.55 9.42 14.34H6.58L6.47 12.55 4.83 11.6 3.22 12.4 1.8 9.94 3.29 8.95v-1.9L1.8 6.06 3.22 3.6 4.83 4.4z" />
     </>
   ),
+  // Two sliders: the settings of one thing (a workspace), beside the gear of the person's own.
+  sliders: <path d="M2 5h12M2 11h12M10 3v4M6 9v4" />,
   split: (
     <>
       <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5" />

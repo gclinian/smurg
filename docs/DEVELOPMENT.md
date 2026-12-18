@@ -146,7 +146,7 @@ checks on what the pages show; they wait for visible conditions with timeouts, n
 2. a Claude session started from the dialog (A first closes the default with `smurg grant --default --role
    viewer`: by default Bo could type at once); a prompt typed into its terminal runs a turn (working, then idle);
    the teammate watches it read-only at the owner's terminal size, then types into it after the owner gives the
-   agent role in Settings;
+   agent role in the workspace's settings;
 3. a Claude Code A started herself (a stand-in, registered with the plugin's hooks): B reads its conversation in
    his own window through the relay and writes it a prompt; A's window names Bo as its writer; its `Stop` hands it
    over under the sentence for a member, and B's window says it was handed over;

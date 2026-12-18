@@ -39,7 +39,7 @@ number of uses and an expiry (one use and 7 days unless `smurg invite --uses n -
 revoked (`smurg invite revoke`); a spent, expired or revoked invite is refused.
 
 **The workspace's code** is the short way in, for people with nothing installed. A new workspace
-has one (`smurg code` or Settings on the page shows it, and makes one for an older workspace); the others open [web.smurg.ai](https://web.smurg.ai), log in and type it (the workspace's id
+has one (`smurg code` or the workspace's settings on the page show it, and makes one for an older workspace); the others open [web.smurg.ai](https://web.smurg.ai), log in and type it (the workspace's id
 works as well). The code admits nobody: each new person waits in the owner's inbox with their name and email until
 the owner allows them. It works until the owner makes a new one (`smurg code --new`) or takes it away (`smurg code
 --off`).
@@ -57,12 +57,12 @@ roster. After `deny`, the key is remembered as removed.
 
 Removing a member (`smurg member remove`) drops them and all their machines and revokes every open invite;
 `smurg machine remove` drops one machine. A removed machine's key stays in the signed roster and its joins are
-refused until the owner runs `smurg machine forgive <machine>`. `smurg members` and the page's Settings list the
+refused until the owner runs `smurg machine forgive <machine>`. `smurg members` and the workspace's settings on the page list the
 removed machines on every machine, with whose they were and when they were removed. A machine that is online when
 it is removed is told so: its inbox says that the owner removed it, and it stops connecting. One that was offline
 is not told; the others refuse it.
 
-`smurg workspace remove <id or name> --yes` (or Settings on the page: "Remove this workspace from this computer")
+`smurg workspace remove <id or name> --yes` (or the workspace's settings on the page: "Remove this workspace from this computer")
 takes a workspace off one computer. It never touches the project folder, its files or its worktrees: it deletes
 smurg's state of the workspace there and ends the sessions smurg started in it. On a member's computer the
 owner's computer is asked to take this computer out of the roster first; it may join again later with a new
@@ -168,7 +168,7 @@ and gets mail and gives tasks like every agent. What is different:
   stops is gone. Every member of the workspace reads the conversation (any grant); a
   member with `agent` on this computer (every member, by default) writes it prompts, and the page shows who wrote
   each. A waiting prompt is taken back by who wrote it or by you. `smurg settings --share-conversations off` (or
-  the switch in the page's Settings) keeps the conversations to you and your own computers. With `auto_register`
+  the switch in the workspace's settings on the page) keeps the conversations to you and your own computers. With `auto_register`
   on, an agent you open in a workspace folder joins by itself, and its whole conversation becomes readable by
   every member. For a
   full terminal on the page, start the session with smurg (New session on the page, or `smurg session start` and

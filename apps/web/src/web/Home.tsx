@@ -12,6 +12,7 @@ import { closedReason } from '../state/computers.ts';
 import type { AppModel } from '../state/model.ts';
 import { notify } from '../state/notices.ts';
 import { useStore } from '../state/store.ts';
+import { hueClass, initialOf } from '../ui/hue.ts';
 import { Icon } from '../ui/icons.tsx';
 import { Button, Field, IconButton, OnlineGlyph, TextInput, cx, useInterval } from '../ui/kit.tsx';
 import { homeOpen, pendingJoin } from './home-state.ts';
@@ -170,13 +171,13 @@ export function Home() {
                 <li key={w.id}>
                   <button
                     type="button"
-                    className={cx('tile', w.best === null && 'tile-closed')}
+                    className={cx('tile', hueClass(w.id), w.best === null && 'tile-closed')}
                     aria-label={t('web.openWorkspace', { name: w.name })}
                     aria-disabled={w.best === null || undefined}
                     onClick={() => w.best && open(w.best.machine, w.id)}
                   >
-                    <span className="tile-icon" aria-hidden="true">
-                      {initial(w.name)}
+                    <span className="tile-icon chip" aria-hidden="true">
+                      {initialOf(w.name)}
                     </span>
                     <span className="tile-main">
                       <strong>{w.name}</strong>
@@ -256,11 +257,6 @@ export function Home() {
       </details>
     </div>
   );
-}
-
-/** The letter of a workspace's tile. */
-function initial(name: string): string {
-  return ([...name.trim()][0] ?? '?').toUpperCase();
 }
 
 function joinState(t: ReturnType<typeof useT>, j: JoinPending): string {
