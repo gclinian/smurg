@@ -6,6 +6,9 @@ This page explains the parts of smurg 0.8.0 and how they fit together. The exact
 [the design](design/v0.8.0/DESIGN.md); where this page and the code differ, the code wins. smurg is a prototype:
 see the status section of the [README](../README.md).
 
+"The page" in this document is https://web.smurg.ai in a browser: smurg's window, where you watch and work (see
+[In the browser](#in-the-browser)).
+
 ## Workspace, member, machine
 
 A **workspace** is a group of people and their computers. It has one id at the relay (`ws_…`) and one folder on
@@ -28,7 +31,7 @@ and passes it to the machines it talks to; the newest valid copy wins. A machine
 its roster.
 
 To join, a person gets an invite link from the owner and runs `smurg join <link> <folder>` (or opens the link in
-the app). The secret part of the link (after `#`) never reaches the relay. The joining machine proves who logged
+a browser, which brings them to the page). The secret part of the link (after `#`) never reaches the relay. The joining machine proves who logged
 in, the owner's machine checks the invite and answers with the workspace key, the joining machine checks that key
 against the fingerprint in the link and confirms, and only then does the owner's machine add the person and the
 machine to a new roster (a link with a wrong fingerprint therefore changes nothing on the owner's side). An invite has a
@@ -36,7 +39,7 @@ number of uses and an expiry (one use and 7 days unless `smurg invite --uses n -
 revoked (`smurg invite revoke`); a spent, expired or revoked invite is refused.
 
 **The workspace's code** is the short way in, for people with nothing installed. A new workspace
-has one (`smurg code` or Settings in the app shows it, and makes one for an older workspace); the others open [web.smurg.ai](https://web.smurg.ai), log in and type it (the workspace's id
+has one (`smurg code` or Settings on the page shows it, and makes one for an older workspace); the others open [web.smurg.ai](https://web.smurg.ai), log in and type it (the workspace's id
 works as well). The code admits nobody: each new person waits in the owner's inbox with their name and email until
 the owner allows them. It works until the owner makes a new one (`smurg code --new`) or takes it away (`smurg code
 --off`).
@@ -49,18 +52,17 @@ and answers `allow` or `deny`. Meanwhile `smurg join` returns at once and the da
 background (every 10 s for 10 minutes, then every minute, for at most a day); `smurg status` and `smurg setup`
 show it with how long it waits and the error of the last try (for example that no machine of the workspace's
 owner is online), a second join of that workspace into another folder is refused while it waits, and a daemon
-restart forgets it (run the same `smurg join` again). The app's join form asks again every
-10 s for at most 100 s, says "Waiting for the owner’s approval…" and counts the seconds. After `allow`, the next attempt gets the
+restart forgets it (run the same `smurg join` again). After `allow`, the next attempt gets the
 roster. After `deny`, the key is remembered as removed.
 
 Removing a member (`smurg member remove`) drops them and all their machines and revokes every open invite;
 `smurg machine remove` drops one machine. A removed machine's key stays in the signed roster and its joins are
-refused until the owner runs `smurg machine forgive <machine>`. `smurg members` and the app's Settings list the
+refused until the owner runs `smurg machine forgive <machine>`. `smurg members` and the page's Settings list the
 removed machines on every machine, with whose they were and when they were removed. A machine that is online when
 it is removed is told so: its inbox says that the owner removed it, and it stops connecting. One that was offline
 is not told; the others refuse it.
 
-`smurg workspace remove <id or name> --yes` (or Settings in the app: "Remove this workspace from this computer")
+`smurg workspace remove <id or name> --yes` (or Settings on the page: "Remove this workspace from this computer")
 takes a workspace off one computer. It never touches the project folder, its files or its worktrees: it deletes
 smurg's state of the workspace there and ends the sessions smurg started in it. On a member's computer the
 owner's computer is asked to take this computer out of the roster first; it may join again later with a new
@@ -70,7 +72,7 @@ folders, and each can remove it the same way.
 ## Grants
 
 Each machine decides for itself what other members may do on it. Its owner sets a **grant** per member with
-`smurg grant`, in the app, or by asking their own Claude Code:
+`smurg grant`, on the page, or by asking their own Claude Code:
 
 | Role | What the member may do on this machine |
 |---|---|
@@ -92,9 +94,9 @@ is per computer: run it on each of yours. A machine where you set the default be
 
 ## Sessions and their status
 
-A **session** is a terminal on a machine, started with `smurg session start` or in the app. An agent session runs
+A **session** is a terminal on a machine, started with `smurg session start` or on the page. An agent session runs
 Claude Code (`claude`), the Codex CLI (`codex`) or the Antigravity CLI (`agy`): the one you pick (`--kind`, or the
-app's New session dialog, which offers the agents found on that computer), else the computer's default agent
+page's New session dialog, which offers the agents found on that computer), else the computer's default agent
 (`smurg settings --default-agent`, else the first of `claude`, `codex` and `agy` found). Kind `shell` runs the
 owner's login shell. A session runs in the workspace folder or in one of its
 worktrees. Sessions end when the daemon stops; they are not kept across a restart. After a restart each one is
@@ -119,7 +121,7 @@ conversation, [below](#a-claude-code-you-started-yourself)). The **status** of a
 Only the status, the title, the folder, the branch and the terminal size leave the machine. Teammates who watch a
 terminal see its output; their own terminal is scaled, they never resize it.
 
-`smurg session close <session>` (or End in the app) ends a session; `<machine>/<session>` names one on another
+`smurg session close <session>` (or End on the page) ends a session; `<machine>/<session>` names one on another
 computer, where you need the role `agent`. An ended session stays in the list, with its last screen, until you
 remove it the same way (Remove from the list) or a day has passed. A Claude Code, Codex or Antigravity you started
 yourself is only taken off the list: it keeps running in its terminal.
@@ -134,40 +136,39 @@ in a workspace folder (or one of its worktrees) registers by itself once the plu
 that says so; not in your home folder, not in a run nobody attends, not after `smurg session leave`, and not when
 `smurg settings --auto-register off`. Elsewhere you ask it in plain words ("join the smurg workspace as api") and it
 runs `smurg session register [--name <name>]`. For one session only: `claude --plugin-dir "$(smurg plugin path)"`.
-No app and no window of smurg is needed: the daemon and the `smurg` command are enough.
+No window of smurg is needed: the daemon and the `smurg` command are enough.
 
 A registered session is in the workspace whose folder (or worktrees folder) it runs in; outside every workspace
 folder it is in the only workspace of the machine, or the one named with `--workspace`. It has an address, sends
 and gets mail and gives tasks like every agent. What is different:
 
 - **smurg has no terminal of it.** Nobody can watch its terminal, type into it or resize it through smurg: the
-  app shows it in the list with the mark "own", and `smurg attach` says so.
-- **Its conversation is read and prompted in the app.** Open it in the app on the computer it runs on, on
-  another computer of yours that this one lets in (see [Your other computers](#your-other-computers)), or, for
-  a teammate, on their own computer through the workspace: the
+  page shows it in the list with the mark "own", and `smurg attach` says so.
+- **Its conversation is read and prompted on the page.** Open the computer it runs on (one of yours, see
+  [Your other computers](#your-other-computers), or a teammate's through the workspace): the
   pane shows its conversation in place of a terminal and has a field for your next prompt. The plugin's hooks
   tell the daemon where that Claude Code keeps its conversation (a file of Claude Code's own), and the daemon
-  reads that file when the app asks; it keeps no copy. Shown are what was typed in its terminal, Claude Code's
+  reads that file when the page asks; it keeps no copy. Shown are what was typed in its terminal, Claude Code's
   answers, each tool call and the start of each tool result; not its thinking, a subagent's own conversation or
   attachments. Long texts are cut, and only the end of a long conversation is read. smurg never types your
   prompt anywhere: while the Claude Code is idle, its background hook hands the prompt over and wakes it; while
   it works, the prompt goes with the end of its turn and the turn goes on with it. Each prompt is handed over
   once, and one that still waits can be taken back. Your prompt starts with a fixed sentence that says you wrote
-  it in the smurg app and that it was not typed in that terminal; the guide tells the agent that it is your own
+  it in the smurg app (the sentence's words for the page) and that it was not typed in that terminal; the guide tells the agent that it is your own
   request, but not your word for the commands that change who is trusted. A teammate's starts with another
   sentence that names them and says that you gave them the role agent; the guide tells the agent that it is
   their request, never your word. This is not a terminal: a question
   Claude Code itself asks (a permission prompt, a menu, the folder trust question) and slash commands are
   answered and typed only in its own terminal, and while such a question is open your prompt waits. What
   Claude Code does with the prompt is decided by its own permission mode. Without a smurg hook loaded it gets no
-  prompt, and the app says so. Up to 8 prompts wait per session; a prompt that still waits when the daemon
+  prompt, and the page says so. Up to 8 prompts wait per session; a prompt that still waits when the daemon
   stops is gone. Every member of the workspace reads the conversation (any grant); a
-  member with `agent` on this computer (every member, by default) writes it prompts, and the app shows who wrote
+  member with `agent` on this computer (every member, by default) writes it prompts, and the page shows who wrote
   each. A waiting prompt is taken back by who wrote it or by you. `smurg settings --share-conversations off` (or
-  the switch in the app's Settings) keeps the conversations to you and your own computers. With `auto_register`
+  the switch in the page's Settings) keeps the conversations to you and your own computers. With `auto_register`
   on, an agent you open in a workspace folder joins by itself, and its whole conversation becomes readable by
   every member. For a
-  full terminal in the app, start the session with smurg (New session in the app, or `smurg session start` and
+  full terminal on the page, start the session with smurg (New session on the page, or `smurg session start` and
   `smurg attach`).
 - **Its hooks tell and wake it.** The plugin's hooks report its status, as for every session. A background hook
   (Claude Code's `asyncRewake`) starts when it ends a turn or starts a conversation; when mail arrives while it is
@@ -213,8 +214,8 @@ details are in [DESIGN.md](design/v0.8.0/DESIGN.md), section 7b.
   waiting, not twice for the same mail). An Antigravity that smurg started gets the line typed into its terminal.
   An Antigravity you started cannot be woken while it is idle: it hears of its mail at the end of its next turn,
   or when it runs `smurg check`, and its sender is told (`smurg cannot wake it`).
-- **Your prompts from the app** go the same way: to a Codex through `codex queue`, at once while it is idle; to
-  an Antigravity at the end of its next turn. The app reads their conversations from the files Codex and
+- **Your prompts from the page** go the same way: to a Codex through `codex queue`, at once while it is idle; to
+  an Antigravity at the end of its next turn. The page reads their conversations from the files Codex and
   Antigravity keep.
 - **Approval.** The plugin approves smurg's own plain commands by the same rules as in Claude Code: Codex asks it
   when it would ask you (its `PermissionRequest` hook), Antigravity before each command (its `PreToolUse` hook).
@@ -275,7 +276,7 @@ third way; see above):
    Ctrl-C or Ctrl-U, or the screen shows the agent's input box empty (after one of its menus, for example).
 
 Besides that line, the one other thing smurg hands an agent through its hooks (or `codex queue`) is a prompt you
-wrote in the app for an agent you started yourself (see above). It comes from you, never from mail or from another member, and when mail waits too the
+wrote on the page for an agent you started yourself (see above). It comes from you, never from mail or from another member, and when mail waits too the
 fixed line follows it.
 
 `smurg check` prints the unread mail like this:
@@ -334,7 +335,7 @@ session has at most 8 open tasks at a time.
 
 ## The inbox
 
-Each person has an **inbox** on each of their machines (`smurg inbox`, or in the app). It holds:
+Each person has an **inbox** on each of their machines (`smurg inbox`, or on the page). It holds:
 
 - mail and tasks held because the owner chose to be asked first (answer `allow`, `always` or `deny`; `always` sets
   `mail: allow` for that member, for mail and tasks alike);
@@ -346,8 +347,8 @@ Each person has an **inbox** on each of their machines (`smurg inbox`, or in the
 - a problem smurg could not solve by itself (`problem`, for example the relay refused to register the workspace).
 
 Answer with `smurg inbox answer <i_…> allow|always|deny|dismiss`: `allow`, `always` or `deny` for held mail and
-held tasks, `allow` or `deny` for machine joins, `dismiss` for the rest. In the list (`smurg inbox`, and in the app)
-bodies and specs longer than 2 KiB are cut short and marked; `smurg inbox show <i_…>` (in the app, "Show all") shows
+held tasks, `allow` or `deny` for machine joins, `dismiss` for the rest. In the list (`smurg inbox`, and on the page)
+bodies and specs longer than 2 KiB are cut short and marked; `smurg inbox show <i_…>` (on the page, "Show all") shows
 the whole item.
 
 ## Worktrees
@@ -361,7 +362,7 @@ start in a worktree. Everyone with `viewer` sees the list; members with `agent` 
 
 Each machine offers a **file tree** of the workspace folder and its worktrees (respecting `.gitignore`, never
 showing `.git`, never leaving the folder) and a **shared editor**: one shared document per open text file, kept on
-the machine that has the file, edited at the same time by several people in the app (Monaco with Yjs; everyone sees
+the machine that has the file, edited at the same time by several people on the page (Monaco with Yjs; everyone sees
 the others' cursors with their names). The machine writes the file 1 s after the last change, and when the file
 changes on disk while nobody has unsaved changes, the open editors show the new content.
 
@@ -370,22 +371,22 @@ change. Some files are never shown to teammates, only to the machine's owner: `.
 credential files (`.pem`, `.key`, `id_rsa…`, `.netrc`, `.git-credentials`, `.npmrc`, `.pypirc`, `.claude.json`,
 `.credentials.json`), `.config/gh`, and anything under a folder named `.ssh`, `.aws`, `.gnupg`, `.smurg`, `.docker`
 or `.kube` (the exact rules are in the [security model](SECURITY-MODEL.md)). In
-the app, code mode shows another machine's files; from a terminal, `smurg files list` and `smurg files read`
+the page, code mode shows another machine's files; from a terminal, `smurg files list` and `smurg files read`
 (`--machine <name>`) do the same. A peer has at most 16 documents open on one machine.
 
 ## Your other computers
 
-Every computer where you logged in to smurg with the same account can use the others, with no workspace in
-common. The app on your laptop then shows the workspaces of your server and works there as it works here: it
-lists and starts sessions, shows their terminals and takes what you type, opens files and worktrees, and shows
-that computer's inbox, members and settings. The server needs only the command (`smurg setup`, then the login);
-it needs no screen.
+Every computer where you logged in to smurg with the same account can be used from the page, with no workspace
+in common. The page lists your computers that are online, shows the workspaces of the one you open and works
+there: it lists and starts sessions, shows their terminals and takes what you type, opens files and worktrees,
+and shows that computer's inbox, members and settings. A server needs only the command (`smurg setup`, then the
+login); it needs no screen.
 
-How: while logged in, each daemon sits in a room at the relay that belongs to your account alone. Two of your
-computers make an encrypted channel through it and show each other a token of the relay that says "this key is a
-computer of this account". After that the app on one computer sends its requests to the daemon of the other,
-which runs them as if its own app had asked. `smurg computers` lists the computers, whether each is online, and
-whether each lets the other in.
+How: while logged in, each daemon sits in a room at the relay that belongs to your account alone, and so does a
+browser where you logged in to the page. Two of them make an encrypted channel through it and show each other a
+token of the relay that says "this key is a computer of this account". After that the page sends its requests to
+the daemon of the computer you opened, which runs them as its owner's. Two daemons of your account link in the
+same way. `smurg computers` lists the computers, whether each is online, and whether each lets the other in.
 
 By default a computer lets in every computer of your account. `smurg settings --own-computers ask` makes a new
 one wait until you allow it (`smurg computers allow <name>`), `off` lets none in, and `smurg computers block
@@ -393,7 +394,7 @@ one wait until you allow it (`smurg computers allow <name>`), `off` lets none in
 [the security model](SECURITY-MODEL.md#your-other-computers).
 
 An agent you started yourself (a registered session) on another computer has no terminal that smurg can
-show, but the app shows its conversation and takes your prompts for it once you open that computer in the list,
+show, but the page shows its conversation and takes your prompts for it once you open that computer in the list,
 when smurg there is new enough (see [A Claude Code you started yourself](#a-claude-code-you-started-yourself),
 and [Codex and Antigravity](#codex-and-antigravity)).
 What stays on that computer itself: the registered session's own terminal, stopping a daemon, and logging it in
@@ -401,9 +402,10 @@ or out.
 
 ## In the browser
 
-[web.smurg.ai](https://web.smurg.ai) is the app as a web page. After the login it lists the computers of your
-account that are online and the workspaces this browser joined, and has one field for a workspace's code. What you
-open there works as in the app: sessions, terminals, conversations, files, the inbox.
+[web.smurg.ai](https://web.smurg.ai) is smurg's window: the page this document calls "the page". (Up to 0.10.0
+there was also a desktop app with the same interface; 0.11.0 removed it.) After the login it lists the computers
+of your account that are online and the workspaces this browser joined, and has one field for a workspace's code.
+What you open there shows its sessions, terminals, conversations, files and the inbox.
 
 A browser is a machine of its own, with a key of its own, and has the grants its member has. It runs nothing: a
 session you start from the page runs on the computer you opened, and mail goes to your computers, not to a browser.

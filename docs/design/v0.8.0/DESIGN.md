@@ -4,6 +4,12 @@ Status: the design being built on branch `v0.8.0`. It replaces everything before
 upgraded or kept compatible (the owner's decision of 2026-11-30); the old TypeScript packages are deleted once the
 new parts stand.
 
+**Since 0.11.0 (2026-12-18) there is no desktop app.** The window is the hosted page (section 12a). This
+document keeps what it said about the app (the Tauri shell, its packages, its update check, its `smurg://` links;
+above all sections 11a, step 3, and 12) as the record of the design up to 0.10.0, each marked where it starts.
+Where another section says "the app" for the interface (what a person sees and presses), read: the page. The
+interface's code moved from `apps/desktop/ui` to `apps/web`, its end-to-end tests to `apps/e2e`.
+
 ## 1. What the owner decided (2026-11-30)
 
 1. The Decide, Plan, Build, Review flow goes away. The interface is the real Claude Code CLI (`claude`) in a
@@ -49,6 +55,12 @@ new parts stand.
    viewer` closes it, per computer; the documents say so early and plainly. A machine whose owner set the
    default keeps it; a member's own grant is never touched.
 
+**What the owner decided (2026-12-18), for 0.11.0.**
+1. The desktop app goes: its code, its packages in a release, its downloads on the site and in the README.
+   0.10.0 is its last version. A release carries only the `smurg` command.
+2. The window is the hosted page, https://web.smurg.ai. The site's entry to it is "Log in" and "Sign up".
+3. The page's interface is redone after the model of existing products.
+
 ## 2. The pieces
 
 ```
@@ -63,7 +75,11 @@ crates/
   smurg-cli/               the `smurg` executable: daemon, agent commands, hook entry, skills
   smurg-web/               a browser as a machine, for the hosted page (native for tests, WASM for the page; section 12a)
 apps/
-  desktop/                 the desktop app: `src-tauri/` (Tauri 2 shell) and `ui/` (React, xterm.js, Monaco)
+  web/                     the interface (React, xterm.js, Monaco) and the hosted page's deployment (section 12a);
+                           up to 0.10.0 it was `desktop/ui/`, beside `desktop/src-tauri/` (the Tauri 2 shell,
+                           removed in 0.11.0)
+  e2e/                     the interface's end-to-end tests against real daemons
+  site/                    the pages of smurg.ai
 ```
 
 Words used everywhere (the glossary):
@@ -1149,6 +1165,10 @@ The skill
 
 ## 11a. Windows (the command since 0.9.1, the app since 0.9.2)
 
+(The app of step 3 was removed in 0.11.0 with the desktop app on every system; steps 1 and 2, the command and
+its installer, stand. What this section says of the shell, the installer of the app and its window is the
+record up to 0.10.0.)
+
 The owner asked for Windows on 2026-12-13. It was built in three steps: the first two are released in 0.9.1, the
 third in 0.9.2.
 
@@ -1299,6 +1319,10 @@ computer was at hand when this was written; only CI's Windows runner ran the cod
 
 ## 12. The desktop app
 
+(Removed in 0.11.0: `apps/desktop/src-tauri` is gone, and a release carries no app. The interface this section
+describes lives on in `apps/web` with two of its transports: the hosted page's, section 12a, and the WebSocket
+bridge for development and the tests. The rest of this section is the record up to 0.10.0.)
+
 - `apps/desktop/ui`: React + Vite + TypeScript. A `Transport` interface with two implementations: Tauri (`invoke`
   and events, production) and a WebSocket bridge (development and tests: `smurg daemon --ui-bridge <port>` serves
   the local API on 127.0.0.1 with the owner token as a required query value and an Origin check).
@@ -1398,6 +1422,8 @@ computer was at hand when this was written; only CI's Windows runner ran the cod
 - Languages: English and Traditional Chinese, one catalog per language with the same keys.
 
 ## 12a. The hosted page (0.10.0)
+
+(Since 0.11.0 this page is smurg's only window, and its code is in `apps/web/src/web/`.)
 
 `https://web.smurg.ai` is the same interface in a browser, with nothing installed there: log in, type a
 workspace's code (or open an invite link), the owner lets you in, and you work on their computer; or open one of

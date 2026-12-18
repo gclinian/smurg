@@ -19,8 +19,8 @@ at the tag `v0.7.0`.
   workspaces stay (they are in `~/.smurg/node`, not in the app). An app that stays installed keeps working with the
   daemon it starts, gets no fixes, and its "Download" button now opens a page that says this
   (<https://smurg.ai/desktop/>).
-- The `smurg` command is unchanged, and so is everything on the computers: the daemon, the agents, mail, tasks,
-  grants.
+- The `smurg` command works as before, and so does everything on the computers: the daemon, the agents, mail,
+  tasks, grants.
 
 ### Added
 
@@ -34,6 +34,11 @@ at the tag `v0.7.0`.
 - The install lines on the site and in the READMEs are now the one way to put smurg on a computer, and the site
   lists the command's files for every system (the `.zip` for Windows too).
 - The third-party notices now cover the page's core in WebAssembly as well, and no longer the app's shell.
+- `smurg invite` prints only the `https://` link. The `smurg://` form of it was the desktop app's; `smurg join`
+  still reads one.
+- The documents and the messages of the command say "the page" where they said "the app". The fixed sentence in
+  front of a prompt you write for an agent you started yourself still says "in the smurg app", so that agents and
+  computers with an older smurg keep recognising it.
 
 ## [0.10.0] - 2026-12-18
 

@@ -82,7 +82,7 @@
    smurg task done --id t_… --outcome succeeded --body-file result.md
    ```
 
-   你自己在終端機裡開的 Claude Code 也可以當 agent，不需要 app，也不需要 smurg 的任何視窗。`smurg setup` 會在每台
+   你自己在終端機裡開的 Claude Code 也可以當 agent，不需要 smurg 的任何視窗。`smurg setup` 會在每台
    電腦裝一次 plugin（用開發用 relay 時，先像上面那樣登入：`smurg setup` 會找到帳號，不會再開始登入）。之後你在工作區
    資料夾裡啟動的 Claude Code，只要 plugin 已經載入，就會自己成為 agent；在別的地方，就請它加入：
 
@@ -93,7 +93,7 @@
 
    在你關掉它之前，它都是 `<machine>/<名稱>`。smurg 沒辦法顯示它的終端機；
    有 mail 時由 plugin 的 hook 叫醒它。見
-   [docs/AGENTS-GUIDE.md](../AGENTS-GUIDE.md#your-own-claude-code-as-an-agent-without-the-app)（英文）。
+   [docs/AGENTS-GUIDE.md](../AGENTS-GUIDE.md#your-own-claude-code-as-an-agent)（英文）。
 
 8. 別的成員寄來的 mail 和任務，預設會直接送達。想試試收件匣，就先在收件的那台機器上讓它們等著，再寄一次：
 
@@ -107,9 +107,9 @@
 
 9. 用 `smurg stop` 停掉 daemon（它的 session 會跟著結束），relay 則按 Ctrl-C 停止。
 
-### 桌面介面
+### 介面
 
-介面的程式在 `apps/desktop/ui`。它需要 Node.js 和 pnpm，透過 repo 自己的設定取得（不會在系統上安裝任何全域工具）：
+介面的程式在 `apps/web`（<https://web.smurg.ai> 提供的就是它）。它需要 Node.js 和 pnpm，透過 repo 自己的設定取得（不會在系統上安裝任何全域工具）：
 
 ```sh
 scripts/bootstrap-tools.sh
@@ -121,17 +121,11 @@ pnpm install
 
 ```sh
 SMURG_HOME=/tmp/sm-ann smurg daemon --ui-bridge 8790
-pnpm --filter @smurg/desktop-ui dev
+pnpm --filter @smurg/web dev
 ```
 
 接著打開 `http://localhost:5174/?bridge=8790&token=<token>`，`<token>` 是 `$SMURG_HOME/run/owner.token` 檔案的內容。
-`pnpm --filter @smurg/desktop-ui dev:mock` 則是不需要 daemon，改用內建的模擬資料。
+`pnpm --filter @smurg/web dev:mock` 則是不需要 daemon，改用內建的模擬資料。
 
-當成桌面 app 跑（Tauri 2；在 Linux 上需要的系統函式庫列在 [docs/DEVELOPMENT.md](../DEVELOPMENT.md)）：
-
-```sh
-SMURG_BIN=$PWD/target/debug/smurg pnpm --filter @smurg/desktop-ui tauri dev
-```
-
-這個 shell 會連到 daemon 的 socket，沒有 daemon 在跑時會自己啟動 `smurg daemon`：先用 `SMURG_BIN`，再來是 app 旁邊的
-`smurg`，最後是 `PATH` 上第一個自稱 0.8 的（`smurg version`）。這條路還沒在有螢幕的環境試過（見「目前狀態」）。
+當成網頁版跑，對著開發用 relay（見 [docs/DEVELOPMENT.md](../DEVELOPMENT.md) 的「Running things by hand」，英文）：
+`pnpm dev:web`。桌面 app 已經沒有了（0.10.0 是它的最後一版）。

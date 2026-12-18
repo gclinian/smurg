@@ -12,6 +12,8 @@
 
 <p align="center">
   <a href="https://smurg.ai">smurg.ai</a> ·
+  <a href="https://web.smurg.ai">Log in</a> ·
+  <a href="https://web.smurg.ai/?signup">Sign up</a> ·
   <a href="#install">Install</a> ·
   <a href="docs/HOW-IT-WORKS.md">How it works</a> ·
   <a href="docs/SECURITY-MODEL.md">Security model</a> ·
@@ -34,15 +36,11 @@ each of yours. Details: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 
 ## Install
 
-**The app**, for macOS, Linux and Windows (Windows is new, and tested only by automated checks: see
-[docs/STATUS.md](docs/STATUS.md)):
+**In your browser, nothing to install:** open **[web.smurg.ai](https://web.smurg.ai)** and
+[log in](https://web.smurg.ai) with your Google account ([signing up](https://web.smurg.ai/?signup) is the same
+step, the first time). That page is smurg's window: you watch and work there.
 
-| macOS | Linux | Windows |
-|---|---|---|
-| [Apple silicon (.dmg)](https://smurg.ai/download/smurg-desktop-darwin-arm64.dmg) | [x64 (.deb)](https://smurg.ai/download/smurg-desktop-linux-x64.deb) · [x64 (.AppImage)](https://smurg.ai/download/smurg-desktop-linux-x64.AppImage) | [x64 (installer)](https://smurg.ai/download/smurg-desktop-windows-x64-setup.exe) |
-| [Intel (.dmg)](https://smurg.ai/download/smurg-desktop-darwin-x64.dmg) | [arm64 (.deb)](https://smurg.ai/download/smurg-desktop-linux-arm64.deb) · [arm64 (.AppImage)](https://smurg.ai/download/smurg-desktop-linux-arm64.AppImage) | |
-
-**Only the command**, without the window (on a server, for example), on macOS and Linux:
+**On each computer that runs agents, the `smurg` command.** On macOS and Linux (a laptop or a server):
 
 ```sh
 curl -fsSL https://smurg.ai/install.sh | sh
@@ -50,39 +48,22 @@ curl -fsSL https://smurg.ai/install.sh | sh
 
 Or paste that line into your agent: it sets smurg up for you. You also need [Claude Code](https://claude.com/product/claude-code), Codex or Antigravity, and git.
 
-**Only the command on Windows** (new, and tested only by automated tests), in PowerShell:
+On Windows (new, and tested only by automated tests: see [docs/STATUS.md](docs/STATUS.md)), in PowerShell:
 
 ```powershell
 irm https://smurg.ai/install.ps1 | iex
 ```
 
 **Then open your agent and paste this prompt.** It does the rest of the setup with you: you only open a login
-link and answer its questions.
+link and answer its questions. The computer then shows up on the page.
 
 ```text
 Set up smurg on this computer: run smurg setup (in ~/.local/bin if the command is not found) and do what its Next: line says, again after each step, until it says ready: yes.
 ```
 
 <details>
-<summary>The first start on macOS and Windows, what the one line does, Windows, and other ways to get smurg</summary>
+<summary>What the one line does, Windows, other ways to get smurg, and the desktop app that ended</summary>
 
-- **macOS.** The app has no Apple signature. After you copy it to Applications, and before you open it for the
-  first time, run `xattr -dr com.apple.quarantine /Applications/smurg.app`. If you opened it first: choose
-  **Done** in the warning, not Move to Trash, then **Open Anyway** in System Settings, Privacy & Security. (On
-  macOS 27 the command did not help a copy whose warning was still open: answer the warning, or copy the app
-  from the `.dmg` again.)
-- **The app on Windows.** The installer puts the app and the `smurg.exe` it carries in your account's programs
-  folder (`%LOCALAPPDATA%\smurg`), with no administrator rights, and adds it to the Start menu. Neither is
-  signed: Windows SmartScreen warns before the installer runs; choose **More info**, then **Run anyway**. The app
-  needs WebView2, which Windows 10 and 11 have; when it is missing, the installer fetches Microsoft's installer
-  for it. Installing a new version while the daemon runs works: the running `smurg.exe` is set aside as
-  `smurg.exe.<n>.old` and removed by the next install. The app finds the daemon the command started, and the
-  other way round: both use `%USERPROFILE%\.smurg\node`. The window was opened only on CI's runner, by a
-  script; no person has used the app on Windows yet.
-- **New versions of the app.** The app asks GitHub for the newest release about once a day, through the `smurg`
-  command it carries (the same lookup as `smurg update --check`), and says when there is a newer one. The switch
-  in Settings, Account turns that off. To update, download the app again and install it over the old one (on
-  macOS the new copy needs the `xattr` step above too).
 - **The one line** runs [scripts/install.sh](scripts/install.sh): it downloads the newest release's `smurg` for
   your computer from GitHub, checks it against the release's `SHA256SUMS`, and puts it in `~/.local/bin`. No
   sudo, and no shell profile is edited. `SMURG_INSTALL_DIR` names another folder and `SMURG_VERSION` another
@@ -99,9 +80,11 @@ Set up smurg on this computer: run smurg setup (in ~/.local/bin if the command i
   `.cmd` file (`claude.cmd`, `codex.cmd`) is not started by smurg: `SMURG_CLAUDE_BIN`, `SMURG_CODEX_BIN` or
   `SMURG_AGY_BIN` names its `.exe`. No real agent was run with smurg on Windows yet.
 - **By hand.** Every file is in the [newest release](https://github.com/gclinian/smurg/releases/latest), with
-  `SHA256SUMS`: the app's packages, `smurg-<version>-<target>.tar.gz` with only the command, and
-  `smurg-<version>-windows-x64.zip` with `smurg.exe`, and `smurg-desktop-<version>-windows-x64-setup.exe`. The
-  app carries the command too.
+  `SHA256SUMS`: `smurg-<version>-<target>.tar.gz` with the command for macOS and Linux, and
+  `smurg-<version>-windows-x64.zip` with `smurg.exe`.
+- **The desktop app ended with 0.10.0.** The page in the browser replaces it; a release carries only the command.
+  If you have the app: install the command with the line above and run `smurg setup` before you remove the app
+  (the app carried the command). Your login and workspaces stay: they are in `~/.smurg/node`, not in the app.
 - **From source.** [docs/TRY-FROM-SOURCE.md](docs/TRY-FROM-SOURCE.md) builds smurg and runs two "computers" and
   a relay on one machine.
 
@@ -134,15 +117,14 @@ Set up smurg on this computer: run smurg setup (in ~/.local/bin if the command i
 
 ## Start
 
-**In the app.** Open smurg and sign in. Start a workspace from a project folder, or join one with the invite link
-a teammate sent you. **New session** starts an agent (Claude Code, Codex or Antigravity) in the workspace; click a teammate's session to watch
-it or type into it, also one they started in their own terminal (you read its conversation and write it prompts). Then ask an agent in plain words:
+**On the page.** Open [web.smurg.ai](https://web.smurg.ai) and log in. It lists the computers of your account
+that run smurg: open one, and its workspaces, sessions and terminals are there. To join someone else's workspace,
+type its code, which the owner sees with `smurg code`; they let you in from their inbox. **New session** starts an
+agent (Claude Code, Codex or Antigravity) in the workspace; click a teammate's session to watch it or type into it,
+also one they started in their own terminal (you read its conversation and write it prompts). Then ask an agent in
+plain words:
 
 > Ask bo-desktop/api which port the API uses.
-
-**In a browser**, with nothing installed: open [web.smurg.ai](https://web.smurg.ai) and log in. You can open your own
-computers that run smurg, or type a workspace's code, which its owner sees with `smurg code`; they let you in from
-their inbox.
 
 **With only the command**, on a server for example:
 
@@ -162,7 +144,7 @@ cd ~/code/project && claude         # as always; after the first setup type /rel
 ```
 
 **Your other computers.** Log in to smurg with the same account on each of them (`smurg setup` on a server is
-enough). The app then lists them, and you open a server's workspaces and sessions from your laptop as if you sat
+enough). The page then lists them, and you open a server's workspaces and sessions from any browser as if you sat
 there; `smurg computers` lists them in a terminal. Every computer of your account is let in by default:
 `smurg settings --own-computers ask` asks you first.
 
@@ -171,14 +153,15 @@ Every command: [docs/COMMANDS.md](docs/COMMANDS.md). What agents can do, with ex
 
 ## Status
 
-**Version 0.10.0.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
+**Version 0.11.0.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
 compatible. The shared relay `https://relay.smurg.ai` (login with Google) is running; you can also deploy a relay
-of your own and name it with `smurg login --relay <origin>`. The app and the command run on macOS and Linux, and,
-new and tested only by automated tests, on Windows (the command since 0.9.1, the app since 0.9.2).
+of your own and name it with `smurg login --relay <origin>`. The command runs on macOS and Linux, and, new and
+tested only by automated tests, on Windows (since 0.9.1). The window is the page
+[web.smurg.ai](https://web.smurg.ai) (since 0.10.0); the desktop app ended with 0.10.0.
 
 What was verified, and what was not, is listed in [docs/STATUS.md](docs/STATUS.md). Read it before you rely on
-smurg: the released packages were not looked at in a window, and no test ran between two real computers through
-the shared relay beyond logins.
+smurg: the page was tried in Chrome on Linux only, and no test ran between two real computers through the shared
+relay beyond logins.
 
 ## Trust model, in short
 
@@ -197,8 +180,8 @@ the shared relay beyond logins.
 - **Your own computers trust your login.** A computer logged in to your account may use your other computers as
   you, by default. So whoever can log in to smurg as you, or controls the relay, can too; `smurg settings
   --own-computers ask` makes a new computer wait for your word, `off` lets none in.
-- **The web page** is end-to-end encrypted like the app, but its code comes from web.smurg.ai each time you open it, so
-  you trust that server too. A workspace's code lets no new person in without the owner's word.
+- **The web page** is end-to-end encrypted like a computer's own smurg, but its code comes from web.smurg.ai each
+  time you open it, so you trust that server too. A workspace's code lets no new person in without the owner's word.
 - **Mail is never typed into a terminal.** smurg only tells an agent that mail waits; the agent reads it with
   `smurg check`, framed with who sent it.
 - **Trust changes only on your word.** Your own agents may run the people commands, but the guide tells them to
@@ -225,16 +208,16 @@ crates/
   smurg-web/            a browser as a machine of its own: the core of web.smurg.ai, in WebAssembly
   smurg-site/           smurg.ai: the generator of its pages; smurg-site-worker/ serves them
 apps/
-  desktop/              the desktop app: src-tauri/ (Tauri 2 shell) and ui/ (React, xterm.js, Monaco)
-  web/                  web.smurg.ai: how the web build of desktop/ui is deployed
+  web/                  web.smurg.ai: the interface (React, xterm.js, Monaco) and how it is deployed
+  e2e/                  the end-to-end tests of the interface against real daemons
   site/                 the pages, words and pictures of smurg.ai
 ```
 
 The daemon starts each session in a pseudo-terminal; the smurg plugin (a folder for Claude Code, installed in
 Codex and Antigravity) gives it the smurg skill and hooks. The hooks tell the daemon the session's status. An agent you started yourself joins with
 `smurg setup` or by itself in a workspace folder; the daemon has no terminal of it, and the same plugin's hooks tell its status and wake
-it for mail (a Codex through `codex queue`; an Antigravity at the end of its turn), and let the app show its conversation and hand it your prompts. Machines talk to each other over Noise channels carried by the relay. The app and the `smurg`
-command talk to the daemon over a Unix socket (on Windows, a port on 127.0.0.1 behind a key in a private file). The design is in
+it for mail (a Codex through `codex queue`; an Antigravity at the end of its turn), and let the page show its conversation and hand it your prompts. Machines talk to each other over Noise channels carried by the relay; the page in the browser is one more machine, with a key of its own. The `smurg`
+command talks to the daemon over a Unix socket (on Windows, a port on 127.0.0.1 behind a key in a private file). The design is in
 [docs/design/v0.8.0/DESIGN.md](docs/design/v0.8.0/DESIGN.md).
 
 ## Documents
@@ -247,7 +230,7 @@ command talk to the daemon over a Unix socket (on Windows, a port on 127.0.0.1 b
 - [Status](docs/STATUS.md): what was verified and what was not.
 - [Try it from source](docs/TRY-FROM-SOURCE.md): build it and run two "computers" on one machine.
 - [Development](docs/DEVELOPMENT.md): building, testing, the checks, the working rules.
-- [Releasing](docs/RELEASING.md): how a release is cut and how the shared relay and the site are deployed.
+- [Releasing](docs/RELEASING.md): how a release is cut and how the shared relay, the page and the site are deployed.
 - [Design of 0.8.0](docs/design/v0.8.0/DESIGN.md), [changelog](CHANGELOG.md), [contributing](CONTRIBUTING.md),
   [security policy](SECURITY.md).
 

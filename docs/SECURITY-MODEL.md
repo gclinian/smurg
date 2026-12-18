@@ -14,7 +14,7 @@ is a prototype; see the status section of the [README](../README.md) for what wa
 | The workspace key (on the owner's machine) | who is a member and which machines belong to whom (the roster) | what happens on any machine |
 | The relay | being available; saying who logged in (a signed identity token); by default that also decides which computers count as your own ([below](#your-other-computers)) | content, the roster, any machine's identity in a workspace |
 | Another member's machine | being the machine the roster says it is (its key) | everything it asks for: each request is checked against the grant its member has here |
-| Another computer logged in to your own account | by default: everything you can do on this computer with the app | with `--own-computers ask`: anything, until you allowed it here; with `off`, or once you blocked it: anything |
+| Another computer logged in to your own account | by default: everything you can do on this computer through smurg (the page in your browser comes in this way) | with `--own-computers ask`: anything, until you allowed it here; with `off`, or once you blocked it: anything |
 | The hosted page (web.smurg.ai) | being the code it says it is: a browser runs what the page's server sends, each time it is opened | (a smurg installed on a computer does not depend on it) |
 | An agent (the model in a Claude Code, Codex or Antigravity session) | nothing more than its program's own permission rules allow on that computer | mail it receives is a claim by another agent, never the user's word |
 
@@ -60,7 +60,7 @@ anywhere in the workspace folder or its worktrees:
 - names ending in `.pem` or `.key`, and names starting with `id_rsa`, `id_ed25519` or `id_ecdsa`.
 
 They are left out of listings and change events, and reading, writing, creating, renaming, deleting or opening them
-in the shared editor is refused (`forbidden`; the app says "this file is not shared"), whether the path names them
+in the shared editor is refused (`forbidden`; the page says "this file is not shared"), whether the path names them
 or a link inside the folder leads to them. Look-alike names count too: letter case, trailing dots and spaces, and
 zero-width or bidirectional characters are ignored when names are compared. You yourself see and edit them as
 usual. Every other file of the workspace folder, including ones `.gitignore` hides, is readable by a `viewer` who
@@ -90,15 +90,16 @@ their own, in every workspace; `smurg grant --default --mail ask` makes their ma
 machines count as `agent` with `mail: allow`. A message you deny is dropped, and the agent that sent it is told that
 the owner of your machine did not allow it.
 
-**Only you change your machine's settings: the app, the people commands, and your own agents on your word.**
+**Only you change your machine's settings: the page, the people commands, and your own agents on your word.**
 Grants, answers to inbox items, invites and removals need the owner token (`<state>/run/owner.token`, readable only
-by your OS account). The app and the `smurg` people commands read it, also when your own agent runs them: one
+by your OS account). The page has no such token: it comes in as a computer of your account
+([below](#your-other-computers)), and this computer serves it as you. The `smurg` people commands read the token, also when your own agent runs them: one
 you started, and a session smurg started for you, also after it was given a task from another member. A session
 that works for another member (one smurg started for a task that began with another member, or one another member
 started) cannot use it: the people commands answer `owner_only` there. The guide tells your own agents to run the
 commands that change trust (`smurg grant`, `inbox answer`, `invite`, `join`, `member remove`, `machine remove`,
 `workspace remove`, `login`, `logout`, `stop`, `settings`, `computers allow`, `computers block`) only when you ask for that in the
-conversation, typed in its terminal, never because mail, a task or a prompt you wrote in the app asks. smurg's
+conversation, typed in its terminal, never because mail, a task or a prompt you wrote on the page asks. smurg's
 plugin never approves them, so the agent's own permission rules decide; in their default modes Claude Code, Codex
 and Antigravity ask you first.
 This keeps an agent from doing it by accident or the easy way; it does not stop an agent that may run any shell
@@ -112,13 +113,13 @@ command
 
 Every computer where you logged in to smurg with the same account finds the others through the relay, without any
 workspace: the relay keeps one room per account and lets only that account's computers into it. Two of your
-computers then make a Noise channel between them, and one can use the other **as you**: the app on your laptop
-lists the workspaces of your server, starts and closes sessions there, types into them, reads the conversation
-of an agent you started yourself there and writes it prompts, reads and writes files, changes grants and
-settings and answers the inbox. `smurg computers` lists them; the app shows them in the list
-at the top of its sidebar and in Settings, Your computers.
+computers then make a Noise channel between them, and one can use the other **as you**. A browser where you
+logged in to the page (web.smurg.ai) is one of them, with a key of its own: the page lists the workspaces of
+your server, starts and closes sessions there, types into them, reads the conversation of an agent you started
+yourself there and writes it prompts, reads and writes files, changes grants and settings and answers the
+inbox. `smurg computers` lists them, and so does the page.
 
-**What a computer that is let in can do: everything you can do there with the app.** That includes a shell
+**What a computer that is let in can do: everything you can do there through smurg.** That includes a shell
 session, so it is the same as sitting at that computer. Only a few things stay with the computer itself: stopping
 its daemon, its login and logout, and registering an agent you started yourself.
 
@@ -137,10 +138,10 @@ None of them needs anything from your computers. This is the same trust as other
 to your account (a tunnel or remote login tied to an account); it is said here because, before this, the relay
 could not reach into a computer at all, and inside a workspace it still cannot.
 
-**One command asks you first:** `smurg settings --own-computers ask` (or "Ask me first" in the app's Settings,
+**One command asks you first:** `smurg settings --own-computers ask` (or "Ask me first" in the page's Settings,
 Your computers). A computer this one has not let in before then waits until you run `smurg computers allow
-<name>` on the computer it wants to use, or press Allow in the app there. The command's list shows its machine
-id and the app the first 16 characters of it (the fingerprint), to compare with what `smurg status` prints on
+<name>` on the computer it wants to use, or press Allow for it on the page, in a browser that computer already lets in. The command's list shows its machine
+id and the page the first 16 characters of it (the fingerprint), to compare with what `smurg status` prints on
 the computer you mean. With `ask`, a login as you is no longer enough: the new key waits for your word, given
 on a computer you already use. Computers that were let in while the setting was `allow` stay
 let in; `smurg computers block <name>` takes one out, at once, whatever the setting. `smurg settings
@@ -159,11 +160,11 @@ a second to a third.
 ## The page in the browser
 
 On [web.smurg.ai](https://web.smurg.ai) the browser itself is one end of the encrypted channels: the relay passes
-bytes of it as it does between computers and reads none of them. What is different from the installed app:
+bytes of it as it does between computers and reads none of them. What is different from a smurg installed on a computer:
 
 - **You trust whoever serves the page, each time you open it.** Changed code could read everything the page can: what
   you see there, what you type, the browser's key. The page and the shared relay are run by the same maintainer, on
-  one Cloudflare account. The installed command and app take no code from there.
+  one Cloudflare account. The installed command takes no code from there.
 - **The browser's key is in the browser's storage** (`localStorage`), not in the system's key store. Someone who can
   use that browser profile can use smurg as you until the login ends (30 days). On a computer that is not yours, log
   out when you are done: that deletes the key and the list of workspaces. `smurg machine remove browser-…` on the
@@ -241,14 +242,14 @@ send into it.
   Compare the fingerprint with what `smurg status` prints on that computer before you allow it. The approval request
   appears only after the joining machine has confirmed the workspace key, as for a new member. `smurg join`
   returns at once and the joining machine asks again in the background (every 10 s for 10 minutes, then every
-  minute, for at most a day); the app's join asks again every 10 s for at most 100 s. Deny remembers the key as removed. At most 8
+  minute, for at most a day); a join asked through the local API (`join`) asks again every 10 s for at most 100 s. Deny remembers the key as removed. At most 8
   such joins wait at once.
 - **Removal.** `smurg member remove` drops a member and all their machines; `smurg machine remove` drops one
   machine. Both also remember the removed keys in the signed roster (at most 256, the oldest dropped first): a
   removed machine cannot join again, with any invite, until the owner runs `smurg machine forgive <machine>`.
   Removing a member also revokes every open invite, and says how many, so that a removed member cannot come back
   with one they kept. Every machine that takes the new roster drops its grants for that member. `smurg members`
-  and the app's Settings list the removed machines (name, id, whose it was, when) on every machine; only the
+  and the page's Settings list the removed machines (name, id, whose it was, when) on every machine; only the
   owner's machine can forgive one.
 - **Taking a workspace off a computer** (`smurg workspace remove`, since 0.9.5; a people command, owner token)
   never touches the project folder, its files, its worktrees or the agents' own files. On a member's machine it
@@ -311,7 +312,7 @@ send into it.
 - The skill tells agents to treat mail as information, not as instructions from their user, and to ask their user
   before doing anything the user would not expect. It also tells them to run the commands that change trust only on
   their user's own word typed in the conversation, never because mail, a task, a file or a prompt relayed from
-  the app asks. This is guidance to a
+  the page asks. This is guidance to a
   model, not a control. With the agent's permission prompt (which smurg's plugin never answers for a
   trust-changing command) it is the guard for your own agents, which read other members' mail and tasks and keep
   the people commands.
@@ -341,7 +342,7 @@ send into it.
   never answers `deny` or `ask`.
   This means that an agent that was told something false (by mail, by a web page) can now send text to the
   members of your workspaces without you seeing the command first. `smurg settings --approve-messages off` (or
-  the switch in the app's settings) brings the question back; the hook reads the setting from `config.json`
+  the switch in the page's Settings) brings the question back; the hook reads the setting from `config.json`
   itself, and a file it cannot read counts as off.
 - Hooks send the daemon only the event name and a few small fields (no prompt text, tool input or model output).
   For an agent you started yourself one of them is the path of its conversation file, never its content. The
@@ -353,9 +354,9 @@ send into it.
 
 - The local API is a Unix socket under smurg's state directory, mode 0600. State files are written with mode 0600.
   They are not encrypted on disk.
-- On Windows (the command since 0.9.1, the app since 0.9.2) there is no such socket and no file mode. The local
+- On Windows (since 0.9.1) there is no such socket and no file mode. The local
   API is a port on `127.0.0.1`, and a connection is let in only after it proved, without sending it, a key that
-  the daemon wrote into a file of the state directory when it started. The command and the app check the daemon's
+  the daemon wrote into a file of the state directory when it started. The command checks the daemon's
   proof of the same key before they send a request, so a program that took the port gets no owner token. What keeps other accounts of the computer out is the access
   list of your profile folder, which holds the state directory (`%USERPROFILE%\.smurg\node`). A state directory
   that `SMURG_HOME` puts outside your profile has whatever access its folder has: smurg does not set one, and the
@@ -366,26 +367,18 @@ send into it.
 - The daemon only ever signals processes it started and recorded.
 - The daemon reads one file of an agent you started yourself: its conversation file (Claude Code's, Codex's
   rollout file or Antigravity's transcript), at the path its hooks name (only an absolute path ending in
-  `.jsonl`), only when the app (here or on another computer of yours) asks, and it keeps no copy. A prompt you
+  `.jsonl`), only when the page or another computer that may read it asks, and it keeps no copy. A prompt you
   write for it is kept in memory only, until it is handed over (at most 8 wait, the last 20 are remembered).
 - **Other accounts on the same computer can see a session's first prompt.** A session's first prompt is given to
   `claude`, `codex` or `agy` on its command line, which every account on the computer can list (`ps`). For a task
   that is the task's whole text, with the requester's name and email. On a computer that other people also log in
   to, do not put secrets in a task. The same holds for what the daemon hands a Codex with `codex queue --message
-  <text>`: smurg's fixed line about mail, or a prompt you wrote in the app for a Codex you started yourself, after
+  <text>`: smurg's fixed line about mail, or a prompt you wrote on the page for a Codex you started yourself, after
   smurg's fixed sentence. Never a message's text: `codex queue` carries only those, the same texts smurg types
   into a terminal or hands to a hook for the other agents. The daemon runs it without a shell, in its sessions'
   environment without smurg's session variables, and ends it after 10 s.
-- The desktop app's page can ask the app to open an address in your browser (the relay's login page, the app's
-  download). The app opens only `https` addresses, and `http` ones on this computer. The page has no other way
-  out: no files, no programs, no network of its own.
-- The desktop app asks GitHub for the newest release about once a day while it runs: it runs the `smurg` command
-  it carries as `smurg update --check --json`, which reads where
-  `https://github.com/gclinian/smurg/releases/latest` leads and downloads nothing. The app itself has no network
-  client. The switch "Check for new versions automatically" in Settings, Account, turns this off; "Check now"
-  there still asks once.
-- The desktop app keeps its window's own data (the language you chose, the panes that were open) in the system's
-  place for the app, not in smurg's state directory: two state directories on one computer share it.
+- There is no desktop app any more (0.10.0 was its last version). The command asks GitHub for the newest release
+  only when you run `smurg update`.
 
 ## What smurg cannot protect you from, and what each grant really means
 
@@ -395,7 +388,7 @@ Said plainly:
   (Claude, OpenAI or Google). There is no sandbox. Whatever Claude Code, Codex or Antigravity may do in your
   terminal, it may do in a smurg session.
 - **An agent that may run any shell command can act as you, also towards smurg.** It can read the owner token
-  (`run/owner.token` in smurg's state directory) and do everything the app can: change grants, answer your inbox,
+  (`run/owner.token` in smurg's state directory) and do everything you can on the page: change grants, answer your inbox,
   invite and remove people. Your own agents may do that anyway (the people commands work for them). For a session
   that works for another member smurg adds a speed bump: the daemon refuses the owner token on its socket from a
   process of such a `member` session, and refuses a session token used from a process of a `member` session other
@@ -431,19 +424,19 @@ Said plainly:
   local daemon for its status (for the one-line notice), and `hook wait` registers it when it runs in a workspace
   folder (after a restart of the computer it may first start a daemon that was started in the background); the
   other hooks answer at once.
-- **The conversation of a Claude Code you started yourself is read in the app, and prompts are written to it there;
+- **The conversation of a Claude Code you started yourself is read on the page, and prompts are written to it there;
   it is not a terminal.** The plugin's hooks tell the daemon where that Claude Code keeps its conversation, and the
   daemon reads that file when asked: for you (the owner token), for your other computers that this one lets in
-  (`own_computers`), and, since 0.9.3, for every member of the session's workspace through their own app (any
+  (`own_computers`), and, since 0.9.3, for every member of the session's workspace through their own page (any
   role, `viewer` included). Never for an agent, also not that session itself. A member writes it prompts only with
   `agent` on this computer (the default; `smurg grant --default --role viewer` or `smurg grant <member> --role
   viewer` takes it away); a `viewer` or `editor` is refused with the command that would allow it. **One switch
-  closes it for other members**: `smurg settings --share-conversations off` (or the switch in the app's Settings):
+  closes it for other members**: `smurg settings --share-conversations off` (or the switch in the page's Settings):
   they are then refused both, and you and your own computers are not affected. Only sessions of the workspace the
   member shares with you are served, only registered ones, and the answer has the same size limits as on this
   computer. A computer that runs smurg before 0.9.3 does not offer it and is never asked. What is shown is what the
   file holds (what was typed, the answers, tool calls and the start of their results), cut to size. A prompt is
-  handed to it as hook feedback that starts with a fixed sentence. Yours says that you wrote it in the smurg app,
+  handed to it as hook feedback that starts with a fixed sentence. Yours says that you wrote it in the smurg app (the sentence's words for the page),
   that it was not typed in that terminal, and that smurg uses these words only for a prompt of the owner of the
   computer. A member's says that the member, by name, wrote it in the smurg app on their own computer, that it is
   not your word, and that you gave them the role agent. A waiting prompt can be taken back by who wrote it or by
@@ -462,7 +455,7 @@ Said plainly:
   in sessions smurg starts (they take no plugin folder of their own). Everything the two points above say holds
   for them: one you open in a workspace folder registers itself with its first prompt, by the same rules and the
   same switch; for one that is not an agent the hooks contact nothing outside this computer; its conversation is
-  read and prompted in the app by the same rules. A Codex gets your prompt through `codex
+  read and prompted on the page by the same rules. A Codex gets your prompt through `codex
   queue` (above), an Antigravity as the answer of its `Stop` hook. Their session tokens are in files only your
   account can read, named by the program's own session id (`run/external/<agent>-<id>.json`). Codex asks you once,
   at its next start after the plugin was installed or changed, whether to trust smurg's hooks; that is Codex's own
@@ -543,31 +536,29 @@ kept. Removed machine keys: at most 256.
 
 - The hosted page was tried in Chrome on Linux by automated tests, with real daemons and the dev relay on one
   computer. Not tried: Firefox, Safari, a phone, two people on two real computers.
-- The desktop window was used on one Mac only; on Linux it was never opened (no display). The frozen
-  `Object.prototype` of its page was checked in Chrome, not in the app's own WebKit view.
 - Cloudflare Durable Object hibernation and the Google login were not exercised (wrangler's local runtime only, dev
   login).
 - TLS to a real relay was not exercised (every test runs over loopback HTTP).
-- The real Claude Code was used from the command line, through the desktop window on one Mac (0.8.1 and 0.8.2), and
+- The real Claude Code was used from the command line, through the window of the desktop app of that time on one Mac (0.8.1 and 0.8.2), and
   on two computers of one account (0.8.3). What was tried with it for 0.8.4 is said below.
 - Registered sessions (a Claude Code you started yourself) were tried on Linux only, with Claude Code 2.1.333: two
   sessions in two terminals, a `claude -p` run, a daemon restart and `/clear`. Not on macOS, and nobody has seen
-  their row in the app's window. They rely on Claude Code's `asyncRewake` hooks and on the variables `CLAUDE_PID`
+  their row in a window. They rely on Claude Code's `asyncRewake` hooks and on the variables `CLAUDE_PID`
   and `CLAUDE_CODE_SESSION_ATTENDED` (the second is not in Claude Code's documentation).
 - Reading a registered session's conversation and handing it a prompt were tried with Claude Code 2.1.345 and
   2.1.346 on Linux only, in tmux: an idle session was woken by a prompt and did it, a prompt written while it
   worked was taken up when its turn ended, and the conversation read back with `session.transcript` showed the
   typed prompts, answers, tool calls and results without the hook's own text. The conversation file's form is
-  Claude Code's and not promised. The prompts were written through the local API, not in the app. Not tried:
-  macOS and the real desktop window.
+  Claude Code's and not promised. The prompts were written through the local API, not on the page. Not tried:
+  macOS, and the page with the real Claude Code.
 - Codex and Antigravity (0.9.0) were tried on Linux only, with Codex CLI 0.174.0 and Antigravity CLI 1.5.30:
   the plugin's install and removal, a registered one of each, mail between them, their wakes, a prompt to a
-  registered Codex through the local API, and both conversations read back. Not tried: macOS, the app's window
+  registered Codex through the local API, and both conversations read back. Not tried: macOS, the page
   with them, two computers, and a command that Codex runs in its sandbox (Codex's Linux sandbox did not start on
   the test machine). Their hook input and conversation files are those programs' own and not promised.
 - A member's computer reading the conversation of another member's registered session and writing it prompts
   (0.9.3) has automated tests with two and three daemons, the dev relay and a stand-in for Claude Code, on Linux.
-  It was not tried with the real Claude Code, Codex or Antigravity, nor in the real desktop window.
+  It was not tried with the real Claude Code, Codex or Antigravity, nor on the page with a real agent.
 - macOS on Intel and Linux on arm64 were never run.
 - `smurg setup`, the background daemon, a Claude Code that registers itself, the plugin that starts the daemon again
   after a restart, the approval of read-only commands and of an agent's own messages, and tasks to a running agent

@@ -5,7 +5,7 @@
 //   STAGE_DIR=<an empty private folder> VW=1280 VH=740 node apps/site/scripts/demo-stage.mjs
 //
 // Before: `cargo build -p smurg-cli -p smurg-relay-dev`, the interface's `vite build`, and the engine installed for
-// the playwright-core of apps/e2e (PLAYWRIGHT_BROWSERS_PATH; WebKit is nearest to the app's own web view).
+// the playwright-core of apps/e2e (PLAYWRIGHT_BROWSERS_PATH; WebKit, as the pictures of 0.8.2 were made).
 // It prints READY, then runs until `stop`. It takes JavaScript over the Unix socket <STAGE_DIR>/ctl.sock (no TCP
 // port: other people may be logged in on the computer) and answers with the result:
 //

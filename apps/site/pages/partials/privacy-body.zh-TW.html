@@ -48,14 +48,14 @@
 <li><strong>relay.smurg.ai</strong> 會設定登入 cookie（30 天），以及只在 Google 登入過程中使用的 cookie（10 分鐘）。</li>
 <li><strong>web.smurg.ai</strong> 本身不設定 cookie：你是在 relay.smurg.ai 登入，使用上述的 cookie。它會在瀏覽器的儲存空間保存瀏覽器的金鑰、你的帳號 ID、姓名和電子郵件地址、你加入的工作區和其中成員的姓名與電子郵件地址，以及你的設定。在那裡登出會刪除金鑰和工作區；你也可以在瀏覽器設定中刪除全部資料。</li>
 <li><strong>app.smurg.ai</strong> 會設定登入 cookie（7 天），以及只在 Google 登入過程中使用的 cookie（10 分鐘）；如果你選擇語言，也會設定語言 cookie（1 年）。網頁版還會把需要的資料保存在瀏覽器裡，例如金鑰、待處理的邀請、設定和檔案傳輸資料。你可以在瀏覽器設定中刪除這些資料。</li>
-<li><strong>smurg 的應用程式和指令</strong>會把資料保存在你的電腦，例如登入資料、金鑰、工作區和訊息（預設在 <code>~/.smurg</code>）。桌面版的網頁元件也會把設定保存在系統的應用程式資料夾。</li>
+<li><strong>smurg 指令</strong>會把資料保存在你的電腦，例如登入資料、金鑰、工作區和訊息（預設在 <code>~/.smurg</code>）。桌面版（smurg 0.10 和更早的版本；之後已經沒有桌面版）用的是同一個資料夾，它的網頁元件也會把設定保存在系統的應用程式資料夾。</li>
 </ul>
 
 <h2 id="sharing">還有誰會收到資料</h2>
 <ul>
 <li><strong>你的隊友：</strong>同一個工作區的成員和他們的電腦，會收到你的帳號 ID 和姓名。使用 0.8 以後的版本時，還會收到你的電子郵件地址；使用 0.7 以前的版本（含 0.7）時，可能會收到你的個人資料相片。依版本和你給的權限，他們也能看到或使用你分享的內容。隊友電腦上的資料由他們自行管理，我無法刪除。</li>
 <li><strong>Cloudflare：</strong>網站、下載服務和中繼站都由 Cloudflare 代管。為了提供和保護這些服務，Cloudflare 會處理 IP 位址和請求資料，可能在多個國家進行，也可能提供流量統計給我。它的網路錯誤回報功能，可能會讓瀏覽器向 Cloudflare 回報連線問題。請見 <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare 隱私權政策</a>。</li>
-<li><strong>GitHub：</strong>原始碼和 smurg 0.8 以後版本的下載檔由 GitHub 代管。smurg.ai 上的下載連結會把瀏覽器帶到 GitHub，GitHub 為了提供檔案，會處理你的 IP 位址和請求資料。smurg app 執行時大約每天向 GitHub 查一次最新版（透過 app 自己帶的 <code>smurg</code> 指令，和 <code>smurg update --check</code> 查的方式相同），安裝那一行指令和 <code>smurg update</code> 也從 GitHub 下載；GitHub 同樣會處理你的 IP 位址和請求資料。app 設定裡的開關可以關掉 app 的檢查。請見 <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub 隱私權聲明</a>。</li>
+<li><strong>GitHub：</strong>原始碼和 smurg 0.8 以後版本的下載檔由 GitHub 代管。smurg.ai 上的下載連結會把瀏覽器帶到 GitHub，GitHub 為了提供檔案，會處理你的 IP 位址和請求資料。安裝那一行指令和 <code>smurg update</code> 從 GitHub 下載；桌面版（smurg 0.10 和更早的版本）執行時大約每天向 GitHub 查一次最新版（透過它自己帶的 <code>smurg</code> 指令，和 <code>smurg update --check</code> 查的方式相同）；GitHub 同樣會處理你的 IP 位址和請求資料。桌面版設定裡的開關可以關掉它的檢查。請見 <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub 隱私權聲明</a>。</li>
 <li><strong>Google：</strong>負責處理登入。請見 <a href="https://policies.google.com/privacy">Google 隱私權政策</a>。</li>
 <li><strong>寄信給我時：</strong>Cloudflare 會把信件轉寄到我在 Google 的信箱（Gmail）。我會用信件內容來回覆並處理你的要求。</li>
 </ul>

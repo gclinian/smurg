@@ -5,7 +5,7 @@
 //
 //   public/og.png, public/zh-TW/og.png   the preview pictures of a link (1200 x 630), from each language's h1
 //   public/favicon.ico (16, 32, 48 px), public/apple-touch-icon.png (180 px)   from public/favicon.svg
-//   public/shots/*.webp                  the pictures of the app, cut from the screenshots in shots/ (SHOTS below)
+//   public/shots/*.webp                  the pictures of the interface, cut from the screenshots in shots/ (SHOTS below)
 //
 // Everything is drawn by the system's Chrome, headless, through the playwright-core that the end-to-end tests
 // already use; nothing is downloaded and no page of the network is opened.
@@ -18,7 +18,7 @@ const site = join(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(join(site, '../e2e/package.json'));
 const { chromium } = require('playwright-core');
 
-// A picture of the app: the screenshot in shots/ it is cut from, the part of it that is kept (left, top, width
+// A picture of the interface: the screenshot in shots/ it is cut from, the part of it that is kept (left, top, width
 // and height as fractions of the screenshot), and the width in pixels it is saved at.
 const SHOTS = [
   { out: 'terminals.webp', from: 'terminals.png', part: [0, 0, 1, 1], width: 2480 },
@@ -94,7 +94,7 @@ await writeFile(join(site, 'public/favicon.ico'), Buffer.concat([header, ...pngs
 await writeFile(join(site, 'public/apple-touch-icon.png'), await markPng(180, false));
 console.log('drew public/favicon.ico and public/apple-touch-icon.png');
 
-// The pictures of the app.
+// The pictures of the interface.
 await mkdir(join(site, 'public/shots'), { recursive: true });
 for (const shot of SHOTS) {
   const from = join(site, 'shots', shot.from);

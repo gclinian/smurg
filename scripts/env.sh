@@ -1,5 +1,5 @@
 # shellcheck shell=sh
-# Development environment for the smurg repository (the desktop interface's Node tooling). SOURCE it (bash or zsh), do not execute it:
+# Development environment for the smurg repository (the interface's Node tooling). SOURCE it (bash or zsh), do not execute it:
 #
 #   source scripts/env.sh            # silent on success
 #   SMURG_ENV_VERBOSE=1 source scripts/env.sh
