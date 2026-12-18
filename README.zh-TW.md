@@ -111,8 +111,8 @@ irm https://smurg.ai/install.ps1 | iex
 
 ## 開始使用
 
-**在網頁上。** 打開 [web.smurg.ai](https://web.smurg.ai) 並登入。網頁會列出你帳號底下有跑 smurg 的電腦：打開其中一台，
-它的工作區、session 和終端機就在那裡。要加入別人的工作區，就輸入工作區代碼（擁有者用 `smurg code` 取得），擁有者在收件匣裡
+**在網頁上。** 打開 [web.smurg.ai](https://web.smurg.ai) 並登入。網頁會列出你的工作區：每個工作區只列一次，
+並標出你帳號底下有哪些電腦在裡面。打開其中一個，它的 session 和終端機就在那裡。要加入別人的工作區，就輸入工作區代碼（擁有者用 `smurg code` 取得），擁有者在收件匣裡
 允許之後就能進去。**新的 session** 會在工作區裡啟動一個 agent（Claude Code、Codex 或 Antigravity）；點隊友的 session
 就能觀看或打字，他在自己終端機啟動的 agent 也一樣（你能閱讀它的對話、寫提示給它）。接著用白話交代 agent：
 

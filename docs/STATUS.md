@@ -37,6 +37,15 @@ Verified
   390 pixels wide, light and dark, also under the Worker's real headers. The pictures and the READMEs' recording
   were staged again with real Claude Code sessions in Chrome on Linux (`apps/site/README.md`). Not looked at:
   Firefox, Safari, a phone.
+- The page after 0.11.0 (2026-12-18): its home lists workspaces, each one once with the computers of the account
+  that are in it (it listed computers), and the computers are folded below. In a workspace the way back to the home
+  is at the top left; the top bar has no Home and no Terminals button, Code and Settings are toggles at its right
+  end, and a workspace that several computers of the account are in gets a choice of the computer the page works
+  through. Verified by the interface's unit tests on the mock (the list, the way a workspace opens, the toggles, the
+  way back) and the end-to-end tests on Linux (real daemons, the dev relay, Chrome), and looked at in headless
+  Chrome with the mock, in English and Chinese, 1440, 820 and 390 pixels wide, light and dark. Not tried: a real
+  account with two computers in one workspace (the tests' second computer is the mock's). The pictures on smurg.ai
+  still show the top bar of 0.11.0.
 - What 0.10.0 adds: the hosted page web.smurg.ai and workspace codes (`docs/design/v0.8.0/DESIGN.md`, sections 4 and
   12a). Verified by automated tests on Linux with the dev relay and its dev login. In the Rust workspace, the page's
   core as a native program against real daemons: a code, the owner's approval, a shell on the owner's computer, the

@@ -40,8 +40,8 @@ describe('without a workspace', () => {
     expect(screen.getByRole('heading', { name: 'Account' })).toBeTruthy();
     await user.click(within(nav).getByRole('button', { name: 'Language and look' }));
     expect(screen.getByLabelText('Language')).toBeTruthy();
-    // Back to the welcome page.
-    await user.click(screen.getByRole('button', { name: 'Welcome' }));
+    // The second press of Settings goes back to the welcome page.
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
     expect(screen.getByRole('heading', { name: 'Welcome to smurg' })).toBeTruthy();
   });
 
@@ -193,7 +193,9 @@ describe('the terminals stay while another view is shown', () => {
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     expect(pane.isConnected).toBe(true);
     expect(pane.closest('.terminals')?.hasAttribute('hidden')).toBe(true);
-    await user.click(screen.getByRole('button', { name: 'Terminals' }));
+    // The terminals are what a workspace shows by itself: the second press of Settings goes back to them.
+    expect(screen.queryByRole('button', { name: 'Terminals' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
     expect(document.querySelector('section.pane')).toBe(pane);
     expect(pane.closest('.terminals')?.hasAttribute('hidden')).toBe(false);
     expect(mock.log.filter((l) => l.op === 'session.attach')).toHaveLength(1);

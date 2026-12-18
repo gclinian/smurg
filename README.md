@@ -117,8 +117,8 @@ Set up smurg on this computer: run smurg setup (in ~/.local/bin if the command i
 
 ## Start
 
-**On the page.** Open [web.smurg.ai](https://web.smurg.ai) and log in. It lists the computers of your account
-that run smurg: open one, and its workspaces, sessions and terminals are there. To join someone else's workspace,
+**On the page.** Open [web.smurg.ai](https://web.smurg.ai) and log in. It lists your workspaces: each one once, with
+the computers of your account that are in it. Open one, and its sessions and terminals are there. To join someone else's workspace,
 type its code, which the owner sees with `smurg code`; they let you in from their inbox. **New session** starts an
 agent (Claude Code, Codex or Antigravity) in the workspace; click a teammate's session to watch it or type into it,
 also one they started in their own terminal (you read its conversation and write it prompts). Then ask an agent in

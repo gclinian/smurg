@@ -418,14 +418,16 @@ export class MockTransport extends BaseTransport {
     });
   }
 
-  /** dev:mock: a Linux server of the account with a workspace, an old Mac offline, a new one waiting. */
+  /**
+   * dev:mock: a Linux server of the account with a workspace, a second computer that is in the same workspace (the
+   * hosted page's home lists it once, with both), an old Mac offline, a new one waiting.
+   */
   private addDemoComputers(): void {
-    const server = new MockTransport({
-      live: true,
-      latencyMs: this.options.latencyMs ?? 0,
-      computer: { id: 'b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0', name: 'ian-server', workspaces: [{ id: 'ws_TGludXhTZXJ2ZXJJbmZyYTE', name: 'infra', folder: '/srv/infra', owner: true, roster_version: 1, online: true }] },
-    });
-    this.addComputer({ machine_id: 'b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0', name: 'ian-server' }, server);
+    const infra = { id: 'ws_TGludXhTZXJ2ZXJJbmZyYTE', name: 'infra', folder: '/srv/infra', owner: true, roster_version: 1, online: true };
+    const world = (id: MachineId, name: string, folder: string): MockTransport =>
+      new MockTransport({ live: true, latencyMs: this.options.latencyMs ?? 0, computer: { id, name, workspaces: [{ ...infra, folder }] } });
+    this.addComputer({ machine_id: 'b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0', name: 'ian-server' }, world('b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0', 'ian-server', '/srv/infra'));
+    this.addComputer({ machine_id: 'e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0', name: 'ian-studio' }, world('e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0', 'ian-studio', '/Users/ian/src/infra'));
     this.addComputer({ machine_id: 'd0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0', name: 'old-mac', online: false, version: undefined, api: undefined, lets_you: undefined, last_seen: fx.NOW - 3 * 3_600_000 });
     this.addComputer({ machine_id: 'cafe0000cafe0000cafe0000cafe0000', name: 'new-mini', access: 'waiting', lets_you: 'waiting', first_seen: Date.now() });
   }

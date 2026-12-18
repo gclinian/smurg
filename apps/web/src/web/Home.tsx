@@ -1,31 +1,25 @@
-// The hosted page's home: type a workspace's code, see whose owner is being asked, open a workspace (one this browser
-// is in, or one on a computer of the account), and how to connect a computer.
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { JoinPending, WorkspaceId } from '../api/generated/index.ts';
+// The hosted page's home: type a workspace's code, see whose owner is being asked, open a workspace (each one once,
+// however many computers of the account are in it: web/workspaces.ts), and the account's computers with the way to
+// connect another.
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import type { ComputerView, JoinPending, WorkspaceId } from '../api/generated/index.ts';
 import { explainError } from '../api/refusals.ts';
-import { OtherComputersCard, useComputers } from '../app/Computers.tsx';
+import { SeenText, shownName, useComputers } from '../app/Computers.tsx';
 import { useApp } from '../app/context.tsx';
+import { useOpenWorkspace } from '../app/navigation.ts';
 import { useT } from '../i18n/i18n.ts';
+import { closedReason } from '../state/computers.ts';
 import type { AppModel } from '../state/model.ts';
 import { notify } from '../state/notices.ts';
 import { useStore } from '../state/store.ts';
 import { Icon } from '../ui/icons.tsx';
 import { Button, Field, IconButton, OnlineGlyph, TextInput, cx, useInterval } from '../ui/kit.tsx';
 import { homeOpen, pendingJoin } from './home-state.ts';
+import { homeWorkspaces } from './workspaces.ts';
 
 const NO_JOINS: readonly JoinPending[] = [];
 /** How often the core is asked about the workspaces the person waits for. */
 const WAIT_POLL_MS = 1_500;
-
-/** Opens a workspace this browser is in. */
-function useOpenWorkspace(): (id: WorkspaceId) => void {
-  const { local, views } = useApp();
-  return (id) => {
-    homeOpen.set(false);
-    views.open(null, id);
-    void local.selectWorkspace(id);
-  };
-}
 
 /** Asks for a workspace: in at once, or its owner is asked. Throws when the code is wrong. */
 async function askToJoin(local: AppModel, what: string): Promise<WorkspaceId | null> {
@@ -38,7 +32,8 @@ async function askToJoin(local: AppModel, what: string): Promise<WorkspaceId | n
 export function useWebJoins(): void {
   const { local } = useApp();
   const t = useT();
-  const open = useOpenWorkspace();
+  const openWorkspace = useOpenWorkspace();
+  const open = (id: WorkspaceId): void => openWorkspace(null, id);
   const status = useStore(local.status);
   const asked = useStore(pendingJoin);
   const waiting = useRef(new Map<WorkspaceId, string>());
@@ -87,6 +82,9 @@ export function Home() {
   const status = useStore(local.status);
   const asked = useStore(pendingJoin);
   const computers = useComputers();
+  const list = useMemo(() => homeWorkspaces(status), [status]);
+  const localName = status?.machine_name ?? '';
+  const nameOf = (computer: ComputerView): string => shownName(computer, computers, localName);
   const [typed, setTyped] = useState<string | null>(null);
   const code = typed ?? asked ?? '';
   const [busy, setBusy] = useState(false);
@@ -99,7 +97,7 @@ export function Home() {
       const id = await askToJoin(local, code);
       pendingJoin.set(null);
       setTyped(null);
-      if (id) open(id);
+      if (id) open(null, id);
     } catch (e) {
       setError(explainError(e));
     } finally {
@@ -113,7 +111,6 @@ export function Home() {
       .catch((e: unknown) => notify(explainError(e), 'error'));
   };
   const joins = status?.joins ?? NO_JOINS;
-  const workspaces = status?.workspaces ?? [];
   const name = status?.account?.name ?? '';
   return (
     <div className="home">
@@ -157,42 +154,90 @@ export function Home() {
         )}
       </section>
 
-      {workspaces.length > 0 && (
-        <section className="home-section" aria-labelledby="home-ws-title">
-          <h2 id="home-ws-title" className="home-title">
-            {t('web.workspacesTitle')}
-          </h2>
+      <section className="home-section" aria-labelledby="home-ws-title">
+        <h2 id="home-ws-title" className="home-title">
+          {t('web.workspacesTitle')}
+        </h2>
+        {list.length === 0 ? (
+          <p className="home-none">{t('web.workspacesNone')}</p>
+        ) : (
           <ul className="tiles">
-            {workspaces.map((w) => (
-              <li key={w.id}>
-                <button type="button" className="tile" aria-label={t('web.openWorkspace', { name: w.name })} onClick={() => open(w.id)}>
-                  <span className="tile-icon" aria-hidden="true">
-                    {initial(w.name)}
-                  </span>
-                  <span className="tile-main">
-                    <strong>{w.name}</strong>
-                    <span className="tile-sub">
-                      <OnlineGlyph online={w.online} />
-                      {w.online ? t('sidebar.relayOnline') : t('sidebar.relayOffline')}
+            {list.map((w) => {
+              const through = w.routes.filter((r) => r.computer !== null);
+              const own = w.routes.find((r) => r.machine === null);
+              const why = w.best === null ? (w.routes[0]?.closed ?? null) : null;
+              return (
+                <li key={w.id}>
+                  <button
+                    type="button"
+                    className={cx('tile', w.best === null && 'tile-closed')}
+                    aria-label={t('web.openWorkspace', { name: w.name })}
+                    aria-disabled={w.best === null || undefined}
+                    onClick={() => w.best && open(w.best.machine, w.id)}
+                  >
+                    <span className="tile-icon" aria-hidden="true">
+                      {initial(w.name)}
                     </span>
-                  </span>
-                  <Icon name="chevronRight" />
-                </button>
-              </li>
-            ))}
+                    <span className="tile-main">
+                      <strong>{w.name}</strong>
+                      {/* The account's computers that are in it; a workspace only this browser is in says whether it is reached. */}
+                      <span className="tile-sub">
+                        {through.map((r) => (
+                          <span key={r.machine} className="tile-route">
+                            <OnlineGlyph online={r.closed === null} />
+                            {r.computer ? nameOf(r.computer) : ''}
+                          </span>
+                        ))}
+                        {through.length === 0 && own && (
+                          <span className="tile-route">
+                            <OnlineGlyph online={own.online} />
+                            {own.online ? t('sidebar.relayOnline') : t('sidebar.relayOffline')}
+                          </span>
+                        )}
+                      </span>
+                      {why && <span className="tile-why">{t(why)}</span>}
+                    </span>
+                    <Icon name="chevronRight" />
+                  </button>
+                </li>
+              );
+            })}
           </ul>
-        </section>
-      )}
+        )}
+      </section>
 
-      {/* Without a computer yet, the card below says how one comes to be here. */}
-      {computers.length > 0 && <OtherComputersCard />}
-
-      <details className="home-connect" open={computers.length === 0 || undefined}>
+      <details className="home-connect" open={computers.length === 0 || list.length === 0 || undefined}>
         <summary>
-          <span className="home-connect-title">{t('web.connectTitle')}</span>
-          <span className="home-connect-lead">{t('web.connectLead')}</span>
+          <span className="home-connect-title">{t('web.computersTitle')}</span>
+          <span className="home-connect-lead">{computers.length === 0 ? t('web.connectLead') : t('web.computersLead', { n: computers.length })}</span>
           <Icon name="chevronDown" />
         </summary>
+        {computers.length > 0 && (
+          <ul className="home-computers">
+            {computers.map((c) => {
+              const reason = closedReason(c);
+              const count = (c.workspaces ?? []).length;
+              return (
+                <li key={c.machine_id} className="home-computer">
+                  <span className="home-computer-head">
+                    <Icon name="laptop" size={14} />
+                    <strong>{c.name}</strong>
+                    <SeenText computer={c} />
+                    <span className="mono muted">{c.fingerprint}</span>
+                  </span>
+                  <span className="home-computer-note">{reason ? t(reason) : count === 0 ? t('computers.noWorkspaces') : t('web.computerWorkspaces', { n: count })}</span>
+                  {/* A computer in no workspace is opened by itself: a workspace is made there. */}
+                  {!reason && count === 0 && (
+                    <Button size="sm" aria-label={t('computers.openComputer', { name: nameOf(c) })} onClick={() => open(c.machine_id)}>
+                      {t('computers.open')}
+                    </Button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {computers.length > 0 && <h3 className="home-sub">{t('web.connectAnother')}</h3>}
         <ol className="steps">
           <li>
             <span className="step-text">{t('web.connectInstall')}</span>

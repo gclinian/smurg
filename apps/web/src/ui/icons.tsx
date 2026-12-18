@@ -27,10 +27,11 @@ const paths: Record<string, ReactNode> = {
   ),
   tasks: <path d="M6.5 4h7M6.5 8h7M6.5 12h7M2.5 4l.9.9L5 3.3M2.5 8l.9.9L5 7.3M2.5 12l.9.9L5 11.3" />,
   code: <path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5M9 3l-2 10" />,
+  // A gear: six teeth around a hub (the outline is computed: tooth tops at r 6.5, the rim at r 4.8).
   settings: (
     <>
-      <circle cx="8" cy="8" r="2.25" />
-      <path d="M8 1.75v1.5M8 12.75v1.5M14.25 8h-1.5M3.25 8h-1.5M12.4 3.6l-1.05 1.05M4.65 11.35L3.6 12.4M12.4 12.4l-1.05-1.05M4.65 4.65L3.6 3.6" />
+      <circle cx="8" cy="8" r="2" />
+      <path d="M6.47 3.45L6.58 1.66h2.84L9.53 3.45 11.17 4.4 12.78 3.6 14.2 6.06 12.71 7.05v1.9L14.2 9.94 12.78 12.4 11.17 11.6 9.53 12.55 9.42 14.34H6.58L6.47 12.55 4.83 11.6 3.22 12.4 1.8 9.94 3.29 8.95v-1.9L1.8 6.06 3.22 3.6 4.83 4.4z" />
     </>
   ),
   split: (
@@ -52,6 +53,7 @@ const paths: Record<string, ReactNode> = {
       <path d="M9.25 1.75v3h3" />
     </>
   ),
+  arrowLeft: <path d="M7 3.5L2.5 8 7 12.5M2.75 8h10.75" />,
   chevronRight: <path d="M6 3.5L10.5 8 6 12.5" />,
   chevronDown: <path d="M3.5 6L8 10.5 12.5 6" />,
   refresh: <path d="M13 3.5v3h-3M3 12.5v-3h3M12.6 6.5A5 5 0 0 0 3.5 5M3.4 9.5a5 5 0 0 0 9.1 1.5" />,

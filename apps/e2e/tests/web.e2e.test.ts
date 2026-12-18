@@ -105,9 +105,12 @@ describe('the hosted page', () => {
     await ann.getByRole('button', { name: 'Continue with Google' }).waitFor();
     await shot(ann, '1-login');
     await logIn(ann, ANN);
-    await ann.getByRole('button', { name: /^Open team on / }).waitFor();
+    // The home page lists the workspace, with the computer of hers that is in it.
+    const team = ann.getByRole('button', { name: 'Open team', exact: true });
+    await team.waitFor();
+    expect(await team.locator('.tile-route').count()).toBe(1);
     await shot(ann, '2-home-owner');
-    await ann.getByRole('button', { name: /^Open team on / }).click();
+    await team.click();
     await ann.locator('.sidebar-new:enabled').waitFor();
     await ann.getByRole('button', { name: 'Settings' }).click();
     await ann.getByRole('button', { name: 'Invites' }).click();
@@ -149,8 +152,8 @@ describe('the hosted page', () => {
     await bo.keyboard.type('echo web-$((40+2))-bo\n');
     await screenHas(bo, 'web-42-bo');
 
-    // Ann watches the same terminal.
-    await ann.getByRole('button', { name: 'Terminals' }).click();
+    // Ann watches the same terminal: the second press of Settings shows the terminals again.
+    await ann.getByRole('button', { name: 'Settings' }).click();
     await ann.locator('button.tree-session').first().click();
     await screenHas(ann, 'web-42-bo');
     await shot(bo, '6-bo-terminal');
@@ -163,7 +166,18 @@ describe('the hosted page', () => {
     await bo.locator('.monaco-editor .view-lines').first().waitFor();
     await until('the editor shows the file', async () => ((await bo.locator('.monaco-editor .view-lines').first().textContent()) ?? '').includes('hello'));
     await shot(bo, '8-code');
-    await bo.getByRole('button', { name: 'Terminals' }).click();
+    // The second press of Code goes back to the terminal.
+    await bo.getByRole('button', { name: 'Code', exact: true }).click();
+    await screenHas(bo, 'web-42-bo');
+  });
+
+  it('goes home by the way back at the top left, and opens the workspace again', async () => {
+    await bo.locator('.sidebar .sidebar-back').click();
+    const team = bo.getByRole('button', { name: 'Open team', exact: true });
+    await team.waitFor();
+    await shot(bo, '8b-home-member');
+    await team.click();
+    await screenHas(bo, 'web-42-bo');
   });
 
   it('is back in the same terminal after the page is loaded again', async () => {

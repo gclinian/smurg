@@ -1,4 +1,5 @@
 // The tree: workspace -> members -> their machines (online or not) -> each machine's sessions with their status.
+// On the hosted page its head is the way back to the home page and the workspace's name.
 // Enter or click shows a session in the focused pane, Shift+Enter / Shift+click (or the split button) beside it.
 // Up and Down move between the sessions.
 import type { KeyboardEvent } from 'react';
@@ -12,11 +13,12 @@ import { openSession } from '../state/ui.ts';
 import { Icon } from '../ui/icons.tsx';
 import { Badge, IconButton, OnlineGlyph, StatusGlyph, cx } from '../ui/kit.tsx';
 import { ComputerPicker } from '../app/Computers.tsx';
+import { BackHome } from '../app/BackHome.tsx';
 import { SessionCloseButton } from '../terminal/SessionClose.tsx';
 
 export function Sidebar() {
   const { model, ui, machine } = useApp();
-  const { browser } = useWeb();
+  const { web, browser } = useWeb();
   const t = useT();
   const status = useStore(model.status);
   const workspaceId = useStore(model.workspaceId);
@@ -35,8 +37,16 @@ export function Sidebar() {
 
   return (
     <nav className="sidebar" aria-label={t('sidebar.label')}>
+      {/* The hosted page: the way back to the home page first, where its workspaces are chosen. */}
+      {web && <BackHome className="sidebar-back" />}
       <div className="sidebar-head">
-        <ComputerPicker />
+        {web ? (
+          <span className="ws-name" title={workspace?.folder}>
+            {workspace?.name ?? t('sidebar.noWorkspace')}
+          </span>
+        ) : (
+          <ComputerPicker />
+        )}
         {workspace && (
           <span className="ws-relay" title={workspace.online ? t('sidebar.relayOnlineHint') : t('sidebar.relayOfflineHint')}>
             <OnlineGlyph online={workspace.online} />
