@@ -47,7 +47,7 @@
 <ul>
 <li><strong>smurg.ai 的造訪，由 Cloudflare Web Analytics 統計。</strong>每個頁面會載入 Cloudflare 的一小段程式，把這次造訪回報給 Cloudflare：頁面網址、連到這一頁的來源頁面網址、頁面載入速度，以及 Cloudflare 從請求得出的資料，例如瀏覽器、作業系統和裝置的種類，還有國家。它不設定 cookie，也不在你的瀏覽器裡保存任何資料。Cloudflare 表示它不會用指紋辨識訪客，也不會跨網站追蹤（<a href="https://www.cloudflare.com/web-analytics/">Cloudflare Web Analytics</a>）。內容阻擋工具擋下這段程式後，這項統計就會停止，網站照常運作。</li>
 <li><strong>smurg.ai 的造訪，由網站自己統計。</strong>每次有人請求頁面、安裝腳本（<code>install.sh</code>、<code>install.ps1</code>）或下載檔，網站會寫下一筆紀錄：哪個頁面或檔案、來源網站的主機名稱（不是完整網址）、連結裡的 <code>ref</code> 或 <code>utm_source</code> 字樣（如果有）、發出請求的程式種類（例如瀏覽器、curl 或機器人；不是完整的 <code>User-Agent</code>）、國家和時間。Cloudflare 會保存這些紀錄大約三個月。</li>
-<li><strong>relay.smurg.ai 的使用情況。</strong>你登入、電腦完成登入、電腦或網頁版連上工作區、建立工作區或工作區代碼，以及有人輸入代碼時，中繼站會各寫下一筆紀錄，內容是事件種類、時間、帳號 ID 的雜湊值、工作區 ID 和電腦識別碼的雜湊值（事件有這些資料時）、來自電腦還是瀏覽器、帳號是否第一次出現，以及 smurg 的版本。Cloudflare 會保存這些紀錄大約三個月。中繼站另外會以帳號 ID 的雜湊值，保存第一次看到該帳號的日期，以及看過的帳號總數；這兩項不會自動到期。工作區成員彼此傳送的內容不在統計之內，因為中繼站無法讀取。</li>
+<li><strong>relay.smurg.ai 的使用情況。</strong>你登入、電腦完成登入、電腦或網頁版連上工作區或你自己電腦之間的房間、建立工作區或工作區代碼，以及有人輸入代碼時，中繼站會各寫下一筆紀錄，內容是事件種類、時間、帳號 ID 的雜湊值、工作區 ID 和電腦識別碼的雜湊值（事件有這些資料時）、來自電腦還是瀏覽器、帳號是否第一次出現，以及 smurg 的版本。Cloudflare 會保存這些紀錄大約三個月。中繼站另外會以帳號 ID 的雜湊值，保存第一次看到該帳號的日期，以及看過的帳號總數；這兩項不會自動到期。工作區成員彼此傳送的內容不在統計之內，因為中繼站無法讀取。</li>
 <li><strong>web.smurg.ai</strong> 不載入任何統計程式，本身也不做統計。app.smurg.ai 不做統計。</li>
 </ul>
 

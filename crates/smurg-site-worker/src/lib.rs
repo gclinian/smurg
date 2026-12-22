@@ -119,8 +119,9 @@ pub struct Visit {
     pub country: String,
 }
 
-/// The host of a `Referer`: lowercase, at most 64 characters of letters, digits, dots and hyphens;
-/// never its path or query. Empty for none or anything else.
+/// The host of a `Referer`: a name, lowercase, at most 64 characters of letters, digits, dots and
+/// hyphens; never its path or query. Empty for none or anything else, also for a host that is an
+/// address (`192.0.2.7`): no IP address is ever kept, whoever's it is.
 pub fn referrer_host(referer: Option<&str>) -> String {
     let Some(r) = referer else {
         return String::new();
@@ -133,7 +134,12 @@ pub fn referrer_host(referer: Option<&str>) -> String {
     let plain = host
         .chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-');
-    if host.is_empty() || host.len() > 64 || !plain || !host.contains('.') {
+    // A name's last label has a letter; an IPv4 address's has none.
+    let named = host
+        .rsplit('.')
+        .next()
+        .is_some_and(|last| last.chars().any(|c| c.is_ascii_lowercase()));
+    if host.is_empty() || host.len() > 64 || !plain || !host.contains('.') || !named {
         return String::new();
     }
     host
@@ -839,6 +845,9 @@ mod tests {
             ("https://user:pw@example.com/", ""),
             ("android-app://com.example/", ""),
             ("https://localhost/", ""),
+            ("https://192.168.1.10:8080/x", ""),
+            ("http://10.0.0.1/", ""),
+            ("https://1.2.3.4.example.com/", "1.2.3.4.example.com"),
             ("https://exa mple.com/", ""),
             ("https://\u{4f8b}.example/", ""),
             ("", ""),

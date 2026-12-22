@@ -227,6 +227,9 @@ async function relay(account) {
   const members = new Map();
   for (const p of pairs) members.set(p.workspace, (members.get(p.workspace) ?? 0) + 1);
   const sizes = [...members.values()];
+  if (pairs.length >= 10000) {
+    throw new Error('more than 10,000 pairs of workspace and account in 30 days: the count of shared workspaces needs another query');
+  }
   return {
     accounts: num(total[0]?.accounts),
     days: perDay,

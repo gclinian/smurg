@@ -502,8 +502,10 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
     /// [`Admission::own`] set. No other path names that room.
     pub async fn admit(&self, req: &Request) -> Result<Admission, Response> {
         let a = self.admit_checks(req).await?;
-        let by_token =
-            bearer(req).is_some() || (self.config.query_token && req.query_param("token").is_some());
+        // As the checks chose the account: a bearer, else (a local relay only) a plausible `?token=`,
+        // else the page's cookie.
+        let by_token = bearer(req).is_some()
+            || (self.config.query_token && req.query_param("token").is_some_and(|t| plausible_token(&t)));
         self.count(req, Kind::Connect, &a.account.user, |e| {
             e.detail = if a.own {
                 "own"

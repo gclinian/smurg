@@ -693,6 +693,15 @@ fn what_the_content_security_policy_would_block_is_refused() {
     site.refuses(&format!(
         "the visit counter's script needs `connect-src {ANALYTICS_REPORTS};`"
     ));
+    // naming it in a comment is not allowing it
+    site.write(
+        "public/_headers",
+        &format!(
+            "# script-src 'self' {ANALYTICS_SCRIPT}; connect-src {ANALYTICS_REPORTS};\n/*\n  \
+             Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'\n"
+        ),
+    );
+    site.refuses("the visit counter's script needs `script-src 'self'");
     site.write(
         "public/_headers",
         &format!(
@@ -702,6 +711,16 @@ fn what_the_content_security_policy_would_block_is_refused() {
     );
     site.build()
         .unwrap_or_else(|problems| panic!("{}", problems.join("\n")));
+    // and it cannot carry another script in beside it (a browser takes a tag's first `src`)
+    let allowing = read(site.dir.path(), "public/_headers");
+    let site = Site::new();
+    site.write("public/_headers", &allowing);
+    site.edit(
+        "pages/home.html",
+        "<body>",
+        &format!("<body><script src=\"https://example.com/x.js\" src=\"{ANALYTICS_SCRIPT}\"></script>"),
+    );
+    site.refuses("an inline script");
 }
 
 #[test]

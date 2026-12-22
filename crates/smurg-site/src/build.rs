@@ -626,12 +626,16 @@ fn check(files: &BTreeMap<String, Vec<u8>>, problems: &mut Vec<String>) {
             ));
         }
         for tag in tags(html, "script") {
-            if tag.contains(&format!(" src=\"{ANALYTICS_SCRIPT}\"")) {
+            if tag.matches(" src=").count() == 1 && tag.contains(&format!(" src=\"{ANALYTICS_SCRIPT}\"")) {
                 // The one script from elsewhere: the policy must name it, and where it reports to.
-                let policy = files
+                // (Only the policy's own lines count, not a comment of the file.)
+                let policy: String = files
                     .get("_headers")
                     .and_then(|b| std::str::from_utf8(b).ok())
-                    .unwrap_or("");
+                    .unwrap_or("")
+                    .lines()
+                    .filter(|l| l.trim_start().starts_with("Content-Security-Policy:"))
+                    .collect();
                 for needed in [
                     format!("script-src 'self' {ANALYTICS_SCRIPT};"),
                     format!("connect-src {ANALYTICS_REPORTS};"),
