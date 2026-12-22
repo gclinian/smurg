@@ -87,12 +87,19 @@ Verified
   to the shared relay yet, so the same build ran once as a throwaway Worker with the dev login, its own storage and
   the dataset `smurg_relay_dev` (deleted afterwards); two made-up accounts logged in, one of them twice, claimed a
   workspace and opened room sockets, and all seven records were read back: the number of accounts went 1, 2 and
-  stayed 2, with the owner, the member, the own room and the version in their columns. Not tried: a record written
-  by the shared relay itself (the first login or connection writes it), the daemon's version on the room socket
-  with a released smurg (it is sent from the next release on), and the numbers under sampling. Cloudflare Web
+  stayed 2, with the owner, the member, the own room and the version in their columns. The shared relay's own records
+  were read back later that day, after the owner's computers had reconnected: connections as owner, as member and
+  to the own room, the accounts counted as new once each, and the number of accounts in its column. Not tried: a
+  login and a code through the shared relay with the counting on, the daemon's version on the room socket with a
+  released smurg (it is sent from the next release on), and the numbers under sampling. Cloudflare Web
   Analytics refused the script's reports until the site was set to "Enable with JS Snippet installation" in
   Cloudflare's dashboard (done 2026-12-22; it took effect a few minutes later): since then Chrome's report from
   smurg.ai is accepted (204) under the site's content security policy, and `node scripts/stats.mjs` shows the views.
+  A dashboard named `smurg` in the Cloudflare account shows the same numbers live (made by hand on 2026-12-22,
+  [STATISTICS.md](STATISTICS.md#the-dashboard-on-cloudflare)): its panels for accounts, computers, workspaces, pages,
+  linking sites, countries, installers and Web Analytics showed the numbers the command printed that day, and it
+  opened on a Worker's Metrics tab and on the Dashboards page. Not tried: its Live refresh, and a time range other
+  than the last 24 hours.
 - What 0.10.0 adds: the hosted page web.smurg.ai and workspace codes (`docs/design/v0.8.0/DESIGN.md`, sections 4 and
   12a). Verified by automated tests on Linux with the dev relay and its dev login. In the Rust workspace, the page's
   core as a native program against real daemons: a code, the owner's approval, a shell on the owner's computer, the
