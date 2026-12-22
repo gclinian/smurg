@@ -59,9 +59,14 @@ header has Log in (`https://web.smurg.ai/`) and Sign up (the same address as the
   `pages/partials/name.<language>.html` or `pages/partials/name.html`. A new page is one entry of `PAGES` there,
   with its strings `<template>.title` and `<template>.description`.
 - **No inline script or style**, no `style="…"`, no `on…=` attribute: the Content-Security-Policy in
-  `public/_headers` allows only this site's own files, and requires Trusted Types, so `site.js` sets text and
-  attributes only. The generator refuses a page that breaks this. There are no analytics, no
-  cookies and no request to another site from a page; the privacy policy says so.
+  `public/_headers` allows only this site's own files and one script from elsewhere, and requires Trusted Types,
+  so `site.js` sets text and attributes only. The generator refuses a page that breaks this. There are no cookies.
+- **Visits are counted twice**, and the privacy policy says how. Every page loads Cloudflare Web Analytics'
+  script (`pages/partials/head.html`; its token is the one of the site `smurg.ai` on the maintainer's Cloudflare
+  account, so a site of your own takes the line out or puts its own token in). That script and the address it
+  reports to are the only other origins the policy names (`ANALYTICS_SCRIPT` and `ANALYTICS_REPORTS` in
+  `crates/smurg-site/src/build.rs`). The site's Worker also counts each request for a page, an installer or a
+  download itself (`crates/smurg-site-worker`). [docs/STATISTICS.md](../../docs/STATISTICS.md) has both.
 - **The look** is the one of the page in the browser (`apps/web/src/styles/tokens.css`): neutral grounds, ink for
   the main action, amber as the one accent; light by default, dark with the system. `public/style.css` has the
   colours of both looks at its top. The top bar stays in view; a home page is the sentence with the two buttons,

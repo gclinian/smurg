@@ -191,6 +191,16 @@ curl -sI https://www.smurg.ai/zh-TW/ | grep -iE '^HTTP|^location'           # 30
 
 Open the page in a browser as well, in both languages, and press Log in, Sign up and the first button.
 
+**The counts.** The pages and the installers go through the Worker, which counts them into the Workers Analytics
+Engine dataset `smurg_site`, and the relay counts into `smurg_relay` (both bound as `STATS` in the `wrangler.toml`
+files; a dataset is made by its first write). Every page also loads Cloudflare Web Analytics' script: its token in
+`apps/site/pages/partials/head.html` is the one of the Web Analytics site `smurg.ai` on the account, which must be
+set to manual setup (no automatic injection: the policy of `public/_headers` allows only the script the page names
+itself). After a deploy, `node scripts/stats.mjs` should show today's row filling in within a few minutes; in a
+browser, the page's network log shows one `POST https://cloudflareinsights.com/cdn-cgi/rum` answered with 2xx and
+no message about the Content-Security-Policy in the console. What is counted and what each number means:
+[STATISTICS.md](STATISTICS.md). The privacy policy lists the same; change them together.
+
 ## 5. Deploying the hosted page
 
 The page is static files. It uses the relay's web login and codes, so deploy the relay first (section 3) when both

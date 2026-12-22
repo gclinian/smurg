@@ -54,6 +54,12 @@ https://web.smurg.ai 。下面提到桌面 app、它的視窗、它的安裝檔�
   在瀏覽器同意登入連結，建立工作區並回報代碼，`/reload-plugins` 之後 `ready: yes`；工作區自己出現在開著的首頁上，
   表單在那台 0.11.0 的電腦上建了第二個工作區，資料夾不存在時也會說明。沒有試過：Windows 的 prompt 和指令、
   Codex、Antigravity 或較小的模型、macOS、真的 relay 和真的帳號。
+- 統計造訪、安裝、註冊和使用情況（2026-12-22；[STATISTICS.md](../STATISTICS.md)，英文）：smurg.ai 會載入 Cloudflare Web Analytics
+  的程式，網站的 Worker 也會自己統計每一次對頁面、安裝腳本和下載檔的請求；共用的 relay 以雜湊值統計登入、連線、新的工作區和代碼，
+  並保存第一次看到每個帳號的日期；`node scripts/stats.mjs` 會把全部印出來。用單元測試驗證哪些會統計、哪些不會（relay 的核心、
+  網站的 Worker、網站產生器對那一支外部程式的規則），並用 `wrangler dev` 手動跑過兩個 Worker：頁面、安裝腳本、轉址和標頭經過
+  Worker 之後和以前一樣，開著統計時登入、建立工作區和房間連線都正常。在 `wrangler dev` 底下讀不回寫出去的資料，所以實際送到
+  Cloudflare 的內容只在部署後的 Worker 上檢查過。沒有試過：已發佈的 smurg 在房間連線上送出版本（下一版才開始送），以及取樣之後的數字。
 - 0.10.0 新增的部分：網頁版 web.smurg.ai 和工作區代碼（`docs/design/v0.8.0/DESIGN.md` 第 4 節和第 12a 節）。在 Linux 上用自動測試
   驗證，使用開發用 relay 和它的開發登入。Rust workspace 裡，把頁面的核心當成原生程式，對真的 daemon 測試：代碼、擁有者核准、在擁有者
   電腦上的 shell、重新載入頁面、第二個分頁接手、離開；被拒絕的人；邀請連結；被移除的成員；擁有者的電腦設成 `--own-computers ask` 時

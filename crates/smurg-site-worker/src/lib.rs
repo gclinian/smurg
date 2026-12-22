@@ -1,15 +1,22 @@
 //! `smurg-site-worker`: https://smurg.ai as a Cloudflare Worker (workers-rs).
 //!
 //! The pages are static files (generated into `apps/site/dist/` by `smurg-site`) that Cloudflare's
-//! asset server answers without running this Worker. The Worker runs only for `/download` and
-//! `/download/*` (`run_worker_first` in wrangler.toml) and answers `/download/<name>` with a redirect
-//! to that file of the NEWEST release, so the site's download buttons follow every release without a
-//! redeploy. The list of names and the release addresses are `smurg_site::downloads`. The names of
-//! the desktop app's files (removed in 0.11.0), which an app that is still installed opens, get a
-//! redirect to the page that says the app ended.
+//! asset server answers. The Worker runs first only for the paths that `run_worker_first` in
+//! wrangler.toml names, and for nothing else (pictures, styles, fonts, scripts, unknown paths):
+//!
+//! - `/download` and `/download/*`: `/download/<name>` is answered with a redirect to that file of
+//!   the NEWEST release, so the site's download buttons follow every release without a redeploy.
+//!   The list of names and the release addresses are `smurg_site::downloads`. The names of the
+//!   desktop app's files (removed in 0.11.0), which an app that is still installed opens, get a
+//!   redirect to the page that says the app ended.
+//! - the pages ([`COUNTED_PAGES`]) and the two installers ([`COUNTED_INSTALLERS`]): the static
+//!   assets still answer them, through the Worker, which counts the request ([`visit`]) into a
+//!   Workers Analytics Engine dataset (the binding `STATS`; docs/STATISTICS.md lists the columns,
+//!   the privacy page says what is kept). A download of the list is counted too.
 //!
 //! Every decision is plain Rust here, tested natively:
 //! - [`route`] / [`answer`]: what a request gets (302, 404, 405, or the static assets).
+//! - [`visit`]: what of a request is counted, and what never is.
 //! - [`newest_from_github`]: which version GitHub's answer for `releases/latest` names, if any.
 //! - [`Remembered`]: what the Worker keeps in the Cache API for a while (the version, or that the
 //!   lookup failed), and how it reads that back.
@@ -67,6 +74,187 @@ pub const ANSWER_HEADERS: [(&str, &str); 4] = [
 /// The methods a download answers.
 pub const ALLOW: &str = "GET, HEAD";
 
+/// The pages whose requests are counted. wrangler.toml's `run_worker_first` names the same paths
+/// (a test compares them); `smurg_site::build::PAGES` in each language, without the 404 page.
+pub const COUNTED_PAGES: [&str; 6] = [
+    "/",
+    "/zh-TW/",
+    "/privacy/",
+    "/zh-TW/privacy/",
+    "/desktop/",
+    "/zh-TW/desktop/",
+];
+
+/// The installers whose requests are counted (`curl -fsSL https://smurg.ai/install.sh | sh`,
+/// `irm https://smurg.ai/install.ps1 | iex`).
+pub const COUNTED_INSTALLERS: [&str; 2] = ["/install.sh", "/install.ps1"];
+
+/// What of a request is looked at for counting. Nothing else of it is: no address, no cookie (the
+/// site sets none), and of `User-Agent` and `Referer` only what [`client`] and [`referrer_host`]
+/// keep.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Seen<'a> {
+    /// The `Referer` header.
+    pub referer: Option<&'a str>,
+    /// The `User-Agent` header.
+    pub user_agent: Option<&'a str>,
+    /// The country Cloudflare places the request in (two letters).
+    pub country: Option<&'a str>,
+}
+
+/// One counted request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Visit {
+    /// `page`, `install` or `download`.
+    pub kind: &'static str,
+    /// The page's or installer's path, or the download's name.
+    pub what: String,
+    /// The site the visitor came from ([`referrer_host`]), or empty.
+    pub referrer: String,
+    /// The `ref` or `utm_source` of the address ([`source`]), or empty.
+    pub source: String,
+    /// What kind of program asked ([`client`]).
+    pub client: &'static str,
+    /// The country (two capital letters), or empty.
+    pub country: String,
+}
+
+/// The host of a `Referer`: a name, lowercase, at most 64 characters of letters, digits, dots and
+/// hyphens; never its path or query. Empty for none or anything else, also for a host that is an
+/// address (`192.0.2.7`): no IP address is ever kept, whoever's it is.
+pub fn referrer_host(referer: Option<&str>) -> String {
+    let Some(r) = referer else {
+        return String::new();
+    };
+    let Some(rest) = r.strip_prefix("https://").or_else(|| r.strip_prefix("http://")) else {
+        return String::new();
+    };
+    let host = rest.split(['/', '?', '#', ':', '@']).next().unwrap_or("");
+    let host = host.to_ascii_lowercase();
+    let plain = host
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-');
+    // A name's last label has a letter; an IPv4 address's has none.
+    let named = host
+        .rsplit('.')
+        .next()
+        .is_some_and(|last| last.chars().any(|c| c.is_ascii_lowercase()));
+    if host.is_empty() || host.len() > 64 || !plain || !host.contains('.') || !named {
+        return String::new();
+    }
+    host
+}
+
+/// The `ref` (else `utm_source`) of a request target's query, when it is a plain word: lowercase,
+/// at most 32 characters of letters, digits, dots, underscores and hyphens. Empty otherwise.
+pub fn source(target: &str) -> String {
+    let query = target
+        .split_once('?')
+        .map_or("", |(_, q)| q.split('#').next().unwrap_or(""));
+    let named = |name: &str| {
+        query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.to_ascii_lowercase())
+    };
+    let Some(v) = named("ref").or_else(|| named("utm_source")) else {
+        return String::new();
+    };
+    let plain = v
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'));
+    if v.is_empty() || v.len() > 32 || !plain {
+        return String::new();
+    }
+    v
+}
+
+/// What kind of program a `User-Agent` names: `curl`, `wget`, `powershell` (the installers' own
+/// callers), `bot` (crawlers, link previews, libraries, monitors), `browser`, `other`, or `none`
+/// when there is no header. The header itself is never kept.
+pub fn client(user_agent: Option<&str>) -> &'static str {
+    let Some(ua) = user_agent.map(str::to_ascii_lowercase).filter(|u| !u.is_empty()) else {
+        return "none";
+    };
+    if ua.starts_with("curl/") {
+        return "curl";
+    }
+    if ua.starts_with("wget/") {
+        return "wget";
+    }
+    if ua.contains("powershell") {
+        return "powershell";
+    }
+    const BOTS: [&str; 20] = [
+        "bot",
+        "crawl",
+        "spider",
+        "slurp",
+        "preview",
+        "scan",
+        "monitor",
+        "fetch",
+        "headless",
+        "python",
+        "go-http-client",
+        "okhttp",
+        "java/",
+        "axios",
+        "node",
+        "libwww",
+        "httpclient",
+        "facebookexternalhit",
+        "feed",
+        "archive",
+    ];
+    if BOTS.iter().any(|b| ua.contains(b)) {
+        return "bot";
+    }
+    if ua.starts_with("mozilla/") {
+        return "browser";
+    }
+    "other"
+}
+
+/// The two capital letters of a country, or empty.
+fn country(c: Option<&str>) -> String {
+    match c {
+        Some(c) if c.len() == 2 && c.chars().all(|ch| ch.is_ascii_uppercase()) => c.to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// What is counted of a request for `method` on `target` that was answered with `status`: a `GET` of
+/// a page or an installer that was served (200, or 304 for a copy the visitor still had), and a
+/// `GET` of a download of the list that was redirected. Everything else is `None`: other methods,
+/// other paths, errors.
+pub fn visit(method: &str, target: &str, status: u16, seen: Seen<'_>) -> Option<Visit> {
+    if method != "GET" {
+        return None;
+    }
+    let path = path_of(target);
+    let served = matches!(status, 200 | 304);
+    let (kind, what) = if COUNTED_PAGES.contains(&path) && served {
+        ("page", path.to_owned())
+    } else if COUNTED_INSTALLERS.contains(&path) && served {
+        ("install", path.to_owned())
+    } else if status == 302 {
+        let d = path.strip_prefix(DOWNLOAD_PREFIX).and_then(Download::named)?;
+        ("download", d.name.to_owned())
+    } else {
+        return None;
+    };
+    Some(Visit {
+        kind,
+        what,
+        referrer: referrer_host(seen.referer),
+        source: source(target),
+        client: client(seen.user_agent),
+        country: country(seen.country),
+    })
+}
+
 /// An answer the Worker writes itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answer {
@@ -91,8 +279,8 @@ pub enum Route {
     Answer(Answer),
 }
 
-/// The path of a request target: everything before `?` or `#`. The query is never looked at and
-/// never passed on.
+/// The path of a request target: everything before `?` or `#`. The query never decides an answer
+/// and is never passed on; counting reads one plain word of it ([`source`]).
 fn path_of(target: &str) -> &str {
     target.split(['?', '#']).next().unwrap_or("")
 }
@@ -567,5 +755,194 @@ mod tests {
             }
         }
         assert_ne!(CACHE_KEY, DEV_CACHE_KEY);
+    }
+
+    const BROWSER: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) \
+                           Chrome/140.0.0.0 Safari/537.36";
+
+    fn seen<'a>(referer: Option<&'a str>, user_agent: Option<&'a str>, country: Option<&'a str>) -> Seen<'a> {
+        Seen {
+            referer,
+            user_agent,
+            country,
+        }
+    }
+
+    #[test]
+    fn a_served_page_an_installer_and_a_download_are_counted() {
+        let s = seen(
+            Some("https://news.ycombinator.com/item?id=1"),
+            Some(BROWSER),
+            Some("TW"),
+        );
+        assert_eq!(
+            visit("GET", "/zh-TW/?utm_source=HN&x=1", 200, s),
+            Some(Visit {
+                kind: "page",
+                what: "/zh-TW/".into(),
+                referrer: "news.ycombinator.com".into(),
+                source: "hn".into(),
+                client: "browser",
+                country: "TW".into(),
+            })
+        );
+        // a copy the visitor still had counts as a visit too
+        assert_eq!(visit("GET", "/", 304, s).unwrap().kind, "page");
+        let curl = seen(None, Some("curl/8.5.0"), Some("US"));
+        let v = visit("GET", "/install.sh", 200, curl).unwrap();
+        assert_eq!(
+            (v.kind, v.what.as_str(), v.client, v.referrer.as_str()),
+            ("install", "/install.sh", "curl", "")
+        );
+        let ps = seen(
+            None,
+            Some("Mozilla/5.0 (Windows NT 10.0) WindowsPowerShell/5.1"),
+            None,
+        );
+        let v = visit("GET", "/install.ps1", 200, ps).unwrap();
+        assert_eq!(
+            (v.kind, v.client, v.country.as_str()),
+            ("install", "powershell", "")
+        );
+        let d = visit("GET", "/download/SHA256SUMS", 302, s).unwrap();
+        assert_eq!((d.kind, d.what.as_str()), ("download", "SHA256SUMS"));
+    }
+
+    #[test]
+    fn nothing_else_is_counted() {
+        let s = seen(None, Some(BROWSER), Some("TW"));
+        for (method, target, status) in [
+            ("HEAD", "/", 200),
+            ("POST", "/", 405),
+            ("GET", "/", 404),
+            ("GET", "/", 500),
+            ("GET", "/style.css", 200),
+            ("GET", "/zh-TW", 307),
+            ("GET", "/.env", 404),
+            ("GET", "/install.sh", 404),
+            // a file that is no download, the desktop app's redirect, and a wrong method
+            ("GET", "/download/nothing", 404),
+            ("GET", "/download/smurg-desktop-darwin-arm64.dmg", 302),
+            ("HEAD", "/download/SHA256SUMS", 302),
+        ] {
+            assert_eq!(
+                visit(method, target, status, s),
+                None,
+                "{method} {target} {status}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_plain_host_and_a_plain_word_are_kept() {
+        for (referer, host) in [
+            (
+                "https://github.com/gclinian/smurg/issues/1?x=secret",
+                "github.com",
+            ),
+            ("http://Example.COM:8080/a", "example.com"),
+            ("https://smurg.ai/", "smurg.ai"),
+            ("https://user:pw@example.com/", ""),
+            ("android-app://com.example/", ""),
+            ("https://localhost/", ""),
+            ("https://192.168.1.10:8080/x", ""),
+            ("http://10.0.0.1/", ""),
+            ("https://1.2.3.4.example.com/", "1.2.3.4.example.com"),
+            ("https://exa mple.com/", ""),
+            ("https://\u{4f8b}.example/", ""),
+            ("", ""),
+        ] {
+            assert_eq!(referrer_host(Some(referer)), host, "{referer:?}");
+        }
+        assert_eq!(
+            referrer_host(Some(&format!("https://{}.com/", "a".repeat(70)))),
+            ""
+        );
+        assert_eq!(referrer_host(None), "");
+        for (target, word) in [
+            ("/?ref=producthunt", "producthunt"),
+            ("/?a=1&utm_source=News_Letter-1.2", "news_letter-1.2"),
+            ("/?utm_source=x&ref=y", "y"),
+            ("/?ref=a%20b", ""),
+            ("/?ref=someone@example.com", ""),
+            ("/?ref=", ""),
+            ("/?reference=x", ""),
+            ("/", ""),
+            ("/?ref=x#frag", "x"),
+        ] {
+            assert_eq!(source(target), word, "{target:?}");
+        }
+        assert_eq!(source(&format!("/?ref={}", "a".repeat(33))), "");
+    }
+
+    #[test]
+    fn a_user_agent_is_only_ever_one_of_a_few_words() {
+        for (ua, kind) in [
+            (Some(BROWSER), "browser"),
+            (
+                Some(
+                    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 \
+                     Version/18.0 Mobile/15E148 Safari/604.1",
+                ),
+                "browser",
+            ),
+            (Some("curl/8.5.0"), "curl"),
+            (Some("Wget/1.21.4"), "wget"),
+            (
+                Some("Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1.26100.1"),
+                "powershell",
+            ),
+            (
+                Some("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"),
+                "bot",
+            ),
+            (
+                Some("Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/140.0.0.0 Safari/537.36"),
+                "bot",
+            ),
+            (Some("python-requests/2.32"), "bot"),
+            (Some("Go-http-client/2.0"), "bot"),
+            (Some("Slackbot-LinkExpanding 1.0"), "bot"),
+            (Some("something/1.0"), "other"),
+            (Some(""), "none"),
+            (None, "none"),
+        ] {
+            assert_eq!(client(ua), kind, "{ua:?}");
+        }
+    }
+
+    #[test]
+    fn wrangler_runs_the_worker_first_for_exactly_what_it_answers_or_counts() {
+        let toml = include_str!("../wrangler.toml");
+        let line = toml
+            .lines()
+            .find(|l| l.starts_with("run_worker_first = ["))
+            .expect("run_worker_first is one line");
+        let mut named: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        named.sort_unstable();
+        let mut expected: Vec<&str> = ["/download", "/download/*"]
+            .into_iter()
+            .chain(COUNTED_PAGES)
+            .chain(COUNTED_INSTALLERS)
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(named, expected);
+        // every page of the generator in every language, except the 404 page (unknown paths never
+        // reach the Worker)
+        let mut pages: Vec<String> = smurg_site::build::LANGUAGES
+            .iter()
+            .flat_map(|l| {
+                smurg_site::build::PAGES
+                    .iter()
+                    .filter(|p| p.path.ends_with('/'))
+                    .map(move |p| format!("{}{}", l.prefix, p.path))
+            })
+            .collect();
+        pages.sort_unstable();
+        let mut counted: Vec<String> = COUNTED_PAGES.iter().map(|p| (*p).to_owned()).collect();
+        counted.sort_unstable();
+        assert_eq!(pages, counted);
+        // the dataset is bound, in production and for a local run
+        assert_eq!(toml.matches("binding = \"STATS\"").count(), 2);
     }
 }

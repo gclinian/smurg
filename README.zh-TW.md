@@ -211,6 +211,7 @@ daemon 把每個 session 開在一個虛擬終端機（PTY）裡；smurg 的 plu
 - [從原始碼試用](docs/zh-TW/TRY-FROM-SOURCE.md)：編譯它，在一台機器上跑兩台「電腦」。
 - [Development](docs/DEVELOPMENT.md)（英文）：編譯、測試、檢查項目、工作守則。
 - [Releasing](docs/RELEASING.md)（英文）：如何發行新版本、如何部署共用的 relay、網頁版和網站。
+- [Statistics](docs/STATISTICS.md)（英文）：網站和共用的 relay 統計什麼，以及絕不統計什麼。
 - [0.8.0 設計文件](docs/design/v0.8.0/DESIGN.md)、[變更紀錄](CHANGELOG.md)、[貢獻指南](CONTRIBUTING.md)、
   [安全政策](SECURITY.md)（皆為英文）。
 

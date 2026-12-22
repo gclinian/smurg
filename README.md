@@ -231,6 +231,7 @@ command talks to the daemon over a Unix socket (on Windows, a port on 127.0.0.1 
 - [Try it from source](docs/TRY-FROM-SOURCE.md): build it and run two "computers" on one machine.
 - [Development](docs/DEVELOPMENT.md): building, testing, the checks, the working rules.
 - [Releasing](docs/RELEASING.md): how a release is cut and how the shared relay, the page and the site are deployed.
+- [Statistics](docs/STATISTICS.md): what the site and the shared relay count, and what they never do.
 - [Design of 0.8.0](docs/design/v0.8.0/DESIGN.md), [changelog](CHANGELOG.md), [contributing](CONTRIBUTING.md),
   [security policy](SECURITY.md).
 

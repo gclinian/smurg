@@ -82,12 +82,17 @@ pub enum CellOp {
     },
     /// Delete the value.
     Delete,
+    /// Add to the number stored (0 when none); the answer's value is the new number. Never expires.
+    Add {
+        /// How much.
+        by: u64,
+    },
 }
 
 /// A [`KvCell`]'s answer.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct CellReply {
-    /// The value (`get`).
+    /// The value (`get`), or the new number (`add`).
     #[serde(default)]
     pub value: Option<String>,
     /// Whether it was stored (`put_if_absent`).
@@ -152,6 +157,10 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<CellOp>(r#"{"op":"get"}"#).unwrap(),
             CellOp::Get
+        );
+        assert_eq!(
+            serde_json::to_string(&CellOp::Add { by: 1 }).unwrap(),
+            r#"{"op":"add","by":1}"#
         );
         let e = CellEntry {
             value: "v".into(),

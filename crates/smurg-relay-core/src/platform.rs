@@ -61,6 +61,9 @@ pub trait Storage: MaybeSync {
     ) -> impl Future<Output = Result<bool, StorageError>> + MaybeSend;
     /// Deletes `key` (no error when absent).
     fn delete(&self, key: &str) -> impl Future<Output = Result<(), StorageError>> + MaybeSend;
+    /// Adds `by` to the number stored under `key` (0 when nothing, or no number, is stored there),
+    /// atomically, and returns the new number. The entry never expires.
+    fn add(&self, key: &str, by: u64) -> impl Future<Output = Result<u64, StorageError>> + MaybeSend;
 }
 
 /// The wall clock.

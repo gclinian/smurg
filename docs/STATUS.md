@@ -75,6 +75,15 @@ Verified
   workspace appeared on the open home by itself, and the form made a second workspace on that 0.11.0 computer and
   said so when the folder did not exist. Not tried: the Windows prompt and commands with any agent, the prompt
   with Codex or Antigravity or a smaller model, macOS, the real relay and a real account.
+- Counting visits, installs, sign-ups and use (2026-12-22; [STATISTICS.md](STATISTICS.md)): smurg.ai loads Cloudflare
+  Web Analytics' script and its Worker counts each request for a page, an installer or a download; the shared
+  relay counts logins, connections, new workspaces and codes under hashes, and keeps the day it first saw each
+  account; `node scripts/stats.mjs` prints all of it. Verified by unit tests of what is and is not counted (the
+  relay's core, the site's Worker, the generator's rule for the one script from elsewhere), and by hand with both
+  Workers under `wrangler dev`: pages, installers, redirects and headers answer as before through the Worker, and
+  login, claim and room sockets work with the counting on. Under `wrangler dev` the written data points cannot be
+  read back, so what reaches Cloudflare was checked only on the deployed Workers. Not tried: the daemon's version
+  on the room socket with a released smurg (it is sent from the next release on), and the numbers under sampling.
 - What 0.10.0 adds: the hosted page web.smurg.ai and workspace codes (`docs/design/v0.8.0/DESIGN.md`, sections 4 and
   12a). Verified by automated tests on Linux with the dev relay and its dev login. In the Rust workspace, the page's
   core as a native program against real daemons: a code, the owner's approval, a shell on the owner's computer, the

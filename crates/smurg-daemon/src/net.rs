@@ -368,6 +368,12 @@ pub async fn ws_connect(o: &Origin, path: &str, bearer: &str) -> Result<RoomSock
     let auth = HeaderValue::from_str(&format!("Bearer {bearer}"))
         .map_err(|_| WsError::Other("the session token is not a valid header value".into()))?;
     req.headers_mut().insert("authorization", auth);
+    // The same header as every other request to the relay ([`http`]): the relay counts which versions
+    // are in use.
+    req.headers_mut().insert(
+        "user-agent",
+        HeaderValue::from_static(concat!("smurg/", env!("CARGO_PKG_VERSION"))),
+    );
     let stream = connect(o)
         .await
         .map_err(|e| WsError::Other(format!("cannot reach the relay {}: {e}", o.origin)))?;

@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use smurg_site::build::{LANGUAGES, Options, build};
+use smurg_site::build::{ANALYTICS_REPORTS, ANALYTICS_SCRIPT, LANGUAGES, Options, build};
 use smurg_site::downloads::{DOWNLOADS, Version};
 
 const V: Version = Version {
@@ -114,6 +114,26 @@ fn the_site_of_this_checkout_builds() {
         );
     }
     assert!(headers.contains("font-src 'self';"));
+    // Every page counts its visit with the one script from elsewhere, and the policy allows exactly that
+    // script and the address it reports to: no other origin is named in it.
+    for file in report.files.iter().filter(|f| f.ends_with(".html")) {
+        let page = read(&out, file);
+        assert_eq!(
+            page.matches(&format!(
+                "<script type=\"module\" src=\"{ANALYTICS_SCRIPT}\" data-cf-beacon="
+            ))
+            .count(),
+            1,
+            "{file}"
+        );
+    }
+    let policy = headers
+        .lines()
+        .find(|l| l.trim_start().starts_with("Content-Security-Policy:"))
+        .unwrap();
+    assert!(policy.contains(&format!("script-src 'self' {ANALYTICS_SCRIPT};")));
+    assert!(policy.contains(&format!("connect-src {ANALYTICS_REPORTS};")));
+    assert_eq!(policy.matches("https://").count(), 2, "{policy}");
     // The one line stands right under the buttons, before anything else of the page, and the
     // part about agents across computers and accounts follows with its drawing in both sizes. The
     // recording is not on the pages any more.
@@ -247,7 +267,16 @@ fn the_site_of_this_checkout_builds() {
     ] {
         let page = read(&out, file);
         for id in [
-            "who", "scope", "google", "relay", "stored", "browser", "sharing", "choices", "security",
+            "who",
+            "scope",
+            "google",
+            "relay",
+            "stored",
+            "statistics",
+            "browser",
+            "sharing",
+            "choices",
+            "security",
             "changes",
         ] {
             assert!(page.contains(&format!("<h2 id=\"{id}\">")), "{file}: #{id}");
@@ -258,6 +287,20 @@ fn the_site_of_this_checkout_builds() {
         );
         assert!(
             page.contains("relay.smurg.ai") && page.contains("github.com"),
+            "{file}"
+        );
+        // What is counted is said where it is counted: the page names both counters of the site and
+        // every installer the site counts, and no longer says that nothing is counted.
+        for words in [
+            "Cloudflare Web Analytics",
+            "<code>install.sh</code>",
+            "<code>install.ps1</code>",
+            "<code>utm_source</code>",
+        ] {
+            assert!(page.contains(words), "{file}: {words}");
+        }
+        assert!(
+            !page.contains("no analytics") && !page.contains("沒有流量分析"),
             "{file}"
         );
         assert!(
@@ -636,6 +679,48 @@ fn what_the_content_security_policy_would_block_is_refused() {
     );
     site.build()
         .unwrap_or_else(|problems| panic!("{}", problems.join("\n")));
+
+    // The visit counter's script is the one script from elsewhere, and only when the policy names it and
+    // the address it reports to.
+    let counter = format!("<body><script type=\"module\" src=\"{ANALYTICS_SCRIPT}\"></script>");
+    let site = Site::new();
+    site.edit("pages/home.html", "<body>", &counter);
+    site.refuses("the visit counter's script needs `script-src 'self'");
+    site.write(
+        "public/_headers",
+        &format!("/*\n  Content-Security-Policy: default-src 'none'; script-src 'self' {ANALYTICS_SCRIPT}; style-src 'self'\n"),
+    );
+    site.refuses(&format!(
+        "the visit counter's script needs `connect-src {ANALYTICS_REPORTS};`"
+    ));
+    // naming it in a comment is not allowing it
+    site.write(
+        "public/_headers",
+        &format!(
+            "# script-src 'self' {ANALYTICS_SCRIPT}; connect-src {ANALYTICS_REPORTS};\n/*\n  \
+             Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'\n"
+        ),
+    );
+    site.refuses("the visit counter's script needs `script-src 'self'");
+    site.write(
+        "public/_headers",
+        &format!(
+            "/*\n  Content-Security-Policy: default-src 'none'; script-src 'self' {ANALYTICS_SCRIPT}; \
+             connect-src {ANALYTICS_REPORTS}; style-src 'self'\n"
+        ),
+    );
+    site.build()
+        .unwrap_or_else(|problems| panic!("{}", problems.join("\n")));
+    // and it cannot carry another script in beside it (a browser takes a tag's first `src`)
+    let allowing = read(site.dir.path(), "public/_headers");
+    let site = Site::new();
+    site.write("public/_headers", &allowing);
+    site.edit(
+        "pages/home.html",
+        "<body>",
+        &format!("<body><script src=\"https://example.com/x.js\" src=\"{ANALYTICS_SCRIPT}\"></script>"),
+    );
+    site.refuses("an inline script");
 }
 
 #[test]
