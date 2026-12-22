@@ -91,6 +91,51 @@ days show old accounts as `new`.
 computer's login or a connection. A daemon reconnects many times a day, so `connections` says little by itself.
 `workspaces with two or more accounts` are the workspaces that distinct accounts connected to in 30 days.
 
+## The dashboard on Cloudflare
+
+The same numbers are on a dashboard named **smurg** in the Cloudflare account, for watching them without the
+command: Cloudflare's dashboard, Observability, Dashboards, `smurg` (it is also in the Dashboard picker on the
+Metrics tab of every Worker). It follows the page's time range, and the Dashboards page has a **Live refresh**
+button; a data point shows up one to two minutes after it was written. It was made by hand in Cloudflare's
+dashboard on 2026-12-22 and lives in the account, not in this repository: a deploy does not change it.
+
+| Section | Panels |
+| --- | --- |
+| Sign-ups and use (relay) | accounts ever seen, active accounts, new accounts, computers and browsers connected, workspaces connected to; over time: events by kind, active accounts, connections by client; lists: smurg versions, connections by role |
+| Visits to smurg.ai (site) | page views by browsers, by bots and other programs, Web Analytics page views; over time: page views by client, Web Analytics views by device; lists: pages, linking sites, sources (`?ref=`), countries |
+| Installs | installer fetched by curl, wget or PowerShell, installer opened by a browser or bot, download buttons; over time: installer fetched by file; lists: installer by program, download buttons by file |
+| Free limit | Worker requests of the whole account (the limit is 100,000 a day), requests by Worker over time |
+
+Not on it, so use the command: the files downloaded from GitHub's releases, the accounts active in 7 and 30
+days whatever the page's time range is, the workspaces with two or more accounts, and the edge's visitors.
+
+Every panel is one SQL query on Cloudflare's Analytics SQL API (beta), which reads the two datasets as
+`events.analyticsEngine.smurg_relay` and `events.analyticsEngine.smurg_site`, Web Analytics as
+`events.rumPageloadEvents` and the Workers' requests as `events.workersInvocations`. To add or change one: a
+Worker's Metrics tab, the dashboard `smurg`, Edit, Add panel, Build panel, SQL, and Save. For example:
+
+```sql
+-- a number: computers that connected
+SELECT COUNT(DISTINCT blob6) AS computers
+FROM events.analyticsEngine.smurg_relay
+WHERE blob1 = 'connect' AND blob3 = 'computer'
+
+-- over time: page views by client
+SELECT toStartOfInterval(timestamp, INTERVAL '{{interval}}' SECOND) AS t, blob5 AS client, COUNT(*) AS views
+FROM events.analyticsEngine.smurg_site
+WHERE blob1 = 'page'
+GROUP BY t, client
+ORDER BY t DESC
+LIMIT 10000
+```
+
+What differs from the queries of `scripts/stats.mjs`, which uses Analytics Engine's own SQL API: the page adds
+the time range itself; `COUNT(*)` already weighs by the sampling, so no `_sample_interval`; `max()` is refused on
+these datasets, `APPROX_MAX(double1)` gives the accounts ever seen; and `{{filters}}`, which stands for the page's
+filters such as the Worker whose Metrics tab is open, is left out: the panels are about the whole account and say
+"Not filtered by Worker". A new panel lands on a row of its own: Move earlier or Move later in its menu lays the
+section out again.
+
 ## Limits to know
 
 - **Three months.** Cloudflare keeps Analytics Engine data points about three months, and at most 90 days can be
