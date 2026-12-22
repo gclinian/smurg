@@ -102,4 +102,17 @@ impl Storage for MemoryStorage {
         });
         async move { r }
     }
+
+    fn add(&self, key: &str, by: u64) -> impl Future<Output = Result<u64, StorageError>> + MaybeSend {
+        let r = self.with(|m, _| {
+            let n = m
+                .get(key)
+                .and_then(|(v, _)| v.parse::<u64>().ok())
+                .unwrap_or(0)
+                .saturating_add(by);
+            m.insert(key.to_string(), (n.to_string(), None));
+            n
+        });
+        async move { r }
+    }
 }

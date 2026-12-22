@@ -192,6 +192,14 @@ The relay passes bytes between machines. Everything between two machines is insi
 Apart from that link it never sees content: terminal output, keystrokes, mail, tasks, file contents and the roster all travel inside the
 channel.
 
+**What the shared relay counts.** `relay.smurg.ai` counts how many accounts there are and how much they use it: one
+record for a login, a computer's login, a connection to a room, a new workspace, a new code and a typed code. A
+record names the account, the workspace and the machine only by a hash, and holds no name, email or IP address; the
+relay also keeps the day it first saw each account, under the hash. It can only count what it sees (the list
+above), never what members send each other. [STATISTICS.md](STATISTICS.md) lists every field, and the
+[privacy policy](https://smurg.ai/privacy/#statistics) says it to the people who use it. A relay of your own counts
+nothing unless you give it the dataset in its `wrangler.toml`; the dev relay never counts.
+
 **Admission.** Before a socket joins a workspace's room, the relay sends it a fresh challenge, and the machine must
 prove that it holds the private key of the machine id it connects with. A wrong proof, or none within 10 s, closes
 the socket (`bye 4006`); after 20 failed proofs of one account in one workspace (or 120 room requests in 10 minutes)

@@ -1,31 +1,70 @@
-//! The workers-rs parts (wasm32 only): the fetch handler, the lookup at GitHub, and the Cache API.
+//! The workers-rs parts (wasm32 only): the fetch handler, the lookup at GitHub, the Cache API, and
+//! the write of a counted request.
 
 use crate::{
-    ANSWER_HEADERS, Answer, DEV_LOOKUP_VAR, LOOKUP_TIMEOUT_MS, Remembered, Route, USER_AGENT,
-    download_answer, lookup_address, newest_from_github, route,
+    ANSWER_HEADERS, Answer, DEV_LOOKUP_VAR, LOOKUP_TIMEOUT_MS, Remembered, Route, Seen, USER_AGENT, Visit,
+    download_answer, lookup_address, newest_from_github, route, visit,
 };
 use futures_util::future::{Either, select};
 use smurg_site::downloads::Version;
 use std::time::Duration;
 use worker::{
-    Cache, Env, Fetch, Headers, Method, Request, RequestInit, RequestRedirect, Response, Result, console_log,
-    event,
+    AnalyticsEngineDataPointBuilder, Cache, Env, Fetch, Headers, Method, Request, RequestInit,
+    RequestRedirect, Response, Result, console_log, event,
 };
 
 const ASSETS: &str = "ASSETS";
+const STATS: &str = "STATS";
 
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: worker::Context) -> Result<Response> {
     let url = req.url()?;
     let method = req.method().to_string().to_ascii_uppercase();
-    // Only the path: the query is never looked at and never passed on.
-    match route(&method, url.path()) {
+    // What counting looks at, read before the request is handed on.
+    let referer = req.headers().get("Referer").ok().flatten();
+    let user_agent = req.headers().get("User-Agent").ok().flatten();
+    let country = req.cf().and_then(worker::Cf::country);
+    let target = match url.query() {
+        Some(q) => format!("{}?{q}", url.path()),
+        None => url.path().to_owned(),
+    };
+    // Only the path decides the answer: the query is never passed on.
+    let res = match route(&method, url.path()) {
         Route::Assets => env.assets(ASSETS)?.fetch_request(req).await,
         Route::Answer(a) => respond(a),
         Route::Download(d) => {
             let newest = newest_version(url.host_str().unwrap_or(""), &env).await;
             respond(download_answer(&method, d, newest))
         }
+    }?;
+    let seen = Seen {
+        referer: referer.as_deref(),
+        user_agent: user_agent.as_deref(),
+        country: country.as_deref(),
+    };
+    if let Some(v) = visit(&method, &target, res.status_code(), seen) {
+        count(&env, &v);
+    }
+    Ok(res)
+}
+
+/// Writes one counted request into the dataset (docs/STATISTICS.md lists the columns). Never a
+/// reason to fail the answer: without the binding, or when the write fails, nothing is counted.
+fn count(env: &Env, v: &Visit) {
+    let Ok(dataset) = env.analytics_engine(STATS) else {
+        return;
+    };
+    let point = AnalyticsEngineDataPointBuilder::new()
+        .indexes([v.kind])
+        .add_blob(v.kind)
+        .add_blob(v.what.as_str())
+        .add_blob(v.referrer.as_str())
+        .add_blob(v.source.as_str())
+        .add_blob(v.client)
+        .add_blob(v.country.as_str())
+        .build();
+    if let Err(e) = dataset.write_data_point(&point) {
+        console_log!("smurg-site: a count was not written: {e}");
     }
 }
 

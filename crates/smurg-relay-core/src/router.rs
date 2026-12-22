@@ -17,6 +17,7 @@ use crate::http::{
 };
 use crate::pages;
 use crate::platform::{Clock, OidcClient, OutboundRequest, Random, Storage, StorageError};
+use crate::stats::{ACCOUNTS_KEY, Event, Kind, Stats, account_key, client_version, day_of, subject};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use serde::de::DeserializeOwned;
@@ -179,6 +180,7 @@ pub struct Relay<S, O> {
     oidc: O,
     clock: Box<dyn Clock>,
     random: Box<dyn Random>,
+    stats: Option<Box<dyn Stats>>,
 }
 
 fn unavailable(e: &StorageError) -> Response {
@@ -298,7 +300,16 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             oidc,
             clock,
             random,
+            stats: None,
         }
+    }
+
+    /// The same relay, counting what happens into `stats` ([`crate::stats`]). Without this call a
+    /// relay counts nothing and stores nothing for it.
+    #[must_use]
+    pub fn with_stats(mut self, stats: Box<dyn Stats>) -> Self {
+        self.stats = Some(stats);
+        self
     }
 
     /// The configuration.
@@ -347,6 +358,48 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             .put(key, v, expires)
             .await
             .map_err(|e| unavailable(&e))
+    }
+
+    /// Counts one event of `user`, when this relay counts at all ([`Relay::with_stats`]). For a login,
+    /// a computer's login and a connection it also notes the account: the first time ever, the day is
+    /// stored under the account's hash and the number of accounts goes up by one. Nothing here can fail
+    /// the request: a storage error only loses the count.
+    async fn count(&self, req: &Request, kind: Kind, user: &UserId, fill: impl FnOnce(&mut Event)) {
+        let Some(stats) = &self.stats else {
+            return;
+        };
+        let mut e = Event::new(kind, subject("account", user.as_str()));
+        e.client = if bearer(req).is_some() {
+            "computer"
+        } else {
+            "browser"
+        };
+        e.version = client_version(req.header_value("user-agent"));
+        if matches!(kind, Kind::Login | Kind::Device | Kind::Connect) {
+            let seen = serde_json::json!({ "first": day_of(self.now_ms()) }).to_string();
+            match self
+                .storage
+                .put_if_absent(&account_key(&e.account), seen, None)
+                .await
+            {
+                Ok(true) => {
+                    e.first = true;
+                    e.accounts = self.storage.add(ACCOUNTS_KEY, 1).await.ok();
+                }
+                Ok(false) if kind == Kind::Login => {
+                    e.accounts = self
+                        .storage
+                        .get(ACCOUNTS_KEY)
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|v| v.parse().ok());
+                }
+                _ => {}
+            }
+        }
+        fill(&mut e);
+        stats.record(&e);
     }
 
     /// The account that claimed `workspace`, if any.
@@ -448,6 +501,29 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
     /// claim, with [`WorkspaceId::own_room`] of the account in the place of the workspace id and
     /// [`Admission::own`] set. No other path names that room.
     pub async fn admit(&self, req: &Request) -> Result<Admission, Response> {
+        let a = self.admit_checks(req).await?;
+        let by_token =
+            bearer(req).is_some() || (self.config.query_token && req.query_param("token").is_some());
+        self.count(req, Kind::Connect, &a.account.user, |e| {
+            e.detail = if a.own {
+                "own"
+            } else if a.account.user == a.owner_user {
+                "owner"
+            } else {
+                "member"
+            };
+            e.client = if by_token { "computer" } else { "browser" };
+            if !a.own {
+                e.workspace = subject("workspace", &a.workspace.to_string());
+            }
+            e.machine = subject("machine", &a.machine.to_string());
+        })
+        .await;
+        Ok(a)
+    }
+
+    /// [`Relay::admit`] without counting the connection.
+    async fn admit_checks(&self, req: &Request) -> Result<Admission, Response> {
         if req.method != "GET" {
             return Err(method_not_allowed());
         }
@@ -585,14 +661,14 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                     return Err(not_found());
                 }
                 self.post(m)?;
-                self.dev_login(req)
+                self.dev_login(req).await
             }
             DEV_FORM_PATH => {
                 if !self.config.dev_login {
                     return Err(not_found());
                 }
                 self.post(m)?;
-                self.dev_form(req)
+                self.dev_form(req).await
             }
             paths::WORKSPACES => self.post(m).map(|()| self.claim(req))?.await,
             paths::ME => match m {
@@ -657,7 +733,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                 _ => Err(method_not_allowed()),
             },
             _ if p.starts_with(paths::WS_PREFIX) => {
-                self.admit(req).await?;
+                self.admit_checks(req).await?;
                 Err(
                     Response::error(426, ErrorCode::BadRequest, "this route upgrades to a WebSocket")
                         .with_header("upgrade", "websocket"),
@@ -798,6 +874,8 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                 }
                 let token = issue_session(&self.config, &account, self.now_secs())
                     .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot sign the session"))?;
+                self.count(req, Kind::Device, &account.user, |e| e.client = "computer")
+                    .await;
                 Ok(Response::json(
                     200,
                     &DevicePollResponse::Done { session_token: token },
@@ -982,13 +1060,15 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
     // -------------------------------------------------------------------------------------------
     // Dev login
 
-    fn dev_login(&self, req: &Request) -> Result<Response, Response> {
+    async fn dev_login(&self, req: &Request) -> Result<Response, Response> {
         let body: DevLoginRequest = json_body(req)?;
         let account = dev_account(&body.name, &body.email).ok_or_else(|| {
             Response::error(400, ErrorCode::BadRequest, "email must be a plain ASCII address")
         })?;
         let token = issue_session(&self.config, &account, self.now_secs())
             .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot sign the session"))?;
+        self.count(req, Kind::Login, &account.user, |e| e.detail = "dev")
+            .await;
         Ok(Response::json(
             200,
             &SessionTokenResponse { session_token: token },
@@ -1006,7 +1086,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         ))
     }
 
-    fn dev_form(&self, req: &Request) -> Result<Response, Response> {
+    async fn dev_form(&self, req: &Request) -> Result<Response, Response> {
         if !self.same_origin(req) {
             return Err(Response::html(
                 403,
@@ -1027,6 +1107,8 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             return Ok(self.login_page(&return_to, 400, Some("Enter a plain ASCII email address.")));
         };
         let cookie = self.session_cookie_for(&account)?;
+        self.count(req, Kind::Login, &account.user, |e| e.detail = "dev")
+            .await;
         Ok(Response::redirect(303, &return_to).with_header("set-cookie", cookie))
     }
 
@@ -1157,6 +1239,10 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             if stored {
                 self.put_json(&code_of_key(&rec.workspace_id), &code, None)
                     .await?;
+                self.count(req, Kind::Code, &account.user, |e| {
+                    e.workspace = subject("workspace", &rec.workspace_id.to_string());
+                })
+                .await;
                 return Ok(Response::json(
                     200,
                     &CodeCreateResponse {
@@ -1209,6 +1295,10 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                 "no workspace has that code",
             ));
         };
+        self.count(req, Kind::Join, &account.user, |e| {
+            e.workspace = subject("workspace", &rec.workspace_id.to_string());
+        })
+        .await;
         Ok(Response::json(
             200,
             &CodeLookupResponse {
@@ -1276,6 +1366,10 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                 count: count.count.saturating_add(1),
             };
             self.put_json(&count_key, &next, None).await?;
+            self.count(req, Kind::Workspace, &account.user, |e| {
+                e.workspace = subject("workspace", &body.workspace_id.to_string());
+            })
+            .await;
         } else {
             let owner = self
                 .claim_owner(&body.workspace_id)
@@ -1471,6 +1565,8 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         let account = crate::oidc::account_from_token_response(google, &res, &tx.nonce, self.now_secs())
             .map_err(|_| failed(502, "Google's answer could not be verified."))?;
         let cookie = self.session_cookie_for(&account)?;
+        self.count(req, Kind::Login, &account.user, |e| e.detail = "google")
+            .await;
         Ok(Response::redirect(303, &self.absolute(&tx.return_to))
             .with_header("set-cookie", clear)
             .with_header("set-cookie", cookie))

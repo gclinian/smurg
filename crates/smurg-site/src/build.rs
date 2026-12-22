@@ -19,7 +19,8 @@
 //! strings, a mark names nothing, a string is used by no page, a link of a page leads nowhere, a
 //! download link is not in the list of release files ([`crate::downloads`]), a home page misses a
 //! file of that list, or a page holds what the site's Content-Security-Policy would block (an
-//! inline script or style).
+//! inline script or style, or a script from elsewhere other than the visit counter's,
+//! [`ANALYTICS_SCRIPT`]).
 //!
 //! The two installers of the command are copied from `scripts/`: `install.sh` (Linux, macOS) and
 //! `install.ps1` (Windows).
@@ -61,6 +62,14 @@ pub const LANGUAGES: [Language; 2] = [
         og_locale: "zh_TW",
     },
 ];
+
+/// The one script a page may load from elsewhere: Cloudflare Web Analytics' beacon, which counts the
+/// visit (no cookie; the privacy page says what it sends). `public/_headers` allows exactly this
+/// address, and [`ANALYTICS_REPORTS`] as the only address a page may send to.
+pub const ANALYTICS_SCRIPT: &str = "https://static.cloudflareinsights.com/beacon.min.js";
+
+/// Where [`ANALYTICS_SCRIPT`] reports a visit to.
+pub const ANALYTICS_REPORTS: &str = "https://cloudflareinsights.com";
 
 /// A page of the site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -617,7 +626,24 @@ fn check(files: &BTreeMap<String, Vec<u8>>, problems: &mut Vec<String>) {
             ));
         }
         for tag in tags(html, "script") {
-            if !tag.contains(" src=\"/") && !tag.contains("type=\"application/ld+json\"") {
+            if tag.contains(&format!(" src=\"{ANALYTICS_SCRIPT}\"")) {
+                // The one script from elsewhere: the policy must name it, and where it reports to.
+                let policy = files
+                    .get("_headers")
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .unwrap_or("");
+                for needed in [
+                    format!("script-src 'self' {ANALYTICS_SCRIPT};"),
+                    format!("connect-src {ANALYTICS_REPORTS};"),
+                ] {
+                    if !policy.contains(&needed) {
+                        problems.push(format!(
+                            "{name}: the visit counter's script needs `{needed}` in the \
+                             Content-Security-Policy of public/_headers"
+                        ));
+                    }
+                }
+            } else if !tag.contains(" src=\"/") && !tag.contains("type=\"application/ld+json\"") {
                 problems.push(format!(
                     "{name}: an inline script (the Content-Security-Policy blocks it)"
                 ));

@@ -1,9 +1,12 @@
 # Headers for every static file of smurg.ai (Workers static assets; this file itself is never served).
-# No third-party anything: scripts, styles, fonts and pictures come from this origin only, there are no inline scripts or
-# styles (so no hashes are needed), and the page makes no requests of its own (connect-src falls back to 'none').
+# One thing comes from elsewhere: the script of Cloudflare Web Analytics, which counts a visit and reports it to
+# cloudflareinsights.com (no cookie; the privacy page says what it sends). The policy names exactly that file and
+# that address. Everything else (scripts, styles, fonts, pictures) comes from this origin only, and there are no
+# inline scripts or styles (so no hashes are needed). The site generator refuses a page with any other script
+# (crates/smurg-site, ANALYTICS_SCRIPT).
 # The Worker's own answers (/download/...) set their headers themselves (crates/smurg-site-worker).
 /*
-  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'self' https://static.cloudflareinsights.com/beacon.min.js; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://cloudflareinsights.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer

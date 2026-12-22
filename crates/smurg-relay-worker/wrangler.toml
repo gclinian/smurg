@@ -38,6 +38,14 @@ class_name = "KvCell"
 tag = "v1"
 new_sqlite_classes = ["WorkspaceRoom", "KvCell"]
 
+# What the relay counts for the maintainer's statistics (docs/STATISTICS.md; crates/smurg-relay-core, stats.rs):
+# a Workers Analytics Engine dataset, made by the first write. With this binding the relay also keeps, per
+# account, the day it first saw it (a KvCell under a hash of the account id) and the number of accounts.
+# A relay of your own that should count nothing: delete these three lines.
+[[analytics_engine_datasets]]
+binding = "STATS"
+dataset = "smurg_relay"
+
 # PRODUCTION values. RELAY_ISSUER is the relay's public origin (the `iss` of every token, the base of
 # every link and of Google's redirect URI, `<RELAY_ISSUER>/auth/callback`). GOOGLE_CLIENT_ID (public) and
 # the GOOGLE_CLIENT_SECRET secret turn Google login on; without both nobody can log in, because DEV_LOGIN
@@ -69,3 +77,7 @@ class_name = "WorkspaceRoom"
 [[env.dev.durable_objects.bindings]]
 name = "CELLS"
 class_name = "KvCell"
+
+[[env.dev.analytics_engine_datasets]]
+binding = "STATS"
+dataset = "smurg_relay_dev"

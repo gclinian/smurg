@@ -13,6 +13,8 @@
 //! - [`platform`]: what a shell provides: [`platform::Storage`], [`platform::Clock`],
 //!   [`platform::Random`], [`platform::OidcClient`].
 //! - [`memory`]: an in-memory [`platform::Storage`] (the dev relay, tests).
+//! - [`stats`]: what the relay counts for the maintainer's statistics, and [`stats::Stats`], where a
+//!   shell keeps it.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -27,6 +29,7 @@ mod pages;
 pub mod platform;
 pub mod room;
 pub mod router;
+pub mod stats;
 
 pub use admission::{PendingProof, ProofOutcome, SocketState};
 pub use auth::{Account, GoogleConfig, RelayConfig};
@@ -37,6 +40,7 @@ pub use platform::{
 };
 pub use room::{Attachment, ConnId, Connected, Effect, Frame, Room};
 pub use router::{Admission, Relay};
+pub use stats::Stats;
 
 #[cfg(test)]
 mod tests;

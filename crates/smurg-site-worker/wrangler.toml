@@ -2,7 +2,8 @@
 #
 # Build: [build] below first generates the pages into apps/site/dist/ (`smurg-site build`), then
 # `worker-build --release` compiles the crate to WASM and writes build/worker/shim.mjs.
-# Local run: `wrangler dev --env dev` (no route; see [env.dev]). No secrets, no vars, no Durable Objects.
+# Local run: `wrangler dev --env dev` (no route; see [env.dev]). No secrets, no vars, no Durable Objects; one
+# Workers Analytics Engine dataset for the counts (below).
 
 # "smurg-site" IS the name of the Worker that serves https://smurg.ai today: a deploy of this file
 # replaces it, on purpose. It is NOT "smurg-relay" (the 0.7.0 relay, https://app.smurg.ai) nor
@@ -21,15 +22,27 @@ routes = [{ pattern = "smurg.ai", custom_domain = true }]
 command = "cargo run --quiet --locked -p smurg-site -- build && worker-build --release"
 
 # The pages are static files, answered by Cloudflare's asset server. The Worker runs FIRST only for
-# /download and /download/* (the redirects to the newest release): Workers Free counts 100,000 Worker
-# requests a day for the whole account, and the shared relay is on the same account; requests that the
-# static assets answer cost none of them.
+# /download and /download/* (the redirects to the newest release) and for the pages and the two installers,
+# which it passes to the static assets and counts (src/lib.rs, COUNTED_PAGES and COUNTED_INSTALLERS; a test
+# compares this line with them). Pictures, styles, fonts, scripts and unknown paths never run it.
+#
+# Why not everything: Workers Free counts 100,000 Worker requests a day for the WHOLE account, the shared relay
+# is on the same account, and past the limit these paths answer 429 (and the relay stops) until midnight UTC.
+# One page view is one request here. `node scripts/stats.mjs` prints each day's use of that limit; when it gets
+# near, take the pages out of this line (Cloudflare Web Analytics keeps counting them) or move the account to
+# Workers Paid.
 [assets]
 directory = "../../apps/site/dist"
 binding = "ASSETS"
 not_found_handling = "404-page"
 html_handling = "auto-trailing-slash"
-run_worker_first = ["/download", "/download/*"]
+run_worker_first = ["/download", "/download/*", "/", "/zh-TW/", "/privacy/", "/zh-TW/privacy/", "/desktop/", "/zh-TW/desktop/", "/install.sh", "/install.ps1"]
+
+# Where the Worker writes what it counts (docs/STATISTICS.md): a Workers Analytics Engine dataset, made by the
+# first write. Without this binding the Worker counts nothing and answers the same.
+[[analytics_engine_datasets]]
+binding = "STATS"
+dataset = "smurg_site"
 
 # LOCAL runs only (`wrangler dev --env dev`): no route. To try the fallback (the lookup at GitHub
 # failing), add `--var DEV_LATEST_RELEASE:http://127.0.0.1:<port>/`; the Worker honours that only for a
@@ -37,3 +50,7 @@ run_worker_first = ["/download", "/download/*"]
 [env.dev]
 workers_dev = false
 routes = []
+
+[[env.dev.analytics_engine_datasets]]
+binding = "STATS"
+dataset = "smurg_site_dev"

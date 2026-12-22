@@ -1375,3 +1375,301 @@ fn workspace_codes() {
         Some(format!("{WEB}/join/{}", ws()).as_str())
     );
 }
+
+// -------------------------------------------------------------------------------------------------
+// What the relay counts (crate::stats)
+
+use crate::stats::{ACCOUNTS_KEY, Event, Kind, MemoryStats, account_key, subject};
+
+/// A relay with the web app's origin that counts into the returned list.
+fn counting_relay() -> (T, MemoryStats) {
+    let mut t = web_relay();
+    let stats = MemoryStats::default();
+    let now = t.clock.clone();
+    t.relay = Relay::new(
+        t.relay.config().clone(),
+        MemoryStorage::new(move || now.load(Ordering::SeqCst)),
+        t.oidc.clone(),
+        Box::new(FakeClock(t.clock.clone())),
+        Box::new(Counter(AtomicU64::new(1))),
+    )
+    .with_stats(Box::new(stats.clone()));
+    (t, stats)
+}
+
+fn kinds(events: &[Event]) -> Vec<&'static str> {
+    events.iter().map(|e| e.kind.name()).collect()
+}
+
+#[test]
+fn a_relay_without_a_sink_counts_and_stores_nothing() {
+    let t = web_relay();
+    let tok = t.dev_token("ann@x.test");
+    t.send(bearer(
+        Request::new("POST", "/api/workspaces").json(&json!({"workspace_id": ws()})),
+        &tok,
+    ));
+    let key = BASE64_URL_SAFE_NO_PAD.encode(x25519_public_key(&[4; 32]));
+    assert!(
+        block_on(t.relay.admit(&bearer(
+            Request::new("GET", &format!("/ws/{}?key={key}", ws())),
+            &tok
+        )))
+        .is_ok()
+    );
+    let keys = t.relay.storage().keys();
+    assert!(
+        !keys
+            .iter()
+            .any(|k| k.starts_with("account:") || k.starts_with("stats:")),
+        "{keys:?}"
+    );
+}
+
+#[test]
+fn accounts_are_counted_once_and_only_as_hashes() {
+    let (t, stats) = counting_relay();
+    let ann = t.dev_token("ann@x.test");
+    t.dev_token("ann@x.test");
+    t.dev_token("bob@x.test");
+    let e = stats.events();
+    assert_eq!(kinds(&e), ["login", "login", "login"]);
+    let ann_hash = subject("account", "dev:ann@x.test");
+    assert_eq!(
+        (e[0].account.as_str(), e[0].detail, e[0].first, e[0].accounts),
+        (ann_hash.as_str(), "dev", true, Some(1))
+    );
+    // the same account again: not new, and the login still tells how many accounts there are
+    assert_eq!((e[1].first, e[1].accounts), (false, Some(1)));
+    assert_eq!((e[2].first, e[2].accounts), (true, Some(2)));
+    assert_ne!(e[2].account, ann_hash);
+    // what is stored: the day under the hash, and the number
+    let storage = t.relay.storage();
+    assert_eq!(
+        block_on(crate::platform::Storage::get(storage, &account_key(&ann_hash))).unwrap(),
+        Some(format!(r#"{{"first":"{}"}}"#, crate::stats::day_of(T0)))
+    );
+    assert_eq!(
+        block_on(crate::platform::Storage::get(storage, ACCOUNTS_KEY)).unwrap(),
+        Some("2".into())
+    );
+    // no event and no key names the account
+    let all = format!("{:?} {:?}", stats.events(), storage.keys());
+    assert!(
+        !all.contains("ann@x.test") && !all.contains("bob@x.test"),
+        "{all}"
+    );
+    let _ = ann;
+}
+
+#[test]
+fn connections_workspaces_codes_and_joins_are_counted() {
+    let (t, stats) = counting_relay();
+    let (ann, bob) = (t.dev_token("ann@x.test"), t.dev_token("bob@x.test"));
+    let post = |path: &str, tok: &str, v: Value| {
+        t.send(
+            bearer(Request::new("POST", path), tok)
+                .header("user-agent", "smurg/0.11.0")
+                .json(&v),
+        )
+    };
+    let before = stats.events().len();
+    // a workspace: counted when it is new, not when the same account claims it again
+    assert_eq!(
+        post("/api/workspaces", &ann, json!({"workspace_id": ws()})).status,
+        200
+    );
+    assert_eq!(
+        post("/api/workspaces", &ann, json!({"workspace_id": ws()})).status,
+        200
+    );
+    assert_eq!(
+        post("/api/workspaces", &bob, json!({"workspace_id": ws()})).status,
+        409
+    );
+    // a code, a wrong code (not counted), and the code typed by somebody else
+    let r = post("/api/codes", &ann, json!({ "link": link_of(&ws(), 1) }));
+    let code = T::json(&r)["code"].as_str().unwrap().to_string();
+    assert_eq!(
+        t.send(bearer(Request::new("GET", "/api/codes/BCDF-GHJK"), &bob))
+            .status,
+        404
+    );
+    assert_eq!(
+        t.send(with_cookie(
+            Request::new("GET", &format!("/api/codes/{code}")),
+            &bob,
+            WEB
+        ))
+        .status,
+        200
+    );
+    // connections: the owner's computer, a member's browser page, the room of one's own computers;
+    // a refused one and the plain (not upgrading) route are not counted
+    let key = x25519_public_key(&[4; 32]);
+    let k = BASE64_URL_SAFE_NO_PAD.encode(key);
+    let room = format!("/ws/{}?key={k}", ws());
+    let admit = |req: Request| block_on(t.relay.admit(&req));
+    assert!(admit(bearer(Request::new("GET", &room), &ann)).is_ok());
+    assert!(admit(with_cookie(Request::new("GET", &room), &bob, WEB)).is_ok());
+    assert!(admit(bearer(Request::new("GET", &format!("/ws/own?key={k}")), &bob)).is_ok());
+    assert_eq!(admit(Request::new("GET", &room)).unwrap_err().status, 401);
+    assert_eq!(t.send(bearer(Request::new("GET", &room), &ann)).status, 426);
+
+    let e = stats.events()[before..].to_vec();
+    assert_eq!(
+        kinds(&e),
+        ["workspace", "code", "join", "connect", "connect", "connect"]
+    );
+    let w = subject("workspace", &ws().to_string());
+    let m = subject("machine", &MachineId::from_noise_key(&key).to_string());
+    let (ann_hash, bob_hash) = (
+        subject("account", "dev:ann@x.test"),
+        subject("account", "dev:bob@x.test"),
+    );
+    assert_eq!(
+        (
+            e[0].account.as_str(),
+            e[0].workspace.as_str(),
+            e[0].client,
+            e[0].version.as_str()
+        ),
+        (ann_hash.as_str(), w.as_str(), "computer", "0.11.0")
+    );
+    assert_eq!((e[1].kind, e[1].workspace.as_str()), (Kind::Code, w.as_str()));
+    assert_eq!(
+        (e[2].account.as_str(), e[2].workspace.as_str(), e[2].client),
+        (bob_hash.as_str(), w.as_str(), "browser")
+    );
+    assert_eq!(
+        (
+            e[3].detail,
+            e[3].client,
+            e[3].workspace.as_str(),
+            e[3].machine.as_str()
+        ),
+        ("owner", "computer", w.as_str(), m.as_str())
+    );
+    assert_eq!(
+        (e[4].detail, e[4].client, e[4].account.as_str()),
+        ("member", "browser", bob_hash.as_str())
+    );
+    assert_eq!((e[5].detail, e[5].workspace.as_str()), ("own", ""));
+    // the accounts were already known from their logins
+    assert!(e.iter().all(|e| !e.first && e.accounts.is_none()));
+    // nothing in the clear
+    let all = format!("{e:?}");
+    assert!(
+        !all.contains(&ws().to_string()) && !all.contains("x.test"),
+        "{all}"
+    );
+}
+
+#[test]
+fn an_account_that_only_connects_is_counted_too() {
+    // An account whose login is older than the counting: its first connection notes it.
+    let t = web_relay();
+    let tok = t.dev_token("old@x.test");
+    let stats = MemoryStats::default();
+    let now = t.clock.clone();
+    let relay = Relay::new(
+        t.relay.config().clone(),
+        MemoryStorage::new(move || now.load(Ordering::SeqCst)),
+        t.oidc.clone(),
+        Box::new(FakeClock(t.clock.clone())),
+        Box::new(Counter(AtomicU64::new(1))),
+    )
+    .with_stats(Box::new(stats.clone()));
+    let k = BASE64_URL_SAFE_NO_PAD.encode(x25519_public_key(&[4; 32]));
+    let own = bearer(Request::new("GET", &format!("/ws/own?key={k}")), &tok);
+    assert!(block_on(relay.admit(&own)).is_ok());
+    assert!(block_on(relay.admit(&own)).is_ok());
+    let e = stats.events();
+    assert_eq!(
+        (e[0].kind, e[0].first, e[0].accounts),
+        (Kind::Connect, true, Some(1))
+    );
+    assert_eq!((e[1].first, e[1].accounts), (false, None));
+}
+
+#[test]
+fn a_google_login_and_a_computers_login_are_counted() {
+    let (mut t, stats) = counting_relay();
+    let mut c = t.relay.config().clone();
+    c.google = Some(GoogleConfig::new("cid", "csecret"));
+    c.dev_login = false;
+    let now = t.clock.clone();
+    t.relay = Relay::new(
+        c,
+        MemoryStorage::new(move || now.load(Ordering::SeqCst)),
+        t.oidc.clone(),
+        Box::new(FakeClock(t.clock.clone())),
+        Box::new(Counter(AtomicU64::new(1))),
+    )
+    .with_stats(Box::new(stats.clone()));
+    let r = t.send(Request::new("GET", "/auth/login?return_to=%2Fdevice"));
+    let p = location_params(&r);
+    let (state, nonce) = (get(&p, "state").to_string(), get(&p, "nonce").to_string());
+    let tx = r
+        .header_value("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let cb = format!("/auth/callback?code=the-code&state={state}");
+    // a failed login is not counted
+    assert_eq!(t.send(Request::new("GET", &cb).header("cookie", &tx)).status, 502);
+    assert!(stats.events().is_empty());
+    let id_token = crate::oidc::tests::fake_id_token(&json!({
+        "iss": "https://accounts.google.com", "aud": "cid", "sub": "42", "exp": T0 / 1000 + 600,
+        "nonce": nonce, "email": "g@example.com", "email_verified": true, "name": "Gee"
+    }));
+    *t.oidc.answer.lock().unwrap() = Some(OutboundResponse {
+        status: 200,
+        body: serde_json::to_vec(&json!({"id_token": id_token, "access_token": "x"})).unwrap(),
+    });
+    let r = t.send(Request::new("GET", &cb).header("cookie", &tx));
+    assert_eq!(r.status, 303, "{}", r.text());
+    let session = r
+        .headers
+        .iter()
+        .filter(|(n, _)| n == "set-cookie")
+        .find_map(|(_, v)| v.strip_prefix("smurg_session="))
+        .and_then(|v| v.split(';').next())
+        .unwrap()
+        .to_string();
+    // the computer's login: started, allowed in the browser, handed out
+    let s = T::json(&start(&t, "10.0.0.1"));
+    let (dc, uc) = (
+        s["device_code"].as_str().unwrap().to_string(),
+        s["user_code"].as_str().unwrap().to_string(),
+    );
+    let allowed = t.send(form(
+        Request::new("POST", "/device")
+            .header("origin", WEB_ISSUER)
+            .header("cookie", &cookie(&session)),
+        &[("code", &uc), ("account", "google:42"), ("decision", "allow")],
+    ));
+    assert_eq!(allowed.status, 200, "{}", allowed.text());
+    assert_eq!(poll(&t, &dc).status, 200);
+    let e = stats.events();
+    assert_eq!(kinds(&e), ["login", "device"]);
+    let g = subject("account", "google:42");
+    assert_eq!(
+        (
+            e[0].account.as_str(),
+            e[0].detail,
+            e[0].client,
+            e[0].first,
+            e[0].accounts
+        ),
+        (g.as_str(), "google", "browser", true, Some(1))
+    );
+    assert_eq!(
+        (e[1].account.as_str(), e[1].client, e[1].first),
+        (g.as_str(), "computer", false)
+    );
+    let all = format!("{e:?}");
+    assert!(!all.contains("g@example.com") && !all.contains("Gee"), "{all}");
+}

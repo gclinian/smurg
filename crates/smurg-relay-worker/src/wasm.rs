@@ -8,16 +8,18 @@ use smurg_proto::relay::{Bytes32, Jwk};
 use smurg_relay_core::{
     Clock, ConnId, Effect, Frame, GoogleConfig, OidcClient, OutboundRequest, OutboundResponse, PendingProof,
     ProofOutcome, Random, Relay, RelayConfig, Request as CoreRequest, Response as CoreResponse, Room,
-    SocketState, Storage, StorageError, router::own_room_fits,
+    SocketState, Stats, Storage, StorageError, router::own_room_fits, stats::Event as StatEvent,
 };
 use std::time::Duration;
 use worker::{
-    DurableObject, Env, Fetch, Headers, Method, ObjectNamespace, Request, RequestInit, Response, Result,
-    State, WebSocket, WebSocketIncomingMessage, WebSocketPair, durable_object, event, wasm_bindgen::JsValue,
+    AnalyticsEngineDataPointBuilder, AnalyticsEngineDataset, DurableObject, Env, Fetch, Headers, Method,
+    ObjectNamespace, Request, RequestInit, Response, Result, State, WebSocket, WebSocketIncomingMessage,
+    WebSocketPair, durable_object, event, wasm_bindgen::JsValue,
 };
 
 const ROOMS: &str = "ROOMS";
 const CELLS: &str = "CELLS";
+const STATS: &str = "STATS";
 const OIDC_TIMEOUT: Duration = Duration::from_secs(10);
 
 // -------------------------------------------------------------------------------------------------
@@ -102,6 +104,39 @@ impl Storage for CellStorage {
     async fn delete(&self, key: &str) -> std::result::Result<(), StorageError> {
         self.call(key, CellOp::Delete).await?;
         Ok(())
+    }
+
+    async fn add(&self, key: &str, by: u64) -> std::result::Result<u64, StorageError> {
+        self.call(key, CellOp::Add { by })
+            .await?
+            .value
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| StorageError("the cell answered no number".into()))
+    }
+}
+
+/// The core's events as data points of a Workers Analytics Engine dataset (the binding `STATS`;
+/// docs/STATISTICS.md lists the columns). A relay without the binding counts nothing.
+struct EngineStats(AnalyticsEngineDataset);
+
+impl Stats for EngineStats {
+    fn record(&self, e: &StatEvent) {
+        let point = AnalyticsEngineDataPointBuilder::new()
+            .indexes([e.account.as_str()])
+            .add_blob(e.kind.name())
+            .add_blob(e.detail)
+            .add_blob(e.client)
+            .add_blob(if e.first { "new" } else { "" })
+            .add_blob(e.workspace.as_str())
+            .add_blob(e.machine.as_str())
+            .add_blob(e.version.as_str())
+            // Whole numbers far below 2^53: exact as a double.
+            .add_double(e.accounts.unwrap_or(0) as f64)
+            .build();
+        // Never a reason to fail the request.
+        if let Err(err) = self.0.write_data_point(&point) {
+            worker::console_error!("smurg relay: a count was not written: {err}");
+        }
     }
 }
 
@@ -225,19 +260,25 @@ async fn fetch(mut req: Request, env: Env, _ctx: worker::Context) -> Result<Resp
         Box::new(JsClock),
         Box::new(JsRandom),
     );
+    let relay = match env.analytics_engine(STATS) {
+        Ok(dataset) => relay.with_stats(Box::new(EngineStats(dataset))),
+        Err(_) => relay,
+    };
     if !core_req.path.starts_with(smurg_proto::relay::paths::WS_PREFIX) {
         return to_worker(relay.handle(&core_req).await);
     }
-    let admission = match relay.admit(&core_req).await {
-        Ok(a) => a,
-        Err(r) => return to_worker(r),
-    };
+    // A request that does not upgrade gets the router's answer (the checks' error, or 426) and is not
+    // counted as a connection.
     let is_upgrade = core_req
         .header_value("upgrade")
         .is_some_and(|u| u.eq_ignore_ascii_case("websocket"));
     if !is_upgrade {
         return to_worker(relay.handle(&core_req).await);
     }
+    let admission = match relay.admit(&core_req).await {
+        Ok(a) => a,
+        Err(r) => return to_worker(r),
+    };
     let headers = Headers::new();
     headers.set("upgrade", "websocket")?;
     headers.set(internal::USER, admission.account.user.as_str())?;
@@ -663,6 +704,25 @@ impl DurableObject for KvCell {
             CellOp::Delete => {
                 self.clear().await?;
                 CellReply::default()
+            }
+            // One object handles one request at a time up to its next wait on something outside
+            // its storage, so the read and the write below are one step.
+            CellOp::Add { by } => {
+                let n = self
+                    .live(now)
+                    .await?
+                    .and_then(|e| e.value.parse::<u64>().ok())
+                    .unwrap_or(0)
+                    .saturating_add(by);
+                self.store(CellEntry {
+                    value: n.to_string(),
+                    expires_at: None,
+                })
+                .await?;
+                CellReply {
+                    value: Some(n.to_string()),
+                    stored: true,
+                }
             }
         };
         Response::from_json(&reply)

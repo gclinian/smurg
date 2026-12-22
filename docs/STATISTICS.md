@@ -1,0 +1,105 @@
+# Statistics
+
+What the maintainer counts about smurg, where each number comes from, and how to read it. For the people who use
+the shared services the same is said in the [privacy policy](https://smurg.ai/privacy/#statistics): when a column
+below changes, that page changes with it, in both languages.
+
+```sh
+node scripts/stats.mjs              # the last 14 days
+node scripts/stats.mjs --days 30    # at most 90
+node scripts/stats.mjs --json
+```
+
+The command only reads. It needs a Cloudflare API token that may read analytics (`Account Analytics: Read`, and
+`Zone: Read` for smurg.ai) in `CLOUDFLARE_API_TOKEN` or in `~/.config/smurg/cloudflare-token`; it never prints the
+token, the account id or the zone id. GitHub's numbers need no login.
+
+## The numbers, from a visit to steady use
+
+| Step | Number | Counted by | Kept |
+| --- | --- | --- | --- |
+| Somebody opens smurg.ai | pages (browsers) | the site's Worker, dataset `smurg_site` | about 3 months |
+| | Web Analytics views, visits | Cloudflare Web Analytics (the script on each page) | 6 months |
+| | edge visitors, edge requests | Cloudflare's edge, for the whole zone | about 1 month by day |
+| They fetch the installer | installer fetched | the site's Worker | about 3 months |
+| The installer downloads the program | downloads per release | GitHub | for good, as totals only |
+| They sign up | new accounts, accounts ever seen | the relay, dataset `smurg_relay` and its storage | 3 months; the total for good |
+| They use it | active accounts, connections, workspaces, codes, joins | the relay | about 3 months |
+
+How the three counts of visits differ:
+
+- **The site's own count** is exact and sees every request for a page, also of a visitor whose browser blocks
+  scripts. It tells browsers from other programs by the `User-Agent` only, so a bot that says it is a browser is
+  counted as one. It cannot tell two visits of one person from two people: it keeps nothing that names a visitor.
+- **Cloudflare Web Analytics** counts only browsers that run its script, so content blockers lower it (a lot,
+  among developers). It has its own dashboard: Cloudflare, *Analytics & Logs*, *Web Analytics*, `smurg.ai`.
+- **The edge** counts everything the zone answers, bots and scanners included, and its unique visitors are
+  distinct IP addresses. Its numbers by path are estimated from a sample.
+
+`installer fetched` counts `GET /install.sh` and `/install.ps1` by curl, wget or PowerShell, which is how the
+install line runs them; a browser that opens the file to read it is in the next column. `smurg update` does not
+fetch the installer (it carries its own copy), so this is new installs. GitHub's downloads are all downloads of a
+release's files: installs, updates, CI and tests together.
+
+## What the site's Worker writes (`smurg_site`)
+
+One data point for a `GET` that was served (200 or 304) of a page or an installer, and for a download of the list
+that was redirected. Nothing for any other request. `crates/smurg-site-worker/src/lib.rs`, `visit`.
+
+| Column | What |
+| --- | --- |
+| `index1`, `blob1` | `page`, `install` or `download` |
+| `blob2` | the page's or installer's path, or the download's name |
+| `blob3` | the host name of the `Referer` (never its path or query), or empty |
+| `blob4` | the `ref` or `utm_source` of the address when it is one plain word, or empty |
+| `blob5` | `browser`, `curl`, `wget`, `powershell`, `bot`, `other` or `none` (never the `User-Agent` itself) |
+| `blob6` | the country (two letters), or empty |
+
+No IP address, no cookie, nothing that names a visitor. To see where people come from, give a link a word:
+`https://smurg.ai/?ref=hn`.
+
+## What the relay writes (`smurg_relay`)
+
+One data point per event. `crates/smurg-relay-core/src/stats.rs` and `router.rs`, `count`.
+
+| Column | What |
+| --- | --- |
+| `index1` | a hash of the account id |
+| `blob1` | `login` (a person logged in in a browser), `device` (a computer finished its login), `connect` (a computer or the page passed a room socket's checks), `workspace` (a workspace was created), `code` (a code was made), `join` (a typed code named a workspace) |
+| `blob2` | for `login`: `google` or `dev`; for `connect`: `own` (the room of the account's own computers), `owner` (a workspace the account created) or `member` |
+| `blob3` | `computer` (a bearer token) or `browser` (the page's cookie) |
+| `blob4` | `new` when the relay saw the account for the first time ever, else empty |
+| `blob5` | a hash of the workspace id, or empty |
+| `blob6` | a hash of the computer's id (`connect`), or empty |
+| `blob7` | the version of smurg that sent the request, or empty (a browser sends none) |
+| `double1` | on a `login`, and on an account's first event: how many accounts the relay has seen |
+
+A hash is the first 16 bytes of SHA-256 over `smurg-stats:<kind>:<id>`: the same id always gives the same hash, so
+distinct accounts, workspaces and computers can be counted, and no name, email address or IP address is in a data
+point. The relay cannot count what members send each other: it never sees it.
+
+Besides the data points, a relay that counts stores, with no end date, in its own storage (`KvCell`):
+
+- `account:<hash>`: the day it first saw the account. This is what makes a sign-up countable once.
+- `stats:accounts`: how many accounts it has seen.
+
+An account that existed before the counting began is counted the first time it logs in or connects after that.
+So `accounts ever seen` grows towards the real number for about a month (a login lasts 30 days), and the first
+days show old accounts as `new`.
+
+`active` on a day is the number of distinct accounts with any event that day; over 7 and 30 days, with a login, a
+computer's login or a connection. A daemon reconnects many times a day, so `connections` says little by itself.
+`workspaces with two or more accounts` are the workspaces that distinct accounts connected to in 30 days.
+
+## Limits to know
+
+- **Three months.** Cloudflare keeps Analytics Engine data points about three months, and at most 90 days can be
+  asked for. Only `accounts ever seen` and GitHub's totals go back further. For a longer history, save
+  `node scripts/stats.mjs --json` now and then.
+- **The free limit.** One page view of smurg.ai is one Worker request, and Workers Free allows 100,000 a day for
+  the whole account, relay included. The command's last table shows each day's use. Past the limit the relay
+  stops until midnight UTC; `crates/smurg-site-worker/wrangler.toml` says what to do before that.
+- **Sampling.** Analytics Engine samples when a dataset gets very many points; the command weighs its sums by
+  `_sample_interval`, and its distinct counts would then be low. At smurg's size nothing is sampled.
+- **A relay of your own** counts nothing unless its `wrangler.toml` has the `STATS` dataset; the dev relay
+  (`smurg-relay-dev`) never counts. A site of your own: see `apps/site/README.md`.
