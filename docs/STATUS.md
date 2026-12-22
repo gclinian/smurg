@@ -89,9 +89,10 @@ Verified
   workspace and opened room sockets, and all seven records were read back: the number of accounts went 1, 2 and
   stayed 2, with the owner, the member, the own room and the version in their columns. Not tried: a record written
   by the shared relay itself (the first login or connection writes it), the daemon's version on the room socket
-  with a released smurg (it is sent from the next release on), the numbers under sampling, and Cloudflare Web
-  Analytics' own count: its script loads, but its reports are refused until the site is set to "Enable with JS
-  Snippet installation" in Cloudflare's dashboard.
+  with a released smurg (it is sent from the next release on), and the numbers under sampling. Cloudflare Web
+  Analytics refused the script's reports until the site was set to "Enable with JS Snippet installation" in
+  Cloudflare's dashboard (done 2026-12-22; it took effect a few minutes later): since then Chrome's report from
+  smurg.ai is accepted (204) under the site's content security policy, and `node scripts/stats.mjs` shows the views.
 - What 0.10.0 adds: the hosted page web.smurg.ai and workspace codes (`docs/design/v0.8.0/DESIGN.md`, sections 4 and
   12a). Verified by automated tests on Linux with the dev relay and its dev login. In the Rust workspace, the page's
   core as a native program against real daemons: a code, the owner's approval, a shell on the owner's computer, the
