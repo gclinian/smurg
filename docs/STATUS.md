@@ -82,8 +82,16 @@ Verified
   relay's core, the site's Worker, the generator's rule for the one script from elsewhere), and by hand with both
   Workers under `wrangler dev`: pages, installers, redirects and headers answer as before through the Worker, and
   login, claim and room sockets work with the counting on. Under `wrangler dev` the written data points cannot be
-  read back, so what reaches Cloudflare was checked only on the deployed Workers. Not tried: the daemon's version
-  on the room socket with a released smurg (it is sent from the next release on), and the numbers under sampling.
+  read back, so what reaches Cloudflare was checked on Cloudflare (2026-12-22). The site: the deployed Worker's
+  records for pages and `/install.sh` were read back with `node scripts/stats.mjs`. The relay: nobody had logged in
+  to the shared relay yet, so the same build ran once as a throwaway Worker with the dev login, its own storage and
+  the dataset `smurg_relay_dev` (deleted afterwards); two made-up accounts logged in, one of them twice, claimed a
+  workspace and opened room sockets, and all seven records were read back: the number of accounts went 1, 2 and
+  stayed 2, with the owner, the member, the own room and the version in their columns. Not tried: a record written
+  by the shared relay itself (the first login or connection writes it), the daemon's version on the room socket
+  with a released smurg (it is sent from the next release on), the numbers under sampling, and Cloudflare Web
+  Analytics' own count: its script loads, but its reports are refused until the site is set to "Enable with JS
+  Snippet installation" in Cloudflare's dashboard.
 - What 0.10.0 adds: the hosted page web.smurg.ai and workspace codes (`docs/design/v0.8.0/DESIGN.md`, sections 4 and
   12a). Verified by automated tests on Linux with the dev relay and its dev login. In the Rust workspace, the page's
   core as a native program against real daemons: a code, the owner's approval, a shell on the owner's computer, the
