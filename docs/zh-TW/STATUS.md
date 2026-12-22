@@ -59,7 +59,13 @@ https://web.smurg.ai 。下面提到桌面 app、它的視窗、它的安裝檔�
   並保存第一次看到每個帳號的日期；`node scripts/stats.mjs` 會把全部印出來。用單元測試驗證哪些會統計、哪些不會（relay 的核心、
   網站的 Worker、網站產生器對那一支外部程式的規則），並用 `wrangler dev` 手動跑過兩個 Worker：頁面、安裝腳本、轉址和標頭經過
   Worker 之後和以前一樣，開著統計時登入、建立工作區和房間連線都正常。在 `wrangler dev` 底下讀不回寫出去的資料，所以實際送到
-  Cloudflare 的內容只在部署後的 Worker 上檢查過。沒有試過：已發佈的 smurg 在房間連線上送出版本（下一版才開始送），以及取樣之後的數字。
+  Cloudflare 的內容是在 Cloudflare 上檢查的（2026-12-22）。網站：用 `node scripts/stats.mjs` 讀回了部署後的 Worker 對頁面和
+  `/install.sh` 寫下的紀錄。relay：當時還沒有人登入共用的 relay，所以把同一份程式當成一個臨時的 Worker 跑了一次，開著開發登入，
+  有自己的儲存空間，寫到資料集 `smurg_relay_dev`（檢查完已刪除）；兩個虛構的帳號登入（其中一個登入兩次）、建立一個工作區、
+  開了房間連線，七筆紀錄全部讀回：帳號數依序是 1、2，之後維持 2，擁有者、成員、自己電腦的房間和版本都在各自的欄位。沒有試過：
+  共用的 relay 自己寫下的紀錄（第一次登入或連線時才會寫）、已發佈的 smurg 在房間連線上送出版本（下一版才開始送）、取樣之後的數字，
+  以及 Cloudflare Web Analytics 自己的統計：它的程式會載入，但在 Cloudflare 的儀表板把這個網站設成「Enable with JS Snippet
+  installation」之前，它送出的回報會被拒絕。
 - 0.10.0 新增的部分：網頁版 web.smurg.ai 和工作區代碼（`docs/design/v0.8.0/DESIGN.md` 第 4 節和第 12a 節）。在 Linux 上用自動測試
   驗證，使用開發用 relay 和它的開發登入。Rust workspace 裡，把頁面的核心當成原生程式，對真的 daemon 測試：代碼、擁有者核准、在擁有者
   電腦上的 shell、重新載入頁面、第二個分頁接手、離開；被拒絕的人；邀請連結；被移除的成員；擁有者的電腦設成 `--own-computers ask` 時
