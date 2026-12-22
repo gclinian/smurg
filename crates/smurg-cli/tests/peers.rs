@@ -1550,7 +1550,12 @@ async fn removed_member_is_dropped_everywhere() {
         !a.channel_to(&b) && !c.channel_to(&b) && !b.channel_to(&a) && !b.channel_to(&c)
     })
     .await;
-    assert_eq!(a.d.signed_roster(&a.ws()), c.d.signed_roster(&c.ws()));
+    // Carol's computer may still be one roster behind when its channel to Bob's is already gone
+    // (seen on macOS in CI: version 3 here, 4 on Alice's): the newest one reaches it a moment later
+    wait_for("Carol's computer has Alice's roster", 20, || {
+        a.d.signed_roster(&a.ws()) == c.d.signed_roster(&c.ws())
+    })
+    .await;
     // Bob's machine cannot get a channel again, and its mail is not taken
     let a1 = a.start("a1", None).await;
     a.wait_status(&a1.id, SessionStatus::Idle).await;
