@@ -69,6 +69,12 @@ owner's computer is asked to take this computer out of the roster first; it may 
 invite. On the owner's computer the workspace ends for everyone: the other computers are told, keep their
 folders, and each can remove it the same way.
 
+To delete a workspace from the page, press the bin beside it on the home, or "Delete this workspace" in its settings. The
+page finds the one of your computers that holds the workspace key, ends the workspace there, and takes it off your
+other computers that are online, so it leaves your list. The question first names the sessions that will end. When
+that computer is offline the workspace cannot be deleted; the page says so. A workspace of another person can only
+be left. The project folders and their files stay in every case.
+
 ## Grants
 
 Each machine decides for itself what other members may do on it. Its owner sets a **grant** per member with

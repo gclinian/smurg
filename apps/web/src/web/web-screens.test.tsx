@@ -192,7 +192,7 @@ describe('the home lists workspaces, not computers', () => {
     homeOpen.set(true);
     renderWindow(<Home />);
     const list = screen.getByRole('heading', { name: 'Workspaces' }).closest('section') as HTMLElement;
-    const tiles = within(list).getAllByRole('button');
+    const tiles = within(list).getAllByRole('button', { name: /^Open / });
     expect(tiles.map((b) => b.getAttribute('aria-label'))).toEqual([`Open ${WORKSPACE.name}`, 'Open infra']);
     const infra = within(list).getByRole('button', { name: 'Open infra' });
     expect(within(infra).getByText('ian-server')).toBeTruthy();
@@ -227,6 +227,135 @@ describe('the home lists workspaces, not computers', () => {
     // The steps are in "Create a workspace" above, open; the computers stay folded.
     expect(screen.getByRole('button', { name: /^Create a workspace/ }).getAttribute('aria-expanded')).toBe('true');
     expect((screen.getByText('Your computers').closest('details') as HTMLDetailsElement).open).toBe(false);
+  });
+});
+
+describe('deleting a workspace from the home', () => {
+  const SERVER = 'b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0';
+  const STUDIO = 'e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0';
+  const INFRA = 'ws_TGludXhTZXJ2ZXJJbmZyYTE';
+  type Shape = { owner?: boolean; gone?: 'ended' | 'removed' };
+
+  /** `infra` on two computers of the account; the second one of them holds the key unless a test says otherwise. */
+  function account(server: Shape, studio: Shape): { host: MockTransport; server: MockTransport; studio: MockTransport } {
+    const host = new MockTransport({ empty: true, web: true });
+    const world = (id: string, name: string, shape: Shape): MockTransport => {
+      const w = new MockTransport({ computer: { id, name, workspaces: [{ id: INFRA, name: 'infra', folder: '/srv/infra', owner: false, roster_version: 1, online: true, members: 3, ...shape }] } });
+      host.addComputer({ machine_id: id, name }, w);
+      return w;
+    };
+    return { host, server: world(SERVER, 'ian-server', server), studio: world(STUDIO, 'ian-studio', studio) };
+  }
+  const removals = (host: MockTransport): unknown[] => host.log.filter((l) => ['code.off', 'workspace.remove'].includes(l.op)).map((l) => [l.op, l.via, (l.params as { force?: boolean }).force ?? false]);
+  const ask = async (user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> => {
+    await user.click(screen.getByRole('button', { name: 'Delete or leave infra' }));
+    const dialog = screen.getByRole('dialog');
+    await waitFor(() => expect(within(dialog).queryByRole('status')).toBeNull());
+    return dialog;
+  };
+
+  it('ends it on the computer with the key first, though the home opens it through another, and clears the others', async () => {
+    const user = userEvent.setup();
+    const { host, studio } = account({}, { owner: true });
+    const { renderWindow } = await withApp(host);
+    await studio.request('session.start', { workspace: INFRA, kind: 'shell', name: 'build' } as never);
+    renderWindow(<Home />);
+    const dialog = await ask(user);
+    expect(within(dialog).getByRole('heading', { name: 'Delete infra?' })).toBeTruthy();
+    expect(dialog.textContent).toContain('It ends for all 3 members');
+    expect(dialog.textContent).toContain('ian-studio/build');
+    expect(removals(host)).toEqual([]);
+    await user.click(within(dialog).getByRole('button', { name: 'Delete workspace' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Open infra' })).toBeNull());
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // The mock's daemons are of the time before codes (api 6): no `code.off`.
+    expect(removals(host)).toEqual([
+      ['workspace.remove', STUDIO, true],
+      ['workspace.remove', SERVER, false],
+    ]);
+    // The links the question opened are closed again.
+    expect(host.log.filter((l) => l.op === 'computer.leave').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('Cancel changes nothing', async () => {
+    const user = userEvent.setup();
+    const { host } = account({ owner: true }, {});
+    const { renderWindow } = await withApp(host);
+    renderWindow(<Home />);
+    await user.click(within(await ask(user)).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(removals(host)).toEqual([]);
+    expect(screen.getByRole('button', { name: 'Open infra' })).toBeTruthy();
+  });
+
+  it('a session that starts after the question is not ended unseen: the question is asked again and names it', async () => {
+    const user = userEvent.setup();
+    const { host, server } = account({ owner: true }, {});
+    const { renderWindow } = await withApp(host);
+    renderWindow(<Home />);
+    const dialog = await ask(user);
+    await server.request('session.start', { workspace: INFRA, kind: 'shell', name: 'late' } as never);
+    await user.click(within(dialog).getByRole('button', { name: 'Delete workspace' }));
+    await within(dialog).findByText('ian-server/late');
+    expect(screen.getByRole('button', { name: 'Open infra' })).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: 'Delete workspace' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Open infra' })).toBeNull());
+  });
+
+  it('another person’s workspace is left, not deleted', async () => {
+    const user = userEvent.setup();
+    const { host, server, studio } = account({}, {});
+    for (const w of [server, studio]) w.roster = [...w.roster.map((m) => ({ ...m, role: 'member' as const })), { user_id: 'google:mei', name: 'Mei', email: 'mei@example.com', role: 'owner', you: false, machines: [], grant_is_default: true }];
+    const { renderWindow } = await withApp(host);
+    renderWindow(<Home />);
+    const dialog = await ask(user);
+    expect(within(dialog).getByRole('heading', { name: 'Leave infra?' })).toBeTruthy();
+    expect(dialog.textContent).toContain('Only its owner, Mei, can delete it');
+    expect(within(dialog).queryByRole('button', { name: 'Delete workspace' })).toBeNull();
+    await user.click(within(dialog).getByRole('button', { name: 'Leave workspace' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Open infra' })).toBeNull());
+  });
+
+  it('says so when the computer with the key does not answer, and names it', async () => {
+    const user = userEvent.setup();
+    const { host, server } = account({}, { owner: true });
+    host.setComputer(STUDIO, { online: false });
+    const me = server.roster[0]!;
+    server.roster = [{ ...me, role: 'owner', machines: [...me.machines, { machine_id: STUDIO, name: 'ian-studio', online: false, this_machine: false }] }];
+    const { renderWindow } = await withApp(host);
+    renderWindow(<Home />);
+    const dialog = await ask(user);
+    expect(within(dialog).getByRole('heading', { name: 'infra cannot be deleted now' })).toBeTruthy();
+    expect(dialog.textContent).toContain('Not answering now: ian-studio');
+    expect(within(dialog).queryByRole('button', { name: 'Delete workspace' })).toBeNull();
+    expect(within(dialog).getByRole('button', { name: 'Remove from the list' })).toBeTruthy();
+  });
+
+  it('one that ended is only taken off the list', async () => {
+    const user = userEvent.setup();
+    const { host } = account({ gone: 'ended' }, { gone: 'ended' });
+    const { renderWindow } = await withApp(host);
+    renderWindow(<Home />);
+    const dialog = await ask(user);
+    await user.click(within(dialog).getByRole('button', { name: 'Remove from the list' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Open infra' })).toBeNull());
+    expect(removals(host)).toHaveLength(2);
+  });
+
+  it('the workspace’s settings delete it too, and go home', async () => {
+    const user = userEvent.setup();
+    const { host } = account({ owner: true }, {});
+    const { renderWindow, views } = await withApp(host);
+    homeOpen.set(true);
+    renderWindow(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Open infra' }));
+    await user.click(await screen.findByRole('button', { name: 'Workspace settings' }));
+    await user.click(screen.getByRole('button', { name: 'This workspace' }));
+    await user.click(await screen.findByRole('button', { name: 'Delete this workspace' }));
+    await user.click(await within(screen.getByRole('dialog')).findByRole('button', { name: 'Delete workspace' }));
+    await waitFor(() => expect(homeOpen.get()).toBe(true));
+    expect(screen.queryByRole('button', { name: 'Open infra' })).toBeNull();
+    expect(views.current.get().model.status.get()?.workspaces).toEqual([]);
   });
 });
 

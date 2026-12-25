@@ -98,6 +98,7 @@ afterAll(async () => {
 describe('the hosted page', () => {
   let bo: Page;
   let ann: Page;
+  let cy: Page;
 
   it('shows the owner their computer after the login, and the code', async () => {
     ann = await person();
@@ -187,7 +188,7 @@ describe('the hosted page', () => {
 
   it('opens an invite link, also through the login', async () => {
     const { link } = await a.json<{ link: string }>(['invite']);
-    const cy = await person();
+    cy = await person();
     const url = new URL(link);
     await cy.goto(`${new URL(pageUrl).origin}${url.pathname}?relay=${encodeURIComponent(relayUrl)}${url.hash}`);
     await cy.getByText('Log in to join the workspace').waitFor();
@@ -216,6 +217,35 @@ describe('the hosted page', () => {
     expect(await kept()).toEqual([]);
     await second.reload();
     await second.getByRole('button', { name: 'Continue with Google' }).waitFor();
+  });
+
+  it('deletes the workspace from the owner’s home, and it is over for the others', async () => {
+    const { code } = await a.json<{ code: string }>(['code']);
+    await ann.locator('.sidebar .sidebar-back').click();
+    await ann.getByRole('button', { name: 'Delete or leave team' }).click();
+    const dialog = ann.getByRole('dialog');
+    // Bo's shell runs on this computer: it is named before anything ends.
+    await dialog.getByText('These running sessions end:').waitFor();
+    await shot(ann, '10-delete');
+    await dialog.getByRole('button', { name: 'Delete workspace' }).click();
+    await ann.getByText('Deleted team.').waitFor();
+    await ann.locator('.home-none').waitFor();
+    await shot(ann, '11-deleted');
+    expect((await a.json<{ workspaces: unknown[] }>(['workspace', 'list'])).workspaces).toEqual([]);
+    expect(readFileSync(join(root, 'proj', 'notes.md'), 'utf8')).toContain('hello');
+
+    // Cy's page is told, and clears it from its own list.
+    await cy.getByText('The workspace team ended').waitFor();
+    await cy.locator('.sidebar .sidebar-back').click();
+    await cy.getByRole('button', { name: 'Leave team' }).click();
+    await shot(cy, '12-ended-member');
+    await cy.getByRole('dialog').getByRole('button', { name: 'Remove from the list' }).click();
+    await cy.locator('.home-none').waitFor();
+
+    // The code went with the workspace.
+    await cy.getByLabel('Workspace code or id').fill(code);
+    await cy.getByRole('button', { name: 'Ask to join' }).click();
+    await cy.getByRole('alert').waitFor();
   });
 
   it('had no script error', () => {

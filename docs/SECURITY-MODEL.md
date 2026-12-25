@@ -270,7 +270,8 @@ send into it.
   every key as removed, so nobody can join or be added any more and no channel of it is accepted. The machines
   online then take that roster and show the workspace as ended; one offline then never learns it and shows the
   workspace offline until its person removes it. The workspace key is deleted with the rest of the state, so the
-  workspace cannot be signed for again. The relay keeps the workspace's claim (it counts towards the account's
+  workspace cannot be signed for again. The workspace's code is taken back at the relay when the relay answers (by
+  the page, and by the command after 0.11.0). The relay keeps the workspace's claim (it counts towards the account's
   limit); the relay has no way yet to give a claim up.
 
 **What a dishonest relay could and could not do.** The relay is trusted to say who logged in, and only for that.

@@ -413,7 +413,11 @@ export class MockTransport extends BaseTransport {
         if (NOT_VIA.has(op)) return reject(new TransportError('forbidden', `${op} is not done from another computer`));
         const world = computer.world;
         if (!computer.link) computer.link = world.onEvent((event) => this.emitEvent({ ...event, via: machine } as unknown as Event));
-        world.request(op, params).then(resolve, reject);
+        world.request(op, params).then((result) => {
+          // As the daemon: the account's other computers are told when its workspaces change.
+          if (op === 'workspace.remove' || op === 'workspace.create') this.setComputer(machine, {});
+          resolve(result);
+        }, reject);
       });
     });
   }
@@ -425,7 +429,7 @@ export class MockTransport extends BaseTransport {
   private addDemoComputers(): void {
     const infra = { id: 'ws_TGludXhTZXJ2ZXJJbmZyYTE', name: 'infra', folder: '/srv/infra', owner: true, roster_version: 1, online: true };
     const world = (id: MachineId, name: string, folder: string): MockTransport =>
-      new MockTransport({ live: true, latencyMs: this.options.latencyMs ?? 0, computer: { id, name, workspaces: [{ ...infra, folder }] } });
+      new MockTransport({ live: true, latencyMs: this.options.latencyMs ?? 0, computer: { id, name, workspaces: [{ ...infra, folder, owner: id.startsWith('b') }] } });
     this.addComputer({ machine_id: 'b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0', name: 'ian-server' }, world('b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0', 'ian-server', '/srv/infra'));
     this.addComputer({ machine_id: 'e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0', name: 'ian-studio' }, world('e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0', 'ian-studio', '/Users/ian/src/infra'));
     this.addComputer({ machine_id: 'd0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0', name: 'old-mac', online: false, version: undefined, api: undefined, lets_you: undefined, last_seen: fx.NOW - 3 * 3_600_000 });
