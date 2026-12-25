@@ -26,6 +26,8 @@ use std::time::Duration;
 const LEAVE_WAIT: Duration = Duration::from_secs(15);
 /// How long the owner's machine waits for each other machine to take the last roster.
 const ENDED_WAIT: Duration = Duration::from_secs(10);
+/// How long the owner's machine waits for the relay to forget the workspace's code.
+const CODE_WAIT: Duration = Duration::from_secs(5);
 /// How long the owner's machine waits for its answer to a `Leave` to be on its way before the channel
 /// to the machine that leaves closes.
 const ANSWER_OUT_WAIT: Duration = Duration::from_secs(5);
@@ -209,7 +211,12 @@ impl Daemon {
         }
         let (roster, told, not_told) = match gone {
             Some(_) => (RosterOutcome::WasOut, 0, 0),
-            None if owner => self.end_workspace(&id).await?,
+            None if owner => {
+                // The relay keeps the workspace's code until it is told: without this a person who types
+                // it would wait for a computer that is no more. Best effort: the relay may be away.
+                let _ = tokio::time::timeout(CODE_WAIT, self.code_off(id)).await;
+                self.end_workspace(&id).await?
+            }
             None => (self.leave_workspace(&id).await, 0, 0),
         };
         let mut ended_sessions = Vec::new();

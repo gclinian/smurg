@@ -14,12 +14,13 @@ import { notify } from '../state/notices.ts';
 import { useStore } from '../state/store.ts';
 import { hueClass, initialOf } from '../ui/hue.ts';
 import { Icon } from '../ui/icons.tsx';
-import { Button, Field, OnlineGlyph, TextInput, cx, useInterval } from '../ui/kit.tsx';
+import { Button, Field, IconButton, OnlineGlyph, TextInput, cx, useInterval } from '../ui/kit.tsx';
 import { Command } from './Command.tsx';
 import { CreateWorkspace } from './CreateWorkspace.tsx';
+import { DeleteWorkspaceDialog } from './DeleteWorkspace.tsx';
 import { INSTALL, TERMINAL, guessOs, type Os } from './create-steps.ts';
 import { homeOpen, pendingJoin } from './home-state.ts';
-import { homeWorkspaces } from './workspaces.ts';
+import { homeWorkspaces, type HomeWorkspace } from './workspaces.ts';
 
 const NO_JOINS: readonly JoinPending[] = [];
 /** How often the core is asked about the workspaces the person waits for. */
@@ -101,6 +102,7 @@ export function Home() {
   const name = status?.account?.name ?? '';
   // The system of the computer that gets smurg: one choice for every line of the page that depends on it.
   const [os, setOs] = useState<Os>(guessOs);
+  const [deleting, setDeleting] = useState<HomeWorkspace | null>(null);
   return (
     <div className="home">
       <header className="page-head">
@@ -160,7 +162,7 @@ export function Home() {
               const own = w.routes.find((r) => r.machine === null);
               const why = w.best === null ? (w.routes[0]?.closed ?? null) : null;
               return (
-                <li key={w.id}>
+                <li key={w.id} className="tile-item">
                   <button
                     type="button"
                     className={cx('tile', hueClass(w.id), w.best === null && 'tile-closed')}
@@ -190,14 +192,17 @@ export function Home() {
                       </span>
                       {why && <span className="tile-why">{t(why)}</span>}
                     </span>
-                    <Icon name="chevronRight" />
                   </button>
+                  {/* Beside the tile, not in it: a button cannot hold a button. */}
+                  <IconButton icon="trash" className="tile-delete" label={t(through.length > 0 ? 'deleteWs.tile' : 'deleteWs.tileLeave', { name: w.name })} onClick={() => setDeleting(w)} />
                 </li>
               );
             })}
           </ul>
         )}
       </section>
+
+      {deleting && <DeleteWorkspaceDialog key={deleting.id} workspace={deleting} onClose={() => setDeleting(null)} />}
 
       <details className="home-connect">
         <summary>

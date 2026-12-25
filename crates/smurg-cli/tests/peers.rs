@@ -7415,6 +7415,7 @@ async fn the_owner_ends_the_workspace() {
     let inv = a.invite(1).await;
     c.join(&inv.link).await.unwrap();
     connected(&a, &c).await;
+    let code = a.api(CodeGetParams::default()).await.unwrap().code.unwrap();
     let ws = a.ws();
     std::fs::write(a.proj.join("notes.txt"), "keep me").unwrap();
 
@@ -7458,6 +7459,16 @@ async fn the_owner_ends_the_workspace() {
         assert_eq!(res.roster, RosterOutcome::WasOut, "{who}: {res:?}");
         assert!(x.d.workspace_ids().is_empty(), "{who}");
     }
+    // The code went with it: nobody is left waiting for an owner.
+    let e = c
+        .api(JoinStartParams {
+            link: code,
+            folder: c.proj.to_string_lossy().into_owned(),
+            machine_name: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, smurg_proto::ErrorCode::NotFound, "{e:?}");
     drop((a, b, c));
     r.shutdown().await;
 }

@@ -71,6 +71,11 @@ https://web.smurg.ai 。下面提到桌面 app、它的視窗、它的安裝檔�
   [STATISTICS.md](../STATISTICS.md#the-dashboard-on-cloudflare)，英文）：帳號、電腦、工作區、頁面、連結來源、國家、安裝腳本和
   Web Analytics 的面板顯示的數字和指令當天印出的相同，在 Worker 的 Metrics 分頁和 Dashboards 頁面都能開啟。沒有試過：它的
   Live refresh，以及「最近 24 小時」以外的時間範圍。
+- 在網頁上刪除工作區（2026-12-25）：首頁每個工作區旁有垃圾桶，工作區設定裡有「刪除這個工作區」。用介面的單元測試（模擬資料）
+  驗證：金鑰在另一台電腦上、詢問之後才開的 session、別人的工作區、持有金鑰的電腦離線、已經結束的工作區；也在 Linux 上用真的
+  daemon、開發用 relay 和 Chrome 走完整流程：擁有者在裡面還有 shell 執行時刪除它，資料夾裡的檔案還在，成員的網頁說它已結束並能
+  清掉它，舊代碼被拒絕。指令也會收回代碼，這有 daemon 的測試，會在下一版發布。沒試過：真實帳號的兩台電腦在同一個工作區、
+  Firefox、Safari、手機。
 - 統計頁面 <https://stats.smurg.ai>（2026-12-25；[STATISTICS.md](../STATISTICS.md#the-page-statssmurgai)，英文）：用單元測試驗證
   （沒有經過 Access 就拒絕、時間範圍、歷史紀錄、送到瀏覽器的內容、部分資料讀不到、陌生人送來的文字），用 `wrangler dev` 加上真實數字
   在 Chrome 裡看過（淺色和深色、兩種語言、390 到 1180 像素寬），並且已部署：沒有登入時，每個路徑都由 Access 要求登入（302，頁面自己的

@@ -321,7 +321,14 @@ dropped (and logged), never the whole list.
   Then it ends the sessions smurg started there, ends the registered ones here (their processes run on), and
   forgets the workspace: its room, file watcher and documents, its sessions in memory, and its folder of state
   (`workspaces/<id>/`: roster, workspace key, grants, invites, inbox, mail, tasks). A damaged workspace only
-  loses its folder of state. The relay keeps the workspace's claim: it has no op to give one up.
+  loses its folder of state. The relay keeps the workspace's claim: it has no op to give one up. Before the owner's
+  machine ends a workspace it takes its code back at the relay (after 0.11.0; best effort, 5 s).
+- **Deleting a workspace from the hosted page** (`apps/web/src/web/delete-plan.ts`) is `workspace.remove` on more than
+  one machine. The page asks each computer of the account that is in it for its `status` and running sessions (over
+  `via`), then runs `code.off` and `workspace.remove` on the one with the key (`WorkspaceInfo.owner`), then
+  `workspace.remove` on the others and on the browser itself. `force` goes only to a machine whose running sessions
+  the question named; a `conflict` asks again. Without the key's machine the page offers only to take it off the
+  machines that answer; when the roster's owner is another account, only to leave.
 
 ## 5. The relay
 

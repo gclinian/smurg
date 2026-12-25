@@ -4,11 +4,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { thisMachineName } from '../../api/adapters.ts';
 import { AGENT_NAME, agentsOf, hasAgents } from '../../api/agents.ts';
-import type { AgentKind, Grant, InviteCreateResult, InviteView, MachineView, MemberView } from '../../api/generated/index.ts';
+import type { AgentKind, Grant, InviteCreateResult, InviteView, MachineView, MemberView, WorkspaceInfo } from '../../api/generated/index.ts';
 import { API_SHARED, INVITE_MAX_DAYS, INVITE_MAX_USES } from '../../api/generated/limits.ts';
 import { explainError } from '../../api/refusals.ts';
 import { toTransportError } from '../../api/transport.ts';
 import { useApp, useWeb } from '../../app/context.tsx';
+import { useNavigation } from '../../app/navigation.ts';
 import { useT } from '../../i18n/i18n.ts';
 import { olderDaemon } from '../../state/model.ts';
 import { notify } from '../../state/notices.ts';
@@ -22,6 +23,8 @@ import { DefaultGrantForm, GrantsForm } from './GrantsForm.tsx';
 import { CodeSection } from './CodeSection.tsx';
 import { RemoveWorkspaceSection } from './RemoveWorkspace.tsx';
 import { copyText } from './Settings.tsx';
+import { DeleteWorkspaceDialog } from '../../web/DeleteWorkspace.tsx';
+import { homeWorkspaces } from '../../web/workspaces.ts';
 
 export type WorkspaceTab = 'grants' | 'invites' | 'workspace';
 export const workspaceTab = createStore<WorkspaceTab>('grants');
@@ -112,8 +115,41 @@ function AboutSection() {
           <IconButton icon="copy" label={t('wsSettings.copyId')} onClick={copy} />
         </dd>
       </dl>
-      <RemoveWorkspaceSection workspace={workspace} />
+      <EndSection workspace={workspace} />
     </section>
+  );
+}
+
+/**
+ * The end of the page: deleting the workspace (leaving it, when it is another person's). A computer that is in it
+ * beside others of the account can also be taken out alone. Without the hosted page's home around it (development),
+ * and in a browser that is in it by itself, only this machine is taken out.
+ */
+function EndSection({ workspace }: { workspace: WorkspaceInfo }) {
+  const { local, model } = useApp();
+  const t = useT();
+  const nav = useNavigation();
+  const { web, browser } = useWeb();
+  const [open, setOpen] = useState(false);
+  const status = useStore(local.status);
+  const mine = useStore(model.roster, (r) => r.members.some((m) => m.you && m.role === 'owner'));
+  const entry = homeWorkspaces(status).find((w) => w.id === workspace.id);
+  if (!web || browser || !entry) return <RemoveWorkspaceSection workspace={workspace} />;
+  const words = mine ? t('deleteWs.button') : t('removeWs.leave');
+  return (
+    <>
+      {!workspace.owner && entry.routes.length > 1 && <RemoveWorkspaceSection workspace={workspace} />}
+      <section className="remove-box" aria-labelledby="delete-ws-title">
+        <h4 id="delete-ws-title" className="field-label">
+          {words}
+        </h4>
+        <p className="field-hint">{t(mine ? 'deleteWs.hint' : 'deleteWs.hintLeave')}</p>
+        <Button variant="danger" size="sm" icon="trash" onClick={() => setOpen(true)}>
+          {words}
+        </Button>
+        {open && <DeleteWorkspaceDialog workspace={entry} onClose={() => setOpen(false)} onDone={() => nav.home()} />}
+      </section>
+    </>
   );
 }
 

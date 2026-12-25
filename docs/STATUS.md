@@ -101,6 +101,13 @@ Verified
   linking sites, countries, installers and Web Analytics showed the numbers the command printed that day, and it
   opened on a Worker's Metrics tab and on the Dashboards page. Not tried: its Live refresh, and a time range other
   than the last 24 hours.
+- Deleting a workspace on the page (2026-12-25): a bin beside each workspace of the home, and "Delete this workspace" in
+  its settings. Verified by the interface's unit tests on the mock (the key on a computer other than the one the home
+  opens, a session that starts after the question, another person's workspace, the key's computer offline, one that
+  ended), and end to end on Linux with a real daemon, the dev relay and Chrome: the owner deletes it with a shell
+  running in it, the file in the folder stays, a member's page says that it ended and clears it, and the old code is
+  refused. That the command takes the code back is a test of the daemon, and is in the next release. Not tried: a real
+  account with two computers in one workspace, Firefox, Safari, a phone.
 - The statistics page <https://stats.smurg.ai> (2026-12-25; [STATISTICS.md](STATISTICS.md#the-page-statssmurgai)):
   verified by unit tests (what is refused without Access, the spans, the history, what is sent to the browser, a part
   that fails, text from strangers), under `wrangler dev` with the real numbers in Chrome (light and dark, two
