@@ -19,6 +19,7 @@ and the page are deployed by a person:
 | Shared relay | The Cloudflare Worker `smurg-relay-rs` (`crates/smurg-relay-worker`), on the custom domain `https://relay.smurg.ai`, which is the default relay built into `smurg` (`DEFAULT_RELAY` in `crates/smurg-daemon/src/account.rs`). Login: Google only. |
 | Hosted page | The Cloudflare Worker `smurg-web` (`apps/web/wrangler.toml`: static files only, no script) on the custom domain `https://web.smurg.ai`: the web build of the interface in `apps/web`. The relay names it in `WEB_ORIGINS`. |
 | Site | The Cloudflare Worker `smurg-site` (`crates/smurg-site-worker`) on the custom domain `https://smurg.ai`: the product page in two languages, the privacy policy, and `/download/<name>`, which redirects to that file of the newest GitHub release ([apps/site/README.md](../apps/site/README.md)). It also serves `/install.sh` and `/install.ps1`, copies of `scripts/install.sh` and `scripts/install.ps1` made when the site is built: the installers of the command (`curl -fsSL https://smurg.ai/install.sh \| sh`; on Windows `irm https://smurg.ai/install.ps1 \| iex`), which download from the GitHub release, not from the site. The addresses of the desktop app's files (`/download/smurg-desktop-…`), which the apps in use up to 0.10.0 still open, redirect to the page `/desktop/`, which says that the app ended and what to do. The installer's closing lines name `smurg setup`: deploy the site only after 0.8.4 is published, so that the command they name exists. |
+| Statistics page | The Cloudflare Worker `smurg-stats` (`apps/stats`) on the custom domain `https://stats.smurg.ai`, for the maintainer only: Cloudflare Access is in front of it ([STATISTICS.md](STATISTICS.md#the-page-statssmurgai)). Its KV namespace `smurg-stats-history` holds the totals of each day, which exist nowhere else after three months: do not delete it. |
 | Left from 0.7.0 | On the same Cloudflare account, not managed from this repository any more: the Worker `smurg-relay` (`https://app.smurg.ai`, the 0.7.0 relay and web app) and the R2 bucket `smurg-downloads` (`https://downloads.smurg.ai`, the 0.7.0 executables). Their source is at the tag `v0.7.0`. The 0.8 relay has its own Worker name so that deploying it does not replace the 0.7.0 one. |
 
 ## 2. Cutting a release
@@ -224,3 +225,22 @@ curl -sI -H 'Origin: https://web.smurg.ai' https://relay.smurg.ai/api/me | grep 
 
 Open it in a browser, log in and open a computer. `wrangler deployments list` and `wrangler rollback <version id>`
 work here as for the site.
+
+## 6. Deploying the statistics page
+
+It depends on nothing else and nothing depends on it. With the token of section 3, step 1, in `apps/stats`:
+
+```sh
+source ../../scripts/env.sh
+pnpm exec wrangler deploy --env=""       # bundles the page into the Worker; the KV namespace stays the same one
+```
+
+Then check that it is still closed, and look at it signed in:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' https://stats.smurg.ai/                    # 302, to the login of Access
+curl -s -o /dev/null -w '%{http_code}\n' 'https://stats.smurg.ai/api/live?range=7d' # 302 too, never 200
+```
+
+A 403 that says "This page is private." is the Worker's own answer: Access is not in front of it (any more), and it
+stays closed until it is. A new version is everywhere after about half a minute.

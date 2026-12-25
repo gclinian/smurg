@@ -13,11 +13,11 @@
     "node": "^22.18.0 || ^24.0.0"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json && pnpm --filter @smurg/web run typecheck && pnpm --filter @smurg/e2e run typecheck",
+    "typecheck": "tsc -p tsconfig.json && pnpm --filter @smurg/web run typecheck && pnpm --filter @smurg/e2e run typecheck && pnpm --filter @smurg/stats run typecheck",
     "test": "vitest run",
     "build": "pnpm --filter @smurg/web run build",
     "dev:ui": "pnpm --filter @smurg/web run dev",
-    "check:ui": "pnpm run typecheck && pnpm --filter @smurg/web run test && pnpm --filter @smurg/web run build",
+    "check:ui": "pnpm run typecheck && pnpm --filter @smurg/web run test && pnpm --filter @smurg/stats run test && pnpm --filter @smurg/web run build",
     "check:e2e": "pnpm --filter @smurg/e2e test",
     "check:rust": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo check -p smurg-relay-worker -p smurg-site-worker --target wasm32-unknown-unknown",
     "build:web": "pnpm --filter @smurg/web run build:web",
@@ -31,6 +31,6 @@
     "typescript": "7.0.2",
     "vite": "8.3.1",
     "vitest": "5.0.2",
-    "wrangler": "4.142.0"
+    "wrangler": "4.176.0"
   }
 }

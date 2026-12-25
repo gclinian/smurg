@@ -53,6 +53,7 @@ The rest:
 |---|---|
 | `apps/web` | the interface (`@smurg/web`): React, Vite, TypeScript, xterm.js, Monaco with Yjs. Its web build (`src/web/`, `pnpm build:web`, into `dist-web`) is the hosted page <https://web.smurg.ai>, deployed with the Worker configuration and the headers kept here; its plain build (`dist`) talks to a daemon's `--ui-bridge` or to the mock, for development and the tests |
 | `apps/e2e` | the end-to-end tests of the interface against two to four real daemons (`@smurg/e2e`, playwright-core driving the system Chrome) |
+| `apps/stats` | the maintainer's own dashboard of smurg's numbers, <https://stats.smurg.ai> (`@smurg/stats`): one Cloudflare Worker in TypeScript, and its page in plain TypeScript and SVG ([STATISTICS.md](STATISTICS.md#the-page-statssmurgai)) |
 | `apps/site` | the site's pages: templates, the words of both languages, pictures ([its README](../apps/site/README.md)) |
 | `docs/design/v0.8.0` | the design |
 | `scripts/env.sh`, `scripts/bootstrap-tools.sh` | the repo-local Node and pnpm setup |
@@ -62,7 +63,7 @@ The rest:
 | Command | What it runs |
 |---|---|
 | `pnpm check:rust` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo check -p smurg-relay-worker -p smurg-site-worker --target wasm32-unknown-unknown` |
-| `pnpm check:ui` | the root `typecheck` script (the root `tsc -p tsconfig.json`, the interface's type check and the end-to-end tests' type check), the interface's tests (vitest) and its build |
+| `pnpm check:ui` | the root `typecheck` script (the root `tsc -p tsconfig.json`, the type checks of the interface, the end-to-end tests and the statistics page), the tests of the interface and of the statistics page (vitest) and the interface's build |
 | `pnpm check:notices` | `THIRD-PARTY-NOTICES.txt` is what the lock files give (below, "Third-party notices"); about a second |
 | `pnpm check` | `check:notices`, then `check:ui`, then `check:rust` |
 | `pnpm check:e2e` | the end-to-end tests (below); not part of `pnpm check`, they need Chrome |
@@ -76,6 +77,7 @@ cargo check -p smurg-relay-worker -p smurg-site-worker --target wasm32-unknown-u
 pnpm --filter @smurg/web typecheck
 pnpm --filter @smurg/web test
 pnpm --filter @smurg/web build
+pnpm --filter @smurg/stats test                              # the statistics page and its Worker
 pnpm --filter @smurg/e2e typecheck
 pnpm --filter @smurg/e2e test                                # = pnpm check:e2e
 ```
@@ -84,7 +86,7 @@ CI (`.github/workflows/ci.yml`) has four jobs: `rust`, the Rust checks on `ubunt
 (formatting, the WASM check and the TypeScript drift check on Linux only); `rust-windows` (shown as
 `Rust (windows-2025)`), clippy and the tests of `smurg-proto`, `smurg-files`, `smurg-daemon` and `smurg-cli` on
 `windows-2025`; `ui`, the interface checks on
-`ubuntu-24.04` (the root `typecheck` script, the interface's tests and its build); and `e2e`, the end-to-end tests
+`ubuntu-24.04` (the root `typecheck` script, the tests of the interface and of the statistics page, and the interface's build); and `e2e`, the end-to-end tests
 on `ubuntu-24.04` with the runner's Google Chrome (it also checks that `THIRD-PARTY-NOTICES.txt` is up to date).
 A release is built by a second workflow, `.github/workflows/release.yml`, from a tag ([RELEASING.md](RELEASING.md)).
 
@@ -236,9 +238,10 @@ Its last code is at the tag `v0.10.0`.
 
 ## The Workers under wrangler
 
-There are two: the relay (below) and the site (`crates/smurg-site-worker`, see [apps/site/README.md](../apps/site/README.md)
-for running it). Each is built by `worker-build` (it runs from the crate's `wrangler.toml`) and run by wrangler,
-which is a root dev dependency (`wrangler@4.142.0`).
+There are three with code: the relay (below), the site (`crates/smurg-site-worker`, see [apps/site/README.md](../apps/site/README.md)
+for running it) and the statistics page (`apps/stats`, in TypeScript, at the end of this section). The first two are
+built by `worker-build` (it runs from the crate's `wrangler.toml`) and run by wrangler,
+which is a root dev dependency (`wrangler@4.176.0`).
 
 1. Install `worker-build` into a folder inside the checkout, not globally. Its version should match the `worker`
    crate (0.9.0):
@@ -266,7 +269,11 @@ which is a root dev dependency (`wrangler@4.142.0`).
    SMURG_RELAY_SMOKE_URL=http://127.0.0.1:8787 cargo test -p smurg-relay-dev --test smoke -- --ignored
    ```
 
-The local run uses wrangler's local runtime: no Cloudflare account. Durable Object hibernation and the Google
+The statistics page runs with `pnpm exec wrangler dev --env dev --port 8799` in `apps/stats`: it pretends that
+Cloudflare Access let you in, keeps its history locally, and reads the **real** numbers of the account, because
+Analytics SQL has no local stand-in. So it needs `CLOUDFLARE_API_TOKEN` with `Account Analytics: Read`.
+
+The local run of the relay uses wrangler's local runtime: no Cloudflare account. Durable Object hibernation and the Google
 login are not exercised this way. Deploying the shared relay is a person's job, described in [RELEASING.md](RELEASING.md): no workflow deploys it.
 
 ## The TypeScript API types

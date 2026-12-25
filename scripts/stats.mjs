@@ -163,6 +163,8 @@ async function webAnalytics(account, siteTag) {
 
 async function site(account) {
   const q = (select, rest) => sql(account, `SELECT ${select} FROM ${SITE_DATASET} WHERE ${since} ${rest}`);
+  // A release's other files (checksums, notices) are mostly fetched by bots that follow the page's links.
+  const program = "blob5 != 'bot' AND blob2 NOT IN ('SHA256SUMS', 'THIRD-PARTY-NOTICES.txt')";
   const people = "blob5 IN ('browser', 'curl', 'wget', 'powershell')";
   const [perDay, pages, referrers, sources, countries, installs, downloads] = await Promise.all([
     q(
@@ -170,7 +172,8 @@ async function site(account) {
        sumIf(_sample_interval, blob1 = 'page' AND blob5 != 'browser') AS pages_other,
        sumIf(_sample_interval, blob1 = 'install' AND blob5 IN ('curl', 'wget', 'powershell')) AS installs,
        sumIf(_sample_interval, blob1 = 'install' AND blob5 NOT IN ('curl', 'wget', 'powershell')) AS installs_other,
-       sumIf(_sample_interval, blob1 = 'download') AS downloads`,
+       sumIf(_sample_interval, blob1 = 'download' AND ${program}) AS downloads,
+       sumIf(_sample_interval, blob1 = 'download' AND NOT (${program})) AS downloads_other`,
       'GROUP BY day ORDER BY day',
     ),
     q(`blob2 AS what, ${N} AS n`, "AND blob1 = 'page' AND blob5 = 'browser' GROUP BY what ORDER BY n DESC LIMIT 10"),
@@ -345,8 +348,8 @@ function print(r) {
   if (!r.site.error) {
     say(
       table(
-        ['day', 'installer fetched (curl, wget, PowerShell)', 'by a browser or bot', 'download buttons'],
-        allDays.map((day) => [day, num(s[day]?.installs), num(s[day]?.installs_other), num(s[day]?.downloads)]),
+        ['day', 'installer fetched (curl, wget, PowerShell)', 'by a browser or bot', 'programs downloaded', 'other files, bots'],
+        allDays.map((day) => [day, num(s[day]?.installs), num(s[day]?.installs_other), num(s[day]?.downloads), num(s[day]?.downloads_other)]),
       ),
     );
     say('  Installer by file and program');

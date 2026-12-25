@@ -1,0 +1,47 @@
+# https://stats.smurg.ai: the maintainer's dashboard of smurg's numbers (docs/STATISTICS.md, "The page").
+#
+# Private: Cloudflare Access stands in front of the Worker, and the Worker itself answers 403 to every request that
+# Access did not let through (src/app.ts, `ctx.access`). A deploy without an Access application is therefore closed,
+# not open. Do not add static assets ([assets]) here: with them the Worker no longer receives `ctx.access`, and the
+# files would be answered without it.
+#
+# Deploy (docs/RELEASING.md section 6): `pnpm exec wrangler deploy` here. The first deploy makes the KV namespace.
+name = "smurg-stats"
+main = "src/worker.ts"
+# Keep this <= the date of the workerd that the repo's wrangler bundles.
+compatibility_date = "2026-09-26"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "stats.smurg.ai", custom_domain = true }]
+
+[build]
+command = "node build.mjs"
+watch_dir = "page"
+
+# Once an hour: the day's totals go into HISTORY, and GitHub's download counts are read. An hour late loses nothing.
+[triggers]
+crons = ["17 * * * *"]
+
+# Reads the two datasets, Web Analytics and the Workers' requests of this account. No API token.
+[analytics]
+binding = "ANALYTICS"
+
+# The totals of each day, kept past the three months of the datasets, and the last answer of GitHub.
+[[kv_namespaces]]
+binding = "HISTORY"
+
+# LOCAL runs only (`wrangler dev --env dev`): no route, and a made-up Access login. The numbers are the real ones
+# (Analytics SQL has no local stand-in), so it needs CLOUDFLARE_API_TOKEN.
+[env.dev]
+workers_dev = false
+routes = []
+
+[env.dev.access.dev]
+aud = "local"
+
+[env.dev.analytics]
+binding = "ANALYTICS"
+remote = true
+
+[[env.dev.kv_namespaces]]
+binding = "HISTORY"

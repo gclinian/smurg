@@ -89,8 +89,9 @@ Verified
   workspace and opened room sockets, and all seven records were read back: the number of accounts went 1, 2 and
   stayed 2, with the owner, the member, the own room and the version in their columns. The shared relay's own records
   were read back later that day, after the owner's computers had reconnected: connections as owner, as member and
-  to the own room, the accounts counted as new once each, and the number of accounts in its column. Not tried: a
-  login and a code through the shared relay with the counting on, the daemon's version on the room socket with a
+  to the own room, the accounts counted as new once each, and the number of accounts in its column. A login
+  through the shared relay, of a new account, was read back on 2026-12-24. Not tried: a code through the shared relay
+  with the counting on, the daemon's version on the room socket with a
   released smurg (it is sent from the next release on), and the numbers under sampling. Cloudflare Web
   Analytics refused the script's reports until the site was set to "Enable with JS Snippet installation" in
   Cloudflare's dashboard (done 2026-12-22; it took effect a few minutes later): since then Chrome's report from
@@ -100,6 +101,15 @@ Verified
   linking sites, countries, installers and Web Analytics showed the numbers the command printed that day, and it
   opened on a Worker's Metrics tab and on the Dashboards page. Not tried: its Live refresh, and a time range other
   than the last 24 hours.
+- The statistics page <https://stats.smurg.ai> (2026-12-25; [STATISTICS.md](STATISTICS.md#the-page-statssmurgai)):
+  verified by unit tests (what is refused without Access, the spans, the history, what is sent to the browser, a part
+  that fails, text from strangers), under `wrangler dev` with the real numbers in Chrome (light and dark, two
+  languages, 390 to 1180 pixels wide), and deployed: without a login every path answers with Access's login (302, or
+  401 to the page's own questions), and before Access was in front of it the Worker answered 403 to all of them. The
+  maintainer's login showed the page with the numbers that `node scripts/stats.mjs` printed. GitHub refused the
+  Worker (403) every time that day, and the page got the counts from the browser instead. Not tried: a login that is
+  not a member of the account, a login that runs out while the page is open, "All" with more than three months of
+  days (only in tests), Firefox, Safari and a real phone.
 - What 0.10.0 adds: the hosted page web.smurg.ai and workspace codes (`docs/design/v0.8.0/DESIGN.md`, sections 4 and
   12a). Verified by automated tests on Linux with the dev relay and its dev login. In the Rust workspace, the page's
   core as a native program against real daemons: a code, the owner's approval, a shell on the owner's computer, the

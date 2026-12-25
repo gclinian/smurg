@@ -158,6 +158,7 @@ jobs:
           # shellcheck source=/dev/null
           source scripts/env.sh
           pnpm --filter @smurg/web run test
+          pnpm --filter @smurg/stats run test
 
       - name: Build
         run: |
