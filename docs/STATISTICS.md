@@ -38,7 +38,10 @@ How the three counts of visits differ:
 
 `installer fetched` counts `GET /install.sh` and `/install.ps1` by curl, wget or PowerShell, which is how the
 install line runs them; a browser that opens the file to read it is in the next column. `smurg update` does not
-fetch the installer (it carries its own copy), so this is new installs. GitHub's downloads are all downloads of a
+fetch the installer (it carries its own copy), so this is new installs. `programs
+downloaded` are downloads through smurg.ai (`/download/<name>`) of the program itself by anything that does not say
+it is a bot; the checksums and notices next to them are fetched far more often, mostly by bots, and are in the last
+column. GitHub's downloads are all downloads of a
 release's files: installs, updates, CI and tests together.
 
 ## What the site's Worker writes (`smurg_site`)
@@ -91,10 +94,39 @@ days show old accounts as `new`.
 computer's login or a connection. A daemon reconnects many times a day, so `connections` says little by itself.
 `workspaces with two or more accounts` are the workspaces that distinct accounts connected to in 30 days.
 
+## The page: stats.smurg.ai
+
+<https://stats.smurg.ai> shows all of it on one page, in English or Chinese, on a phone too: the way from a visit to
+use, the totals, page views and active accounts over time, the latest events, GitHub's downloads by release, where
+visitors come from, countries, the free limit, and a table of every number per day. While its tab is in view it asks
+for new numbers every minute (lists and totals every five); a hidden tab asks nothing.
+
+**Who can open it.** Only members of the Cloudflare account. Cloudflare Access asks for the login (24 hours) before
+the Worker runs, through the application `smurg-stats - Cloudflare Workers` in Zero Trust, made by hand on 2026-12-25;
+it names the Worker and also the host name `stats.smurg.ai`. The Worker checks once more: without `ctx.access`, which
+only Access can set, it answers 403 to everything. To let somebody else in, change the policy of that application.
+
+**What it reads.** `apps/stats/src/queries.ts`, on Cloudflare's Analytics SQL through a binding, so there is no API
+token in it. It sends the browser sums only: the pairs of account and workspace that `with two or more people` is
+counted from stay in the Worker. Its numbers are those of the command, with these differences:
+
+- "24 hours" is the last 24 clock hours, shown in the reader's time. Every other span is whole UTC days, today included.
+- Computers, browsers and workspaces are of the chosen span; the command always takes 7 and 30 days.
+- Links between smurg's own sites are left out of "Where visitors come from".
+- Of the latest events, half of the list is kept for what is rarer than a page view.
+- The edge's visitors and requests are not on it: use the command.
+
+**The history.** Once an hour the Worker writes the totals of each full day into its KV namespace, with no end date
+(`src/history.ts`): only numbers, no hash. The span "All" draws them. Distinct accounts cannot be added up over days,
+so for "All" the active accounts are those of 90 days.
+
+**GitHub.** GitHub limits questions without a login per address, and Workers share theirs, so it often refuses the
+Worker (403). Then the page asks GitHub from the reader's browser. The history has the total of GitHub's downloads
+only for days on which GitHub answered the Worker.
+
 ## The dashboard on Cloudflare
 
-The same numbers are on a dashboard named **smurg** in the Cloudflare account, for watching them without the
-command: Cloudflare's dashboard, Observability, Dashboards, `smurg` (it is also in the Dashboard picker on the
+Most of the numbers are also on a dashboard named **smurg** in the Cloudflare account, made before the page: Cloudflare's dashboard, Observability, Dashboards, `smurg` (it is also in the Dashboard picker on the
 Metrics tab of every Worker). It follows the page's time range, and the Dashboards page has a **Live refresh**
 button; a data point shows up one to two minutes after it was written. It was made by hand in Cloudflare's
 dashboard on 2026-12-22 and lives in the account, not in this repository: a deploy does not change it.
@@ -103,7 +135,7 @@ dashboard on 2026-12-22 and lives in the account, not in this repository: a depl
 | --- | --- |
 | Sign-ups and use (relay) | accounts ever seen, active accounts, new accounts, computers and browsers connected, workspaces connected to; over time: events by kind, active accounts, connections by client; lists: smurg versions, connections by role |
 | Visits to smurg.ai (site) | page views by browsers, by bots and other programs, Web Analytics page views; over time: page views by client, Web Analytics views by device; lists: pages, linking sites, sources (`?ref=`), countries |
-| Installs | installer fetched by curl, wget or PowerShell, installer opened by a browser or bot, download buttons; over time: installer fetched by file; lists: installer by program, download buttons by file |
+| Installs | installer fetched by curl, wget or PowerShell, installer opened by a browser or bot, programs downloaded; over time: installer fetched by file; lists: installer by program, download buttons by file |
 | Free limit | Worker requests of the whole account (the limit is 100,000 a day), requests by Worker over time |
 
 Not on it, so use the command: the files downloaded from GitHub's releases, the accounts active in 7 and 30
@@ -139,11 +171,13 @@ section out again.
 ## Limits to know
 
 - **Three months.** Cloudflare keeps Analytics Engine data points about three months, and at most 90 days can be
-  asked for. Only `accounts ever seen` and GitHub's totals go back further. For a longer history, save
-  `node scripts/stats.mjs --json` now and then.
+  asked for. Only `accounts ever seen` and GitHub's totals go back further. For a longer history, the page
+  keeps the totals of each day from 2026-12-22 on.
 - **The free limit.** One page view of smurg.ai is one Worker request, and Workers Free allows 100,000 a day for
   the whole account, relay included. The command's last table shows each day's use. Past the limit the relay
   stops until midnight UTC; `crates/smurg-site-worker/wrangler.toml` says what to do before that.
+- **Scanners.** A new host name of smurg.ai appears in the public list of certificates, and scanners come within
+  minutes, many with a browser's `User-Agent`: about 50 page views on 2026-12-25 are from that (`stats.smurg.ai`).
 - **Sampling.** Analytics Engine samples when a dataset gets very many points; the command weighs its sums by
   `_sample_interval`, and its distinct counts would then be low. At smurg's size nothing is sampled.
 - **A relay of your own** counts nothing unless its `wrangler.toml` has the `STATS` dataset; the dev relay

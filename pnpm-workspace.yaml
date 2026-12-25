@@ -3,6 +3,8 @@ packages:
   - apps/web
   # the end-to-end tests of the interface against the real daemon (@smurg/e2e)
   - apps/e2e
+  # the maintainer's own dashboard of the numbers, https://stats.smurg.ai (@smurg/stats)
+  - apps/stats
 
 # Keep pnpm's content-addressable store and metadata cache inside the repo (docs/DEVELOPMENT.md, working rules: nothing global).
 # Relative to this file. Changing these makes pnpm ask for a full reinstall (ERR_PNPM_UNEXPECTED_STORE).

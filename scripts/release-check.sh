@@ -2,7 +2,7 @@
 # Checks, before a release is built, that everything that names the version agrees with it:
 #   scripts/release-check.sh X.Y.Z [--undated-ok]
 # - the Cargo workspace (Cargo.toml, [workspace.package]);
-# - package.json at the root, in apps/web and in apps/e2e;
+# - package.json at the root, in apps/web, in apps/e2e and in apps/stats;
 # - the documents that say which version they are about: the Status line of README.md and README.zh-TW.md, and the
 #   first line of docs/STATUS.md and docs/zh-TW/STATUS.md (not for a version with a pre-release part);
 # - CHANGELOG.md has the section `## [X.Y.Z] - YYYY-MM-DD` (a version's section is its release notes).
@@ -34,7 +34,7 @@ expect() { # what, found
 }
 
 expect "Cargo.toml [workspace.package] version" "$(toml_version Cargo.toml 'workspace\.package')"
-for file in package.json apps/web/package.json apps/e2e/package.json; do
+for file in package.json apps/web/package.json apps/e2e/package.json apps/stats/package.json; do
   expect "$file version" "$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version ?? ""' "$file")"
 done
 
