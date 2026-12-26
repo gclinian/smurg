@@ -3,8 +3,10 @@
 // one has met, with Allow and Block (DESIGN.md section 6a).
 import { useId, useState } from 'react';
 import type { ComputerView, OwnAccess, OwnPolicy } from '../../api/generated/index.ts';
+import { API_FORGET } from '../../api/generated/limits.ts';
 import { explainError } from '../../api/refusals.ts';
-import { SeenText, useComputers } from '../../app/Computers.tsx';
+import { SeenText, shownName, useComputers } from '../../app/Computers.tsx';
+import { ForgetComputer } from '../../app/ForgetComputer.tsx';
 import { useApp, useWeb } from '../../app/context.tsx';
 import { useT, type Key } from '../../i18n/i18n.ts';
 import { fingerprint } from '../../state/computers.ts';
@@ -113,6 +115,9 @@ function ComputerRow({ computer: c }: { computer: ComputerView }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const access = ACCESS[c.access];
+  const computers = useComputers();
+  const status = useStore(local.status);
+  const forgets = !c.online && c.access !== 'blocked' && (web || (status?.api ?? 0) >= API_FORGET);
   const act = async (allow: boolean): Promise<void> => {
     if (!allow) {
       const yes = await confirmAction({ title: t('computers.blockConfirm', { name: c.name }), body: t('computers.blockConfirmBody', { name: c.name }), confirm: t('computers.block'), danger: true });
@@ -133,6 +138,7 @@ function ComputerRow({ computer: c }: { computer: ComputerView }) {
       <div className="computer-card-head">
         <strong>{c.name}</strong>
         <SeenText computer={c} />
+        {c.version && <span className="computer-version">smurg {c.version}</span>}
         <span className="mono muted">{c.fingerprint}</span>
       </div>
       <dl className="facts computer-facts">
@@ -164,6 +170,7 @@ function ComputerRow({ computer: c }: { computer: ComputerView }) {
             {t('computers.block')}
           </Button>
         )}
+        {forgets && <ForgetComputer computer={c} name={shownName(c, computers, status?.machine_name ?? '')} />}
       </div>
     </li>
   );

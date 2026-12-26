@@ -5,7 +5,8 @@
 import type { MachineId, OpName, WorkspaceId, WorkspaceInfo } from '../api/generated/index.ts';
 import { API_CODE, API_REMOVE } from '../api/generated/limits.ts';
 import { TransportError, type Params, type Result } from '../api/transport.ts';
-import type { ComputerViews } from '../state/computers.ts';
+import { shownName } from '../app/Computers.tsx';
+import { computersOf, type ComputerViews } from '../state/computers.ts';
 import type { HomeWorkspace } from './workspaces.ts';
 
 /**
@@ -20,11 +21,28 @@ export interface DeletePlace {
   readonly machine: MachineId | null;
   readonly name: string;
   readonly api: number;
+  readonly version: string;
+  /** Its process and its log, to tell a smurg that was left behind (`Leftover`). */
+  readonly pid: number;
+  readonly log: string | null;
   readonly info: WorkspaceInfo;
   /** Sessions smurg started that run there: they end. */
   readonly ends: readonly string[];
   /** Agents their person started there: they keep running, outside the workspace. */
   readonly keeps: readonly string[];
+}
+
+/**
+ * An old smurg that still runs on a computer beside the one its person uses now: the state folder was deleted while it
+ * ran, and a new smurg was set up there with a new key. The account sees two computers of one name; the workspace is in
+ * the old one, which no command on that computer reaches any more. Only ending its process helps.
+ */
+export interface Leftover {
+  readonly name: string;
+  readonly version: string;
+  readonly pid: number;
+  /** The version of the smurg that is used there now. */
+  readonly newer: string;
 }
 
 export interface DeletePlan {
@@ -38,8 +56,11 @@ export interface DeletePlan {
   readonly owner: string;
   /** The account's computers that are in it and did not answer: they keep it. */
   readonly away: readonly string[];
-  /** Computers whose smurg cannot remove a workspace yet. */
-  readonly older: readonly string[];
+  /** Computers whose smurg cannot remove a workspace yet, with the version that runs there. */
+  readonly older: readonly { readonly name: string; readonly version: string }[];
+  readonly leftover: Leftover | null;
+  /** `unreachable`: the computers that are not online, when the list can forget all that are in it. */
+  readonly forget: readonly MachineId[];
 }
 
 function ask<O extends OpName>(views: ComputerViews, machine: MachineId | null, op: O, params: Params<O>): Promise<Result<O>> {
@@ -65,16 +86,44 @@ async function placeOf(views: ComputerViews, id: WorkspaceId, machine: MachineId
     ends = live.filter((s) => !s.external).map((s) => s.name).sort();
     keeps = live.filter((s) => s.external).map((s) => s.name).sort();
   }
-  return { machine, name, api: status.api ?? 0, info, ends, keeps };
+  return { machine, name, api: status.api ?? 0, version: status.version, pid: status.pid, log: status.log ?? null, info, ends, keeps };
+}
+
+/**
+ * The line for a terminal that ends the smurg left behind. It looks at the process first: a number says nothing on
+ * another computer or after a restart. KILL, because a smurg that ends in order removes the socket of the new one.
+ */
+export function endCommand(pid: number): string {
+  return `ps -p ${pid} -o args= | grep -q 'smurg.* daemon' && kill -9 ${pid}`;
+}
+
+/** Whether one of `places` is a smurg left behind: another computer of its name writes the same log. */
+async function leftoverOf(views: ComputerViews, places: readonly DeletePlace[]): Promise<Leftover | null> {
+  const computers = computersOf(views.local.status.get());
+  for (const p of places) {
+    const self = computers.find((c) => c.machine_id === p.machine);
+    if (!self || p.log === null || !Number.isSafeInteger(p.pid)) continue;
+    for (const c of computers) {
+      if (c === self || c.name !== self.name || !c.online || c.lets_you !== 'allowed') continue;
+      const other = await ask(views, c.machine_id, 'status', {}).catch(() => null);
+      done(views, c.machine_id);
+      if (other?.machine_id === c.machine_id && other.log === p.log && (other.api ?? 0) > p.api) return { name: self.name, version: p.version, pid: p.pid, newer: other.version };
+    }
+  }
+  return null;
 }
 
 /** What deleting `workspace` would do now. Changes nothing. */
 export async function planDelete(views: ComputerViews, workspace: HomeWorkspace, browserName: string): Promise<DeletePlan> {
   const { id } = workspace;
+  const all = computersOf(views.local.status.get());
+  const local = views.local.status.get()?.machine_name ?? '';
   const away: string[] = [];
+  const silent = new Set<MachineId>();
   const asked = await Promise.all(
     workspace.routes.map(async (route) => {
-      const name = route.computer?.name ?? browserName;
+      const now = all.find((c) => c.machine_id === route.machine) ?? route.computer;
+      const name = now ? shownName(now, all, local) : browserName;
       if (route.closed === null) {
         try {
           return await placeOf(views, id, route.machine, name);
@@ -83,6 +132,7 @@ export async function planDelete(views: ComputerViews, workspace: HomeWorkspace,
         }
       }
       away.push(name);
+      if (route.machine !== null) silent.add(route.machine);
       return null;
     }),
   );
@@ -102,10 +152,15 @@ export async function planDelete(views: ComputerViews, workspace: HomeWorkspace,
     if (of?.you) {
       // An offline computer lists no workspaces, so the home does not know that it is in this one: the roster does.
       const here = new Set(places.map((p) => p.machine));
-      for (const m of of.machines) if (!m.browser && !here.has(m.machine_id) && !away.includes(m.name)) away.push(m.name);
+      for (const m of of.machines) if (!m.browser && !here.has(m.machine_id) && !silent.has(m.machine_id)) away.push(m.name);
     }
   }
+  const older = places.filter((p) => p.api < API_REMOVE);
+  const leftover = await leftoverOf(views, older);
   for (const p of places) done(views, p.machine);
+  // One that is online would be on the list again at once.
+  const online = new Set(computersOf(views.local.status.get()).filter((c) => c.online).map((c) => c.machine_id));
+  const forget = kind === 'unreachable' && ![...silent].some((m) => online.has(m)) ? [...silent] : [];
   return {
     id,
     name: workspace.name,
@@ -114,7 +169,9 @@ export async function planDelete(views: ComputerViews, workspace: HomeWorkspace,
     members: Math.max(1, ...places.map((p) => p.info.members ?? 1)),
     owner,
     away,
-    older: places.filter((p) => p.api < API_REMOVE).map((p) => p.name),
+    older: older.map((p) => ({ name: p.name, version: p.version })),
+    leftover,
+    forget,
   };
 }
 
@@ -129,6 +186,7 @@ export interface DeleteResult {
  */
 export async function runDelete(views: ComputerViews, plan: DeletePlan): Promise<DeleteResult> {
   const kept: { name: string; error: unknown }[] = [];
+  for (const machine of plan.forget) await ask(views, null, 'computer.forget', { machine });
   for (const [i, place] of plan.places.entries()) {
     const { machine } = place;
     try {

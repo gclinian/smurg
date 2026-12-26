@@ -98,6 +98,8 @@ pub struct Daemon {
     /// `run/daemon.lock`, locked for the daemon's life (one daemon per state directory).
     /// Released by [`DaemonHandle::shutdown`] (tasks may hold the daemon a little longer).
     lock_file: Mutex<Option<std::fs::File>>,
+    /// Which file that is, to see when another one took its place ([`Daemon::state_folder`]).
+    lock_id: Option<os::FileId>,
 }
 
 /// The machine's settings (`config.json`), in effect.
@@ -146,7 +148,7 @@ fn take_lock(paths: &StatePaths) -> std::io::Result<std::fs::File> {
             .create(true)
             .truncate(false),
     )
-    .open(paths.run().join("daemon.lock"))?;
+    .open(paths.lock())?;
     // A lock that is held is tried again for a short time before it means "another daemon". The lock
     // belongs to the open file, and a child process holds a copy of every open file from its fork
     // until its exec closes it: a daemon that stopped a moment ago in a process that is just starting
@@ -211,8 +213,12 @@ impl DaemonHandle {
         for t in &self.tasks {
             t.abort();
         }
-        let _ = std::fs::remove_file(self.daemon.paths.socket());
-        let _ = clear_external(&self.daemon.paths);
+        // In a folder that another daemon made after this one's was deleted, the socket and the link
+        // files are that daemon's: without them nothing on this computer would find it.
+        if self.daemon.state_folder() == StateFolder::Ours {
+            let _ = std::fs::remove_file(self.daemon.paths.socket());
+            let _ = clear_external(&self.daemon.paths);
+        }
         self.daemon.flush_files().await;
         self.daemon.persist.flush().await;
         lock(&self.daemon.lock_file).take();
@@ -234,7 +240,8 @@ impl Daemon {
             .await
             .map_err(|e| std::io::Error::other(e.to_string()))??
         };
-        let persist = persist::Persister::start(paths.root.clone());
+        let lock_id = lock_file.metadata().ok().and_then(|m| os::file_id(&m));
+        let persist = persist::Persister::start(paths.root.clone(), lock_id.map(|id| (paths.lock(), id)));
         for (path, bytes) in &loaded.rewrites {
             persist.write(path.clone(), bytes.clone());
         }
@@ -273,6 +280,7 @@ impl Daemon {
             join_offers: join::JoinOffers::default(),
             default_relay: loaded.relay,
             lock_file: Mutex::new(Some(lock_file)),
+            lock_id,
         });
         daemon
             .net
@@ -295,12 +303,27 @@ impl Daemon {
         }
         tasks.push(tokio::spawn(wake::run(daemon.clone())));
         tasks.push(tokio::spawn(maintain(daemon.clone())));
+        tasks.push(tokio::spawn(watch_state_folder(daemon.clone())));
         daemon.start_rooms();
         Ok(DaemonHandle {
             daemon,
             bridge: bridge_addr,
             tasks,
         })
+    }
+
+    /// Whose the state folder is now, told by its lock file (blocking, one `stat`).
+    fn state_folder(&self) -> StateFolder {
+        let Some(ours) = self.lock_id else {
+            return StateFolder::Ours;
+        };
+        match std::fs::metadata(self.paths.lock()) {
+            Ok(m) if os::file_id(&m) == Some(ours) => StateFolder::Ours,
+            Ok(_) => StateFolder::Anothers,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => StateFolder::Gone,
+            // It cannot be looked at now: that says nothing.
+            Err(_) => StateFolder::Ours,
+        }
     }
 
     /// This machine's id.
@@ -715,6 +738,50 @@ pub(crate) enum Save {
 const MAINTAIN_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// Prunes every workspace and sweeps the outboxes, every hour.
+/// Whose the state folder is ([`Daemon::state_folder`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StateFolder {
+    /// The lock file is the one this daemon holds.
+    Ours,
+    /// It is not there: the folder was deleted under this daemon.
+    Gone,
+    /// It is another file: the folder was deleted, and another daemon made it again.
+    Anothers,
+}
+
+/// How often [`watch_state_folder`] looks, and how many times in a row the folder must be gone before the
+/// daemon stops (a minute: a home folder on a network can be away for a moment).
+const FOLDER_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+const FOLDER_GONE: u32 = 12;
+
+/// Stops a daemon whose state folder was deleted while it ran (`rm -rf ~/.smurg`). Its lock went with the
+/// folder, so the next `smurg setup` starts a second daemon there, with a new key: this one would go on
+/// unseen, as a second computer with the same name in the account, on the version it was started with, and
+/// no command here reaches it any more.
+async fn watch_state_folder(d: Arc<Daemon>) {
+    let mut stop = d.shutdown_rx();
+    let mut gone = 0;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(FOLDER_EVERY) => {}
+            _ = stop.changed() => return,
+        }
+        let of = d.clone();
+        let folder = tokio::task::spawn_blocking(move || of.state_folder())
+            .await
+            .unwrap_or(StateFolder::Ours);
+        gone = if folder == StateFolder::Gone { gone + 1 } else { 0 };
+        if folder == StateFolder::Anothers || gone >= FOLDER_GONE {
+            eprintln!(
+                "smurg daemon: the state folder {} was deleted while this daemon ran: it stops",
+                d.paths.root.display()
+            );
+            d.request_stop();
+            return;
+        }
+    }
+}
+
 async fn maintain(d: Arc<Daemon>) {
     let mut stop = d.shutdown_rx();
     loop {
@@ -828,11 +895,15 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
         util::write_atomic(&paths.config(), &json_bytes(&cfg))?;
     }
     let credentials = state::load_credentials(&paths.credentials())?;
-    // The other computers of the account. A list that cannot be read fails closed: who was blocked is
+    // The other computers of the account (never this one: the list can be one that a daemon with another
+    // key left here). A list that cannot be read fails closed: who was blocked is
     // no longer known, so no computer is let in by itself any more. That is written to `config.json`
     // before the file is set aside: a daemon that dies in between has closed already.
     let (computers, computers_damaged) = match state::load_computers(&paths.computers()) {
-        Ok(c) => (c, false),
+        Ok(mut c) => {
+            c.computers.retain(|c| c.machine_id != keypair.machine_id());
+            (c, false)
+        }
         Err(e) => {
             if cfg.own_computers.unwrap_or_default() == smurg_proto::local::OwnPolicy::Allow {
                 cfg.own_computers = Some(smurg_proto::local::OwnPolicy::Ask);
@@ -899,6 +970,33 @@ fn load_node(paths: &StatePaths, name_override: Option<String>) -> std::io::Resu
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// `computers.json` can be one that a daemon with another key left in the folder: this computer is
+    /// not one of its own other computers.
+    #[test]
+    fn a_list_of_computers_never_names_this_one() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = StatePaths::new(t.path());
+        let me = load_node(&paths, None).unwrap().keypair.machine_id();
+        let other = MachineId::from_noise_key(&[9; 32]);
+        let known = |m: MachineId| state::KnownComputer {
+            machine_id: m,
+            key: hex::encode([9; 32]),
+            name: "a-box".into(),
+            decision: state::Decision::Allowed,
+            first_seen: 1,
+            last_seen: 1,
+        };
+        let list = state::Computers {
+            computers: vec![known(me), known(other)],
+            ..Default::default()
+        };
+        util::write_atomic(&paths.computers(), &json_bytes(&list)).unwrap();
+        let l = load_node(&paths, None).unwrap();
+        let ids: Vec<_> = l.computers.computers.iter().map(|c| c.machine_id).collect();
+        assert_eq!(ids, [other]);
+        assert!(!l.computers_damaged);
+    }
 
     /// A damaged `grants.json` closes the machine's default in `config.json` before the load sets
     /// the file aside, and only when the workspace's essential files loaded: a workspace that is damaged

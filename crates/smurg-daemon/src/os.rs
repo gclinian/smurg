@@ -90,6 +90,23 @@ pub fn mode_of(path: &Path) -> Option<u32> {
     imp::mode_of(path)
 }
 
+/// Which file it is, whatever its name (the device and the inode).
+pub type FileId = (u64, u64);
+
+/// The [`FileId`] of a file. None on Windows, where the folder of a file that is open cannot be deleted.
+pub fn file_id(meta: &std::fs::Metadata) -> Option<FileId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
 /// True when `path` is a file this account may run: an executable bit on Unix, any file on Windows.
 pub fn is_executable(path: &Path) -> bool {
     imp::is_executable(path)

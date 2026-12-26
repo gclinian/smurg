@@ -348,6 +348,11 @@ enum ComputersCmd {
         /// The computer (name or id, from `smurg computers`).
         computer: String,
     },
+    /// Take a computer that is gone off the list (not one that is online or blocked).
+    Forget {
+        /// The computer (name or id, from `smurg computers`).
+        computer: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1864,6 +1869,12 @@ fn run(cli: Cli) -> Result<(), CliError> {
                     let machine = find_computer(&st.computers, &computer)?;
                     st.computers = c.call(ComputerBlockParams { machine })?.computers;
                     Some((machine, false))
+                }
+                Some(ComputersCmd::Forget { computer }) => {
+                    c.require_api(API_FORGET)?;
+                    let machine = find_computer(&st.computers, &computer)?;
+                    st.computers = c.call(ComputerForgetParams { machine })?.computers;
+                    None
                 }
             };
             if json {

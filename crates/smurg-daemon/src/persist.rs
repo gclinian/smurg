@@ -7,6 +7,7 @@
 //! bytes are made by the caller for one small file at a time (one mail, one task, the inbox
 //! references), never for everything a workspace holds.
 
+use crate::os::{FileId, file_id};
 use crate::util::write_atomic;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -34,7 +35,26 @@ const QUEUE_WARN: usize = 20_000;
 pub struct Persister {
     q: Arc<Mutex<Queue>>,
     wake: Arc<Notify>,
+    folder: Arc<Folder>,
+}
+
+/// The state folder the files go to.
+struct Folder {
     root: PathBuf,
+    /// The daemon's lock file in it, and which file that was when the daemon took it.
+    lock: Option<(PathBuf, FileId)>,
+}
+
+impl Folder {
+    /// False once the folder was deleted, and once another daemon made it again: what this one would
+    /// still write is about another computer id then.
+    fn is_ours(&self) -> bool {
+        self.root.is_dir()
+            && self
+                .lock
+                .as_ref()
+                .is_none_or(|(path, id)| std::fs::metadata(path).map_or(true, |m| file_id(&m) == Some(*id)))
+    }
 }
 
 fn lock(q: &Mutex<Queue>) -> std::sync::MutexGuard<'_, Queue> {
@@ -43,14 +63,16 @@ fn lock(q: &Mutex<Queue>) -> std::sync::MutexGuard<'_, Queue> {
 
 impl Persister {
     /// Starts the actor on the current runtime. Files are written only while the state directory
-    /// `root` exists: a removed state directory is never created again by a late write.
-    pub fn start(root: PathBuf) -> Self {
+    /// `root` exists and the lock file `held` is still this daemon's: a removed state directory is never created
+    /// again by a late write, and one that another daemon made since is not written to.
+    pub fn start(root: PathBuf, held: Option<(PathBuf, FileId)>) -> Self {
+        let folder = Arc::new(Folder { root, lock: held });
         let q = Arc::new(Mutex::new(Queue::default()));
         let wake = Arc::new(Notify::new());
         let p = Persister {
             q: q.clone(),
             wake: wake.clone(),
-            root: root.clone(),
+            folder: folder.clone(),
         };
         tokio::spawn(async move {
             loop {
@@ -72,10 +94,10 @@ impl Persister {
                     notified.await;
                     continue;
                 }
-                let root = root.clone();
+                let folder = folder.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     for (path, job) in batch {
-                        if !root.is_dir() {
+                        if !folder.is_ours() {
                             break;
                         }
                         let r = match job {
@@ -129,9 +151,9 @@ impl Persister {
     /// Writes a file now, after every write queued before (and waits until it is on disk).
     pub async fn write_now(&self, path: PathBuf, bytes: Vec<u8>) -> std::io::Result<()> {
         self.flush().await;
-        let root = self.root.clone();
+        let folder = self.folder.clone();
         tokio::task::spawn_blocking(move || {
-            if !root.is_dir() {
+            if !folder.is_ours() {
                 return Err(std::io::Error::other("the state directory is gone"));
             }
             write_atomic(&path, &bytes)
@@ -157,7 +179,7 @@ mod tests {
     #[tokio::test]
     async fn coalesces_and_orders() {
         let d = tempfile::tempdir().unwrap();
-        let p = Persister::start(d.path().to_path_buf());
+        let p = Persister::start(d.path().to_path_buf(), None);
         let f = d.path().join("a/x.json");
         for i in 0..100 {
             p.write(f.clone(), format!("{i}").into_bytes());

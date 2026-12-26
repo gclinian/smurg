@@ -72,7 +72,8 @@ folders, and each can remove it the same way.
 To delete a workspace from the page, press the bin beside it on the home, or "Delete this workspace" in its settings. The
 page finds the one of your computers that holds the workspace key, ends the workspace there, and takes it off your
 other computers that are online, so it leaves your list. The question first names the sessions that will end. When
-that computer is offline the workspace cannot be deleted; the page says so. A workspace of another person can only
+that computer is offline the workspace cannot be deleted; the page says so. When that computer is gone
+for good, the page can take it, and so the workspace, off your list. A workspace of another person can only
 be left. The project folders and their files stay in every case.
 
 ## Grants
@@ -399,7 +400,8 @@ same way. `smurg computers` lists the computers, whether each is online, and whe
 
 By default a computer lets in every computer of your account. `smurg settings --own-computers ask` makes a new
 one wait until you allow it (`smurg computers allow <name>`), `off` lets none in, and `smurg computers block
-<name>` keeps one out. What the default means for your security is said in
+<name>` keeps one out. `smurg computers forget <name>`, or **Remove** beside it on the page, takes one that is gone
+off the list. What the default means for your security is said in
 [the security model](SECURITY-MODEL.md#your-other-computers).
 
 An agent you started yourself (a registered session) on another computer has no terminal that smurg can

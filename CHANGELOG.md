@@ -6,6 +6,29 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [0.11.1] - 2026-12-26
+
+### Fixed
+
+- **One computer listed twice, on two versions.** When `~/.smurg` was deleted while smurg ran and smurg was set up
+  again, the old daemon went on beside the new one: the account showed the computer twice, the old one kept its
+  version and its workspaces, and no command reached it any more. A daemon whose state folder was deleted now stops
+  by itself (within seconds once a new one took its place, after a minute otherwise), and it leaves the new one's
+  socket and files alone. A daemon older than this version does not know that yet: the page tells you which process
+  it is and how to end it when you delete a workspace that is in it.
+- A daemon no longer lists itself among the other computers of the account when it finds the list another daemon
+  left in its folder.
+
+### Added
+
+- `smurg computers forget <computer>`, and **Remove** beside a computer that is not online on the page: a computer
+  that is gone for good leaves the list, with the workspaces it had. Not for one that is online or blocked.
+- The page says which smurg version each computer runs.
+
+### Changed
+
+- When a workspace is deleted, its code is taken back at the relay by the command too, not only by the page.
+
 ## [0.11.0] - 2026-12-18
 
 ### Removed

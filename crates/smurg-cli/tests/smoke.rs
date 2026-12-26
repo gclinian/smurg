@@ -318,3 +318,60 @@ fn a_daemon_two_agents_and_their_mail_from_start_to_stop() {
     assert!(!o.status.success(), "{}", text(&o));
     assert!(!socket(&run.home).exists());
 }
+
+/// `rm -rf ~/.smurg` while the daemon runs, then smurg set up again: the lock went with the folder, so a
+/// second daemon starts there with another key. The first one must end by itself (it would stay in the
+/// account as a second computer of the same name, on its old version, that nothing here can stop), and must
+/// leave the second one's socket and files alone, also when a signal ends it first.
+#[cfg(unix)]
+#[test]
+fn a_daemon_whose_state_folder_was_deleted_gives_way_to_the_next_one() {
+    for signal in [false, true] {
+        let tmp = tempfile::Builder::new().prefix("sk").tempdir_in("/tmp").unwrap();
+        let root = smurg_daemon::os::canonicalize(tmp.path()).unwrap();
+        let run = Run {
+            home: root.join("h"),
+            proj: root.join("proj"),
+        };
+        std::fs::create_dir_all(&run.proj).unwrap();
+        let status =
+            || -> serde_json::Value { serde_json::from_str(&ok(run.person(&["status", "--json"]))).unwrap() };
+        let runs = |pid: &str| {
+            Command::new("ps")
+                .args(["-p", pid, "-o", "stat="])
+                .output()
+                .is_ok_and(|o| {
+                    let stat = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    !stat.is_empty() && !stat.starts_with('Z')
+                })
+        };
+
+        ok(run.person(&["daemon", "--background"]));
+        let first = status();
+        let old = first["pid"].to_string();
+        std::fs::remove_dir_all(&run.home).unwrap();
+        ok(run.person(&["daemon", "--background"]));
+        let _stop = Stop(&run);
+        let second = status();
+        assert_ne!(first["machine_id"], second["machine_id"]);
+        assert!(runs(&old) || !signal, "the first one still runs beside it");
+        if signal {
+            ok(finish(
+                {
+                    let mut c = Command::new("kill");
+                    c.args(["-TERM", &old]);
+                    c
+                },
+                "kill",
+            ));
+        }
+        let until = Instant::now() + Duration::from_secs(30);
+        while runs(&old) {
+            assert!(Instant::now() < until, "the first daemon still runs ({signal})");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(status(), second, "the second one is found and unchanged");
+        ok(run.person(&["stop"]));
+        assert!(!socket(&run.home).exists());
+    }
+}

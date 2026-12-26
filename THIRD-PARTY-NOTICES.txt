@@ -1,4 +1,4 @@
-smurg 0.11.0: third-party notices
+smurg 0.11.1: third-party notices
 
 The third-party components built into distributed smurg binaries, with their licenses: the Rust crates of the
 `smurg` executable (smurg-cli), the relay Worker (smurg-relay-worker) and the core of the hosted page (smurg-web),

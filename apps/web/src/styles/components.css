@@ -2960,7 +2960,8 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
-  white-space: nowrap;
+  /* Computers of one name carry their id: it wraps, never under the button that deletes. */
+  overflow-wrap: anywhere;
 }
 
 /* No computer of the account lets the page into it now: said, and not pressed. */
@@ -3107,6 +3108,26 @@
 
 .step-text {
   font-weight: 550;
+}
+
+/* What to do on the computer itself before a workspace can be deleted. */
+.delete-leftover {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+/* Whole, so that the person sees what it does before they run it. */
+.delete-leftover .command-text {
+  overflow-x: visible;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.computer-version {
+  color: var(--text-2);
+  font-size: var(--text-sm);
 }
 
 .command {

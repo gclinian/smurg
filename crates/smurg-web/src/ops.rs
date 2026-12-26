@@ -6,11 +6,11 @@ use crate::node::{Node, err};
 use smurg_proto::check::{checked_prompts, checked_remote, entry_ok, session_ok};
 use smurg_proto::ids::{MachineId, SessionId, WorkspaceId};
 use smurg_proto::local::{
-    AgentsResult, AttachView, DocOpenResult, DocSyncResult, Empty, ErrorBody, FilesListResult,
-    FilesReadResult, FilesWriteResult, InboxListResult, InviteListResult, LOCAL_API, MailListResult, Op,
-    OwnPolicy, RequestId, RosterOutcome, SessionAttachResult, SessionCloseResult, SessionListResult,
-    SessionResult, StatusResult, TaskListResult, WorkspaceListResult, WorkspaceRemoveResult,
-    WorktreeListResult, WorktreeResult,
+    AgentsResult, AttachView, ComputersResult, DocOpenResult, DocSyncResult, Empty, ErrorBody,
+    FilesListResult, FilesReadResult, FilesWriteResult, InboxListResult, InviteListResult, LOCAL_API,
+    MailListResult, Op, OwnPolicy, RequestId, RosterOutcome, SessionAttachResult, SessionCloseResult,
+    SessionListResult, SessionResult, StatusResult, TaskListResult, WorkspaceListResult,
+    WorkspaceRemoveResult, WorktreeListResult, WorktreeResult,
 };
 use smurg_proto::peer::{
     AttachData, FEATURE_AGENTS, FEATURE_CLOSE_SESSION, FEATURE_LEAVE, FEATURE_TRANSCRIPT, PeerMsg, PeerReq,
@@ -516,6 +516,11 @@ impl Node {
             Op::TaskList(_) => self.cx.respond(rid, Ok(TaskListResult { tasks: Vec::new() })),
             Op::InviteList(_) => self.cx.respond(rid, Ok(InviteListResult { invites: Vec::new() })),
             Op::Agents(_) => self.cx.respond(rid, Ok(AgentsResult { agents: Vec::new() })),
+            Op::ComputerForget(p) => {
+                self.own_forget(&p.machine)?;
+                let computers = self.own.view();
+                self.cx.respond(rid, Ok(ComputersResult { computers }));
+            }
             Op::ComputerLeave(p) => {
                 self.own_leave(&p.machine);
                 self.cx.respond(rid, Ok(Empty {}));

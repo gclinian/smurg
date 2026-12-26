@@ -424,11 +424,13 @@ pub const API_REMOVE: u32 = 6;
 /// [`LOCAL_API`] since the workspace codes (`code.get`, `code.new`, `code.off`) and browsers in the roster
 /// ([`MachineView::browser`]).
 pub const API_CODE: u32 = 7;
+/// [`LOCAL_API`] since `computer.forget`.
+pub const API_FORGET: u32 = 8;
 /// The local API's capability number, answered in [`StatusResult::api`]. A later change that adds ops
 /// the CLI must not call on an older daemon raises it. A caller asks for the number of the thing it
 /// needs ([`API_SETTINGS`], [`API_COMPUTERS`], [`API_TRANSCRIPT`], [`API_AGENTS`], [`API_SHARED`],
-/// [`API_REMOVE`], [`API_CODE`]), not for this one: a daemon that is one step behind still does everything it knows.
-pub const LOCAL_API: u32 = API_CODE;
+/// [`API_REMOVE`], [`API_CODE`], [`API_FORGET`]), not for this one: a daemon that is one step behind still does everything it knows.
+pub const LOCAL_API: u32 = API_FORGET;
 
 /// The longest prompt `session.prompt` takes, in bytes.
 pub const PROMPT_MAX_BYTES: usize = 16 * 1024;
@@ -501,6 +503,8 @@ ops! {
     ComputerAllow = "computer.allow", Owner, ComputerAllowParams => ComputersResult;
     /// Keep another computer of the owner's account out of this one (section 6a).
     ComputerBlock = "computer.block", Owner, ComputerBlockParams => ComputersResult;
+    /// Take a computer that is not online off the list.
+    ComputerForget = "computer.forget", Owner, ComputerForgetParams => ComputersResult;
     /// Close this connection's connection to another computer of the account ([`Request::via`]).
     ComputerLeave = "computer.leave", Owner, ComputerLeaveParams => Empty;
     /// The inbox.
@@ -1589,6 +1593,16 @@ pub struct ComputerBlockParams {
     pub machine: MachineId,
 }
 
+/// `computer.forget`: takes a computer that is gone (its smurg was removed or set up anew) off the list.
+/// Refused for one that is online, and for a blocked one: a block holds until `computer.allow`. When it
+/// comes back it is met as a new one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ComputerForgetParams {
+    /// The computer, as `status.computers` lists it.
+    pub machine: MachineId,
+}
+
 /// `computer.leave`: closes the connection that this client's requests with [`Request::via`] opened
 /// on that computer. What it subscribed to, attached and opened there ends; requests without an
 /// answer yet are answered `unavailable`, and no `via` event follows. The next request with that
@@ -1600,7 +1614,7 @@ pub struct ComputerLeaveParams {
     pub machine: MachineId,
 }
 
-/// The answer of `computer.allow` and `computer.block`: the computers as `status` lists them now.
+/// The answer of `computer.allow`, `computer.block` and `computer.forget`: the computers as `status` lists them now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ComputersResult {

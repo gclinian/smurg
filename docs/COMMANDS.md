@@ -31,6 +31,7 @@ For people
 | `smurg computers` | The other computers logged in to smurg with your account: whether each is online, whether it may use this computer, whether it lets this one in, its workspaces and its machine id. A computer that may use this one can do here what you can on the page (a browser where you logged in to the page is one of them): start and close sessions, type into them, read and write files, change settings. They find each other through the relay login, without any workspace |
 | `smurg computers allow <COMPUTER>` | Let a computer of your account (its name or machine id) use this one. Needed when `--own-computers` is `ask`, and to undo a block. Compare its id with what `smurg status` prints on that computer first |
 | `smurg computers block <COMPUTER>` | Keep a computer of your account out of this one, whatever the setting; what it had open here is closed at once |
+| `smurg computers forget <COMPUTER>` | Take a computer that is gone (its smurg was removed or set up anew) off the list. Refused for one that is online and for a blocked one; one that comes back is met as a new one. Since 0.11.1 |
 | `smurg inbox` | The inbox: held mail and tasks, mail to you, sessions that need you (long bodies and specs shortened) |
 | `smurg inbox show <ITEM>` | Show one item whole |
 | `smurg inbox answer <ITEM> allow\|always\|deny\|dismiss` | Answer an item: `allow`, `always`, `deny` (held mail and tasks, machine joins) or `dismiss` |

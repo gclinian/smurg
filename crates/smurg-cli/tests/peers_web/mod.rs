@@ -656,6 +656,9 @@ async fn a_browser_uses_the_accounts_own_computers() {
     .unwrap();
     b.shows(&mut Vec::new(), s.id, "own-42").await;
 
+    let e = b.call(ComputerForgetParams { machine: am }).await.unwrap_err();
+    assert!(e.message.contains("online"), "{}", e.message);
+
     // The computer goes: what is asked of it is answered, not left waiting.
     drop(a);
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -669,6 +672,16 @@ async fn a_browser_uses_the_accounts_own_computers() {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    // The list keeps it with the workspace it had, until it is told to forget it.
+    let known = b.call(StatusParams {}).await.unwrap().computers;
+    assert_eq!((known.len(), known[0].workspaces.len()), (1, 1), "{known:?}");
+    let left = b
+        .call(ComputerForgetParams { machine: am })
+        .await
+        .unwrap()
+        .computers;
+    assert!(left.is_empty(), "{left:?}");
+    assert!(b.call(StatusParams {}).await.unwrap().computers.is_empty());
     drop(b);
     r.shutdown().await;
 }

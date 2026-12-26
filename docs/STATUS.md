@@ -1,6 +1,6 @@
 # Status: what was and was not verified
 
-For version 0.11.0 and the code on `main`. 0.8 is a rewrite in Rust and it is young.
+For version 0.11.1 and the code on `main`. 0.8 is a rewrite in Rust and it is young.
 
 There is no desktop app any more: 0.10.0 was its last version, and 0.11.0 removed it from the code and from the
 releases. The window is the page https://web.smurg.ai in a browser. The entries below that name the desktop app,
@@ -106,8 +106,14 @@ Verified
   opens, a session that starts after the question, another person's workspace, the key's computer offline, one that
   ended), and end to end on Linux with a real daemon, the dev relay and Chrome: the owner deletes it with a shell
   running in it, the file in the folder stays, a member's page says that it ended and clears it, and the old code is
-  refused. That the command takes the code back is a test of the daemon, and is in the next release. Not tried: a real
+  refused. That the command takes the code back is a test of the daemon (in 0.11.1). Not tried: a real
   account with two computers in one workspace, Firefox, Safari, a phone.
+- A daemon whose state folder was deleted (0.11.1, 2026-12-26): it gives way to the one that is set up there next.
+  Verified on Linux with the real executable: the first of two daemons on one folder ends within seconds, also by a
+  signal, and the second keeps its socket and its state. The page's help for an older daemon left behind was run
+  once through the whole way on Linux with the released 0.8.6 beside this version, the dev relay and Chrome: two
+  computers of one name, the line that ends the old one, the list that forgets it, the new one untouched. Not
+  tried by hand: macOS (the test of the daemon runs there in CI); the minute without a folder, which no test waits for.
 - The statistics page <https://stats.smurg.ai> (2026-12-25; [STATISTICS.md](STATISTICS.md#the-page-statssmurgai)):
   verified by unit tests (what is refused without Access, the spans, the history, what is sent to the browser, a part
   that fails, text from strangers), under `wrangler dev` with the real numbers in Chrome (light and dark, two

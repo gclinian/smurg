@@ -2,7 +2,7 @@
 import type { ComputerView } from "./ComputerView";
 
 /**
- * The answer of `computer.allow` and `computer.block`: the computers as `status` lists them now.
+ * The answer of `computer.allow`, `computer.block` and `computer.forget`: the computers as `status` lists them now.
  */
 export type ComputersResult = { 
 /**

@@ -104,6 +104,25 @@ fn say(room: &mut Room<Link>, cx: &mut Cx, m: &MachineId, msg: &OwnMsg) -> bool 
 }
 
 impl Node {
+    /// `computer.forget`: a computer that is gone leaves the list, and the workspaces it had with it.
+    pub(crate) fn own_forget(&mut self, m: &MachineId) -> Result<(), ErrorBody> {
+        let peer = self.own.room.peers.get(m);
+        if peer.is_some_and(|p| p.link.is_some()) {
+            return Err(err(
+                ErrorCode::BadRequest,
+                "that computer is online: it would be on the list again at once",
+            ));
+        }
+        let before = self.own.known.len();
+        self.own.known.retain(|k| k.machine_id != *m);
+        if self.own.known.len() == before {
+            return Err(err(ErrorCode::NotFound, "no such computer on the list"));
+        }
+        self.dirty = true;
+        self.computers_changed();
+        Ok(())
+    }
+
     pub(crate) fn own_tick(&mut self) {
         if self.own.room.tick(&mut self.cx) {
             self.own_offline();

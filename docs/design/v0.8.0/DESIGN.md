@@ -322,7 +322,7 @@ dropped (and logged), never the whole list.
   forgets the workspace: its room, file watcher and documents, its sessions in memory, and its folder of state
   (`workspaces/<id>/`: roster, workspace key, grants, invites, inbox, mail, tasks). A damaged workspace only
   loses its folder of state. The relay keeps the workspace's claim: it has no op to give one up. Before the owner's
-  machine ends a workspace it takes its code back at the relay (after 0.11.0; best effort, 5 s).
+  machine ends a workspace it takes its code back at the relay (since 0.11.1; best effort, 5 s).
 - **Deleting a workspace from the hosted page** (`apps/web/src/web/delete-plan.ts`) is `workspace.remove` on more than
   one machine. The page asks each computer of the account that is in it for its `status` and running sessions (over
   `via`), then runs `code.off` and `workspace.remove` on the one with the key (`WorkspaceInfo.owner`), then
@@ -476,7 +476,8 @@ documents say "computer" for a machine here (`smurg computers`).
 
   A machine let in under `allow` therefore stays let in when the setting becomes `ask` later; a machine first met
   under `ask` or `off` waits. The owner decides with `computer.allow` and `computer.block` (`smurg computers
-  allow|block <name or id>`, the app's Settings); both show the key's fingerprint (the first 16 characters of the
+  allow|block <name or id>`, the app's Settings); `computer.forget` (`api` 8) takes one that is neither online nor
+  blocked off the list. The first two show the key's fingerprint (the first 16 characters of the
   machine id, in groups of four) to compare with `smurg status` on the other machine. A damaged `computers.json`
   fails closed: `own_computers` is written as `ask` first, then the file is set aside (`<name>.damaged-<time>`)
   and `status` says so in `problems`.
@@ -1164,6 +1165,12 @@ The skill
   interrupted write left are removed at load.
 - One daemon per state directory: `run/daemon.lock` is locked (`flock`) before anything is read or written; a
   second daemon exits with "another smurg daemon is running" and changes nothing.
+- A lock goes with its folder. When the folder is deleted under a daemon (`rm -rf ~/.smurg`), a second daemon can
+  start there with a new key. So a daemon looks every 5 s whether `run/daemon.lock` is still the file it holds
+  (device and inode; since 0.11.1): another file there means that another daemon took over, and it stops; no file
+  there twelve times in a row (a minute) means the same. It then writes nothing more, and leaves the socket and
+  the link files. Not on Windows, where the folder of an open file cannot be deleted. The page finds a daemon from
+  before 0.11.1 that was left behind by the `log` path it shares with another computer of the same name.
 - Pruning (at load and every hour): read mail older than 30 days, and read mail beyond the newest 5,000 per
   workspace, is removed (mail still in an outbox, held, unread or named by an inbox item stays); finished
   tasks the same way (30 days, 5,000). Answered inbox items are removed when answered; informational items

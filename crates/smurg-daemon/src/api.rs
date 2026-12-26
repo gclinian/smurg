@@ -824,6 +824,7 @@ impl Daemon {
             Op::GrantDefault(p) => ok(&self.grant_default(p)?),
             Op::SettingsSet(p) => ok(&self.settings_set(p)?),
             Op::ComputerAllow(p) => ok(&self.computer_decide(&p.machine, crate::state::Decision::Allowed)?),
+            Op::ComputerForget(p) => ok(&self.computer_forget(&p.machine)?),
             Op::ComputerBlock(p) => ok(&self.computer_decide(&p.machine, crate::state::Decision::Blocked)?),
             Op::ComputerLeave(p) => {
                 if let Some(l) = conn.links.remove(&p.machine) {
