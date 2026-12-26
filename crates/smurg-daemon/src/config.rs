@@ -253,6 +253,10 @@ impl StatePaths {
     pub fn run(&self) -> PathBuf {
         self.root.join("run")
     }
+    /// `run/daemon.lock`: locked by the daemon that runs on this folder.
+    pub fn lock(&self) -> PathBuf {
+        self.run().join("daemon.lock")
+    }
     /// `run/daemon.sock`.
     pub fn socket(&self) -> PathBuf {
         self.run().join(smurg_proto::local::SOCKET_NAME)

@@ -331,6 +331,57 @@ describe('deleting a workspace from the home', () => {
     expect(within(dialog).getByRole('button', { name: 'Remove from the list' })).toBeTruthy();
   });
 
+  it('an old smurg left behind on a computer is told apart from the new one: the dialog says how to end it, and then the list forgets it', async () => {
+    const user = userEvent.setup();
+    const log = '/Users/ian/.smurg/node/run/daemon.log';
+    const host = new MockTransport({ empty: true, web: true });
+    const old = new MockTransport({ api2: true, computer: { id: STUDIO, name: 'ian-studio', version: '0.8.6', pid: 58883, log, workspaces: [{ id: INFRA, name: 'infra', folder: '/srv/infra', owner: true, roster_version: 1, online: true, members: 1 }] } });
+    host.addComputer({ machine_id: SERVER, name: 'ian-studio', version: '0.11.0', api: 7 }, new MockTransport({ computer: { id: SERVER, name: 'ian-studio', version: '0.11.0', pid: 45257, log } }));
+    host.addComputer({ machine_id: STUDIO, name: 'ian-studio' }, old);
+    const { renderWindow } = await withApp(host);
+    renderWindow(<Home />);
+    // The list says which version runs where.
+    expect(screen.getByText('smurg 0.8.6')).toBeTruthy();
+    expect(screen.getByText('smurg 0.11.0')).toBeTruthy();
+    const dialog = await ask(user);
+    expect(dialog.textContent).toContain('the one you use now (0.11.0), and an old one (0.8.6)');
+    expect(within(dialog).getByText("ps -p 58883 -o args= | grep -q 'smurg.* daemon' && kill -9 58883")).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Delete workspace' })).toBeNull();
+    // It was ended there.
+    host.setComputer(STUDIO, { online: false, workspaces: [{ id: INFRA, name: 'infra', folder: '/srv/infra' }] });
+    await user.click(within(dialog).getByRole('button', { name: 'Check again' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Remove from the list' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Open infra' })).toBeNull());
+    expect(host.log.filter((l) => l.op === 'computer.forget').map((l) => l.params)).toEqual([{ machine: STUDIO }]);
+    expect(screen.queryByText('smurg 0.8.6')).toBeNull();
+    expect(removals(host)).toEqual([]);
+  });
+
+  it('a computer whose smurg is only too old is asked to update, with its version', async () => {
+    const user = userEvent.setup();
+    const host = new MockTransport({ empty: true, web: true });
+    host.addComputer({ machine_id: STUDIO, name: 'ian-studio' }, new MockTransport({ api2: true, computer: { id: STUDIO, name: 'ian-studio', version: '0.8.6', log: '/x/daemon.log', workspaces: [{ id: INFRA, name: 'infra', folder: '/srv/infra', owner: true, roster_version: 1, online: true, members: 1 }] } }));
+    const { renderWindow } = await withApp(host);
+    renderWindow(<Home />);
+    const dialog = await ask(user);
+    expect(dialog.textContent).toContain('Update it first (0.9.5 or later): ian-studio (0.8.6)');
+    expect(dialog.textContent).not.toContain('kill');
+  });
+
+  it('a computer that is not online can be taken off the list, one that is cannot', async () => {
+    const user = userEvent.setup();
+    const { host } = account({ owner: true }, {});
+    host.setComputer(STUDIO, { online: false });
+    const { renderWindow } = await withApp(host);
+    renderWindow(<Home />);
+    await user.click(screen.getByText('Your computers'));
+    expect(screen.queryByRole('button', { name: 'Remove ian-server from the list' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Remove ian-studio from the list' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(screen.queryByText('ian-studio')).toBeNull());
+    expect(host.log.filter((l) => l.op === 'computer.forget')).toHaveLength(1);
+  });
+
   it('one that ended is only taken off the list', async () => {
     const user = userEvent.setup();
     const { host } = account({ gone: 'ended' }, { gone: 'ended' });

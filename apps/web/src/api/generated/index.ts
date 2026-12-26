@@ -18,6 +18,7 @@ export type * from "./CodeOffParams";
 export type * from "./CodeResult";
 export type * from "./ComputerAllowParams";
 export type * from "./ComputerBlockParams";
+export type * from "./ComputerForgetParams";
 export type * from "./ComputerLeaveParams";
 export type * from "./ComputerView";
 export type * from "./ComputersEvent";

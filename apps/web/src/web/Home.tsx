@@ -8,6 +8,7 @@ import { SeenText, shownName, useComputers } from '../app/Computers.tsx';
 import { useApp } from '../app/context.tsx';
 import { useOpenWorkspace } from '../app/navigation.ts';
 import { useT } from '../i18n/i18n.ts';
+import { ForgetComputer } from '../app/ForgetComputer.tsx';
 import { closedReason } from '../state/computers.ts';
 import type { AppModel } from '../state/model.ts';
 import { notify } from '../state/notices.ts';
@@ -221,6 +222,7 @@ export function Home() {
                     <Icon name="laptop" size={14} />
                     <strong>{c.name}</strong>
                     <SeenText computer={c} />
+                    {c.version && <span className="computer-version">smurg {c.version}</span>}
                     <span className="mono muted">{c.fingerprint}</span>
                   </span>
                   <span className="home-computer-note">{reason ? t(reason) : count === 0 ? t('computers.noWorkspaces') : t('web.computerWorkspaces', { n: count })}</span>
@@ -230,6 +232,7 @@ export function Home() {
                       {t('computers.open')}
                     </Button>
                   )}
+                  {!c.online && <ForgetComputer computer={c} name={nameOf(c)} />}
                 </li>
               );
             })}

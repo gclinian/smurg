@@ -6,7 +6,8 @@ import { useApp } from '../app/context.tsx';
 import { useT } from '../i18n/i18n.ts';
 import { notify } from '../state/notices.ts';
 import { Button, Dialog } from '../ui/kit.tsx';
-import { planDelete, runDelete, type DeletePlan } from './delete-plan.ts';
+import { Command } from './Command.tsx';
+import { endCommand, planDelete, runDelete, type DeletePlan } from './delete-plan.ts';
 import type { HomeWorkspace } from './workspaces.ts';
 
 export function DeleteWorkspaceDialog({ workspace, onClose, onDone }: { workspace: HomeWorkspace; onClose: () => void; onDone?: () => void }) {
@@ -53,9 +54,11 @@ export function DeleteWorkspaceDialog({ workspace, onClose, onDone }: { workspac
     }
   };
 
-  const can = plan !== null && plan.kind !== 'unreachable' && plan.older.length === 0;
-  const button = plan?.kind === 'leave' ? 'deleteWs.buttonLeave' : plan?.kind === 'away' || plan?.kind === 'clear' ? 'deleteWs.buttonClear' : 'deleteWs.buttonDelete';
-  const title = plan?.kind === 'leave' ? 'deleteWs.titleLeave' : plan?.kind === 'away' ? 'deleteWs.titleAway' : plan?.kind === 'clear' ? 'deleteWs.titleClear' : 'deleteWs.titleDelete';
+  const can = plan !== null && (plan.kind !== 'unreachable' || plan.forget.length > 0) && plan.older.length === 0;
+  // What stands in the way is done on that computer: then the question is asked again.
+  const again = plan !== null && !can;
+  const button = plan?.kind === 'leave' ? 'deleteWs.buttonLeave' : plan?.kind === 'away' || plan?.kind === 'clear' || plan?.kind === 'unreachable' ? 'deleteWs.buttonClear' : 'deleteWs.buttonDelete';
+  const title = plan?.kind === 'leave' ? 'deleteWs.titleLeave' : plan?.kind === 'away' || plan?.kind === 'unreachable' ? 'deleteWs.titleAway' : plan?.kind === 'clear' ? 'deleteWs.titleClear' : 'deleteWs.titleDelete';
   return (
     <Dialog
       open
@@ -66,6 +69,18 @@ export function DeleteWorkspaceDialog({ workspace, onClose, onDone }: { workspac
           <Button variant="ghost" onClick={onClose} disabled={busy} data-autofocus="">
             {t(plan !== null && !can ? 'common.close' : 'common.cancel')}
           </Button>
+          {again && (
+            <Button
+              variant="primary"
+              onClick={() => {
+                setPlan(null);
+                setError(null);
+                setRound((n) => n + 1);
+              }}
+            >
+              {t('deleteWs.again')}
+            </Button>
+          )}
           {(plan === null || can) && (
             <Button variant="danger" disabled={busy || plan === null} onClick={() => plan && void run(plan)}>
               {t(busy ? 'deleteWs.busy' : button)}
@@ -112,6 +127,7 @@ function PlanText({ plan }: { plan: DeletePlan }) {
       break;
     case 'unreachable':
       lines.push(t('deleteWs.unreachable', { computers: list(plan.away) }));
+      if (plan.forget.length > 0) lines.push(t('deleteWs.forget'));
       break;
   }
   if (plan.kind !== 'away' && plan.kind !== 'unreachable' && plan.away.length > 0) lines.push(t('deleteWs.awayKeep', { computers: list(plan.away) }));
@@ -132,10 +148,18 @@ function PlanText({ plan }: { plan: DeletePlan }) {
           {t('deleteWs.keeps')} <span className="mono">{list(keeps)}</span>
         </p>
       )}
-      {plan.older.length > 0 && (
-        <p className="form-error" role="alert">
-          {t('deleteWs.older', { computers: list(plan.older) })}
-        </p>
+      {plan.leftover ? (
+        <div className="delete-leftover" role="alert">
+          <p>{t('deleteWs.leftover', { name: plan.leftover.name, old: plan.leftover.version, new: plan.leftover.newer })}</p>
+          <p>{t('deleteWs.leftoverRun', { name: plan.leftover.name })}</p>
+          <Command text={endCommand(plan.leftover.pid)} />
+        </div>
+      ) : (
+        plan.older.length > 0 && (
+          <p className="form-error" role="alert">
+            {t('deleteWs.older', { computers: list(plan.older.map((o) => `${o.name} (${o.version})`)) })}
+          </p>
+        )
       )}
     </>
   );

@@ -144,7 +144,7 @@ cd ~/code/project && claude         # 照平常的方式啟動；第一次設定
 
 ## 目前狀態
 
-**0.11.0 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
+**0.11.1 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
 relay `https://relay.smurg.ai`（用 Google 登入）已經在運作；你也可以自己部署一個 relay，再用
 `smurg login --relay <origin>` 指定。指令可以在 macOS 和 Linux 上跑；也能在 Windows 上跑（從 0.9.1 起），
 但這是新加入的，只有自動測試驗證過。視窗就是網頁 [web.smurg.ai](https://web.smurg.ai)（從 0.10.0 起）；桌面版停在 0.10.0。

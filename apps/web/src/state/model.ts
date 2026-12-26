@@ -501,6 +501,12 @@ export class AppModel {
     this.status.set((s) => (s ? { ...s, computers } : s));
   }
 
+  /** Takes a computer of the account that is not online off the list. */
+  async forgetComputer(machine: MachineId): Promise<void> {
+    const { computers } = await this.transport.request('computer.forget', { machine });
+    this.status.set((s) => (s ? { ...s, computers } : s));
+  }
+
   /** What this computer lets the account's other computers do. */
   async setOwnComputers(policy: OwnPolicy): Promise<void> {
     const result = await this.transport.request('settings.set', { own_computers: policy });

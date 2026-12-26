@@ -536,6 +536,36 @@ impl Daemon {
         })
     }
 
+    /// `computer.forget`.
+    pub(crate) fn computer_forget(&self, m: &MachineId) -> ApiResult<ComputersResult> {
+        if self.own_peer(m).is_some() {
+            return Err(ApiError::bad(
+                "that computer is online: it would be on the list again at once (log out there, or block it)",
+            ));
+        }
+        {
+            let mut known = lock(&self.net.own.known);
+            let i = known
+                .computers
+                .iter()
+                .position(|c| c.machine_id == *m)
+                .ok_or_else(|| {
+                    ApiError::not_found(format!("no computer {m} of your account is on the list"))
+                })?;
+            if known.computers[i].decision == Decision::Blocked {
+                return Err(ApiError::bad(
+                    "that computer is blocked, and forgetting it would lift the block: allow it first",
+                ));
+            }
+            known.computers.remove(i);
+            self.persist.write(self.paths.computers(), json_bytes(&*known));
+        }
+        self.computers_changed();
+        Ok(ComputersResult {
+            computers: self.computers_view(),
+        })
+    }
+
     /// The other computers of the account, for `status`.
     pub(crate) fn computers_view(&self) -> Vec<ComputerView> {
         let policy = self.settings().own_computers;

@@ -31,6 +31,7 @@
 | `smurg computers` | 用你的帳號登入 smurg 的其他電腦：每一台是否在線上、能不能使用這台電腦、讓不讓這台電腦使用它、它的工作區和機器 id。能使用這台電腦的那一台，可以在這裡做你在網頁上能做的事（你登入網頁的瀏覽器也是其中一台）：啟動和關閉 session、在裡面打字、讀寫檔案、改設定。它們靠 relay 的登入找到彼此，不需要任何工作區 |
 | `smurg computers allow <COMPUTER>` | 讓你帳號的一台電腦（名稱或機器 id）使用這一台。`--own-computers` 是 `ask` 時需要，也用來解除封鎖。先把它的 id 和那台電腦上 `smurg status` 印出來的比對一下 |
 | `smurg computers block <COMPUTER>` | 不論設定為何，都不讓你帳號的某台電腦使用這一台；它在這裡開著的東西會立刻關閉 |
+| `smurg computers forget <COMPUTER>` | 把已經不在的電腦（smurg 被移除或重新設定過）從清單拿掉。在線上的和被封鎖的不能拿掉；它再次出現時會被當成新的電腦。0.11.1 起提供 |
 | `smurg inbox` | 收件匣：被擋下的 mail 和任務、寄給你的 mail、需要你處理的 session（太長的內文和任務說明會截短） |
 | `smurg inbox show <ITEM>` | 完整顯示一個項目 |
 | `smurg inbox answer <ITEM> allow\|always\|deny\|dismiss` | 回覆收件匣裡的一個項目：`allow`、`always`、`deny`（被擋下的 mail 和任務、機器加入）或 `dismiss` |

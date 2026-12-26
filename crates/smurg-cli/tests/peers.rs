@@ -6290,6 +6290,20 @@ async fn a_link_ends_when_the_other_computer_goes_and_opens_again_when_it_is_bac
     assert_eq!(e.code, ErrorCode::Unavailable);
     assert!(e.message.contains("b-box is not online"), "{}", e.message);
 
+    // It can be taken off the list while it is away, but not when it is blocked. It comes back as a new one.
+    a.api(ComputerBlockParams { machine: bm }).await.unwrap();
+    let e = a.api(ComputerForgetParams { machine: bm }).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::BadRequest, "{}", e.message);
+    a.api(ComputerAllowParams { machine: bm }).await.unwrap();
+    let left = a
+        .api(ComputerForgetParams { machine: bm })
+        .await
+        .unwrap()
+        .computers;
+    assert!(left.is_empty(), "{left:?}");
+    let e = a.api(ComputerForgetParams { machine: bm }).await.unwrap_err();
+    assert_eq!(e.code, ErrorCode::NotFound, "{}", e.message);
+
     b.restart().await;
     watch
         .event(30, |e| match e {
@@ -6308,6 +6322,8 @@ async fn a_link_ends_when_the_other_computer_goes_and_opens_again_when_it_is_bac
         .await;
     let st = v.call_via(bm, StatusParams {}, a.owner()).await.unwrap();
     assert_eq!(st.machine_id, bm);
+    let e = a.api(ComputerForgetParams { machine: bm }).await.unwrap_err();
+    assert!(e.message.contains("online"), "{}", e.message);
 
     // Logged out, A is in no room: B sees it go, and A says why it reaches nobody.
     a.api(LogoutParams {}).await.unwrap();

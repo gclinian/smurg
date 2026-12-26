@@ -100,7 +100,7 @@ export interface MockOptions {
    * own with this machine id and name, these workspaces (none by default), only its owner in the roster and no
    * sessions, mail or tasks yet.
    */
-  readonly computer?: { readonly id: MachineId; readonly name: string; readonly workspaces?: readonly WorkspaceInfo[] };
+  readonly computer?: { readonly id: MachineId; readonly name: string; readonly workspaces?: readonly WorkspaceInfo[]; readonly version?: string; readonly pid?: number; readonly log?: string };
   /**
    * This mock plays the hosted page's own core (`kind` is `web`): a browser, logged in at the relay. With `empty`
    * it is in no workspace yet and the account stays: the page's home, with the account's computers.
@@ -256,6 +256,7 @@ export class MockTransport extends BaseTransport {
     this.kind = options.web ? 'web' : 'mock';
     this.self = options.computer?.id ?? fx.M.ianLaptop;
     this.selfName = options.computer?.name ?? 'ian-laptop';
+    this.daemonVersion = options.computer?.version ?? this.daemonVersion;
     // dev:mock also shows a workspace whose roster file is damaged and a problem of the demo workspace.
     this.grantsDamaged = Boolean((options.damagedGrants ?? options.live) && !options.empty);
     const demo: WorkspaceInfo = this.grantsDamaged ? { ...fx.WORKSPACE, problems: [...fx.DEMO_PROBLEMS] } : { ...fx.WORKSPACE };
@@ -818,7 +819,7 @@ export class MockTransport extends BaseTransport {
         setTimeout(() => this.simulateRestart(this.options.live ? 1500 : 10), 0);
         return {};
       case 'status': {
-        const base = { version: this.daemonVersion, protocol: 8, machine_id: this.self, machine_name: this.selfName, account: this.account, workspaces: this.workspaces, pid: 4242, default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, problems: this.machineProblems() };
+        const base = { version: this.daemonVersion, protocol: 8, machine_id: this.self, machine_name: this.selfName, account: this.account, workspaces: this.workspaces, pid: this.options.computer?.pid ?? 4242, ...(this.options.computer?.log ? { log: this.options.computer.log } : {}), default_grant: { ...this.defaultGrant }, auto_register: this.autoRegister, approve_messages: this.approveMessages, problems: this.machineProblems() };
         // smurg 0.8.4 and 0.8.5 have no computers of one account (the fields' defaults are read then).
         if (this.options.api1) return { ...base, api: 1, own_computers: 'allow', computers_online: false };
         const agents = this.hasAgents() ? { agents: [...this.agentsFound()], ...(this.defaultAgent ? { default_agent: this.defaultAgent } : {}) } : {};
@@ -909,6 +910,16 @@ export class MockTransport extends BaseTransport {
         const computer = this.computers.get(String(params['machine']));
         if (!computer) throw new TransportError('not_found', `no computer ${String(params['machine'])} of your account has been seen here`);
         computer.view.access = op === 'computer.allow' ? 'allowed' : 'blocked';
+        this.emitComputers();
+        return { computers: this.computerViews() };
+      }
+      case 'computer.forget': {
+        const machine = String(params['machine']);
+        const computer = this.computers.get(machine);
+        if (!computer) throw new TransportError('not_found', `no computer ${machine} of your account is on the list`);
+        if (computer.view.online) throw new TransportError('bad_request', 'that computer is online: it would be on the list again at once');
+        if (computer.view.access === 'blocked') throw new TransportError('bad_request', 'that computer is blocked');
+        this.computers.delete(machine);
         this.emitComputers();
         return { computers: this.computerViews() };
       }

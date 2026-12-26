@@ -8,6 +8,7 @@ import type { CodeOffParams } from "./CodeOffParams";
 import type { CodeResult } from "./CodeResult";
 import type { ComputerAllowParams } from "./ComputerAllowParams";
 import type { ComputerBlockParams } from "./ComputerBlockParams";
+import type { ComputerForgetParams } from "./ComputerForgetParams";
 import type { ComputerLeaveParams } from "./ComputerLeaveParams";
 import type { ComputersResult } from "./ComputersResult";
 import type { DocAwarenessParams } from "./DocAwarenessParams";
@@ -142,6 +143,7 @@ export interface OpTypes {
   "settings.set": { params: SettingsSetParams; result: SettingsResult; auth: "owner" };
   "computer.allow": { params: ComputerAllowParams; result: ComputersResult; auth: "owner" };
   "computer.block": { params: ComputerBlockParams; result: ComputersResult; auth: "owner" };
+  "computer.forget": { params: ComputerForgetParams; result: ComputersResult; auth: "owner" };
   "computer.leave": { params: ComputerLeaveParams; result: Empty; auth: "owner" };
   "inbox.list": { params: InboxListParams; result: InboxListResult; auth: "owner" };
   "inbox.answer": { params: InboxAnswerParams; result: Empty; auth: "owner" };
