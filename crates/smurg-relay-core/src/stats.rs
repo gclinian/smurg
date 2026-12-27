@@ -71,6 +71,13 @@ pub enum Kind {
     Code,
     /// Somebody typed a code (or a workspace id) on the page and it named a workspace.
     Join,
+    /// Something happened to an account's plan ([`Event::detail`]). The account is
+    /// [`crate::plan::plan_id`] here, another hash than everywhere else.
+    Plan,
+    /// A mail about the plan was sent, or not (`client` is `failed` then).
+    Mail,
+    /// How many accounts are in the trial and pay, and how much ([`Event::totals`]).
+    PlanTotals,
 }
 
 impl Kind {
@@ -83,6 +90,9 @@ impl Kind {
             Kind::Workspace => "workspace",
             Kind::Code => "code",
             Kind::Join => "join",
+            Kind::Plan => "plan",
+            Kind::Mail => "mail",
+            Kind::PlanTotals => "plan_totals",
         }
     }
 }
@@ -96,7 +106,8 @@ pub struct Event {
     pub account: String,
     /// More about the kind: `google` / `dev` for a login; `own` (the room of the account's own
     /// computers), `owner` (a workspace the account created) or `member` (somebody else's) for a
-    /// connection; empty otherwise.
+    /// connection; what happened to a plan (`trial`, `paid`, `charge_failed`, …) or which mail it was;
+    /// empty otherwise.
     pub detail: &'static str,
     /// `computer` (a bearer token: the daemon or the command) or `browser` (the page's cookie).
     pub client: &'static str,
@@ -110,6 +121,8 @@ pub struct Event {
     pub version: String,
     /// The number of accounts this relay has seen, when the event learned it (a login does).
     pub accounts: Option<u64>,
+    /// For [`Kind::PlanTotals`]: accounts in the trial, accounts that pay, US cents a month.
+    pub totals: Option<(u64, u64, u64)>,
 }
 
 impl Event {
@@ -125,6 +138,7 @@ impl Event {
             machine: String::new(),
             version: String::new(),
             accounts: None,
+            totals: None,
         }
     }
 }

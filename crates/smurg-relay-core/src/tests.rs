@@ -1679,9 +1679,9 @@ fn a_google_login_and_a_computers_login_are_counted() {
 // The addresses of the people who log in (crate::contacts)
 
 use crate::contacts::{
-    Contact, ContactsConfig, MailService, contact_id, country_of, forget, gets_news, language_of, sync,
+    Contact, ContactsConfig, contact_id, country_of, forget, gets_news, language_of, sync,
 };
-use crate::platform::Storage;
+use crate::platform::{BoxFuture, JsonApi, Storage};
 
 const POLICY: &str = "https://smurg.test/privacy/";
 
@@ -1733,15 +1733,16 @@ impl FakeMail {
     }
 }
 
-impl MailService for FakeMail {
+impl JsonApi for FakeMail {
     fn request(
         &self,
         method: &'static str,
         path: String,
         body: Option<Value>,
-    ) -> impl Future<Output = Result<OutboundResponse, String>> + MaybeSend {
+        _once: Option<String>,
+    ) -> BoxFuture<'_, Result<OutboundResponse, String>> {
         let r = self.answer(method, &path, body);
-        async move { Ok(r) }
+        Box::pin(async move { Ok(r) })
     }
 }
 
@@ -1968,17 +1969,22 @@ fn a_forgotten_contact_is_deleted_everywhere_and_stays_away() {
     let ids = [id.clone()];
     let store = t.relay.storage();
     // not while the service cannot be asked
+    assert!(block_on(forget(store, None, &ids)).unwrap().problem.is_some());
+    *m.down.lock().unwrap() = Some(500);
     assert!(
-        block_on(forget::<_, FakeMail>(store, None, &ids))
+        block_on(forget(store, Some(&m as &dyn JsonApi), &ids))
             .unwrap()
             .problem
             .is_some()
     );
-    *m.down.lock().unwrap() = Some(500);
-    assert!(block_on(forget(store, Some(&m), &ids)).unwrap().problem.is_some());
     assert!(kept(&t, "1").is_some());
     *m.down.lock().unwrap() = None;
-    assert_eq!(block_on(forget(store, Some(&m), &ids)).unwrap().sent, 1);
+    assert_eq!(
+        block_on(forget(store, Some(&m as &dyn JsonApi), &ids))
+            .unwrap()
+            .sent,
+        1
+    );
     assert_eq!((kept(&t, "1"), m.person("a@example.com")), (None, None));
     assert_eq!(run(&t, &m).sent, 0);
 
@@ -2006,6 +2012,9 @@ mod plan {
     use crate::Access;
     use crate::plan::{PlanConfig, TRIAL_MS, plan_id};
     use smurg_proto::relay::{BYE_SHARING_STOPPED, Bytes32, member_hash};
+
+    /// What is paid for, and the mails about it.
+    mod pay;
 
     const DAY: u64 = 24 * 3600 * 1000;
 

@@ -50,6 +50,12 @@ fn pays(places: u32) -> Subscription {
         places,
         period_end: now() + 30 * 24 * 3_600_000,
         past_due_since: None,
+        period_start: now(),
+        amount: 2000,
+        cancelled: false,
+        next_places: None,
+        modified: 0,
+        checked: 0,
     }
 }
 

@@ -87,6 +87,8 @@ pub struct RelayConfig {
     pub contacts: Option<crate::contacts::ContactsConfig>,
     /// Charge for shared workspaces ([`crate::plan`]). `None`: everything is allowed.
     pub plan: Option<crate::plan::PlanConfig>,
+    /// Take payments for it ([`crate::billing`]). `None`: nobody can subscribe.
+    pub billing: Option<crate::billing::BillingConfig>,
 }
 
 impl fmt::Debug for RelayConfig {
@@ -101,6 +103,7 @@ impl fmt::Debug for RelayConfig {
             .field("web_origins", &self.web_origins)
             .field("contacts", &self.contacts)
             .field("plan", &self.plan)
+            .field("billing", &self.billing)
             .finish()
     }
 }
@@ -127,6 +130,7 @@ impl RelayConfig {
             web_origins: Vec::new(),
             contacts: None,
             plan: None,
+            billing: None,
         }
     }
 

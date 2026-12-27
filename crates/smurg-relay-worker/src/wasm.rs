@@ -6,10 +6,14 @@ use smurg_proto::SigningKey;
 use smurg_proto::ids::{UserId, WorkspaceId};
 use smurg_proto::relay::{Bytes32, Jwk};
 use smurg_relay_core::{
-    Access, Clock, ConnId, ContactsConfig, Effect, Frame, GoogleConfig, MailService, OidcClient,
-    OutboundRequest, OutboundResponse, PendingProof, PlanConfig, ProofOutcome, Random, Relay, RelayConfig,
-    Request as CoreRequest, Response as CoreResponse, Room, SocketState, Stats, Storage, StorageError,
-    contacts, plan, router::own_room_fits, stats::Event as StatEvent,
+    Access, BillingConfig, BoxFuture, Clock, ConnId, ContactsConfig, Effect, Frame, GoogleConfig, JsonApi,
+    OidcClient, OutboundRequest, OutboundResponse, PendingProof, PlanConfig, ProofOutcome, Random, Relay,
+    RelayConfig, Request as CoreRequest, Response as CoreResponse, Room, SocketState, Stats, Storage,
+    StorageError,
+    billing::Billing,
+    contacts, notices, plan,
+    router::own_room_fits,
+    stats::{Event as StatEvent, Kind as StatKind},
 };
 use std::time::Duration;
 use worker::{
@@ -24,9 +28,17 @@ const STATS: &str = "STATS";
 const OIDC_TIMEOUT: Duration = Duration::from_secs(10);
 /// The mailing service (docs/RELEASING.md, "Email"); `RESEND_API` names another origin (a local test).
 const RESEND: &str = "https://api.resend.com";
+/// The payment service (docs/RELEASING.md, "The plan"); `POLAR_API` names another origin (its sandbox).
+const POLAR: &str = "https://api.polar.sh";
 /// Contacts per run of the cron trigger: each takes up to four requests, and a Worker on the Free plan
 /// may make 50 per run.
 const CONTACTS_PER_RUN: u64 = 10;
+/// What one run may do about the plan: the requests to other services are part of the same 50.
+const PLAN_PER_RUN: notices::Most = notices::Most {
+    accounts: 150,
+    mails: 5,
+    questions: 4,
+};
 
 // -------------------------------------------------------------------------------------------------
 // Platform pieces
@@ -136,6 +148,7 @@ struct EngineStats(AnalyticsEngineDataset);
 
 impl Stats for EngineStats {
     fn record(&self, e: &StatEvent) {
+        let totals = e.totals.unwrap_or_default();
         let point = AnalyticsEngineDataPointBuilder::new()
             .indexes([e.account.as_str()])
             .add_blob(e.kind.name())
@@ -147,6 +160,9 @@ impl Stats for EngineStats {
             .add_blob(e.version.as_str())
             // Whole numbers far below 2^53: exact as a double.
             .add_double(e.accounts.unwrap_or(0) as f64)
+            .add_double(totals.0 as f64)
+            .add_double(totals.1 as f64)
+            .add_double(totals.2 as f64)
             .build();
         // Never a reason to fail the request.
         if let Err(err) = self.0.write_data_point(&point) {
@@ -184,18 +200,30 @@ impl OidcClient for FetchOidc {
     }
 }
 
-/// Resend's API with the relay's key.
-struct Resend {
+/// The API of another service with the relay's key: Resend, Polar.
+struct KeyedApi {
     origin: String,
     key: String,
 }
 
-impl MailService for Resend {
-    async fn request(
+impl KeyedApi {
+    /// The service whose key is the secret `key`; `None` without one.
+    fn of(env: &Env, key: &str, origin: &str, default: &str) -> Option<KeyedApi> {
+        let key = env_text(env, key).map(|k| k.trim().to_string())?;
+        (!key.is_empty()).then(|| KeyedApi {
+            origin: env_text(env, origin)
+                .filter(|o| !o.trim().is_empty())
+                .unwrap_or_else(|| default.to_string()),
+            key,
+        })
+    }
+
+    async fn send(
         &self,
         method: &'static str,
         path: String,
         body: Option<serde_json::Value>,
+        once: Option<String>,
     ) -> std::result::Result<OutboundResponse, String> {
         let text = |e: worker::Error| e.to_string();
         let headers = Headers::new();
@@ -204,6 +232,9 @@ impl MailService for Resend {
             .map_err(text)?;
         // Resend refuses requests that name no program.
         headers.set("user-agent", "smurg-relay").map_err(text)?;
+        if let Some(once) = once {
+            headers.set("idempotency-key", &once).map_err(text)?;
+        }
         let mut init = RequestInit::new();
         init.with_method(Method::from(method.to_string()));
         if let Some(b) = body {
@@ -224,6 +255,18 @@ impl MailService for Resend {
             status: res.status_code(),
             body,
         })
+    }
+}
+
+impl JsonApi for KeyedApi {
+    fn request(
+        &self,
+        method: &'static str,
+        path: String,
+        body: Option<serde_json::Value>,
+        once: Option<String>,
+    ) -> BoxFuture<'_, std::result::Result<OutboundResponse, String>> {
+        Box::pin(self.send(method, path, body, once))
     }
 }
 
@@ -268,6 +311,17 @@ fn config(env: &Env) -> Option<RelayConfig> {
                 .collect(),
         });
     c.plan = plan_config(env);
+    let text = |name: &str| {
+        env_text(env, name)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    if let (Some(product), Some(webhook_secret)) = (text("POLAR_PRODUCT_ID"), text("POLAR_WEBHOOK_SECRET")) {
+        c.billing = Some(BillingConfig {
+            product,
+            webhook_secret,
+        });
+    }
     Some(c)
 }
 
@@ -397,6 +451,10 @@ async fn fetch(mut req: Request, env: Env, _ctx: worker::Context) -> Result<Resp
         Ok(dataset) => relay.with_stats(Box::new(EngineStats(dataset))),
         Err(_) => relay,
     };
+    let relay = match KeyedApi::of(&env, "POLAR_ACCESS_TOKEN", "POLAR_API", POLAR) {
+        Some(polar) => relay.with_payments(Box::new(polar)),
+        None => relay,
+    };
     if !core_req.path.starts_with(smurg_proto::relay::paths::WS_PREFIX) {
         let r = relay.handle(&core_req).await;
         recheck_rooms(&env, &r.rooms).await;
@@ -439,36 +497,42 @@ async fn fetch(mut req: Request, env: Env, _ctx: worker::Context) -> Result<Resp
 // -------------------------------------------------------------------------------------------------
 // The cron trigger
 
-/// Hands the contacts that changed to the mailing service ([`contacts`]). Does nothing on a relay that
-/// keeps none; without `RESEND_API_KEY` they wait in the relay's storage. Logs counts and statuses only.
+/// Hands the contacts that changed to the mailing service ([`contacts`]), and looks after the plans
+/// ([`notices`]): the mails that are due, and the payments whose news did not come. Does nothing on a
+/// relay with neither. Logs counts and statuses only.
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
-    let Some(cfg) = config(&env).and_then(|c| c.contacts) else {
+    let Some(cfg) = config(&env) else {
         return;
     };
     let ns = match env.durable_object(CELLS) {
         Ok(ns) => ns,
         Err(e) => {
-            worker::console_error!("smurg relay: contacts: {e}");
+            worker::console_error!("smurg relay: scheduled: {e}");
             return;
         }
     };
     let storage = CellStorage { ns };
-    let mail = env_text(&env, "RESEND_API_KEY")
-        .map(|k| k.trim().to_string())
-        .filter(|k| !k.is_empty())
-        .map(|key| Resend {
-            origin: env_text(&env, "RESEND_API").unwrap_or_else(|| RESEND.to_string()),
-            key,
-        });
+    let mail = KeyedApi::of(&env, "RESEND_API_KEY", "RESEND_API", RESEND);
+    if let Some(contacts) = &cfg.contacts {
+        sync_contacts(&env, &storage, contacts, mail.as_ref()).await;
+    }
+    if cfg.plan.is_some() {
+        look_after_plans(&env, &storage, &cfg, mail.as_ref()).await;
+    }
+}
+
+/// Without `RESEND_API_KEY` the contacts wait in the relay's storage.
+async fn sync_contacts(env: &Env, storage: &CellStorage, cfg: &ContactsConfig, mail: Option<&KeyedApi>) {
+    let mail = mail.map(|m| m as &dyn JsonApi);
     let mut done = Vec::new();
     if !cfg.forget.is_empty() {
-        done.push(contacts::forget(&storage, mail.as_ref(), &cfg.forget).await);
+        done.push(contacts::forget(storage, mail, &cfg.forget).await);
     }
-    if let Some(mail) = &mail {
-        let segment = env_text(&env, "RESEND_NEWS_SEGMENT").filter(|s| !s.trim().is_empty());
+    if let Some(mail) = mail {
+        let segment = env_text(env, "RESEND_NEWS_SEGMENT").filter(|s| !s.trim().is_empty());
         let segment = segment.as_deref().map(str::trim);
-        done.push(contacts::sync(&storage, mail, segment, JsClock.now_ms(), CONTACTS_PER_RUN).await);
+        done.push(contacts::sync(storage, mail, segment, JsClock.now_ms(), CONTACTS_PER_RUN).await);
     }
     for r in done {
         match r {
@@ -477,6 +541,55 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
             Err(e) => worker::console_error!("smurg relay: contacts: {e}"),
         }
     }
+}
+
+/// Mails go out only with `MAIL_FROM`.
+async fn look_after_plans(env: &Env, storage: &CellStorage, cfg: &RelayConfig, mail: Option<&KeyedApi>) {
+    let Some(plan) = &cfg.plan else { return };
+    let text = |name: &str| env_text(env, name).filter(|v| !v.trim().is_empty());
+    let polar = KeyedApi::of(env, "POLAR_ACCESS_TOKEN", "POLAR_API", POLAR);
+    let billing = polar.as_ref().zip(cfg.billing.as_ref()).map(|(api, c)| Billing {
+        api,
+        product: &c.product,
+    });
+    let mailer = mail.zip(text("MAIL_FROM")).map(|(api, from)| notices::Mailer {
+        api,
+        from,
+        reply_to: text("MAIL_REPLY_TO"),
+    });
+    let page = cfg.web_origins.first().map_or("", String::as_str);
+    let now = JsClock.now_ms();
+    let done = notices::round(
+        storage,
+        plan,
+        billing.as_ref(),
+        mailer.as_ref(),
+        page,
+        now,
+        PLAN_PER_RUN,
+    )
+    .await;
+    let r = match done {
+        Ok(r) => r,
+        Err(e) => {
+            worker::console_error!("smurg relay: plans: {e}");
+            return;
+        }
+    };
+    if let Some(p) = &r.problem {
+        worker::console_error!("smurg relay: plans: {p}");
+    }
+    if let Ok(stats) = env.analytics_engine(STATS).map(EngineStats) {
+        for e in &r.events {
+            stats.record(e);
+        }
+        if let Some(t) = r.totals {
+            let mut e = StatEvent::new(StatKind::PlanTotals, String::new());
+            e.totals = Some((t.trial, t.paying, t.cents));
+            stats.record(&e);
+        }
+    }
+    recheck_rooms(env, &r.rooms).await;
 }
 
 // -------------------------------------------------------------------------------------------------

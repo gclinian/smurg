@@ -17,6 +17,8 @@
 //!   gets them.
 //! - [`plan`]: who may be in a workspace's room besides its owner, on a relay that charges for shared
 //!   workspaces.
+//! - [`billing`]: the payment service of such a relay.
+//! - [`notices`]: the mails about the plan.
 //! - [`stats`]: what the relay counts for the maintainer's statistics, and [`stats::Stats`], where a
 //!   shell keeps it.
 
@@ -25,10 +27,12 @@
 
 pub mod admission;
 pub mod auth;
+pub mod billing;
 pub mod contacts;
 pub mod device;
 pub mod http;
 pub mod memory;
+pub mod notices;
 pub mod oidc;
 mod pages;
 pub mod plan;
@@ -39,12 +43,13 @@ pub mod stats;
 
 pub use admission::{PendingProof, ProofOutcome, SocketState};
 pub use auth::{Account, GoogleConfig, RelayConfig};
-pub use contacts::{ContactsConfig, MailService};
+pub use billing::BillingConfig;
+pub use contacts::ContactsConfig;
 pub use http::{Request, Response};
 pub use plan::PlanConfig;
 pub use platform::{
-    Clock, MaybeSend, MaybeSync, NoOidc, OidcClient, OutboundRequest, OutboundResponse, Random, Storage,
-    StorageError,
+    BoxFuture, Clock, JsonApi, MaybeSend, MaybeSync, NoOidc, OidcClient, OutboundRequest, OutboundResponse,
+    Random, Storage, StorageError,
 };
 pub use room::{Access, Attachment, ConnId, Connected, Effect, Frame, Room};
 pub use router::{Admission, Relay};

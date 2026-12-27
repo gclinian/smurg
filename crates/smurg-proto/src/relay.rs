@@ -392,6 +392,21 @@ pub mod paths {
     pub const PLACE: &str = "/api/workspaces/place";
     /// `GET`: the account's plan ([`super::PlanResponse`]).
     pub const PLAN: &str = "/api/plan";
+    /// `POST`, only from a page of the web app, like all below: a page to pay on
+    /// ([`super::CheckoutRequest`]).
+    pub const PLAN_CHECKOUT: &str = "/api/plan/checkout";
+    /// `POST`: asks the payment service again and answers like [`PLAN`].
+    pub const PLAN_REFRESH: &str = "/api/plan/refresh";
+    /// `POST`: how many workspaces the subscription pays for ([`super::PlacesRequest`]).
+    pub const PLAN_PLACES: &str = "/api/plan/places";
+    /// `POST`: stop or go on sharing one workspace ([`super::SharingRequest`]).
+    pub const PLAN_SHARING: &str = "/api/plan/sharing";
+    /// `POST`: ends the subscription with its period, or takes that back ([`super::CancelRequest`]).
+    pub const PLAN_CANCEL: &str = "/api/plan/cancel";
+    /// `POST`: the payment service's page with the bills and the card ([`super::PageResponse`]).
+    pub const PLAN_PORTAL: &str = "/api/plan/portal";
+    /// `POST`: the payment service's word that something changed.
+    pub const POLAR_WEBHOOK: &str = "/api/polar/webhook";
     /// `POST` (bearer): get an identity token.
     pub const IDENTITY: &str = "/api/identity";
     /// `GET`: the relay's public keys.
@@ -611,6 +626,79 @@ pub struct PlanResponse {
     /// The shared workspaces, the oldest first.
     #[serde(default)]
     pub shared: Vec<SharedWorkspace>,
+    /// True when this relay takes payments.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_pay: bool,
+    /// The subscription, while there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<PlanSubscription>,
+}
+
+/// The subscription of a [`PlanResponse`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanSubscription {
+    /// How many workspaces it pays for.
+    pub places: u32,
+    /// How many from the next period on, when that is another number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_places: Option<u32>,
+    /// The price of a period in US cents, without a tax that comes on top.
+    pub amount: u32,
+    /// The start of the paid period.
+    pub period_start: u64,
+    /// Its end: the day of the next charge, or the last day of a cancelled one.
+    pub period_end: u64,
+    /// It ends with the period.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
+}
+
+/// What the plan costs, and what it has (US cents a month).
+pub mod price {
+    /// The subscription, with [`INCLUDED`] shared workspaces.
+    pub const BASE_CENTS: u32 = 2000;
+    /// Every shared workspace beyond.
+    pub const EXTRA_CENTS: u32 = 500;
+    /// The shared workspaces the subscription starts with.
+    pub const INCLUDED: u32 = 5;
+}
+
+/// The body of [`paths::PLAN_CHECKOUT`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckoutRequest {
+    /// How many shared workspaces; without it, as many as there are, but at least [`price::INCLUDED`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places: Option<u32>,
+}
+
+/// The body of [`paths::PLAN_PLACES`]. More are charged and there at once; fewer from the next period on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacesRequest {
+    /// How many shared workspaces altogether.
+    pub places: u32,
+}
+
+/// The body of [`paths::PLAN_SHARING`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingRequest {
+    /// The workspace.
+    pub workspace_id: WorkspaceId,
+    /// Whether the others may be in it.
+    pub on: bool,
+}
+
+/// The body of [`paths::PLAN_CANCEL`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelRequest {
+    /// True ends the subscription with its period; false takes that back.
+    pub cancel: bool,
+}
+
+/// A page to open: the answer of [`paths::PLAN_CHECKOUT`] and [`paths::PLAN_PORTAL`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageResponse {
+    /// Its address.
+    pub url: String,
 }
 
 /// A shared workspace of a [`PlanResponse`].
@@ -622,6 +710,12 @@ pub struct SharedWorkspace {
     pub since: u64,
     /// True when the others may be in its room now.
     pub sharing: bool,
+    /// How many other accounts are in it.
+    #[serde(default)]
+    pub people: u32,
+    /// The owner stopped sharing it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
 }
 
 /// How a relay with a plan knows an account of a workspace: a hash over both, so that it is another one

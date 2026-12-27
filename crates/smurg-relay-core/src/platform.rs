@@ -2,8 +2,32 @@
 //! exchange. The async methods return futures that are `Send` on native targets (so a tokio server can
 //! run them on any thread) and carry no `Send` bound on `wasm32` (where the Worker's futures are not).
 
+use serde_json::Value;
 use std::fmt;
 use std::future::Future;
+use std::pin::Pin;
+
+/// A boxed future that is `Send` on native targets only (a trait with it can be a `dyn`).
+#[cfg(not(target_arch = "wasm32"))]
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+/// A boxed future that is `Send` on native targets only (a trait with it can be a `dyn`).
+#[cfg(target_arch = "wasm32")]
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// The API of another service that speaks JSON (the mailing service, the payment service), as the shell
+/// reaches it with the service's key.
+pub trait JsonApi: MaybeSend + MaybeSync {
+    /// Sends one request: `path` is below the service's origin and already encoded. `once` is the name
+    /// of a request that must not be done twice (`Idempotency-Key`). `Err` when no answer came. A shell
+    /// never logs the request: it may hold a person's address.
+    fn request(
+        &self,
+        method: &'static str,
+        path: String,
+        body: Option<Value>,
+        once: Option<String>,
+    ) -> BoxFuture<'_, Result<OutboundResponse, String>>;
+}
 
 /// `Send` on native targets, nothing on `wasm32`.
 #[cfg(not(target_arch = "wasm32"))]
