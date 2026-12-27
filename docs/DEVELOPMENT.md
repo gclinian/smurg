@@ -269,6 +269,18 @@ which is a root dev dependency (`wrangler@4.176.0`).
    SMURG_RELAY_SMOKE_URL=http://127.0.0.1:8787 cargo test -p smurg-relay-dev --test smoke -- --ignored
    ```
 
+4. The relay with a plan (paid shared workspaces, off unless `PLAN_STARTS_AT` is set): start the Worker of step 2 with
+   `--var PLAN_STARTS_AT:2026-01-01T00:00:00Z --var PLAN_TRIAL_DAYS:0.00029` as well (a trial of 25 seconds), and run
+
+   ```sh
+   SMURG_RELAY_PLAN_URL=http://127.0.0.1:8787 cargo test -p smurg-cli --test peers -- --ignored a_running_relay
+   ```
+
+   The smoke test of step 3 fails at such a relay: its owner does not say who the members are, as an old smurg does not.
+   All the tests of `peers.rs` can run at a dev relay with a plan: `SMURG_TEST_PLAN=1 cargo test -p smurg-cli --test
+   peers`. One fails there, and should: in `hostile_peer_is_refused_and_others_are_unaffected` a machine that connected before
+   it was a member sends 7 MiB, and the relay closes it at 512 KiB.
+
 The statistics page runs with `pnpm exec wrangler dev --env dev --port 8799` in `apps/stats`: it pretends that
 Cloudflare Access let you in, keeps its history locally, and reads the **real** numbers of the account, because
 Analytics SQL has no local stand-in. So it needs `CLOUDFLARE_API_TOKEN` with `Account Analytics: Read`.

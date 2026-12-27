@@ -138,6 +138,19 @@ One time, on the maintainer's computer:
    Resend, and delete the secret again (while it is there, that account is not kept). A run logs an error with
    counts and HTTP statuses, never an address.
 
+6. The plan (**off; do not set it before everything it needs is there**). With `PLAN_STARTS_AT` (a date such as
+   `2027-02-09T00:00:00Z`) the relay charges for shared workspaces from that moment on
+   (`crates/smurg-relay-core/src/plan.rs`). Before that moment it shuts nobody out, but it already asks the owners'
+   computers for the members, so that it knows them on the day: the privacy policy has to say so **before the
+   variable is set**, also when the date is far off. An owner whose smurg is older than 0.11.2 cannot share from that moment on.
+   A value that is no date counts as no plan, and the log says so. Beside it:
+   - `PLAN_FREE_ACCOUNTS`, a secret: the accounts without a limit, as hashes (`plan_id` in `plan.rs`), with commas
+     between them;
+   - `PLAN_TRIAL_DAYS` (7) and `PLAN_GRACE_DAYS` (7): only to try it out; fractions are allowed.
+
+   To turn it off again, delete `PLAN_STARTS_AT` and deploy: the rooms start anew without it. Nobody can pay yet: there
+   is no code for the payment service.
+
 Every deploy (from the commit of the release, in `crates/smurg-relay-worker`, with step 2's `PATH`):
 
 ```sh

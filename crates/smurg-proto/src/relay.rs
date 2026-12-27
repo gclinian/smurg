@@ -20,6 +20,10 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+/// The header with the reason of a refused room socket: the client libraries drop the body of a refused
+/// upgrade.
+pub const REASON_HEADER: &str = "smurg-reason";
+
 // ---------------------------------------------------------------------------------------------------
 // Limits
 
@@ -62,6 +66,12 @@ pub const BYE_BAD_FRAME: u16 = 4005;
 pub const BYE_UNAUTHORIZED: u16 = 4006;
 /// `bye` code: the relay is shutting the room down.
 pub const BYE_GOING_AWAY: u16 = 4007;
+/// `bye` code: the workspace is not shared now. Its owner's plan allows no more, or its owner's smurg
+/// has not said who the members are (a relay with a plan only).
+pub const BYE_SHARING_STOPPED: u16 = 4008;
+/// `bye` code: the account is not a member. It may talk to the owner's machines for a short while, to
+/// join, and that is over (a relay with a plan only).
+pub const BYE_NOT_A_MEMBER: u16 = 4009;
 
 /// How long the relay waits for [`MachineMsg::Prove`] after sending [`RelayMsg::Challenge`], seconds.
 pub const ADMISSION_TIMEOUT_SECS: u64 = 10;
@@ -107,6 +117,10 @@ pub enum RelayMsg {
         owner_user: UserId,
         /// The other machines connected now.
         peers: Vec<PeerPresence>,
+        /// Sent to the owner's machines by a relay with a plan: the one that holds the workspace key
+        /// tells the relay who the members are ([`MembersReport`]), now and after every change.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        report_members: bool,
     },
     /// A machine connected.
     #[serde(rename = "peer.online")]
@@ -372,6 +386,12 @@ pub mod paths {
     pub const DEV_LOGIN: &str = "/api/dev/login";
     /// `POST` (bearer): claim a workspace id.
     pub const WORKSPACES: &str = "/api/workspaces";
+    /// `POST`: who the members of a workspace are ([`super::MembersReport`]).
+    pub const MEMBERS: &str = "/api/workspaces/members";
+    /// `POST`: a place for a workspace that is about to be shared ([`super::PlaceRequest`]).
+    pub const PLACE: &str = "/api/workspaces/place";
+    /// `GET`: the account's plan ([`super::PlanResponse`]).
+    pub const PLAN: &str = "/api/plan";
     /// `POST` (bearer): get an identity token.
     pub const IDENTITY: &str = "/api/identity";
     /// `GET`: the relay's public keys.
@@ -496,6 +516,124 @@ pub struct ClaimWorkspaceResponse {
     pub workspace_id: WorkspaceId,
     /// The claimant (the caller).
     pub owner_user: UserId,
+}
+
+/// The body of [`paths::MEMBERS`]: who the members of a workspace are, from the machine that signs its
+/// roster. It names nobody: each account is a hash ([`member_hash`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MembersReport {
+    /// The workspace.
+    pub workspace_id: WorkspaceId,
+    /// The version of the roster this comes from; the relay takes no older one.
+    pub version: u64,
+    /// The accounts, without the owner's, that have a machine in the roster.
+    pub members: Vec<String>,
+    /// The workspace was deleted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
+}
+
+/// The answer to a [`MembersReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MembersReportResponse {
+    /// True when other accounts may be in the workspace's room.
+    pub sharing: bool,
+}
+
+/// The body of [`paths::PLACE`]: the owner's machine asks before it lets the first other account in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaceRequest {
+    /// The workspace.
+    pub workspace_id: WorkspaceId,
+}
+
+/// The answer to a [`PlaceRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaceResponse {
+    /// True: the workspace may be shared, and its place is kept for a few minutes.
+    pub granted: bool,
+    /// Why not, one of the [`no_place`] words (new ones may come).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Why a workspace gets no place ([`PlaceResponse::reason`]).
+pub mod no_place {
+    /// The trial has its most shared workspaces.
+    pub const TRIAL_FULL: &str = "trial_full";
+    /// The trial is over and there is no subscription.
+    pub const TRIAL_OVER: &str = "trial_over";
+    /// Every place of the subscription is taken.
+    pub const PLAN_FULL: &str = "plan_full";
+    /// The subscription ended, or could not be charged for too long.
+    pub const UNPAID: &str = "unpaid";
+    /// The owner stopped sharing this workspace.
+    pub const STOPPED: &str = "stopped";
+}
+
+/// Where an account stands ([`PlanResponse::state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanState {
+    /// This relay has no plan: everything is allowed.
+    None,
+    /// The plan starts later: until then everything is allowed.
+    Later,
+    /// The account pays nothing and has no limit.
+    Free,
+    /// The account never shared a workspace: its trial starts when it does.
+    New,
+    /// In the trial.
+    Trial,
+    /// A subscription.
+    Paid,
+    /// A subscription whose last charge failed; sharing goes on for some days.
+    PastDue,
+    /// The trial or the subscription is over: nothing is shared.
+    Over,
+}
+
+/// The answer of [`paths::PLAN`]. Times are milliseconds since the epoch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanResponse {
+    /// Where the account stands.
+    pub state: PlanState,
+    /// When the plan starts (or started) on this relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<u64>,
+    /// When the present state ends by itself: the trial, the paid period, or the days after a failed
+    /// charge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
+    /// How many workspaces may be shared; absent without a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places: Option<u32>,
+    /// The shared workspaces, the oldest first.
+    #[serde(default)]
+    pub shared: Vec<SharedWorkspace>,
+}
+
+/// A shared workspace of a [`PlanResponse`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedWorkspace {
+    /// The workspace.
+    pub workspace_id: WorkspaceId,
+    /// Since when it is shared.
+    pub since: u64,
+    /// True when the others may be in its room now.
+    pub sharing: bool,
+}
+
+/// How a relay with a plan knows an account of a workspace: a hash over both, so that it is another one
+/// in every workspace.
+pub fn member_hash(workspace: &WorkspaceId, user: &UserId) -> String {
+    let h = crate::hash::blake2s(&[
+        b"smurg-member/1\0",
+        workspace.to_string().as_bytes(),
+        b"\0",
+        user.as_str().as_bytes(),
+    ]);
+    hex::encode(&h[..16])
 }
 
 /// Response of `GET /api/me`.
@@ -820,8 +958,11 @@ mod tests {
                 user: UserId::new("u2").unwrap(),
                 owner: false,
             }],
+            report_members: false,
         };
         let v: serde_json::Value = serde_json::from_str(&hello.to_json().unwrap()).unwrap();
+        // Only a relay with a plan says it: any other's word is what it always was.
+        assert_eq!(v.get("report_members"), None);
         assert_eq!(v["t"], "hello");
         assert_eq!(v["you"], "01010101010101010101010101010101");
         assert_eq!(v["peers"][0]["owner"], false);

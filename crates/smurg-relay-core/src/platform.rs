@@ -64,6 +64,14 @@ pub trait Storage: MaybeSync {
     /// Adds `by` to the number stored under `key` (0 when nothing, or no number, is stored there),
     /// atomically, and returns the new number. The entry never expires.
     fn add(&self, key: &str, by: u64) -> impl Future<Output = Result<u64, StorageError>> + MaybeSend;
+    /// Stores `value` under `key` only when what is stored there is still `old` (`None`: nothing),
+    /// atomically; true when stored. The entry never expires.
+    fn swap(
+        &self,
+        key: &str,
+        old: Option<String>,
+        value: String,
+    ) -> impl Future<Output = Result<bool, StorageError>> + MaybeSend;
 }
 
 /// The wall clock.

@@ -63,6 +63,19 @@ impl Daemon {
         let mut allowed = None;
         // The member whose grant `always` opened: their machines are told afterwards.
         let mut opened = None;
+        // Somebody new comes in only when the owner's plan has a place; else the question stays.
+        let new = p.answer == InboxAnswer::Allow
+            && self.state().workspaces.get(&ws).is_some_and(|w| {
+                w.inbox_index(&p.item)
+                    .and_then(|i| w.inbox.get(i))
+                    .is_some_and(|i| match &i.item {
+                        StoredKind::MachineJoin { user_id, .. } => crate::plan::comes_new(w, user_id),
+                        _ => false,
+                    })
+            });
+        if new {
+            self.ask_place(&ws).await?;
+        }
         let after = {
             let mut st = self.state();
             let w = st
@@ -188,7 +201,10 @@ impl Daemon {
                     self.notify_sender(&ws, &r, crate::mail::NOTICE_AGENT_EXITED);
                 }
             }
-            After::Join(item, allow) => self.answer_join(ws, item, allow)?,
+            After::Join(item, allow) => {
+                self.answer_join(ws, item, allow)?;
+                self.members_now(&ws).await;
+            }
         }
         Ok(())
     }

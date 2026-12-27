@@ -17,7 +17,7 @@
 //! ephemeral private key: shells store it only there and never log it (its `Debug` is redacted).
 
 use crate::platform::Random;
-use crate::room::{Attachment, ConnId, Effect, Frame};
+use crate::room::{Access, Attachment, ConnId, Effect, Frame};
 use crate::router::Admission;
 use serde::{Deserialize, Serialize};
 use smurg_proto::ids::{MachineId, UserId, WorkspaceId};
@@ -49,6 +49,9 @@ pub struct PendingProof {
     nonce: Bytes32,
     /// When the proof must have arrived, milliseconds since the epoch.
     pub deadline_ms: u64,
+    /// What the account may do in the room, for [`crate::Room::connect_as`].
+    #[serde(default)]
+    pub access: Access,
 }
 
 impl fmt::Debug for PendingProof {
@@ -66,7 +69,8 @@ impl fmt::Debug for PendingProof {
 /// What a frame did to a [`PendingProof`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProofOutcome {
-    /// The key is proven: the shell now calls [`crate::Room::connect`] with `user` and `machine`.
+    /// The key is proven: the shell now calls [`crate::Room::connect_as`] with `user`, `machine` and
+    /// [`PendingProof::access`].
     Proven {
         /// The account of the bearer.
         user: UserId,
@@ -125,6 +129,7 @@ impl PendingProof {
             admission.workspace,
             admission.account.user.clone(),
             admission.machine_key,
+            admission.access.clone(),
             random,
             now_ms,
         )
@@ -137,6 +142,7 @@ impl PendingProof {
         workspace: WorkspaceId,
         user: UserId,
         machine_key: [u8; 32],
+        access: Access,
         random: &dyn Random,
         now_ms: u64,
     ) -> Result<(PendingProof, Effect), String> {
@@ -154,6 +160,7 @@ impl PendingProof {
             relay_secret: Bytes32(secret),
             nonce: Bytes32(nonce),
             deadline_ms: now_ms.saturating_add(PROOF_TIMEOUT_MS),
+            access,
         };
         let challenge = p.challenge();
         Ok((p, challenge))

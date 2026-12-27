@@ -31,6 +31,9 @@ use tokio_tungstenite::tungstenite::Message;
 #[path = "peers_web/mod.rs"]
 mod web;
 
+#[path = "peers_plan/mod.rs"]
+mod plan;
+
 const SMURG: &str = env!("CARGO_BIN_EXE_smurg");
 const FAKE: &str = env!("CARGO_BIN_EXE_smurg-test-claude");
 
@@ -54,8 +57,17 @@ fn without_session_env(c: &mut std::process::Command) {
     c.env("SMURG_AGY_BIN", "smurg-test-no-such-agy");
 }
 
+/// The relay of these tests. With `SMURG_TEST_PLAN` set it charges for shared workspaces: nothing may
+/// be different for people who are in their trial.
+fn relay_config() -> DevRelayConfig {
+    DevRelayConfig {
+        plan: std::env::var_os("SMURG_TEST_PLAN").map(|_| smurg_relay_dev::PlanConfig::new(1)),
+        ..DevRelayConfig::default()
+    }
+}
+
 async fn relay() -> RelayHandle {
-    smurg_relay_dev::spawn(DevRelayConfig::default()).await.unwrap()
+    smurg_relay_dev::spawn(relay_config()).await.unwrap()
 }
 
 async fn wait_for(what: &str, secs: u64, mut f: impl FnMut() -> bool) {

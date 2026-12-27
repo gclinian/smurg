@@ -17,7 +17,9 @@ use crate::http::{
     set_cookie,
 };
 use crate::pages;
+use crate::plan::{self, Gate};
 use crate::platform::{Clock, OidcClient, OutboundRequest, Random, Storage, StorageError};
+use crate::room::Access;
 use crate::stats::{ACCOUNTS_KEY, Event, Kind, Stats, account_key, client_version, day_of, subject};
 use base64::Engine;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
@@ -31,9 +33,11 @@ use smurg_proto::relay::{
     Bytes32, CLOCK_LEEWAY_SECS, ClaimWorkspaceRequest, ClaimWorkspaceResponse, CodeCreateRequest,
     CodeCreateResponse, CodeLookupResponse, CodeRemoveRequest, DEVICE_CODE_TTL_SECS,
     DEVICE_POLL_INTERVAL_SECS, DevLoginRequest, DevicePollRequest, DevicePollResponse, DeviceStartResponse,
-    IdentityRequest, IdentityResponse, MAX_TOKEN_BYTES, MeResponse, OwnIdentityRequest,
-    SESSION_TOKEN_TTL_SECS, SessionTokenResponse, paths,
+    IdentityRequest, IdentityResponse, MAX_TOKEN_BYTES, MeResponse, MembersReport, MembersReportResponse,
+    OwnIdentityRequest, PlaceRequest, PlaceResponse, REASON_HEADER, SESSION_TOKEN_TTL_SECS,
+    SessionTokenResponse, paths,
 };
+use smurg_proto::roster::MAX_MEMBERS;
 use subtle::ConstantTimeEq;
 
 /// The path of the dev login form on `/device` (dev login only).
@@ -77,6 +81,14 @@ pub struct ClaimRecord {
     pub owner_user: UserId,
     /// Milliseconds.
     pub created_at: u64,
+    /// When the owner deleted the workspace. The id stays claimed, so that nobody else can take it, but
+    /// it no longer counts among the account's claims.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
+    /// It was deleted and is still in the account's count: that is taken back with the next word of its
+    /// owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub counted: bool,
 }
 
 /// The storage key of a workspace claim.
@@ -92,12 +104,14 @@ pub mod account_limits {
     /// Failed (wrong or missing) admission proofs per account and workspace per window; once reached,
     /// the account's room requests for that workspace are refused until the window ends.
     pub const FAILED_PROOFS_PER_ACCOUNT_WORKSPACE: u32 = 20;
-    /// Workspace ids one account may claim, ever.
+    /// Workspace ids one account may claim; a deleted workspace gives its claim back.
     pub const CLAIMS_PER_ACCOUNT: u32 = 50;
     /// Identity tokens one account may get per window.
     pub const IDENTITY_TOKENS_PER_ACCOUNT: u32 = 120;
     /// Workspace codes one account may make per window.
     pub const CODES_PER_ACCOUNT: u32 = 60;
+    /// Reports of members and requests for a place per account per window.
+    pub const REPORTS_PER_ACCOUNT: u32 = 600;
     /// Wrong workspace codes one account may type per window.
     pub const WRONG_WORKSPACE_CODES_PER_ACCOUNT: u32 = 20;
 }
@@ -157,6 +171,8 @@ pub struct Admission {
     pub owner_user: UserId,
     /// True for the room of the account's own computers (`GET /ws/own`).
     pub own: bool,
+    /// What the account may do in the room ([`crate::plan`]).
+    pub access: Access,
 }
 
 impl Admission {
@@ -600,6 +616,18 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             },
         };
         self.room_limits(&account.user, &ws).await?;
+        let access = if own || account.user == owner_user {
+            Access::default()
+        } else {
+            self.access_of(&account.user, &ws, &owner_user).await?
+        };
+        // A browser cannot read a refused upgrade: it gets its `bye` in the room.
+        let by_browser = bearer(req).is_none() && query_token.is_none();
+        if let Access::Refused { reason, .. } = &access
+            && !by_browser
+        {
+            return Err(Response::error(403, ErrorCode::Forbidden, reason).with_header(REASON_HEADER, reason));
+        }
         Ok(Admission {
             workspace: ws,
             machine,
@@ -607,7 +635,20 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             account,
             owner_user,
             own,
+            access,
         })
+    }
+
+    /// What `user`, who is not the owner, may do in a workspace's room.
+    async fn access_of(&self, user: &UserId, ws: &WorkspaceId, owner: &UserId) -> Result<Access, Response> {
+        let Some(cfg) = &self.config.plan else {
+            return Ok(Access::default());
+        };
+        let now = self.now_ms();
+        Gate::load(&self.storage, cfg, *ws, owner.clone(), now)
+            .await
+            .map(|g| g.access(user, now))
+            .map_err(|e| unavailable(&e))
     }
 
     /// Answers one HTTP request.
@@ -674,6 +715,18 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                 self.dev_form(req).await
             }
             paths::WORKSPACES => self.post(m).map(|()| self.claim(req))?.await,
+            paths::MEMBERS => self.post(m).map(|()| self.members(req))?.await,
+            paths::PLACE => self.post(m).map(|()| self.place(req))?.await,
+            paths::PLAN => match m {
+                "GET" => {
+                    let a = self.authenticate(req)?;
+                    plan::view(&self.storage, self.config.plan.as_ref(), &a.user, self.now_ms())
+                        .await
+                        .map(|v| Response::json(200, &v))
+                        .map_err(|e| unavailable(&e))
+                }
+                _ => Err(method_not_allowed()),
+            },
             paths::ME => match m {
                 "GET" => {
                     let a = self.authenticate(req)?;
@@ -1344,6 +1397,144 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
     // -------------------------------------------------------------------------------------------
     // Workspaces and identity
 
+    /// The account of a request about a workspace it must own, the claim, and the limit of such
+    /// requests.
+    async fn owner_of(&self, req: &Request, ws: &WorkspaceId) -> Result<(Account, ClaimRecord), Response> {
+        let account = self.authenticate(req)?;
+        let now = self.now_ms();
+        let k = limit_key("report", account.user.as_str());
+        let w: Option<Window> = self.get_json(&k).await?;
+        if let Some(w) = w.filter(|w| w.blocks(account_limits::REPORTS_PER_ACCOUNT, now)) {
+            return Err(too_many(&w, now, "too many reports; try later"));
+        }
+        let w = Window::take(w, now);
+        self.put_json(&k, &w, Some(w.end)).await?;
+        let claim: ClaimRecord = self
+            .get_json(&claim_key(ws))
+            .await?
+            .ok_or_else(|| Response::error(404, ErrorCode::NoWorkspace, "the workspace is not claimed"))?;
+        if claim.owner_user != account.user {
+            return Err(Response::error(
+                403,
+                ErrorCode::Forbidden,
+                "only the workspace's owner does this",
+            ));
+        }
+        Ok((account, claim))
+    }
+
+    /// `POST /api/workspaces/members`: who the members of a workspace are, or that it was deleted.
+    async fn members(&self, req: &Request) -> Result<Response, Response> {
+        let rep: MembersReport = json_body(req)?;
+        let plain = |m: &String| m.len() == 32 && m.bytes().all(|b| b.is_ascii_hexdigit());
+        if rep.members.len() > MAX_MEMBERS || !rep.members.iter().all(plain) {
+            return Err(Response::error(400, ErrorCode::BadRequest, "bad list of members"));
+        }
+        let (account, claim) = self.owner_of(req, &rep.workspace_id).await?;
+        if rep.ended {
+            if claim.ended_at.is_none() || claim.counted {
+                self.give_back(&account.user, &rep.workspace_id).await?;
+            }
+            if self.config.plan.is_none() {
+                plan::forget(&self.storage, &account.user, &rep.workspace_id)
+                    .await
+                    .map_err(|e| unavailable(&e))?;
+            }
+        }
+        // A relay without a plan keeps no list.
+        let Some(cfg) = &self.config.plan else {
+            return Ok(Response::json(
+                200,
+                &MembersReportResponse { sharing: !rep.ended },
+            ));
+        };
+        let done = plan::report(
+            &self.storage,
+            cfg,
+            &account.user,
+            claim.created_at,
+            &rep,
+            self.now_ms(),
+        )
+        .await
+        .map_err(|e| unavailable(&e))?
+        .ok_or_else(|| {
+            Response::error(
+                409,
+                ErrorCode::StaleRoster,
+                "the relay has a newer list of this workspace's members",
+            )
+        })?;
+        let mut r = Response::json(
+            200,
+            &MembersReportResponse {
+                sharing: done.sharing,
+            },
+        );
+        r.rooms = done.rooms;
+        Ok(r)
+    }
+
+    /// The owner deleted a workspace: its claim no longer counts. The claim says so first and says when
+    /// the count is right, so that a request that fails between the two is made good by the next one.
+    async fn give_back(&self, user: &UserId, ws: &WorkspaceId) -> Result<(), Response> {
+        let key = claim_key(ws);
+        let broken = || Response::error(500, ErrorCode::Internal, "cannot read or write a claim");
+        let Some(raw) = self.storage.get(&key).await.map_err(|e| unavailable(&e))? else {
+            return Ok(());
+        };
+        let mut claim: ClaimRecord = serde_json::from_str(&raw).map_err(|_| broken())?;
+        let mut stored = raw;
+        if claim.ended_at.is_none() {
+            claim.ended_at = Some(self.now_ms());
+            claim.counted = true;
+            let v = serde_json::to_string(&claim).map_err(|_| broken())?;
+            let first = self.storage.swap(&key, Some(stored), v.clone()).await;
+            if !first.map_err(|e| unavailable(&e))? {
+                return Ok(()); // another request does it
+            }
+            stored = v;
+        }
+        if !claim.counted {
+            return Ok(());
+        }
+        let k = limit_key("claims", user.as_str());
+        let c: ClaimCount = self.get_json(&k).await?.unwrap_or_default();
+        let next = ClaimCount {
+            count: c.count.saturating_sub(1),
+        };
+        self.put_json(&k, &next, None).await?;
+        claim.counted = false;
+        let v = serde_json::to_string(&claim).map_err(|_| broken())?;
+        let done = self.storage.swap(&key, Some(stored), v).await;
+        done.map(|_| ()).map_err(|e| unavailable(&e))
+    }
+
+    /// `POST /api/workspaces/place`: the owner's machine is about to let the first other account in.
+    async fn place(&self, req: &Request) -> Result<Response, Response> {
+        let body: PlaceRequest = json_body(req)?;
+        let (account, _) = self.owner_of(req, &body.workspace_id).await?;
+        let r = match &self.config.plan {
+            None => Ok(()),
+            Some(cfg) => plan::reserve(
+                &self.storage,
+                cfg,
+                &account.user,
+                &body.workspace_id,
+                self.now_ms(),
+            )
+            .await
+            .map_err(|e| unavailable(&e))?,
+        };
+        Ok(Response::json(
+            200,
+            &PlaceResponse {
+                granted: r.is_ok(),
+                reason: r.err().map(str::to_string),
+            },
+        ))
+    }
+
     async fn claim(&self, req: &Request) -> Result<Response, Response> {
         let account = self.authenticate(req)?;
         let body: ClaimWorkspaceRequest = json_body(req)?;
@@ -1386,6 +1577,8 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         let rec = ClaimRecord {
             owner_user: account.user.clone(),
             created_at: self.now_ms(),
+            ended_at: None,
+            counted: false,
         };
         let v = serde_json::to_string(&rec)
             .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot encode a record"))?;

@@ -10,7 +10,7 @@ use crate::error::{ApiError, ApiResult};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use smurg_proto::ErrorCode;
-use smurg_proto::relay::{HttpError, MAX_FRAME_BYTES};
+use smurg_proto::relay::{HttpError, MAX_FRAME_BYTES, REASON_HEADER};
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
@@ -389,7 +389,11 @@ pub async fn ws_connect(o: &Origin, path: &str, bearer: &str) -> Result<RoomSock
             let body = resp.body().clone().unwrap_or_default();
             let (code, message) = match serde_json::from_slice::<HttpError>(&body) {
                 Ok(e) => (Some(e.error), e.message),
-                Err(_) => (None, format!("HTTP {status}")),
+                Err(_) => {
+                    let reason = resp.headers().get(REASON_HEADER).and_then(|v| v.to_str().ok());
+                    let text = reason.map_or_else(|| format!("HTTP {status}"), crate::peers::clip);
+                    (None, text)
+                }
             };
             Err(WsError::Refused {
                 status,

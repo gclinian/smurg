@@ -13,14 +13,65 @@ use crate::admission::SocketState;
 use serde::{Deserialize, Serialize};
 use smurg_proto::ids::{MachineId, UserId};
 use smurg_proto::relay::{
-    BYE_ACCOUNT_FULL, BYE_BAD_FRAME, BYE_REPLACED, BYE_ROOM_FULL, MAX_FRAME_BYTES, MAX_MACHINES_PER_ACCOUNT,
-    MAX_MACHINES_PER_ROOM, MachineMsg, PeerPresence, RelayMsg, decode_frame, rewrite_frame,
+    BYE_ACCOUNT_FULL, BYE_BAD_FRAME, BYE_NOT_A_MEMBER, BYE_REPLACED, BYE_ROOM_FULL, MAX_FRAME_BYTES,
+    MAX_MACHINES_PER_ACCOUNT, MAX_MACHINES_PER_ROOM, MachineMsg, PeerPresence, RelayMsg, decode_frame,
+    rewrite_frame,
 };
 use std::collections::BTreeMap;
 
 /// The shell's handle of one socket. The shell chooses it (a counter, or a random number stored in the
 /// socket's attachment) and must never reuse a value while the room may still know it.
 pub type ConnId = u64;
+
+/// What an account may do in a workspace's room. A relay without a plan ([`crate::plan`]) knows only the
+/// default: in the room, for as long as the socket lives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "a", rename_all = "snake_case")]
+pub enum Access {
+    /// In the room. At `until` (milliseconds) the shell asks again.
+    Member {
+        /// When to ask again; `None`: never.
+        #[serde(default)]
+        until: Option<u64>,
+    },
+    /// No member yet: it sees the owner's machines and nobody else, and only they see it, so that it
+    /// can ask to join.
+    Joining {
+        /// When this is over, milliseconds.
+        until: u64,
+        /// The bytes it may still exchange, both ways together.
+        left: u32,
+    },
+    /// Not let in: `bye`, as soon as it proved its key. (A browser cannot read why a request was
+    /// refused, so its page is told on the socket.)
+    Refused {
+        /// The `bye` code.
+        code: u16,
+        /// The reason, for people.
+        reason: String,
+    },
+}
+
+impl Default for Access {
+    fn default() -> Self {
+        Access::Member { until: None }
+    }
+}
+
+impl Access {
+    /// When the shell asks again.
+    pub fn until(&self) -> Option<u64> {
+        match self {
+            Access::Member { until } => *until,
+            Access::Joining { until, .. } => Some(*until),
+            Access::Refused { .. } => None,
+        }
+    }
+
+    fn joining(&self) -> bool {
+        matches!(self, Access::Joining { .. })
+    }
+}
 
 /// What the room keeps about one accepted connection. Small and serializable: a Durable Object stores
 /// it as the socket's attachment and hands it back to [`Room::from_connections`] after hibernation.
@@ -34,9 +85,18 @@ pub struct Attachment {
     pub machine: MachineId,
     /// True when `user` is the account that claimed the workspace.
     pub owner: bool,
+    /// What it may do (missing in attachments written before there was a plan).
+    #[serde(default)]
+    pub access: Access,
 }
 
 impl Attachment {
+    /// Whether the two may know of each other and exchange frames: an account that is joining only with
+    /// the owner's machines.
+    fn sees(&self, other: &Attachment) -> bool {
+        !(self.access.joining() || other.access.joining()) || self.owner || other.owner
+    }
+
     fn presence(&self) -> PeerPresence {
         PeerPresence {
             machine: self.machine,
@@ -74,7 +134,14 @@ pub enum Effect {
         /// The reason (short, ASCII).
         reason: String,
     },
+    /// The attachment of a socket changed: a shell that keeps it with the socket writes it again.
+    Store(Attachment),
 }
+
+/// The most sockets of accounts that are joining, in one room and of one account. They do not count as
+/// machines of the room, so nobody fills it from outside.
+const MAX_JOINING: usize = 32;
+const MAX_JOINING_PER_ACCOUNT: usize = 4;
 
 /// The result of [`Room::connect`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +160,7 @@ pub struct Room {
     owner_user: UserId,
     conns: BTreeMap<ConnId, Attachment>,
     by_machine: BTreeMap<MachineId, ConnId>,
+    report_members: bool,
 }
 
 fn text(conn: ConnId, msg: &RelayMsg) -> Effect {
@@ -128,7 +196,15 @@ impl Room {
             owner_user,
             conns: BTreeMap::new(),
             by_machine: BTreeMap::new(),
+            report_members: false,
         }
+    }
+
+    /// The same room, asking the owner's machines who the members are (a relay with a plan).
+    #[must_use]
+    pub fn asking_for_members(mut self, ask: bool) -> Self {
+        self.report_members = ask;
+        self
     }
 
     /// Rebuilds a room from the attachments of its open sockets (after a Durable Object woke from
@@ -200,12 +276,45 @@ impl Room {
         self.conns.get(&conn)
     }
 
-    fn broadcast_except(&self, except: &[ConnId], msg: &RelayMsg, out: &mut Vec<Effect>) {
-        for c in self.conns.keys() {
-            if !except.contains(c) {
+    /// Sends `msg` about `who` to every other machine that may know of it.
+    fn tell_about(&self, who: &Attachment, msg: &RelayMsg, out: &mut Vec<Effect>) {
+        for (c, a) in &self.conns {
+            if *c != who.conn && a.sees(who) {
                 out.push(text(*c, msg));
             }
         }
+    }
+
+    /// The sockets whose time is over at `now_ms`: the shell asks again what they may do and calls
+    /// [`Room::set_access`].
+    pub fn due(&self, now_ms: u64) -> Vec<Attachment> {
+        self.conns
+            .values()
+            .filter(|a| a.access.until().is_some_and(|t| now_ms >= t))
+            .cloned()
+            .collect()
+    }
+
+    /// When the next socket is [`Room::due`].
+    pub fn next_due(&self) -> Option<u64> {
+        self.conns.values().filter_map(|a| a.access.until()).min()
+    }
+
+    /// What a socket may do from now on. [`Access::Refused`] closes it.
+    pub fn set_access(&mut self, conn: ConnId, access: Access) -> Vec<Effect> {
+        let Some(a) = self.conns.get_mut(&conn) else {
+            return Vec::new();
+        };
+        if let Access::Refused { code, reason } = access {
+            let mut effects = bye(conn, code, &reason).to_vec();
+            effects.extend(self.disconnect(conn));
+            return effects;
+        }
+        if a.access == access {
+            return Vec::new();
+        }
+        a.access = access;
+        vec![Effect::Store(a.clone())]
     }
 
     /// A new socket for `machine` under `user`. The shell calls this only after the socket proved
@@ -223,6 +332,17 @@ impl Room {
     /// not full until eight such accounts cooperate. Connection attempts and failed proofs are rate
     /// limited per account and workspace ([`crate::Relay::admit`]).
     pub fn connect(&mut self, conn: ConnId, user: UserId, machine: MachineId) -> Connected {
+        self.connect_as(conn, user, machine, Access::default())
+    }
+
+    /// [`Room::connect`] for an account that may do only what `access` says.
+    pub fn connect_as(
+        &mut self,
+        conn: ConnId,
+        user: UserId,
+        machine: MachineId,
+        access: Access,
+    ) -> Connected {
         let refused = |code, reason: &str| Connected {
             accepted: None,
             effects: bye(conn, code, reason).to_vec(),
@@ -236,36 +356,52 @@ impl Room {
             .get(&machine)
             .and_then(|c| self.conns.get(c))
             .map(|old| old.conn);
-        let others = self.conns.len() - usize::from(replaced.is_some());
-        if others >= MAX_MACHINES_PER_ROOM {
+        if let Access::Refused { code, reason } = &access {
+            return refused(*code, reason);
+        }
+        let joining = access.joining();
+        let (room_max, account_max) = if joining {
+            (MAX_JOINING, MAX_JOINING_PER_ACCOUNT)
+        } else {
+            (MAX_MACHINES_PER_ROOM, MAX_MACHINES_PER_ACCOUNT)
+        };
+        let alike = || {
+            self.conns
+                .values()
+                .filter(|a| a.access.joining() == joining && Some(a.conn) != replaced)
+        };
+        if alike().count() >= room_max {
             return refused(BYE_ROOM_FULL, "room is full");
         }
-        let same_account = self
-            .conns
-            .values()
-            .filter(|a| a.user == user && Some(a.conn) != replaced)
-            .count();
-        if same_account >= MAX_MACHINES_PER_ACCOUNT {
+        if alike().filter(|a| a.user == user).count() >= account_max {
             return refused(BYE_ACCOUNT_FULL, "too many machines of this account");
         }
 
         let mut effects = Vec::new();
         if let Some(old) = replaced {
             effects.extend(bye(old, BYE_REPLACED, "replaced by a newer connection"));
-            self.conns.remove(&old);
             self.by_machine.remove(&machine);
-            self.broadcast_except(&[], &RelayMsg::PeerOffline { machine }, &mut effects);
+            if let Some(gone) = self.conns.remove(&old) {
+                self.tell_about(&gone, &RelayMsg::PeerOffline { machine }, &mut effects);
+            }
         }
         let a = Attachment {
             conn,
             owner: user == self.owner_user,
             user,
             machine,
+            access,
         };
         let hello = RelayMsg::Hello {
             you: machine,
             owner_user: self.owner_user.clone(),
-            peers: self.conns.values().map(Attachment::presence).collect(),
+            peers: self
+                .conns
+                .values()
+                .filter(|p| p.sees(&a))
+                .map(Attachment::presence)
+                .collect(),
+            report_members: self.report_members && a.owner,
         };
         effects.push(text(conn, &hello));
         let online = RelayMsg::PeerOnline {
@@ -273,7 +409,7 @@ impl Room {
             user: a.user.clone(),
             owner: a.owner,
         };
-        self.broadcast_except(&[], &online, &mut effects);
+        self.tell_about(&a, &online, &mut effects);
         self.conns.insert(conn, a.clone());
         self.by_machine.insert(machine, conn);
         Connected {
@@ -290,7 +426,7 @@ impl Room {
             if self.by_machine.get(&a.machine) == Some(&conn) {
                 self.by_machine.remove(&a.machine);
             }
-            self.broadcast_except(&[], &RelayMsg::PeerOffline { machine: a.machine }, &mut effects);
+            self.tell_about(&a, &RelayMsg::PeerOffline { machine: a.machine }, &mut effects);
         }
         effects
     }
@@ -300,23 +436,57 @@ impl Room {
     /// connected the sender gets `unreachable`. A frame that is too short or larger than
     /// [`MAX_FRAME_BYTES`] closes the sender with `bye 4005`. Frames from unknown sockets are ignored.
     pub fn binary(&mut self, conn: ConnId, mut frame: Vec<u8>) -> Vec<Effect> {
-        let Some(src) = self.conns.get(&conn).map(|a| a.machine) else {
+        let Some(from) = self.conns.get(&conn) else {
             return Vec::new();
         };
+        let src = from.machine;
         let dest = match decode_frame(&frame) {
             Ok((dest, _)) => dest,
             Err(_) => return self.drop_bad(conn, "malformed or oversized binary frame"),
         };
-        let Some(to) = self.by_machine.get(&dest).copied() else {
+        let to = self
+            .by_machine
+            .get(&dest)
+            .and_then(|c| self.conns.get(c))
+            .filter(|a| a.sees(from))
+            .map(|a| a.conn);
+        let Some(to) = to else {
             return vec![text(conn, &RelayMsg::Unreachable { machine: dest })];
         };
         if rewrite_frame(&mut frame, &src).is_err() {
             return self.drop_bad(conn, "malformed binary frame");
         }
-        vec![Effect::Send {
-            conn: to,
-            frame: Frame::Binary(frame),
-        }]
+        let mut effects = self.spend(&[conn, to], frame.len());
+        if self.conns.contains_key(&conn) && self.conns.contains_key(&to) {
+            effects.push(Effect::Send {
+                conn: to,
+                frame: Frame::Binary(frame),
+            });
+        }
+        effects
+    }
+
+    /// Takes `bytes` from what the accounts that are joining may still exchange; whoever has not that
+    /// much left is closed.
+    fn spend(&mut self, conns: &[ConnId], bytes: usize) -> Vec<Effect> {
+        let bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
+        let mut effects = Vec::new();
+        for c in conns {
+            let Some(Access::Joining { until, left }) = self.conns.get(c).map(|a| a.access.clone()) else {
+                continue;
+            };
+            effects.extend(self.set_access(
+                *c,
+                match left.checked_sub(bytes) {
+                    Some(left) => Access::Joining { until, left },
+                    None => Access::Refused {
+                        code: BYE_NOT_A_MEMBER,
+                        reason: "too much for an account that is no member yet".into(),
+                    },
+                },
+            ));
+        }
+        effects
     }
 
     /// A text frame from a socket: a [`MachineMsg`]. `ping` gets `pong`, a repeated `prove` is ignored;
@@ -409,7 +579,8 @@ mod tests {
             vec![RelayMsg::Hello {
                 you: m(1),
                 owner_user: u("owner"),
-                peers: vec![]
+                peers: vec![],
+                report_members: false
             }]
         );
         let c2 = r.connect(2, u("bob"), m(2));
@@ -423,7 +594,8 @@ mod tests {
                     machine: m(1),
                     user: u("owner"),
                     owner: true
-                }]
+                }],
+                report_members: false
             }]
         );
         assert_eq!(
@@ -581,12 +753,14 @@ mod tests {
                     user: u("bob"),
                     machine: m(3),
                     owner: true,
+                    access: Access::default(),
                 },
                 Attachment {
                     conn: 2,
                     user: u("bob"),
                     machine: m(3),
                     owner: true,
+                    access: Access::default(),
                 },
             ],
         );
@@ -639,5 +813,110 @@ mod tests {
         let e = r.close_all(smurg_proto::relay::BYE_GOING_AWAY, "shutdown");
         assert_eq!(closes(&e).len(), 2);
         assert!(r.is_empty());
+    }
+
+    fn joining(until: u64, left: u32) -> Access {
+        Access::Joining { until, left }
+    }
+
+    #[test]
+    fn whoever_joins_sees_only_the_owner() {
+        let mut r = Room::new(u("owner")).asking_for_members(true);
+        let c = r.connect(1, u("owner"), m(1));
+        assert!(matches!(
+            msgs(&c.effects, 1)[0],
+            RelayMsg::Hello {
+                report_members: true,
+                ..
+            }
+        ));
+        r.connect(2, u("bob"), m(2));
+        let c = r.connect_as(3, u("eve"), m(3), joining(500, 100));
+        let hello = &msgs(&c.effects, 3)[0];
+        let RelayMsg::Hello {
+            peers,
+            report_members,
+            ..
+        } = hello
+        else {
+            panic!("{hello:?}")
+        };
+        assert_eq!(peers.iter().map(|p| p.machine).collect::<Vec<_>>(), vec![m(1)]);
+        assert!(!report_members);
+        assert_eq!(msgs(&c.effects, 1).len(), 1);
+        assert!(msgs(&c.effects, 2).is_empty());
+        // two that join do not see each other either
+        let c = r.connect_as(4, u("dan"), m(4), joining(900, 100));
+        assert!(msgs(&c.effects, 3).is_empty());
+        // frames: to the owner and back, to nobody else and from nobody else
+        let unreachable = |e: &[Effect], c, x| msgs(e, c) == vec![RelayMsg::Unreachable { machine: m(x) }];
+        let to = |x: u8| encode_frame(&m(x), b"hi").unwrap();
+        assert!(unreachable(&r.binary(3, to(2)), 3, 2));
+        assert!(unreachable(&r.binary(3, to(4)), 3, 4));
+        assert!(unreachable(&r.binary(2, to(3)), 2, 3));
+        // 16 bytes of id and 2 of text, counted both ways
+        let e = r.binary(3, to(1));
+        assert!(matches!(&e[0], Effect::Store(a) if a.access == joining(500, 82)));
+        assert!(matches!(&e[1], Effect::Send { conn: 1, .. }));
+        let e = r.binary(1, to(3));
+        assert!(matches!(&e[1], Effect::Send { conn: 3, .. }));
+        // too much: closed, and only the owner hears of it
+        let e = r.binary(3, encode_frame(&m(1), &[0; 90]).unwrap());
+        assert_eq!(closes(&e), vec![(3, BYE_NOT_A_MEMBER)]);
+        assert!(!e.iter().any(|x| matches!(
+            x,
+            Effect::Send {
+                frame: Frame::Binary(_),
+                ..
+            }
+        )));
+        assert_eq!((msgs(&e, 1).len(), msgs(&e, 2).len()), (1, 0));
+        // the times
+        assert_eq!(r.next_due(), Some(900));
+        assert!(r.due(899).is_empty());
+        assert_eq!(r.due(900).len(), 1);
+    }
+
+    #[test]
+    fn whoever_joins_does_not_fill_the_room() {
+        let mut r = Room::new(u("owner"));
+        r.connect(1, u("owner"), m(1));
+        let mut conn = 100;
+        for who in 0..20u8 {
+            for k in 0..5u8 {
+                conn += 1;
+                let mut id = [who; 16];
+                id[0] = k;
+                id[1] = 99;
+                r.connect_as(
+                    conn,
+                    u(&format!("x{who}")),
+                    MachineId::from_bytes(id),
+                    joining(9, 9),
+                );
+            }
+        }
+        assert_eq!(r.len(), 1 + MAX_JOINING);
+        assert!(r.connect(2, u("bob"), m(2)).accepted.is_some());
+    }
+
+    #[test]
+    fn refused_or_stopped() {
+        let mut r = Room::new(u("owner"));
+        r.connect(1, u("owner"), m(1));
+        let no = || Access::Refused {
+            code: BYE_NOT_A_MEMBER,
+            reason: "no".into(),
+        };
+        let c = r.connect_as(2, u("bob"), m(2), no());
+        assert!(c.accepted.is_none());
+        assert_eq!(closes(&c.effects), vec![(2, BYE_NOT_A_MEMBER)]);
+        r.connect_as(3, u("bob"), m(2), Access::Member { until: Some(5) });
+        let e = r.set_access(3, Access::Member { until: Some(9) });
+        assert!(matches!(&e[..], [Effect::Store(_)]));
+        let e = r.set_access(3, no());
+        assert_eq!(closes(&e), vec![(3, BYE_NOT_A_MEMBER)]);
+        assert_eq!(msgs(&e, 1), vec![RelayMsg::PeerOffline { machine: m(2) }]);
+        assert_eq!(r.len(), 1);
     }
 }

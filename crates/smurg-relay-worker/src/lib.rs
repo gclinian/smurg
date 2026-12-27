@@ -47,6 +47,10 @@ pub mod internal {
     pub const OWNER_USER: &str = "x-smurg-owner-user";
     /// `"1"` for the room of one account's own computers; absent for a workspace's room.
     pub const OWN: &str = "x-smurg-own";
+    /// What the account may do in the room (`smurg_relay_core::Access` as JSON).
+    pub const ACCESS: &str = "x-smurg-access";
+    /// The path of a request that only asks the room to look again at what its sockets may do.
+    pub const RECHECK: &str = "/recheck";
 }
 
 /// The name of a room's Durable Object: the workspace id for a workspace's room, `own:<id>` for the
@@ -82,6 +86,13 @@ pub enum CellOp {
     },
     /// Delete the value.
     Delete,
+    /// Store the value only when what is stored is still `old`. Never expires.
+    Swap {
+        /// What the caller read (`None`: nothing).
+        old: Option<String>,
+        /// The value.
+        value: String,
+    },
     /// Add to the number stored (0 when none); the answer's value is the new number. Never expires.
     Add {
         /// How much.
@@ -95,7 +106,7 @@ pub struct CellReply {
     /// The value (`get`), or the new number (`add`).
     #[serde(default)]
     pub value: Option<String>,
-    /// Whether it was stored (`put_if_absent`).
+    /// Whether it was stored (`put_if_absent`, `swap`).
     #[serde(default)]
     pub stored: bool,
 }
@@ -129,6 +140,10 @@ pub struct SocketAttachment {
     /// were such rooms: a workspace's room).
     #[serde(default)]
     pub own: bool,
+    /// The workspace (missing in attachments written before there was a plan, whose sockets are never
+    /// asked about again).
+    #[serde(default)]
+    pub workspace: Option<smurg_proto::ids::WorkspaceId>,
 }
 
 impl SocketAttachment {
@@ -162,6 +177,14 @@ mod tests {
             serde_json::to_string(&CellOp::Add { by: 1 }).unwrap(),
             r#"{"op":"add","by":1}"#
         );
+        assert_eq!(
+            serde_json::to_string(&CellOp::Swap {
+                old: None,
+                value: "v".into()
+            })
+            .unwrap(),
+            r#"{"op":"swap","old":null,"value":"v"}"#
+        );
         let e = CellEntry {
             value: "v".into(),
             expires_at: Some(10),
@@ -191,6 +214,7 @@ mod tests {
             state: smurg_relay_core::SocketState::Gone,
             owner_user: owner.clone(),
             own,
+            workspace: None,
         };
         assert!(att(&ann, true).same_room(&att(&ann, true)));
         assert!(!att(&ann, true).same_room(&att(&bob, true)));

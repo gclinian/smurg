@@ -790,6 +790,7 @@ mod admission {
             account: crate::auth::dev_account(who, &format!("{who}@example.com")).unwrap(),
             owner_user: user("dev:owner@example.com"),
             own: false,
+            access: crate::Access::default(),
         }
     }
 
@@ -1997,4 +1998,295 @@ fn languages_and_countries() {
     }
     assert!(gets_news("TW") && gets_news("US"));
     assert!(!gets_news("DE") && !gets_news("GB") && !gets_news(""));
+}
+
+/// The plan of the shared relay over HTTP: reports, places and who gets into a room.
+mod plan {
+    use super::*;
+    use crate::Access;
+    use crate::plan::{PlanConfig, TRIAL_MS, plan_id};
+    use smurg_proto::relay::{BYE_SHARING_STOPPED, Bytes32, member_hash};
+
+    const DAY: u64 = 24 * 3600 * 1000;
+
+    impl T {
+        fn with_plan(starts_at: u64, free: &[&str]) -> T {
+            let clock = Arc::new(AtomicU64::new(T0));
+            let mut config = RelayConfig::new(ISSUER, SigningKey::from_bytes(&[7; 32]));
+            config.dev_login = true;
+            config.web_origins = vec!["https://web.test".into()];
+            let mut plan = PlanConfig::new(starts_at);
+            plan.free = free.iter().map(|f| plan_id(&user(f))).collect();
+            config.plan = Some(plan);
+            let c2 = clock.clone();
+            let storage = MemoryStorage::new(move || c2.load(Ordering::SeqCst));
+            let oidc = FakeOidc::default();
+            let relay = Relay::new(
+                config,
+                storage,
+                oidc.clone(),
+                Box::new(FakeClock(clock.clone())),
+                Box::new(Counter(AtomicU64::new(1))),
+            );
+            T { relay, clock, oidc }
+        }
+        fn claim_one(&self, token: &str, ws: WorkspaceId) {
+            let r = self.send(bearer(
+                Request::new("POST", "/api/workspaces").json(&json!({ "workspace_id": ws })),
+                token,
+            ));
+            assert_eq!(r.status, 200, "{}", r.text());
+        }
+        fn report(&self, token: &str, ws: WorkspaceId, version: u64, who: &[&str]) -> Response {
+            let members: Vec<String> = who.iter().map(|w| member_hash(&ws, &user(w))).collect();
+            self.send(bearer(
+                Request::new("POST", "/api/workspaces/members")
+                    .json(&json!({ "workspace_id": ws, "version": version, "members": members })),
+                token,
+            ))
+        }
+        fn end(&self, token: &str, ws: WorkspaceId, version: u64) -> Response {
+            self.send(bearer(
+                Request::new("POST", "/api/workspaces/members")
+                    .json(&json!({ "workspace_id": ws, "version": version, "members": [], "ended": true })),
+                token,
+            ))
+        }
+        fn place(&self, token: &str, ws: WorkspaceId) -> Value {
+            let r = self.send(bearer(
+                Request::new("POST", "/api/workspaces/place").json(&json!({ "workspace_id": ws })),
+                token,
+            ));
+            assert_eq!(r.status, 200, "{}", r.text());
+            T::json(&r)
+        }
+        fn plan(&self, token: &str) -> Value {
+            let r = self.send(bearer(Request::new("GET", "/api/plan"), token));
+            assert_eq!(r.status, 200, "{}", r.text());
+            T::json(&r)
+        }
+        /// What the account may do in the room, or the status it is refused with.
+        fn enter(&self, token: &str, ws: WorkspaceId) -> Result<Access, (u16, String)> {
+            let key = Bytes32(x25519_public_key(&[5; 32])).to_base64url();
+            let r = Request::new("GET", &format!("/ws/{ws}?key={key}"));
+            block_on(self.relay.admit(&bearer(r, token)))
+                .map(|a| a.access)
+                .map_err(|r| (r.status, r.text()))
+        }
+    }
+
+    fn user(s: &str) -> UserId {
+        UserId::new(s).unwrap()
+    }
+    fn w(n: u8) -> WorkspaceId {
+        WorkspaceId::from_random_bytes([n; 16])
+    }
+    const BOB: &str = "dev:bob@example.com";
+    const EVE: &str = "dev:eve@example.com";
+    fn member(a: &Result<Access, (u16, String)>) -> bool {
+        matches!(a, Ok(Access::Member { .. }))
+    }
+
+    #[test]
+    fn no_plan_changes_nothing() {
+        let t = T::new(true, false);
+        let (ann, bob) = (t.dev_token("ann@example.com"), t.dev_token("bob@example.com"));
+        t.claim_one(&ann, w(1));
+        assert_eq!(t.enter(&bob, w(1)), Ok(Access::default()));
+        assert_eq!(t.plan(&ann)["state"], "none");
+        assert_eq!(t.place(&ann, w(1))["granted"], true);
+        let keys = t.relay.storage().keys();
+        let r = t.report(&ann, w(1), 1, &[BOB]);
+        assert_eq!((r.status, r.rooms.len()), (200, 0));
+        // it keeps no list
+        let new: Vec<_> = t
+            .relay
+            .storage()
+            .keys()
+            .into_iter()
+            .filter(|k| !keys.contains(k))
+            .collect();
+        assert!(new.is_empty(), "{new:?}");
+    }
+
+    #[test]
+    fn before_the_start_all_may_and_the_trial_starts_with_it() {
+        let t = T::with_plan(T0 + 10 * DAY, &[]);
+        let (ann, bob, eve) = (
+            t.dev_token("ann@example.com"),
+            t.dev_token("bob@example.com"),
+            t.dev_token("eve@example.com"),
+        );
+        for n in 1..=5 {
+            t.claim_one(&ann, w(n));
+            if n < 5 {
+                assert_eq!(t.report(&ann, w(n), 1, &[BOB]).status, 200);
+            }
+        }
+        assert_eq!(t.plan(&ann)["state"], "later");
+        // nobody is shut out yet, the owner of an old smurg neither
+        assert!(member(&t.enter(&bob, w(5))));
+        assert!(member(&t.enter(&eve, w(1))));
+        assert_eq!(t.place(&ann, w(5))["granted"], true);
+        t.advance(10 * DAY);
+        let (ann, bob, eve) = (
+            t.dev_token("ann@example.com"),
+            t.dev_token("bob@example.com"),
+            t.dev_token("eve@example.com"),
+        );
+        let p = t.plan(&ann);
+        assert_eq!((&p["state"], &p["places"]), (&json!("trial"), &json!(3)));
+        assert_eq!(p["until"], T0 + 10 * DAY + TRIAL_MS);
+        // the four from before go on, a fifth does not come
+        assert!((1..=4).all(|n| member(&t.enter(&bob, w(n)))));
+        assert!(matches!(t.enter(&eve, w(1)), Ok(Access::Joining { .. })));
+        assert_eq!(t.place(&ann, w(5))["reason"], "trial_full");
+        // its owner said nothing about it: nobody else gets in
+        assert_eq!(t.enter(&bob, w(5)).unwrap_err().0, 403);
+        assert_eq!(t.report(&ann, w(5), 1, &[]).status, 200);
+        assert!(matches!(t.enter(&bob, w(5)), Ok(Access::Joining { .. })));
+        t.advance(TRIAL_MS);
+        let (ann, bob) = (t.dev_token("ann@example.com"), t.dev_token("bob@example.com"));
+        assert_eq!(t.plan(&ann)["state"], "over");
+        let (status, text) = t.enter(&bob, w(1)).unwrap_err();
+        assert_eq!(status, 403);
+        assert!(text.contains("not shared now"), "{text}");
+        // the owner alone always may
+        assert_eq!(t.enter(&ann, w(1)), Ok(Access::default()));
+        assert_eq!(t.place(&ann, w(5))["reason"], "trial_over");
+    }
+
+    #[test]
+    fn an_owner_who_updates_late_gets_the_whole_trial() {
+        let t = T::with_plan(T0 + DAY, &[]);
+        let ann = t.dev_token("ann@example.com");
+        for n in 1..=4 {
+            t.claim_one(&ann, w(n));
+        }
+        t.advance(6 * DAY);
+        let at = T0 + 6 * DAY;
+        for n in 1..=4 {
+            assert_eq!(
+                T::json(&t.report(&ann, w(n), 1, &[BOB]))["sharing"],
+                true,
+                "workspace {n}"
+            );
+        }
+        assert_eq!(t.plan(&ann)["until"], at + TRIAL_MS);
+    }
+
+    #[test]
+    fn places_and_what_gives_them_back() {
+        let t = T::with_plan(T0, &[]);
+        let (ann, bob) = (t.dev_token("ann@example.com"), t.dev_token("bob@example.com"));
+        assert_eq!(t.plan(&ann)["state"], "new");
+        for n in 1..=4 {
+            t.claim_one(&ann, w(n));
+            t.report(&ann, w(n), 1, &[]);
+        }
+        // asking alone starts no trial
+        assert_eq!(t.place(&ann, w(1))["granted"], true);
+        assert_eq!(t.plan(&ann)["state"], "new");
+        for n in 1..=3 {
+            t.advance(1000);
+            assert_eq!(t.place(&ann, w(n))["granted"], true);
+            let r = t.report(&ann, w(n), 2, &[BOB]);
+            assert_eq!(r.rooms, vec![w(n)]);
+        }
+        assert_eq!(t.place(&ann, w(4))["reason"], "trial_full");
+        // the same word again asks its own room again, an older one is refused
+        assert_eq!(t.report(&ann, w(1), 2, &[BOB]).rooms, vec![w(1)]);
+        assert_eq!(t.report(&ann, w(1), 1, &[]).status, 409);
+        assert!(member(&t.enter(&bob, w(1))));
+        // only the owner is left: the place is free at once
+        assert_eq!(t.report(&ann, w(2), 3, &[]).rooms, vec![w(2)]);
+        assert_eq!(t.place(&ann, w(4))["granted"], true);
+        t.report(&ann, w(4), 2, &[BOB]);
+        // deleted: free as well
+        assert_eq!(t.end(&ann, w(3), 9).status, 200);
+        assert!(matches!(t.enter(&bob, w(3)), Ok(Access::Joining { .. })));
+        assert_eq!(t.place(&ann, w(2))["granted"], true);
+        // a removed member is no member
+        assert_eq!(t.report(&ann, w(1), 5, &[EVE]).status, 200);
+        assert!(matches!(t.enter(&bob, w(1)), Ok(Access::Joining { .. })));
+        // and nobody else speaks for the workspace
+        assert_eq!(t.report(&bob, w(1), 9, &[BOB]).status, 403);
+        assert_eq!(t.report(&ann, w(9), 1, &[]).status, 404);
+        let r = t.send(bearer(
+            Request::new("POST", "/api/workspaces/members")
+                .json(&json!({ "workspace_id": w(1), "version": 9, "members": ["bob@example.com"] })),
+            &ann,
+        ));
+        assert_eq!(r.status, 400);
+    }
+
+    #[test]
+    fn a_free_account_has_no_limit() {
+        let t = T::with_plan(T0, &["dev:ann@example.com"]);
+        let (ann, bob) = (t.dev_token("ann@example.com"), t.dev_token("bob@example.com"));
+        for n in 1..=9 {
+            t.claim_one(&ann, w(n));
+            assert_eq!(t.place(&ann, w(n))["granted"], true);
+            assert_eq!(T::json(&t.report(&ann, w(n), 1, &[BOB]))["sharing"], true);
+        }
+        let p = t.plan(&ann);
+        assert_eq!((&p["state"], p.get("places")), (&json!("free"), None));
+        t.advance(20 * DAY);
+        let bob2 = t.dev_token("bob@example.com");
+        assert!(member(&t.enter(&bob2, w(9))));
+        let _ = bob;
+    }
+
+    #[test]
+    fn a_page_learns_in_the_room_why_it_is_not_let_in() {
+        let t = T::with_plan(T0, &[]);
+        let ann = t.dev_token("ann@example.com");
+        t.claim_one(&ann, w(1));
+        let key = Bytes32(x25519_public_key(&[5; 32])).to_base64url();
+        let r = Request::new("GET", &format!("/ws/{}?key={key}", w(1)))
+            .header("origin", "https://web.test")
+            .header("cookie", &cookie(&t.dev_token("bob@example.com")));
+        let a = block_on(t.relay.admit(&r)).unwrap();
+        assert!(matches!(
+            a.access,
+            Access::Refused {
+                code: BYE_SHARING_STOPPED,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_deleted_workspace_gives_its_claim_back_once() {
+        let t = T::new(true, false);
+        let ann = t.dev_token("ann@example.com");
+        for n in 1..=50 {
+            t.claim_one(&ann, w(n));
+        }
+        let claim = |n: u8| {
+            t.send(bearer(
+                Request::new("POST", "/api/workspaces").json(&json!({ "workspace_id": w(n) })),
+                &ann,
+            ))
+            .status
+        };
+        assert_eq!(claim(51), 403);
+        assert_eq!(t.end(&ann, w(1), 2).status, 200);
+        assert_eq!(t.end(&ann, w(1), 2).status, 200);
+        assert_eq!((claim(51), claim(52)), (200, 403));
+        // a request that failed before the count was right is made good by the next one
+        let key = crate::router::claim_key(&w(2));
+        let half = json!({ "owner_user": user("dev:ann@example.com"), "created_at": T0, "ended_at": T0, "counted": true });
+        block_on(t.relay.storage().put(&key, half.to_string(), None)).unwrap();
+        assert_eq!(t.end(&ann, w(2), 2).status, 200);
+        assert_eq!(t.end(&ann, w(2), 2).status, 200);
+        assert_eq!((claim(52), claim(53)), (200, 403));
+        // nobody else can take the id
+        let bob = t.dev_token("bob@example.com");
+        let r = t.send(bearer(
+            Request::new("POST", "/api/workspaces").json(&json!({ "workspace_id": w(1) })),
+            &bob,
+        ));
+        assert_eq!(r.status, 409);
+    }
 }

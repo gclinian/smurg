@@ -16,8 +16,9 @@ use smurg_proto::ErrorCode;
 use smurg_proto::ids::{MachineId, SessionId, WorkspaceId};
 use smurg_proto::peer::PeerMsg;
 use smurg_proto::relay::{
-    BYE_ACCOUNT_FULL, BYE_GOING_AWAY, BYE_MACHINE_TAKEN, BYE_REPLACED, BYE_ROOM_FULL, BYE_UNAUTHORIZED,
-    Bytes32, MachineMsg, PeerPresence, RelayMsg, admission_mac, decode_frame, ws_path,
+    BYE_ACCOUNT_FULL, BYE_GOING_AWAY, BYE_MACHINE_TAKEN, BYE_NOT_A_MEMBER, BYE_REPLACED, BYE_ROOM_FULL,
+    BYE_SHARING_STOPPED, BYE_UNAUTHORIZED, Bytes32, MachineMsg, PeerPresence, RelayMsg, admission_mac,
+    decode_frame, ws_path,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -140,6 +141,8 @@ pub(crate) struct Net {
     /// (`join.start`; memory only).
     pub joins: Mutex<BTreeMap<WorkspaceId, crate::join::JoinEntry>>,
     pub views: Mutex<HashMap<ViewKey, broadcast::Sender<Arc<Chunk>>>>,
+    /// Deleted workspaces the relay does not know of yet.
+    pub ended: Mutex<Vec<crate::plan::Ended>>,
 }
 
 struct RoomCtl {
@@ -152,6 +155,10 @@ struct RoomCtl {
 pub(crate) struct RoomShared {
     pub ws: WorkspaceId,
     inner: Mutex<RoomInner>,
+    /// The members changed, or the relay asked for them ([`crate::plan`]).
+    pub report: tokio::sync::Notify,
+    /// Held by the report that is on its way.
+    pub reporting: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -166,6 +173,10 @@ pub(crate) struct RoomInner {
     pub actors: HashMap<MachineId, mpsc::Sender<ActorIn>>,
     /// The last problem, for the status view.
     pub last_error: Option<String>,
+    /// The relay asked this connection who the members are.
+    pub reports: bool,
+    /// The roster version the relay took on this connection.
+    pub reported: Option<u64>,
 }
 
 impl RoomShared {
@@ -223,6 +234,8 @@ impl Daemon {
         let shared = Arc::new(RoomShared {
             ws,
             inner: Mutex::new(RoomInner::default()),
+            report: tokio::sync::Notify::new(),
+            reporting: tokio::sync::Mutex::new(()),
         });
         let (stop, stop_rx) = watch::channel(false);
         let task = tokio::spawn(room_loop(self.clone(), shared.clone(), stop_rx));
@@ -421,14 +434,17 @@ async fn run_socket(
     stop: &mut watch::Receiver<bool>,
 ) -> End {
     let me = d.machine_id();
-    pump_socket(
+    let reporter = tokio::spawn(crate::plan::report_loop(d.clone(), shared.clone()));
+    let end = pump_socket(
         sock,
         stop,
         |wtx, msg| on_control(d, shared, wtx, me, msg),
         |wtx, b| route_frame(d, shared, wtx, me, b),
         || shared.inner().actors.clear(),
     )
-    .await
+    .await;
+    reporter.abort();
+    end
 }
 
 /// Runs an admitted room socket until it ends: the writer task behind a bounded queue, the pings, the
@@ -497,9 +513,15 @@ fn on_control(
     msg: RelayMsg,
 ) -> Option<End> {
     match msg {
-        RelayMsg::Hello { peers, .. } => {
+        RelayMsg::Hello {
+            peers,
+            report_members,
+            ..
+        } => {
             {
                 let mut i = shared.inner();
+                i.reports = report_members;
+                i.reported = None;
                 i.online = true;
                 i.last_error = None;
                 i.present = peers
@@ -507,6 +529,9 @@ fn on_control(
                     .filter(|p| p.machine != me)
                     .map(|p| (p.machine, p))
                     .collect();
+            }
+            if report_members {
+                shared.report.notify_one();
             }
             let present: Vec<MachineId> = shared.inner().present.keys().copied().collect();
             for m in present {
@@ -553,7 +578,8 @@ fn on_control(
                 BYE_UNAUTHORIZED if reason.contains("admission") => End::Retry(Duration::from_secs(60)),
                 BYE_UNAUTHORIZED => End::Unauthorized(format!("{note}: log in again")),
                 BYE_REPLACED => End::Retry(Duration::from_secs(30)),
-                BYE_MACHINE_TAKEN | BYE_ROOM_FULL | BYE_ACCOUNT_FULL => End::Retry(Duration::from_secs(60)),
+                BYE_MACHINE_TAKEN | BYE_ROOM_FULL | BYE_ACCOUNT_FULL | BYE_SHARING_STOPPED
+                | BYE_NOT_A_MEMBER => End::Retry(Duration::from_secs(60)),
                 BYE_GOING_AWAY => End::Retry(Duration::from_secs(1)),
                 _ => End::Retry(Duration::from_secs(5)),
             });

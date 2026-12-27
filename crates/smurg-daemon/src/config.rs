@@ -299,6 +299,10 @@ impl StatePaths {
     pub fn credentials(&self) -> PathBuf {
         self.root.join("credentials.json")
     }
+    /// `ended.json`: deleted workspaces the relay does not know of yet.
+    pub fn ended(&self) -> PathBuf {
+        self.root.join("ended.json")
+    }
     /// `computers.json`: the other computers of the account that this one has met.
     pub fn computers(&self) -> PathBuf {
         self.root.join("computers.json")

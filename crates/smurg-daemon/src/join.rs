@@ -105,6 +105,8 @@ pub(crate) struct JoinPlan {
     name: String,
     email: String,
     machine_name: String,
+    /// The owner's plan has no place for this person: they wait in the inbox, whatever the invite says.
+    held: bool,
     _slot: OfferSlot,
 }
 
@@ -555,6 +557,7 @@ impl Daemon {
             name: claims.name,
             email: claims.email,
             machine_name: req.machine_name,
+            held: false,
             _slot: slot,
         };
         let mut st = self.state();
@@ -571,7 +574,20 @@ impl Daemon {
     /// The joiner confirmed the offer of `plan`: the checks run again on the state as it is now and,
     /// when they pass, the join is made (an invite use spent and the roster signed, or the inbox item
     /// of a machine that waits for approval).
-    pub(crate) fn commit_join(&self, ws: &WorkspaceId, plan: &JoinPlan) -> JoinAnswer {
+    pub(crate) async fn commit_join(&self, ws: &WorkspaceId, plan: &mut JoinPlan) -> JoinAnswer {
+        // The relay is asked for a place before somebody new is let in. Whoever waits for the owner
+        // anyway needs none yet.
+        let new = {
+            let mut st = self.state();
+            self.owned_ws(&mut st, ws).is_ok_and(|w| {
+                crate::plan::comes_new(w, &plan.user_id)
+                    && w.invites.iter().any(|i| i.invite_id == plan.invite && !i.asks())
+            })
+        };
+        if new && let Err(e) = self.ask_place(ws).await {
+            eprintln!("smurg daemon: a person who joins {ws} waits: {e}");
+            plan.held = true;
+        }
         let decided = {
             let mut st = self.state();
             self.owned_ws(&mut st, ws).and_then(|w| {
@@ -584,6 +600,9 @@ impl Daemon {
                 if changed {
                     self.publish_roster(ws);
                 }
+                // Before they hear that they are in: the relay lets in whom it knows. Also when they were
+                // let in a moment ago, in the inbox: that report may still be on its way.
+                self.members_now(ws).await;
                 JoinAnswer::Accepted(JoinAccepted { verify_key, roster })
             }
             Ok((Decision::Pending(m), _, _)) => JoinAnswer::Pending(m),
@@ -677,7 +696,7 @@ impl Daemon {
                 "the owner refused this account at this code",
             ));
         }
-        if member || w.invites[idx].asks() {
+        if member || w.invites[idx].asks() || p.held {
             // A machine for an account that is already a member (the owner's own too) is never
             // added by the join alone: the owner allows it in the inbox first. So does a new member
             // who came with the workspace's code.
@@ -746,6 +765,14 @@ impl Daemon {
             added_at: now,
         });
         self.sign_new(w, r)?;
+        // They waited for a place before: that question is answered.
+        let waited = w.inbox.len();
+        w.inbox
+            .retain(|i| !matches!(&i.item, StoredKind::MachineJoin { user_id, .. } if *user_id == p.user_id));
+        if w.inbox.len() != waited {
+            self.save(w, Save::Inbox);
+            self.publish_inbox(w);
+        }
         w.invites[idx].uses_left -= 1;
         w.invites[idx].note_used_by(machine_id);
         self.save(w, Save::Invites);
@@ -1198,6 +1225,9 @@ impl Daemon {
                     "the relay does not know that workspace",
                 ));
             }
+            Err(net::WsError::Refused {
+                status: 403, message, ..
+            }) => return Err(ApiError::unavailable(message)),
             Err(net::WsError::Refused { message, .. }) => {
                 return Err(ApiError::unavailable(format!(
                     "the relay refused the room: {message}"
@@ -1569,6 +1599,7 @@ impl Daemon {
         w.roster = r;
         w.signed = signed;
         self.save(w, Save::Roster);
+        self.members_changed(&w.roster.workspace_id);
         Ok(())
     }
 

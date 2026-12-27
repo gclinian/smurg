@@ -1,6 +1,6 @@
 # Status: what was and was not verified
 
-For version 0.11.1 and the code on `main`. 0.8 is a rewrite in Rust and it is young.
+For version 0.11.2 and the code on `main`. 0.8 is a rewrite in Rust and it is young.
 
 There is no desktop app any more: 0.10.0 was its last version, and 0.11.0 removed it from the code and from the
 releases. The window is the page https://web.smurg.ai in a browser. The entries below that name the desktop app,
@@ -10,8 +10,8 @@ then `smurg setup`) before you remove it: the app carried the command.
 
 Verified
 
-- The Rust workspace (`cargo test --workspace`): 497 tests pass on Linux, none fail, and one is ignored (the relay smoke
-  test against a relay that is already running). 46 of them are of the site (smurg.ai: its download links, its
+- The Rust workspace (`cargo test --workspace`): 541 tests pass on Linux, none fail, and two are ignored (they need
+  a relay that is already running). 46 of them are of the site (smurg.ai: its download links, its
   generator, the installer of the command, the release scripts and the Worker's answers). They run the `smurg` executable, the daemon and the dev relay on
   one machine and with two or three daemons and a relay in one test (a hostile peer included), and the file tree
   and the shared editor on one machine and across machines (the Yjs documents checked against bytes made by the
@@ -108,6 +108,15 @@ Verified
   running in it, the file in the folder stays, a member's page says that it ended and clears it, and the old code is
   refused. That the command takes the code back is a test of the daemon (in 0.11.1). Not tried: a real
   account with two computers in one workspace, Firefox, Safari, a phone.
+- A relay that charges for shared workspaces (2026-12-27; **off everywhere**, and nobody can pay yet). Verified on Linux
+  with real daemons, at the dev relay and at the real Worker under `wrangler dev` with a trial of 25 seconds: a
+  workspace takes a place when the first other account comes in and gives it back when it is alone again or deleted;
+  when the trial ends the others are out and the owner's own computers stay; a new person then waits in the owner's
+  inbox and the owner is told why; after a payment (written by the test) all of it is back. The tests with several machines
+  also pass at a relay with a plan, but for one that attacks it. A join of a small team exchanges less than 4 KiB with
+  the owner. With the released 0.9.5: without a plan it works with this version in both directions; with a plan it can
+  join, and as the owner's it cannot share and the reason is said. Not tried: a workspace with hundreds of computers,
+  hibernation of the room on Cloudflare with a plan, a Mac, Windows.
 - A daemon whose state folder was deleted (0.11.1, 2026-12-26): it gives way to the one that is set up there next.
   Verified on Linux with the real executable: the first of two daemons on one folder ends within seconds, also by a
   signal, and the second keeps its socket and its state. The page's help for an older daemon left behind was run
