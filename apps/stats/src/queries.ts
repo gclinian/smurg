@@ -2,7 +2,7 @@
 // The binding adds the account itself. COUNT and countIf weigh by the sampling.
 
 import type { AnalyticsSql } from './runtime.ts';
-import { COUNTS, FIRST_DAY, type Bucket, type FeedItem, type FeedKind, type Point, type Range, type Row } from './shape.ts';
+import { COUNTS, FIRST_DAY, type Bucket, type FeedItem, type FeedKind, type PlanNow, type Point, type Range, type Row } from './shape.ts';
 
 const RELAY = 'events.analyticsEngine.smurg_relay';
 const SITE = 'events.analyticsEngine.smurg_site';
@@ -12,6 +12,8 @@ export const DAY = 24 * HOUR;
 const REQUEST_DAYS = 31;
 
 const ACTIVE = "blob1 IN ('connect', 'login', 'device')";
+/** About plans: written under another hash of the account, so these are never counted among the accounts. */
+const OF_PLANS = "blob1 IN ('plan', 'mail', 'plan_totals')";
 const INSTALLERS = "blob5 IN ('curl', 'wget', 'powershell')";
 /** Files of a release that are not the program: mostly bots that follow the page's links. */
 const NOT_PROGRAMS = "('SHA256SUMS', 'THIRD-PARTY-NOTICES.txt')";
@@ -69,7 +71,7 @@ export class Queries {
   /** Every hour or day from the window's start until now, the empty ones too. */
   async series(w: Window, now: number): Promise<Bucket[]> {
     const t = Queries.bucket(w.unit);
-    const [site, relay] = await Promise.all([
+    const [site, relay, plans] = await Promise.all([
       this.run(
         w.since,
         `SELECT ${t}, countIf(blob1 = 'page' AND blob5 = 'browser') AS pages, countIf(blob1 = 'page' AND blob5 != 'browser') AS pagesOther,
@@ -83,11 +85,17 @@ export class Queries {
         `SELECT ${t}, COUNT(DISTINCT index1) AS active, countIf(blob4 = 'new') AS fresh, countIf(blob1 = 'login') AS logins,
           countIf(blob1 = 'device') AS devices, countIf(blob1 = 'connect') AS connects, countIf(blob1 = 'workspace') AS workspaces,
           countIf(blob1 = 'code') AS codes, countIf(blob1 = 'join') AS joins
-         FROM ${RELAY} WHERE timestamp >= $since GROUP BY t ORDER BY t LIMIT 1000`,
+         FROM ${RELAY} WHERE timestamp >= $since AND NOT ${OF_PLANS} GROUP BY t ORDER BY t LIMIT 1000`,
+      ),
+      this.run(
+        w.since,
+        `SELECT ${t}, countIf(blob2 = 'trial') AS trials, countIf(blob2 = 'paid') AS paid, countIf(blob2 = 'ended') AS ended,
+          countIf(blob2 = 'charge_failed') AS chargesFailed
+         FROM ${RELAY} WHERE timestamp >= $since AND blob1 = 'plan' GROUP BY t ORDER BY t LIMIT 1000`,
       ),
     ]);
     const found = new Map<string, Record<string, unknown>>();
-    for (const row of [...site, ...relay]) {
+    for (const row of [...site, ...relay, ...plans]) {
       const at = isoOf(row.t);
       found.set(at, { ...found.get(at), ...row });
     }
@@ -124,7 +132,7 @@ export class Queries {
       site(`blob1 != 'page' AND blob2 NOT IN ${NOT_PROGRAMS}`, rare),
       this.run(
         since,
-        `SELECT timestamp, blob1, blob3, blob4 FROM ${RELAY} WHERE timestamp >= $since AND (blob1 != 'connect' OR blob4 = 'new') ORDER BY timestamp DESC LIMIT ${rare}`,
+        `SELECT timestamp, blob1, blob2, blob3, blob4 FROM ${RELAY} WHERE timestamp >= $since AND blob1 != 'plan_totals' AND (blob1 != 'connect' OR blob4 = 'new') ORDER BY timestamp DESC LIMIT ${rare}`,
       ),
     ]);
     const newest = (a: FeedItem, b: FeedItem): number => b.at.localeCompare(a.at);
@@ -140,7 +148,7 @@ export class Queries {
       ...relay.map((r): FeedItem => ({
         at: isoOf(r.timestamp),
         kind: (r.blob4 === 'new' ? 'new' : text(r.blob1)) as FeedKind,
-        what: '',
+        what: r.blob1 === 'plan' || r.blob1 === 'mail' ? text(r.blob2) : '',
         client: text(r.blob3),
         country: '',
       })),
@@ -207,6 +215,27 @@ export class Queries {
       `SELECT blob7 AS what, COUNT(DISTINCT blob6) AS n FROM ${RELAY} WHERE timestamp >= $since AND blob1 = 'connect' AND blob7 != '' GROUP BY what ORDER BY n DESC LIMIT 10`,
     );
     return rows.map((r) => ({ what: text(r.what), n: num(r.n) }));
+  }
+
+  async plan(now: number): Promise<PlanNow | null> {
+    const rows = await this.run(
+      windowOf('30d', now).since,
+      `SELECT timestamp, double2, double3, double4 FROM ${RELAY} WHERE timestamp >= $since AND blob1 = 'plan_totals' ORDER BY timestamp DESC LIMIT 1`,
+    );
+    const r = rows[0];
+    return r ? { trial: num(r.double2), paying: num(r.double3), cents: num(r.double4) } : null;
+  }
+
+  planEvents(since: number): Promise<Row[]> {
+    return this.top(since, RELAY, 'blob2', "blob1 = 'plan'", 12);
+  }
+
+  async planMails(since: number): Promise<Row[]> {
+    const rows = await this.run(
+      since,
+      `SELECT blob2 AS mail, blob3 AS client, COUNT(*) AS n FROM ${RELAY} WHERE timestamp >= $since AND blob1 = 'mail' GROUP BY mail, client ORDER BY n DESC LIMIT 20`,
+    );
+    return rows.map((r) => ({ what: `${text(r.mail)}${r.client === 'failed' ? ' failed' : ''}`, n: num(r.n) }));
   }
 
   private async points(from: string, w: Window): Promise<Point[]> {

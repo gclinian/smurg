@@ -4,7 +4,7 @@
 import { FIRST_DAY, RANGES, type Bucket, type Live, type Point, type Range, type Rest, type Row } from '../src/shape.ts';
 import { bar, bars, columns, type Column } from './charts.ts';
 import { h } from './dom.ts';
-import { translator, type Key, type Lang } from './strings.ts';
+import { STRINGS, translator, type Key, type Lang } from './strings.ts';
 
 export const FREE_REQUESTS_A_DAY = 100_000;
 const WEEK_FROM = 100;
@@ -137,6 +137,19 @@ export function render(state: State, act: Actions): HTMLElement[] {
     tile(t('githubTotal'), rest?.github?.total, t('githubNote')),
   );
 
+  const plan = rest?.plan;
+  // Before the relay's plan starts there is nothing to show, and no row of dashes.
+  const plans = plan
+    ? h(
+        'section',
+        { class: 'card tiles' },
+        tile(t('inTrial'), plan.trial, t('trialsStarted', { n: n(total('trials')) })),
+        tile(t('paying'), plan.paying, t('payingChange', { more: n(total('paid')), fewer: n(total('ended')) })),
+        tile(t('monthly'), Math.round(plan.cents / 100), t('monthlyNote')),
+        tile(t('chargesFailed'), total('chargesFailed'), t('inRange')),
+      )
+    : null;
+
   const byWeek = (series?.length ?? 0) > WEEK_FROM;
   const drawn = series && byWeek ? weeks(series) : series;
   const chart = (title: string, make: (b: Bucket) => Column): Node => (drawn ? columns(state.width, drawn.map(make), title) : h('p', { class: 'empty' }, '—'));
@@ -161,6 +174,8 @@ export function render(state: State, act: Actions): HTMLElement[] {
     ),
   );
 
+  const planEvent = (what: string): string => (`plan_${what}` in STRINGS.en ? t(`plan_${what}` as Key) : what);
+  const planMail = (what: string): string => what.replace(/ failed$/, ` · ${t('mailFailed')}`).replaceAll('_', ' ');
   const client = (name: string): string => ((['browser', 'computer', 'bot', 'other', 'none'] as string[]).includes(name) ? t(name as Key) : name);
   const feed = live?.feed;
   const latest = card(
@@ -178,7 +193,7 @@ export function render(state: State, act: Actions): HTMLElement[] {
                 'div',
                 { class: 'event' },
                 h('time', { datetime: e.at }, stamp(e.at)),
-                h('span', { class: 'what' }, h('b', {}, t(e.kind)), e.what),
+                h('span', { class: 'what' }, h('b', {}, t(e.kind)), e.kind === 'plan' ? planEvent(e.what) : e.kind === 'mail' ? planMail(e.what) : e.what),
                 h('span', { class: 'who' }, [e.country ? country(e.country) : '', e.client === 'browser' && e.country ? '' : client(e.client)].filter(Boolean).join(' · ')),
               ),
             ),
@@ -218,7 +233,7 @@ export function render(state: State, act: Actions): HTMLElement[] {
   );
 
   const point = (points: Point[] | null | undefined, at: string): string => (points ? n(points.find((p) => p.t === at)?.n ?? 0) : '—');
-  const heads: Key[] = ['time', 'tViews', 'tBots', 'tAnalytics', 'tInstalls', 'tPrograms', 'tActive', 'tNew', 'tLogins', 'tConnects', 'tWorkspaces', 'tCodes', 'tJoins'];
+  const heads: Key[] = ['time', 'tViews', 'tBots', 'tAnalytics', 'tInstalls', 'tPrograms', 'tActive', 'tNew', 'tLogins', 'tConnects', 'tWorkspaces', 'tCodes', 'tJoins', 'tTrials', 'tPaid', 'tEnded'];
   const cells = (b: Bucket): string[] => [
     when(b.t),
     n(b.pages),
@@ -233,6 +248,9 @@ export function render(state: State, act: Actions): HTMLElement[] {
     n(b.workspaces),
     n(b.codes),
     n(b.joins),
+    n(b.trials),
+    n(b.paid),
+    n(b.ended),
     // The limit is per UTC day: there is no number for an hour.
     ...(hourly ? [] : [point(requests, b.t)]),
   ];
@@ -249,6 +267,7 @@ export function render(state: State, act: Actions): HTMLElement[] {
       small(t('downloads'), rest?.downloads),
       small(t('sources'), rest?.sources),
       small(t('versions'), rest?.versions),
+      ...(plan ? [small(t('planEvents'), rest?.planEvents?.map((r) => ({ ...r, what: planEvent(r.what) }))), small(t('planMails'), rest?.planMails?.map((r) => ({ ...r, what: planMail(r.what) })))] : []),
     ),
     h('p', { class: 'sub' }, t('tableNote', { first: FIRST_DAY })),
     h(
@@ -263,5 +282,5 @@ export function render(state: State, act: Actions): HTMLElement[] {
     ),
   );
 
-  return [header, ...problems, steps, tiles, charts, h('div', { class: 'two' }, latest, releases), lists, more];
+  return [header, ...problems, steps, tiles, ...(plans ? [plans] : []), charts, h('div', { class: 'two' }, latest, releases), lists, more];
 }

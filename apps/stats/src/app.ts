@@ -65,7 +65,7 @@ export async function rest(env: Env, range: Range, now: number): Promise<Rest> {
   const w = windowOf(range, now);
   const s = w.since;
   const { failed, read } = parts();
-  const [active7, active30, machines, workspaces, pages, referrers, sources, countries, installs, downloads, versions, views, recent, github, history] =
+  const [active7, active30, machines, workspaces, pages, referrers, sources, countries, installs, downloads, versions, plan, planEvents, planMails, views, recent, github, history] =
     await Promise.all([
       read('active', () => q.active(windowOf('7d', now).since)),
       read('active', () => q.active(windowOf('30d', now).since)),
@@ -78,6 +78,9 @@ export async function rest(env: Env, range: Range, now: number): Promise<Rest> {
       read('installs', () => q.installs(s)),
       read('downloads', () => q.downloads(s)),
       read('versions', () => q.versions(s)),
+      read('plan', () => q.plan(now)),
+      read('plan', () => q.planEvents(s)),
+      read('plan', () => q.planMails(s)),
       read('views', () => q.views(w)),
       read('requests', () => q.requests(s, now)),
       read('github', async () => (await lastGitHub(env.HISTORY)) ?? (await refreshGitHub(env.HISTORY, now))),
@@ -105,6 +108,9 @@ export async function rest(env: Env, range: Range, now: number): Promise<Rest> {
     installs,
     downloads,
     versions,
+    plan,
+    planEvents,
+    planMails,
     views: views && [...(w.unit === 'day' ? kept.filter((d) => Date.parse(d.t) < s).map((d) => ({ t: d.t, n: d.views })) : []), ...views],
     requests: recent && [...kept.filter((d) => Date.parse(d.t) < requestsSince).map((d) => ({ t: d.t, n: d.requests })), ...recent],
     github,

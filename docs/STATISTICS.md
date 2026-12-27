@@ -24,6 +24,7 @@ token, the account id or the zone id. GitHub's numbers need no login.
 | They fetch the installer | installer fetched | the site's Worker | about 3 months |
 | The installer downloads the program | downloads per release | GitHub | for good, as totals only |
 | They sign up | new accounts, accounts ever seen | the relay, dataset `smurg_relay` and its storage | 3 months; the total for good |
+| They pay | accounts in the trial, accounts that pay, income a month, what happened to plans, mails about them | the relay, once its plan has started | about 3 months; the page's daily sums for good |
 | They use it | active accounts, connections, workspaces, codes, joins | the relay | about 3 months |
 
 How the three counts of visits differ:
@@ -67,15 +68,16 @@ One data point per event. `crates/smurg-relay-core/src/stats.rs` and `router.rs`
 
 | Column | What |
 | --- | --- |
-| `index1` | a hash of the account id |
-| `blob1` | `login` (a person logged in in a browser), `device` (a computer finished its login), `connect` (a computer or the page passed a room socket's checks), `workspace` (a workspace was created), `code` (a code was made), `join` (a typed code named a workspace) |
-| `blob2` | for `login`: `google` or `dev`; for `connect`: `own` (the room of the account's own computers), `owner` (a workspace the account created) or `member` |
-| `blob3` | `computer` (a bearer token) or `browser` (the page's cookie) |
+| `index1` | a hash of the account id; for `plan` and `mail` another hash of it (`plan`, not `account`), empty for `plan_totals`. So these three kinds are left out wherever accounts are counted |
+| `blob1` | `login` (a person logged in in a browser), `device` (a computer finished its login), `connect` (a computer or the page passed a room socket's checks), `workspace` (a workspace was created), `code` (a code was made), `join` (a typed code named a workspace), `plan` (something happened to an account's plan), `mail` (a mail about a plan), `plan_totals` (the sums over all accounts, each time the relay has gone through them) |
+| `blob2` | for `login`: `google` or `dev`; for `connect`: `own` (the room of the account's own computers), `owner` (a workspace the account created) or `member`; for `plan`: `trial`, `checkout` (the payment page was opened), `paid`, `charge_failed`, `charge_made_good`, `cancelled`, `resumed`, `ended`, `more_places` or `fewer_places`; for `mail`: which one (`trial_started`, `trial_over`, …) |
+| `blob3` | `computer` (a bearer token) or `browser` (the page's cookie); for `mail`: `failed` when it could not be sent, else empty |
 | `blob4` | `new` when the relay saw the account for the first time ever, else empty |
 | `blob5` | a hash of the workspace id, or empty |
 | `blob6` | a hash of the computer's id (`connect`), or empty |
 | `blob7` | the version of smurg that sent the request, or empty (a browser sends none) |
 | `double1` | on a `login`, and on an account's first event: how many accounts the relay has seen |
+| `double2`, `double3`, `double4` | on `plan_totals`: accounts in the trial, accounts that pay, and US cents a month altogether, before tax and Polar's fees |
 
 A hash is the first 16 bytes of SHA-256 over `smurg-stats:<kind>:<id>`: the same id always gives the same hash, so
 distinct accounts, workspaces and computers can be counted, and no name, email address or IP address is in a data
@@ -114,6 +116,7 @@ counted from stay in the Worker. Its numbers are those of the command, with thes
 - Computers, browsers and workspaces are of the chosen span; the command always takes 7 and 30 days.
 - Links between smurg's own sites are left out of "Where visitors come from".
 - Of the latest events, half of the list is kept for what is rarer than a page view.
+- The plan's tiles show the newest `plan_totals`; before there is one, they are not on the page.
 - The edge's visitors and requests are not on it: use the command.
 
 **The history.** Once an hour the Worker writes the totals of each full day into its KV namespace, with no end date
