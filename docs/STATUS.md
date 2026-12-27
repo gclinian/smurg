@@ -1,6 +1,6 @@
 # Status: what was and was not verified
 
-For version 0.11.1 and the code on `main`. 0.8 is a rewrite in Rust and it is young.
+For version 0.11.2 and the code on `main`. 0.8 is a rewrite in Rust and it is young.
 
 There is no desktop app any more: 0.10.0 was its last version, and 0.11.0 removed it from the code and from the
 releases. The window is the page https://web.smurg.ai in a browser. The entries below that name the desktop app,
