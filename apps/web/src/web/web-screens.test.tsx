@@ -46,7 +46,13 @@ describe('the login', () => {
     render(<Login relay="https://relay.example" joining signup />);
     expect(screen.getByRole('heading', { name: 'Log in to join the workspace' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Continue with Google' }));
-    expect(assign).toHaveBeenCalledWith(`https://relay.example/auth/web?return_to=${encodeURIComponent('https://web.example/?relay=x')}`);
+    expect(assign).toHaveBeenCalledWith(`https://relay.example/auth/web?return_to=${encodeURIComponent('https://web.example/?relay=x')}&notice=1`);
+  });
+
+  it('says that the address is kept, beside the policy: the relay keeps it on that word', () => {
+    render(<Login relay="https://relay.example" joining={false} />);
+    expect(screen.getByText(/By continuing you agree to the privacy policy\..*keeps them to write to you/)).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: 'Privacy' })[0]?.getAttribute('href')).toBe('https://smurg.ai/privacy/');
   });
 });
 

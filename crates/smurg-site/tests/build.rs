@@ -270,6 +270,7 @@ fn the_site_of_this_checkout_builds() {
             "who",
             "scope",
             "google",
+            "email",
             "relay",
             "stored",
             "statistics",
@@ -287,6 +288,12 @@ fn the_site_of_this_checkout_builds() {
         );
         assert!(
             page.contains("relay.smurg.ai") && page.contains("github.com"),
+            "{file}"
+        );
+        // Who keeps the addresses is said by name, and the old promise to keep none is gone.
+        assert!(page.contains("Resend"), "{file}");
+        assert!(
+            !page.contains("keep no list of names, email") && !page.contains("中繼站不保存姓名"),
             "{file}"
         );
         // What is counted is said where it is counted: the page names both counters of the site and

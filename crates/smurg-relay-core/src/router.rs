@@ -7,6 +7,7 @@ use crate::auth::{
     clean_name, dev_account, issue_identity, issue_own_identity, issue_session, issue_tx, verify_session,
     verify_tx,
 };
+use crate::contacts;
 use crate::device::{
     DeviceRecord, DeviceStatus, POLL_SLACK_MS, SLOW_DOWN_SECS, Window, format_user_code, limit_key, limits,
     normalize_user_code, record_key, split_device_code, user_code_from,
@@ -886,10 +887,37 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         }
     }
 
+    /// Keeps the address of somebody who just logged in from a page that said so ([`contacts`]), when
+    /// this relay keeps addresses at all. Never a reason to fail the login: what a storage error loses
+    /// here, the next login brings.
+    async fn keep_contact(&self, req: &Request, account: &Account) {
+        let Some(cfg) = &self.config.contacts else {
+            return;
+        };
+        let id = contacts::contact_id(account.user.as_str());
+        if account.email.is_empty() || cfg.forget.contains(&id) {
+            return;
+        }
+        let c = contacts::Contact {
+            email: account.email.clone(),
+            name: account.name.clone(),
+            language: contacts::language_of(req.header_value("accept-language")).into(),
+            country: contacts::country_of(req.header_value("cf-ipcountry")),
+            since: day_of(self.now_ms()),
+        };
+        let _ = contacts::keep(&self.storage, &id, c).await;
+    }
+
     // -------------------------------------------------------------------------------------------
     // Device login, the browser side
 
-    fn login_page(&self, return_to: &str, status: u16, error: Option<&str>) -> Response {
+    fn login_page(&self, req: &Request, return_to: &str, status: u16, error: Option<&str>) -> Response {
+        let notice = self.config.contacts.as_ref().map(|c| {
+            (
+                contacts::language_of(req.header_value("accept-language")),
+                c.privacy_url.as_str(),
+            )
+        });
         let page = Response::html(
             status,
             pages::login(
@@ -897,6 +925,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                 self.config.google.is_some(),
                 self.config.dev_login,
                 error,
+                notice,
             ),
         );
         // The form's answer goes on to the web app, which a browser allows only when the page names it.
@@ -977,7 +1006,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                 Some(c) => format!("{}?code={}", paths::DEVICE_PAGE, format_user_code(&c)),
                 None => paths::DEVICE_PAGE.to_string(),
             };
-            return Ok(self.login_page(&back, 200, None));
+            return Ok(self.login_page(req, &back, 200, None));
         };
         let Some(typed) = typed else {
             return Ok(Response::html(200, pages::code_form(&account, None, "")));
@@ -1012,7 +1041,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         }
         let form = form_body(req)?;
         let Some(account) = self.browser_account(req) else {
-            return Ok(self.login_page(paths::DEVICE_PAGE, 401, Some("Log in again first.")));
+            return Ok(self.login_page(req, paths::DEVICE_PAGE, 401, Some("Log in again first.")));
         };
         let ip = req.client_ip.clone().unwrap_or_else(|| "unknown".into());
         let typed = field(&form, "code").unwrap_or("");
@@ -1106,11 +1135,13 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             field(&form, "name").unwrap_or(""),
             field(&form, "email").unwrap_or(""),
         ) else {
-            return Ok(self.login_page(&return_to, 400, Some("Enter a plain ASCII email address.")));
+            return Ok(self.login_page(req, &return_to, 400, Some("Enter a plain ASCII email address.")));
         };
         let cookie = self.session_cookie_for(&account)?;
         self.count(req, Kind::Login, &account.user, |e| e.detail = "dev")
             .await;
+        // The dev form is only on the login page, which says it.
+        self.keep_contact(req, &account).await;
         Ok(Response::redirect(303, &return_to).with_header("set-cookie", cookie))
     }
 
@@ -1148,7 +1179,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         if self.config.google.is_some() && !self.config.dev_login {
             return self.oauth_start(req);
         }
-        Ok(self.login_page(&return_to, 200, None))
+        Ok(self.login_page(req, &return_to, 200, None))
     }
 
     // -------------------------------------------------------------------------------------------
@@ -1490,6 +1521,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             verifier: b64url(&self.random_bytes::<48>()?),
             nonce: b64url(&self.random_bytes::<32>()?),
             return_to,
+            notice: req.query_param("notice").as_deref() == Some("1"),
         };
         let challenge = b64url(&Sha256::digest(tx.verifier.as_bytes()));
         let redirect_uri = format!("{}{CALLBACK_PATH}", self.config.issuer);
@@ -1569,6 +1601,9 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         let cookie = self.session_cookie_for(&account)?;
         self.count(req, Kind::Login, &account.user, |e| e.detail = "google")
             .await;
+        if tx.notice {
+            self.keep_contact(req, &account).await;
+        }
         Ok(Response::redirect(303, &self.absolute(&tx.return_to))
             .with_header("set-cookie", clear)
             .with_header("set-cookie", cookie))

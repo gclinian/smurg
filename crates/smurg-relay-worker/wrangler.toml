@@ -20,6 +20,11 @@ workers_dev = false
 preview_urls = false
 routes = [{ pattern = "relay.smurg.ai", custom_domain = true }]
 
+# Every five minutes: people who logged in go to the mailing service (docs/RELEASING.md, "Email"). It does
+# nothing without CONTACTS_PRIVACY_URL. A relay of your own that keeps no addresses may delete these two lines.
+[triggers]
+crons = ["*/5 * * * *"]
+
 [build]
 command = "worker-build --release"
 
@@ -57,11 +62,18 @@ DEV_LOGIN = "0"
 RELAY_PREVIOUS_JWKS = ""
 # The origins of the web app (comma separated): only their pages may use the relay with a browser's login.
 WEB_ORIGINS = "https://web.smurg.ai"
+# With this address the relay keeps the name, email address, language and country of everybody who logs in from a
+# page that says so, and the login page links to it. The secrets RESEND_API_KEY and RESEND_NEWS_SEGMENT hand them to
+# Resend. A relay of your own: delete it, or name a privacy policy of your own.
+CONTACTS_PRIVACY_URL = "https://smurg.ai/privacy/"
 
 # LOCAL development only (`wrangler dev --env dev`): the dev login and `?token=` on the room socket.
 [env.dev]
 workers_dev = false
 routes = []
+
+[env.dev.triggers]
+crons = []
 
 [env.dev.vars]
 RELAY_ISSUER = "http://127.0.0.1:8787"

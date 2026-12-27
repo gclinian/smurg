@@ -6,21 +6,27 @@ use smurg_proto::SigningKey;
 use smurg_proto::ids::{UserId, WorkspaceId};
 use smurg_proto::relay::{Bytes32, Jwk};
 use smurg_relay_core::{
-    Clock, ConnId, Effect, Frame, GoogleConfig, OidcClient, OutboundRequest, OutboundResponse, PendingProof,
-    ProofOutcome, Random, Relay, RelayConfig, Request as CoreRequest, Response as CoreResponse, Room,
-    SocketState, Stats, Storage, StorageError, router::own_room_fits, stats::Event as StatEvent,
+    Clock, ConnId, ContactsConfig, Effect, Frame, GoogleConfig, MailService, OidcClient, OutboundRequest,
+    OutboundResponse, PendingProof, ProofOutcome, Random, Relay, RelayConfig, Request as CoreRequest,
+    Response as CoreResponse, Room, SocketState, Stats, Storage, StorageError, contacts,
+    router::own_room_fits, stats::Event as StatEvent,
 };
 use std::time::Duration;
 use worker::{
     AnalyticsEngineDataPointBuilder, AnalyticsEngineDataset, DurableObject, Env, Fetch, Headers, Method,
-    ObjectNamespace, Request, RequestInit, Response, Result, State, WebSocket, WebSocketIncomingMessage,
-    WebSocketPair, durable_object, event, wasm_bindgen::JsValue,
+    ObjectNamespace, Request, RequestInit, Response, Result, ScheduleContext, ScheduledEvent, State,
+    WebSocket, WebSocketIncomingMessage, WebSocketPair, durable_object, event, wasm_bindgen::JsValue,
 };
 
 const ROOMS: &str = "ROOMS";
 const CELLS: &str = "CELLS";
 const STATS: &str = "STATS";
 const OIDC_TIMEOUT: Duration = Duration::from_secs(10);
+/// The mailing service (docs/RELEASING.md, "Email"); `RESEND_API` names another origin (a local test).
+const RESEND: &str = "https://api.resend.com";
+/// Contacts per run of the cron trigger: each takes up to four requests, and a Worker on the Free plan
+/// may make 50 per run.
+const CONTACTS_PER_RUN: u64 = 10;
 
 // -------------------------------------------------------------------------------------------------
 // Platform pieces
@@ -169,6 +175,49 @@ impl OidcClient for FetchOidc {
     }
 }
 
+/// Resend's API with the relay's key.
+struct Resend {
+    origin: String,
+    key: String,
+}
+
+impl MailService for Resend {
+    async fn request(
+        &self,
+        method: &'static str,
+        path: String,
+        body: Option<serde_json::Value>,
+    ) -> std::result::Result<OutboundResponse, String> {
+        let text = |e: worker::Error| e.to_string();
+        let headers = Headers::new();
+        headers
+            .set("authorization", &format!("Bearer {}", self.key))
+            .map_err(text)?;
+        // Resend refuses requests that name no program.
+        headers.set("user-agent", "smurg-relay").map_err(text)?;
+        let mut init = RequestInit::new();
+        init.with_method(Method::from(method.to_string()));
+        if let Some(b) = body {
+            headers.set("content-type", "application/json").map_err(text)?;
+            init.with_body(Some(JsValue::from_str(&b.to_string())));
+        }
+        init.with_headers(headers);
+        let request = Request::new_with_init(&format!("{}{path}", self.origin), &init).map_err(text)?;
+        let fetch = Fetch::Request(request);
+        let send = Box::pin(fetch.send());
+        let delay = Box::pin(worker::Delay::from(OIDC_TIMEOUT));
+        let mut res = match select(send, delay).await {
+            Either::Left((r, _)) => r.map_err(text)?,
+            Either::Right(_) => return Err("timed out".to_string()),
+        };
+        let body = res.bytes().await.map_err(text)?;
+        Ok(OutboundResponse {
+            status: res.status_code(),
+            body,
+        })
+    }
+}
+
 fn env_text(env: &Env, name: &str) -> Option<String> {
     if let Ok(s) = env.secret(name) {
         return Some(s.to_string());
@@ -198,16 +247,32 @@ fn config(env: &Env) -> Option<RelayConfig> {
     ) {
         c.google = Some(GoogleConfig::new(id, secret));
     }
+    c.contacts = env_text(env, "CONTACTS_PRIVACY_URL")
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+        .map(|privacy_url| ContactsConfig {
+            privacy_url,
+            forget: env_text(env, "CONTACTS_FORGET")
+                .unwrap_or_default()
+                .split([',', ' ', '\n'])
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect(),
+        });
     Some(c)
 }
 
 async fn to_core(req: &mut Request) -> Result<CoreRequest> {
     let url = req.url()?;
-    let headers = req
+    let mut headers = req
         .headers()
         .entries()
         .map(|(n, v)| (n.to_ascii_lowercase(), v))
+        // Only Cloudflare says where a request comes from.
+        .filter(|(n, _)| n != "cf-ipcountry")
         .collect::<Vec<_>>();
+    if let Some(country) = req.cf().and_then(worker::Cf::country) {
+        headers.push(("cf-ipcountry".into(), country));
+    }
     let client_ip = req.headers().get("cf-connecting-ip")?;
     let body = match req.method() {
         Method::Get | Method::Head => Vec::new(),
@@ -298,6 +363,49 @@ async fn fetch(mut req: Request, env: Env, _ctx: worker::Context) -> Result<Resp
         .durable_object(ROOMS)?
         .get_by_name(&room_name(&admission.workspace, admission.own))?;
     stub.fetch_with_request(forward).await
+}
+
+// -------------------------------------------------------------------------------------------------
+// The cron trigger
+
+/// Hands the contacts that changed to the mailing service ([`contacts`]). Does nothing on a relay that
+/// keeps none; without `RESEND_API_KEY` they wait in the relay's storage. Logs counts and statuses only.
+#[event(scheduled)]
+async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    let Some(cfg) = config(&env).and_then(|c| c.contacts) else {
+        return;
+    };
+    let ns = match env.durable_object(CELLS) {
+        Ok(ns) => ns,
+        Err(e) => {
+            worker::console_error!("smurg relay: contacts: {e}");
+            return;
+        }
+    };
+    let storage = CellStorage { ns };
+    let mail = env_text(&env, "RESEND_API_KEY")
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .map(|key| Resend {
+            origin: env_text(&env, "RESEND_API").unwrap_or_else(|| RESEND.to_string()),
+            key,
+        });
+    let mut done = Vec::new();
+    if !cfg.forget.is_empty() {
+        done.push(contacts::forget(&storage, mail.as_ref(), &cfg.forget).await);
+    }
+    if let Some(mail) = &mail {
+        let segment = env_text(&env, "RESEND_NEWS_SEGMENT").filter(|s| !s.trim().is_empty());
+        let segment = segment.as_deref().map(str::trim);
+        done.push(contacts::sync(&storage, mail, segment, JsClock.now_ms(), CONTACTS_PER_RUN).await);
+    }
+    for r in done {
+        match r {
+            Ok(contacts::Synced { problem: None, .. }) => {}
+            Ok(r) => worker::console_error!("smurg relay: contacts: {r:?}"),
+            Err(e) => worker::console_error!("smurg relay: contacts: {e}"),
+        }
+    }
 }
 
 // -------------------------------------------------------------------------------------------------

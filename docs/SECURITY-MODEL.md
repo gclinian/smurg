@@ -200,6 +200,13 @@ above), never what members send each other. [STATISTICS.md](STATISTICS.md) lists
 [privacy policy](https://smurg.ai/privacy/#statistics) says it to the people who use it. A relay of your own counts
 nothing unless you give it the dataset in its `wrangler.toml`; the dev relay never counts.
 
+**Whose address the shared relay keeps.** Since 2026-12-27 `relay.smurg.ai` keeps the name, email address, language and
+country of everybody who logs in from a page that says so (web.smurg.ai's login, or the relay's own), and hands them to
+Resend, which sends smurg's mail. They are readable to the relay and to Resend; they are not encrypted against either.
+They lie under another hash than the statistics use, so the two cannot be joined by it. A computer's login or an
+older login brings none. A relay of your own keeps none unless its `wrangler.toml` sets `CONTACTS_PRIVACY_URL`; the dev
+relay never does.
+
 **Admission.** Before a socket joins a workspace's room, the relay sends it a fresh challenge, and the machine must
 prove that it holds the private key of the machine id it connects with. A wrong proof, or none within 10 s, closes
 the socket (`bye 4006`); after 20 failed proofs of one account in one workspace (or 120 room requests in 10 minutes)

@@ -116,6 +116,27 @@ One time, on the maintainer's computer:
 
    Without both the id and the secret nobody can log in: the dev login is off in production.
 
+5. Email (optional). With `CONTACTS_PRIVACY_URL` in `wrangler.toml` the relay keeps the name and address of everybody
+   who logs in from a page that says so (`crates/smurg-relay-core/src/contacts.rs`), and every five minutes it hands
+   the new ones to [Resend](https://resend.com), whose page <https://resend.com/audience> lists them. Until the key is
+   there they wait in the relay, and the first run takes everybody. In Resend:
+   - add the domain `smurg.ai` (Domains) and its records to the zone. They are on `send.` and `resend._domainkey.`; do
+     not touch the MX and SPF records of `smurg.ai` itself, which bring the mail to `gclin@smurg.ai`;
+   - under Audience, make the properties `account`, `language`, `country` and `since` (text), without which Resend refuses every
+     contact, and a segment "Product news". New contacts from the EEA, the United Kingdom, Switzerland and unknown
+     countries are not put into it: send news to this segment, not to everybody;
+   - make an API key with full access (a sending key may not write contacts), and store both:
+
+   ```sh
+   pnpm exec wrangler secret put RESEND_API_KEY
+   pnpm exec wrangler secret put RESEND_NEWS_SEGMENT     # the segment's id
+   ```
+
+   When somebody asks for their contact to be deleted: read the property `account` of the contact, store it as the
+   secret `CONTACTS_FORGET` (several: commas between them), wait for the next run, see that the contact is gone from
+   Resend, and delete the secret again (while it is there, that account is not kept). A run logs an error with
+   counts and HTTP statuses, never an address.
+
 Every deploy (from the commit of the release, in `crates/smurg-relay-worker`, with step 2's `PATH`):
 
 ```sh
