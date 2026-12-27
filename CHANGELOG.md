@@ -8,6 +8,19 @@ at the tag `v0.7.0`.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A deleted workspace no longer counts** towards the 50 workspaces an account may have at the relay. The command tells
+  the relay when it deletes one, and again later when the relay does not answer.
+
+### Added
+
+- The relay can charge for shared workspaces: it then lets only the owner and the accounts the owner's computer names
+  into a workspace, while the owner's plan has a place for it. This is **off**, on the shared relay too: nothing
+  changes for anybody, and nothing is reported to a relay that does not ask. How it is set is in
+  [RELEASING.md](docs/RELEASING.md), what the relay then learns in the [security model](docs/SECURITY-MODEL.md).
+- When a relay refuses a workspace, the command says the relay's reason where it said `HTTP 403`.
+
 ### Changed
 
 - **The shared relay keeps the name and email address of the people who log in**, so that the maintainer can write to

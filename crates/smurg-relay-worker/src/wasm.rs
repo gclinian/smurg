@@ -1,15 +1,15 @@
 //! The workers-rs parts (wasm32 only).
 
 use crate::{CellEntry, CellOp, CellReply, SocketAttachment, internal, room_name};
-use futures_util::future::{Either, select};
+use futures_util::future::{Either, join_all, select};
 use smurg_proto::SigningKey;
 use smurg_proto::ids::{UserId, WorkspaceId};
 use smurg_proto::relay::{Bytes32, Jwk};
 use smurg_relay_core::{
-    Clock, ConnId, ContactsConfig, Effect, Frame, GoogleConfig, MailService, OidcClient, OutboundRequest,
-    OutboundResponse, PendingProof, ProofOutcome, Random, Relay, RelayConfig, Request as CoreRequest,
-    Response as CoreResponse, Room, SocketState, Stats, Storage, StorageError, contacts,
-    router::own_room_fits, stats::Event as StatEvent,
+    Access, Clock, ConnId, ContactsConfig, Effect, Frame, GoogleConfig, MailService, OidcClient,
+    OutboundRequest, OutboundResponse, PendingProof, PlanConfig, ProofOutcome, Random, Relay, RelayConfig,
+    Request as CoreRequest, Response as CoreResponse, Room, SocketState, Stats, Storage, StorageError,
+    contacts, plan, router::own_room_fits, stats::Event as StatEvent,
 };
 use std::time::Duration;
 use worker::{
@@ -118,6 +118,15 @@ impl Storage for CellStorage {
             .value
             .and_then(|v| v.parse().ok())
             .ok_or_else(|| StorageError("the cell answered no number".into()))
+    }
+
+    async fn swap(
+        &self,
+        key: &str,
+        old: Option<String>,
+        value: String,
+    ) -> std::result::Result<bool, StorageError> {
+        Ok(self.call(key, CellOp::Swap { old, value }).await?.stored)
     }
 }
 
@@ -258,7 +267,66 @@ fn config(env: &Env) -> Option<RelayConfig> {
                 .map(str::to_string)
                 .collect(),
         });
+    c.plan = plan_config(env);
     Some(c)
+}
+
+/// The plan ([`smurg_relay_core::plan`]), when `PLAN_STARTS_AT` says when it starts (`2027-02-09T00:00:00Z`).
+/// A date that cannot be read is no plan: nobody is shut out by a slip.
+fn plan_config(env: &Env) -> Option<PlanConfig> {
+    let text = env_text(env, "PLAN_STARTS_AT").filter(|s| !s.trim().is_empty())?;
+    let at = worker::js_sys::Date::parse(text.trim());
+    if !at.is_finite() || at <= 0.0 {
+        worker::console_error!("smurg relay: PLAN_STARTS_AT is no date: there is no plan");
+        return None;
+    }
+    // A whole number of milliseconds far below 2^53.
+    let mut plan = PlanConfig::new(at as u64);
+    plan.free = env_text(env, "PLAN_FREE_ACCOUNTS")
+        .unwrap_or_default()
+        .split([',', ' ', '\n'])
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let days = |name: &str| env_text(env, name).and_then(|v| v.trim().parse::<f64>().ok());
+    let ms = |d: f64| (d.max(0.0) * 86_400_000.0) as u64;
+    if let Some(d) = days("PLAN_TRIAL_DAYS") {
+        plan.trial_ms = ms(d);
+    }
+    if let Some(d) = days("PLAN_GRACE_DAYS") {
+        plan.grace_ms = ms(d);
+    }
+    Some(plan)
+}
+
+/// Asks the rooms of these workspaces to look again at what their sockets may do. A room that cannot be
+/// asked looks by itself within a day.
+async fn recheck_rooms(env: &Env, rooms: &[WorkspaceId]) {
+    let ask = |ws: WorkspaceId| async move {
+        let headers = Headers::new();
+        headers.set(internal::WORKSPACE, &ws.to_string())?;
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post).with_headers(headers);
+        let req = Request::new_with_init(&format!("https://room.internal{}", internal::RECHECK), &init)?;
+        env.durable_object(ROOMS)?
+            .get_by_name(&room_name(&ws, false))?
+            .fetch_with_request(req)
+            .await
+    };
+    let mut left = rooms.to_vec();
+    for _ in 0..3 {
+        let done = join_all(left.iter().copied().map(ask)).await;
+        left = left
+            .into_iter()
+            .zip(done)
+            .filter(|(_, r)| !r.as_ref().is_ok_and(|r| r.status_code() == 200))
+            .map(|(ws, _)| ws)
+            .collect();
+        if left.is_empty() {
+            return;
+        }
+    }
+    worker::console_error!("smurg relay: {} rooms were not asked again", left.len());
 }
 
 async fn to_core(req: &mut Request) -> Result<CoreRequest> {
@@ -330,7 +398,9 @@ async fn fetch(mut req: Request, env: Env, _ctx: worker::Context) -> Result<Resp
         Err(_) => relay,
     };
     if !core_req.path.starts_with(smurg_proto::relay::paths::WS_PREFIX) {
-        return to_worker(relay.handle(&core_req).await);
+        let r = relay.handle(&core_req).await;
+        recheck_rooms(&env, &r.rooms).await;
+        return to_worker(r);
     }
     // A request that does not upgrade gets the router's answer (the checks' error, or 426) and is not
     // counted as a connection.
@@ -356,6 +426,7 @@ async fn fetch(mut req: Request, env: Env, _ctx: worker::Context) -> Result<Resp
     if admission.own {
         headers.set(internal::OWN, "1")?;
     }
+    headers.set(internal::ACCESS, &serde_json::to_string(&admission.access)?)?;
     let mut init = RequestInit::new();
     init.with_method(Method::Get).with_headers(headers);
     let forward = Request::new_with_init("https://room.internal/connect", &init)?;
@@ -416,6 +487,7 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
 pub struct WorkspaceRoom {
     state: State,
     env: Env,
+    plan: Option<PlanConfig>,
 }
 
 fn attachment_of(ws: &WebSocket) -> Option<SocketAttachment> {
@@ -428,6 +500,7 @@ fn attachment_of(ws: &WebSocket) -> Option<SocketAttachment> {
 struct RoomOf {
     owner_user: UserId,
     own: bool,
+    workspace: Option<WorkspaceId>,
 }
 
 impl RoomOf {
@@ -435,6 +508,7 @@ impl RoomOf {
         RoomOf {
             owner_user: att.owner_user.clone(),
             own: att.own,
+            workspace: att.workspace,
         }
     }
 
@@ -443,8 +517,20 @@ impl RoomOf {
             state,
             owner_user: self.owner_user.clone(),
             own: self.own,
+            workspace: self.workspace,
         }
     }
+}
+
+/// Which sockets [`WorkspaceRoom::recheck`] asks about.
+#[derive(Clone, Copy)]
+enum Ask {
+    /// All.
+    All,
+    /// Those whose time is over.
+    Due,
+    /// One.
+    One(ConnId),
 }
 
 impl WorkspaceRoom {
@@ -478,7 +564,54 @@ impl WorkspaceRoom {
                 let _ = ws.close(Some(smurg_proto::relay::BYE_REPLACED), Some("replaced"));
             }
         }
+        let room = room.asking_for_members(self.plan.is_some() && !room_of.own);
         (room, sockets)
+    }
+
+    /// Asks again what the sockets in the room of `ws` may do.
+    async fn recheck(&self, ws: WorkspaceId, ask: Ask) -> Result<()> {
+        let Some(room_of) = self
+            .state
+            .get_websockets()
+            .iter()
+            .filter_map(attachment_of)
+            .find(|a| matches!(a.state, SocketState::Member(_)))
+            .map(|a| RoomOf {
+                workspace: Some(ws),
+                ..RoomOf::of(&a)
+            })
+        else {
+            return Ok(());
+        };
+        if room_of.own {
+            return Ok(());
+        }
+        let now = JsClock.now_ms();
+        let (room, _) = self.rebuild(&room_of, None);
+        let asked: Vec<_> = match ask {
+            Ask::Due => room.due(now),
+            Ask::All => room.connections().cloned().collect(),
+            Ask::One(conn) => room.attachment(conn).cloned().into_iter().collect(),
+        };
+        if !asked.is_empty() {
+            let storage = CellStorage {
+                ns: self.env.durable_object(CELLS)?,
+            };
+            let next = plan::recheck(&storage, self.plan.as_ref(), ws, &room_of.owner_user, &asked, now)
+                .await
+                .map_err(|e| worker::Error::RustError(e.to_string()))?;
+            // Sockets may have come and gone meanwhile.
+            let (mut room, sockets) = self.rebuild(&room_of, None);
+            for (conn, access) in next {
+                let effects = room.set_access(conn, access);
+                self.execute(&room_of, effects, &sockets);
+            }
+        }
+        let (room, _) = self.rebuild(&room_of, None);
+        if let Some(at) = room.next_due() {
+            self.arm(at).await?;
+        }
+        Ok(())
     }
 
     fn execute(&self, room_of: &RoomOf, effects: Vec<Effect>, sockets: &[(ConnId, WebSocket)]) {
@@ -490,6 +623,11 @@ impl WorkspaceRoom {
                             Frame::Text(t) => ws.send_with_str(t),
                             Frame::Binary(b) => ws.send_with_bytes(b),
                         };
+                    }
+                }
+                Effect::Store(a) => {
+                    if let Some((_, ws)) = sockets.iter().find(|(c, _)| *c == a.conn) {
+                        let _ = ws.serialize_attachment(room_of.with(SocketState::Member(a)));
                     }
                 }
                 Effect::Close { conn, code, reason } => {
@@ -549,7 +687,10 @@ impl WorkspaceRoom {
                     return;
                 }
                 let (mut room, mut sockets) = self.rebuild(room_of, None);
-                let connected = room.connect(p.conn, user, machine);
+                let ask = self.plan.is_some() && !room_of.own && user != room_of.owner_user;
+                let connected = room.connect_as(p.conn, user, machine, p.access.clone());
+                let ask = ask && connected.accepted.is_some();
+                let until = connected.accepted.as_ref().and_then(|a| a.access.until());
                 let state = match &connected.accepted {
                     Some(a) => SocketState::Member(a.clone()),
                     None => SocketState::Gone,
@@ -557,6 +698,16 @@ impl WorkspaceRoom {
                 let _ = ws.serialize_attachment(room_of.with(state));
                 sockets.push((p.conn, ws.clone()));
                 self.execute(room_of, connected.effects, &sockets);
+                if let Some(at) = until
+                    && let Err(e) = self.arm(at).await
+                {
+                    worker::console_error!("smurg relay: a room cannot set its alarm: {e}");
+                }
+                // What it may do was asked before it proved its key; it may be different by now, and
+                // whoever changed it did not see this socket in the room.
+                if ask && let Err(e) = self.recheck(p.workspace, Ask::One(p.conn)).await {
+                    worker::console_error!("smurg relay: a new socket was not asked about again: {e}");
+                }
             }
         }
     }
@@ -619,11 +770,25 @@ impl DurableObject for WorkspaceRoom {
         {
             state.set_websocket_auto_response(&pair);
         }
-        WorkspaceRoom { state, env }
+        let plan = plan_config(&env);
+        WorkspaceRoom { state, env, plan }
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
         let h = req.headers();
+        if req.path() == internal::RECHECK {
+            if let Some(ws) = h
+                .get(internal::WORKSPACE)?
+                .and_then(|w| w.parse::<WorkspaceId>().ok())
+            {
+                self.recheck(ws, Ask::All).await?;
+            }
+            return Response::ok("");
+        }
+        let access: Access = match h.get(internal::ACCESS)? {
+            Some(a) => serde_json::from_str(&a)?,
+            None => Access::default(),
+        };
         let user = h.get(internal::USER)?.and_then(|u| u.parse::<UserId>().ok());
         let machine_key = h
             .get(internal::MACHINE_KEY)?
@@ -643,7 +808,11 @@ impl DurableObject for WorkspaceRoom {
         if !own_room_fits(own, &user, &owner_user, &workspace) {
             return Response::error("not this account's room", 403);
         }
-        let room_of = RoomOf { owner_user, own };
+        let room_of = RoomOf {
+            owner_user,
+            own,
+            workspace: Some(workspace),
+        };
         let pair = WebSocketPair::new()?;
         let server = pair.server;
         self.state.accept_web_socket(&server);
@@ -654,9 +823,16 @@ impl DurableObject for WorkspaceRoom {
         let conn = u64::from_le_bytes(id) & ((1u64 << 53) - 1);
         // Not in the room until it proves its key: it waits with the challenge's state as its
         // attachment, so a hibernation before the answer loses nothing.
-        let (pending, challenge) =
-            PendingProof::start(conn, workspace, user, machine_key.0, &JsRandom, JsClock.now_ms())
-                .map_err(worker::Error::RustError)?;
+        let (pending, challenge) = PendingProof::start(
+            conn,
+            workspace,
+            user,
+            machine_key.0,
+            access,
+            &JsRandom,
+            JsClock.now_ms(),
+        )
+        .map_err(worker::Error::RustError)?;
         let deadline = pending.deadline_ms;
         server.serialize_attachment(room_of.with(SocketState::Pending(pending)))?;
         self.execute(&room_of, vec![challenge], &[(conn, server)]);
@@ -686,15 +862,22 @@ impl DurableObject for WorkspaceRoom {
         Ok(())
     }
 
-    /// Closes the sockets whose proof did not arrive in time and sets the alarm for the next one.
+    /// Closes the sockets whose proof did not arrive in time, asks again what the sockets whose time is
+    /// over may do, and sets the alarm for the next one.
     async fn alarm(&self) -> Result<Response> {
         let now = JsClock.now_ms();
         let mut next: Option<u64> = None;
+        let mut room: Option<WorkspaceId> = None;
         for ws in self.state.get_websockets() {
             let Some(att) = attachment_of(&ws) else {
                 continue;
             };
             let room_of = RoomOf::of(&att);
+            if let SocketState::Member(a) = &att.state
+                && a.access.until().is_some()
+            {
+                room = room.or(att.workspace);
+            }
             if let SocketState::Pending(p) = att.state {
                 if p.expired(now) {
                     self.refuse_pending(&ws, &room_of, &p, p.timed_out()).await;
@@ -708,6 +891,13 @@ impl DurableObject for WorkspaceRoom {
                 .storage()
                 .set_alarm(Duration::from_millis(at.saturating_sub(now).max(1)))
                 .await?;
+        }
+        if let Some(ws) = room
+            && let Err(e) = self.recheck(ws, Ask::Due).await
+        {
+            // Nobody is thrown out because the storage had a bad moment: again in a minute.
+            worker::console_error!("smurg relay: a room could not ask again: {e}");
+            self.arm(now + 60_000).await?;
         }
         Response::ok("")
     }
@@ -807,6 +997,21 @@ impl DurableObject for KvCell {
                         value: None,
                         stored: true,
                     }
+                }
+            }
+            // One step, like `Add` below.
+            CellOp::Swap { old, value } => {
+                let same = self.live(now).await?.map(|e| e.value) == old;
+                if same {
+                    self.store(CellEntry {
+                        value,
+                        expires_at: None,
+                    })
+                    .await?;
+                }
+                CellReply {
+                    value: None,
+                    stored: same,
                 }
             }
             CellOp::Delete => {

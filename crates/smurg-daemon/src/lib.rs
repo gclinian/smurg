@@ -31,6 +31,7 @@ pub mod net;
 mod own;
 mod peercred;
 mod peers;
+mod plan;
 pub mod plugin;
 mod remove;
 mod room;
@@ -286,6 +287,7 @@ impl Daemon {
             .net
             .own
             .set_loaded(loaded.computers, loaded.computers_damaged);
+        *lock(&daemon.net.ended) = plan::load_ended(&paths.ended());
         plugin::write_plugin(&daemon).await?;
         // No registered session outlives its daemon: the link files of an earlier one name nothing.
         clear_external(&paths)?;
@@ -305,6 +307,8 @@ impl Daemon {
         tasks.push(tokio::spawn(maintain(daemon.clone())));
         tasks.push(tokio::spawn(watch_state_folder(daemon.clone())));
         daemon.start_rooms();
+        let d = daemon.clone();
+        tokio::spawn(async move { d.flush_ended().await });
         Ok(DaemonHandle {
             daemon,
             bridge: bridge_addr,
@@ -789,6 +793,7 @@ async fn maintain(d: Arc<Daemon>) {
             _ = tokio::time::sleep(MAINTAIN_EVERY) => {}
             _ = stop.changed() => return,
         }
+        d.flush_ended().await;
         for ws in d.workspace_ids() {
             d.outbox_sweep(&ws);
             let mut st = d.state();

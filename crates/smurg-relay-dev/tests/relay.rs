@@ -6,9 +6,10 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use smurg_proto::ids::{MachineId, UserId, WorkspaceId};
 use smurg_proto::relay::{
-    BYE_ACCOUNT_FULL, BYE_BAD_FRAME, BYE_REPLACED, BYE_UNAUTHORIZED, Bytes32, IdentityClaims, Jwks,
-    MAX_FRAME_BYTES, MAX_MACHINES_PER_ACCOUNT, MachineMsg, RelayMsg, admission_mac, decode_frame,
-    encode_frame, identity_audience, jwt_verify_jwks, own_audience, own_ws_path, ws_path, x25519_public_key,
+    BYE_ACCOUNT_FULL, BYE_BAD_FRAME, BYE_NOT_A_MEMBER, BYE_REPLACED, BYE_UNAUTHORIZED, Bytes32,
+    IdentityClaims, Jwks, MAX_FRAME_BYTES, MAX_MACHINES_PER_ACCOUNT, MachineMsg, RelayMsg, admission_mac,
+    decode_frame, encode_frame, identity_audience, jwt_verify_jwks, own_audience, own_ws_path, ws_path,
+    x25519_public_key,
 };
 use smurg_relay_dev::{DevRelayConfig, RelayHandle, spawn};
 use std::time::Duration;
@@ -163,6 +164,7 @@ async fn two_machines_presence_frames_unreachable() {
             you,
             owner_user,
             peers,
+            report_members: false,
         } => {
             assert_eq!(you, m(1));
             assert_eq!(owner_user.as_str(), "dev:ann@example.com");
@@ -598,6 +600,7 @@ async fn hello(ws: &mut Ws) -> (MachineId, UserId, Vec<MachineId>) {
             you,
             owner_user,
             peers,
+            report_members: false,
         } => (you, owner_user, peers.into_iter().map(|p| p.machine).collect()),
         other => panic!("expected hello, got {other:?}"),
     }
@@ -795,5 +798,36 @@ async fn own_identity_over_http() {
         (c.sub, c.mk, c.iss),
         (user("ann@example.com"), m(4), relay.url.clone())
     );
+    relay.shutdown().await;
+}
+
+/// What an account may do is asked again once it proved its key: whoever is taken off the list while their
+/// socket waits is not in the room.
+#[tokio::test]
+async fn a_socket_that_waits_with_its_proof_gets_no_more_than_it_may_then() {
+    let relay = spawn(DevRelayConfig {
+        plan: Some(smurg_relay_dev::PlanConfig::new(1)),
+        ..DevRelayConfig::default()
+    })
+    .await
+    .unwrap();
+    let ann = login(&relay, "ann@example.com").await;
+    let bob = login(&relay, "bob@example.com").await;
+    claim(&relay, &ann).await;
+    let who = smurg_proto::relay::member_hash(&ws_id(), &UserId::new("dev:bob@example.com").unwrap());
+    let report = async |version: u64, members: Vec<&str>| {
+        let body = json!({"workspace_id": ws_id(), "version": version, "members": members});
+        let (st, v) = http(&relay, "POST", "/api/workspaces/members", Some(&ann), Some(body)).await;
+        assert_eq!(st, 200, "{v}");
+    };
+    report(1, vec![&who]).await;
+    let mut in_time = connect(&relay, &bob, 2).await;
+    assert!(matches!(next_ctl(&mut in_time).await, RelayMsg::Hello { .. }));
+    let (mut late, rk, n) = open(&relay, &bob, 3).await;
+    report(2, vec![]).await;
+    expect_bye(&mut in_time, BYE_NOT_A_MEMBER).await;
+    late.send(prove_msg(&secret(3), &key(3), &rk, &n)).await.unwrap();
+    assert!(matches!(next_ctl(&mut late).await, RelayMsg::Hello { .. }));
+    expect_bye(&mut late, BYE_NOT_A_MEMBER).await;
     relay.shutdown().await;
 }

@@ -115,4 +115,20 @@ impl Storage for MemoryStorage {
         });
         async move { r }
     }
+
+    fn swap(
+        &self,
+        key: &str,
+        old: Option<String>,
+        value: String,
+    ) -> impl Future<Output = Result<bool, StorageError>> + MaybeSend {
+        let r = self.with(|m, _| {
+            let same = m.get(key).map(|(v, _)| v) == old.as_ref();
+            if same {
+                m.insert(key.to_string(), (value, None));
+            }
+            same
+        });
+        async move { r }
+    }
 }

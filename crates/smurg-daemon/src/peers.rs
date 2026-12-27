@@ -638,14 +638,14 @@ impl Actor {
                 }
             }
             (P::Offered, PeerMsg::JoinConfirm) => {
-                let plan = match &mut self.chan {
+                let mut plan = match &mut self.chan {
                     Chan::Up { phase, .. } => match std::mem::replace(phase, Phase::JoinDone) {
                         Phase::JoinOffered { plan } => plan,
                         _ => return,
                     },
                     _ => return,
                 };
-                let answer = match self.d.commit_join(&self.ws, &plan) {
+                let answer = match self.d.commit_join(&self.ws, &mut plan).await {
                     crate::join::JoinAnswer::Accepted(acc) => PeerMsg::JoinAccepted(acc),
                     crate::join::JoinAnswer::Pending(m) => PeerMsg::JoinPending(m),
                     crate::join::JoinAnswer::Refused => join_refused(),

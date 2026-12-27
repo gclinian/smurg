@@ -2,6 +2,7 @@
 
 use serde::Serialize;
 use smurg_proto::ErrorCode;
+use smurg_proto::ids::WorkspaceId;
 use smurg_proto::relay::HttpError;
 
 /// The largest request body the router reads.
@@ -89,6 +90,9 @@ pub struct Response {
     pub headers: Vec<(String, String)>,
     /// The body.
     pub body: Vec<u8>,
+    /// Not sent: the workspaces in whose rooms somebody's access changed. The shell asks again what the
+    /// sockets there may do ([`crate::plan::Gate::renew`]).
+    pub rooms: Vec<WorkspaceId>,
 }
 
 impl Response {
@@ -102,6 +106,7 @@ impl Response {
                     ("cache-control".into(), "no-store".into()),
                 ],
                 body,
+                rooms: Vec::new(),
             },
             Err(_) => Response::error(500, ErrorCode::Internal, "cannot encode the response"),
         }
@@ -121,6 +126,7 @@ impl Response {
                 ("cache-control".into(), "no-store".into()),
             ],
             body,
+            rooms: Vec::new(),
         }
     }
 
@@ -141,6 +147,7 @@ impl Response {
                 ("x-frame-options".into(), "DENY".into()),
             ],
             body: html.into_bytes(),
+            rooms: Vec::new(),
         }
     }
 
@@ -163,6 +170,7 @@ impl Response {
                 ("cache-control".into(), "no-store".into()),
             ],
             body: Vec::new(),
+            rooms: Vec::new(),
         }
     }
 

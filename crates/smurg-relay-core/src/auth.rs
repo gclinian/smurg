@@ -85,6 +85,8 @@ pub struct RelayConfig {
     pub web_origins: Vec<String>,
     /// Keep the email addresses of the people who log in ([`crate::contacts`]). `None`: keep none.
     pub contacts: Option<crate::contacts::ContactsConfig>,
+    /// Charge for shared workspaces ([`crate::plan`]). `None`: everything is allowed.
+    pub plan: Option<crate::plan::PlanConfig>,
 }
 
 impl fmt::Debug for RelayConfig {
@@ -98,6 +100,7 @@ impl fmt::Debug for RelayConfig {
             .field("google", &self.google)
             .field("web_origins", &self.web_origins)
             .field("contacts", &self.contacts)
+            .field("plan", &self.plan)
             .finish()
     }
 }
@@ -123,6 +126,7 @@ impl RelayConfig {
             google: None,
             web_origins: Vec::new(),
             contacts: None,
+            plan: None,
         }
     }
 

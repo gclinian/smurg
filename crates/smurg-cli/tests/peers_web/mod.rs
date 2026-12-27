@@ -16,14 +16,14 @@ const PAGE: &str = "http://127.0.0.1:5180";
 async fn web_relay() -> RelayHandle {
     smurg_relay_dev::spawn(DevRelayConfig {
         web_origins: vec![PAGE.to_string()],
-        ..DevRelayConfig::default()
+        ..relay_config()
     })
     .await
     .unwrap()
 }
 
 /// One HTTP request, as plain as it gets: the status, the head and the body.
-async fn http(
+pub(super) async fn http(
     r: &str,
     method: &str,
     path: &str,

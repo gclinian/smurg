@@ -9,8 +9,7 @@ https://web.smurg.ai 。下面提到桌面 app、它的視窗、它的安裝檔�
 
 驗證過
 
-- Rust workspace（`cargo test --workspace`）：在 Linux 上 497 個測試通過、0 個失敗、1 個略過（對一個已經在跑的 relay 做的 relay
-  smoke test）。其中 46 個是網站（smurg.ai：下載連結、頁面產生器、指令的安裝腳本、release 腳本和 Worker 的回應）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
+- Rust workspace（`cargo test --workspace`）：在 Linux 上 541 個測試通過、0 個失敗、2 個略過（需要一個已經在跑的 relay）。其中 46 個是網站（smurg.ai：下載連結、頁面產生器、指令的安裝腳本、release 腳本和 Worker 的回應）的測試。這些測試在單機上，以及在同一個測試裡跑一個 relay 加兩到三個 daemon（包含一個惡意的對端），測
   `smurg` 執行檔、daemon 和開發用 relay，也測檔案樹和共用編輯器的單機和跨機器情況（Yjs 文件也和 JavaScript 版 yjs
   產生的位元組比對過）。測試用的是代替 Claude Code 的替身程式（`smurg-test-claude`）和開發用 relay 的 dev login。
   其中一個測試（`check_acknowledges_only_after_the_output_was_written`）只在 Linux 上跑。
@@ -76,6 +75,11 @@ https://web.smurg.ai 。下面提到桌面 app、它的視窗、它的安裝檔�
   daemon、開發用 relay 和 Chrome 走完整流程：擁有者在裡面還有 shell 執行時刪除它，資料夾裡的檔案還在，成員的網頁說它已結束並能
   清掉它，舊代碼被拒絕。指令也會收回代碼，這有 daemon 的測試（0.11.1 起）。沒試過：真實帳號的兩台電腦在同一個工作區、
   Firefox、Safari、手機。
+- 會對多人工作區收費的 relay（2026-12-27；**目前全部關閉**，也還沒有付款的方法）。在 Linux 上用真的 daemon 驗證，對象是開發用 relay，
+  以及用 `wrangler dev` 跑、試用期設成 25 秒的真 Worker：第一個別的帳號進來時工作區佔用一個名額，只剩擁有者或刪除後就還回去；試用結束時
+  其他人斷線，擁有者自己的電腦照常；這時新來的人會在擁有者的收件匣等候，擁有者會看到原因；付款後（由測試寫入）全部恢復。多機器的測試在有付費
+  方案的 relay 上也通過，只有一個攻擊它的測試例外。小團隊的一次加入和擁有者交換不到 4 KiB。和已發布的 0.9.5 互連：沒有方案時兩個方向都正常；
+  有方案時它可以加入別人，但擁有者用它就不能共用，對方會看到原因。沒試過：有幾百台電腦的工作區、有方案時房間在 Cloudflare 上的休眠、Mac、Windows。
 - 狀態資料夾被刪掉的 daemon（0.11.1，2026-12-26）：會讓位給之後在同一個資料夾設定的 daemon。在 Linux 上用真的執行檔驗證：同一個
   資料夾的兩個 daemon，先啟動的會在幾秒內結束（被訊號結束時也一樣），後啟動的 socket 和狀態都不受影響。網頁對「留下來的舊版
   daemon」的說明，在 Linux 上用已發佈的 0.8.6 加上這一版、開發用 relay 和 Chrome 完整走過一次：兩台同名電腦、結束舊程式的那一行、

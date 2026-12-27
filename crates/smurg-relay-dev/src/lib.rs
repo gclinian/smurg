@@ -26,13 +26,14 @@ use axum::routing::any;
 use futures_util::{SinkExt, StreamExt};
 use smurg_proto::SigningKey;
 use smurg_proto::ids::{UserId, WorkspaceId};
-use smurg_proto::relay::{BYE_GOING_AWAY, BYE_UNAUTHORIZED, Jwks, MAX_FRAME_BYTES, RelayMsg};
+use smurg_proto::relay::{BYE_GOING_AWAY, BYE_UNAUTHORIZED, Jwks, MAX_FRAME_BYTES, PlanResponse, RelayMsg};
 use smurg_relay_core::http::MAX_BODY_BYTES;
 use smurg_relay_core::memory::MemoryStorage;
 use smurg_relay_core::platform::{Random, SystemClock};
 use smurg_relay_core::{
     Admission, Clock, ConnId, Effect, Frame, NoOidc, PendingProof, ProofOutcome, Relay, RelayConfig, Room,
 };
+pub use smurg_relay_core::{PlanConfig, plan};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,6 +44,8 @@ use tokio::task::JoinHandle;
 
 /// Frames queued for one socket before the relay drops it as too slow.
 const SEND_QUEUE: usize = 256;
+/// How often a relay with a plan looks for sockets whose time is over.
+const DUE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// How to run the dev relay.
 #[derive(Clone)]
@@ -61,6 +64,8 @@ pub struct DevRelayConfig {
     pub issuer: Option<String>,
     /// The origins of the web app (default none).
     pub web_origins: Vec<String>,
+    /// Charge for shared workspaces (default not).
+    pub plan: Option<PlanConfig>,
 }
 
 impl Default for DevRelayConfig {
@@ -73,6 +78,7 @@ impl Default for DevRelayConfig {
             signing_key: None,
             issuer: None,
             web_origins: Vec::new(),
+            plan: None,
         }
     }
 }
@@ -86,12 +92,12 @@ impl std::fmt::Debug for DevRelayConfig {
             .field("query_token", &self.query_token)
             .field("issuer", &self.issuer)
             .field("web_origins", &self.web_origins)
+            .field("plan", &self.plan)
             .finish_non_exhaustive()
     }
 }
 
 /// A running dev relay.
-#[derive(Debug)]
 pub struct RelayHandle {
     /// `http://127.0.0.1:<port>` (no trailing slash): the issuer and the base of every route; the
     /// room socket is at `ws://…/ws/<id>`, the room of an account's own computers at `ws://…/ws/own`.
@@ -100,6 +106,7 @@ pub struct RelayHandle {
     pub addr: SocketAddr,
     /// The relay's public keys (what `/.well-known/jwks.json` serves).
     pub jwks: Jwks,
+    state: Shared,
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
 }
@@ -110,6 +117,29 @@ impl RelayHandle {
         self.url.replacen("http://", "ws://", 1)
     }
 
+    /// Does what a payment (or the end of one) does: writes down the subscription of an account and looks
+    /// at the rooms again. Only with a plan.
+    pub async fn set_subscription(&self, user: &UserId, subscription: Option<plan::Subscription>) {
+        let Some(cfg) = &self.state.relay.config().plan else {
+            return;
+        };
+        let now = SystemClock.now_ms();
+        let storage = self.state.relay.storage();
+        if let Ok(rooms) = plan::set_subscription(storage, cfg, user, subscription, now).await {
+            for ws in rooms {
+                recheck(&self.state, ws, Ask::All).await;
+            }
+        }
+    }
+
+    /// Where an account stands (what `GET /api/plan` answers it).
+    pub async fn plan_of(&self, user: &UserId) -> Option<PlanResponse> {
+        let cfg = self.state.relay.config().plan.as_ref();
+        plan::view(self.state.relay.storage(), cfg, user, SystemClock.now_ms())
+            .await
+            .ok()
+    }
+
     /// Stops accepting, closes every room socket with `bye 4007` and waits for the server to end.
     pub async fn shutdown(mut self) {
         if let Some(stop) = self.stop.take() {
@@ -118,6 +148,14 @@ impl RelayHandle {
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
+    }
+}
+
+impl std::fmt::Debug for RelayHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayHandle")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
     }
 }
 
@@ -177,6 +215,8 @@ impl RoomState {
                             let _ = tx.try_send(Out::Close(code, reason));
                         }
                     }
+                    // The room itself lives in memory here.
+                    Effect::Store(_) => {}
                 }
             }
             pending = next;
@@ -223,6 +263,7 @@ pub async fn spawn(config: DevRelayConfig) -> std::io::Result<RelayHandle> {
     rc.dev_login = config.dev_login;
     rc.query_token = config.query_token;
     rc.web_origins = config.web_origins.clone();
+    rc.plan = config.plan.clone();
     let jwks = rc.jwks();
     let url = rc.issuer.clone();
     let clock = SystemClock;
@@ -232,6 +273,29 @@ pub async fn spawn(config: DevRelayConfig) -> std::io::Result<RelayHandle> {
         rooms: Mutex::new(HashMap::new()),
         next_conn: AtomicU64::new(1),
     });
+    if config.plan.is_some() {
+        // Ends with the relay's last reference to its state.
+        let weak = Arc::downgrade(&state);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(DUE_EVERY).await;
+                let Some(state) = weak.upgrade() else { break };
+                let rooms: Vec<WorkspaceId> = match state.rooms.lock() {
+                    Ok(rooms) => rooms
+                        .keys()
+                        .filter_map(|k| match k {
+                            RoomKey::Workspace(ws) => Some(*ws),
+                            RoomKey::Own(_) => None,
+                        })
+                        .collect(),
+                    Err(_) => break,
+                };
+                for ws in rooms {
+                    recheck(&state, ws, Ask::Due).await;
+                }
+            }
+        });
+    }
     let app = Router::new()
         .route("/ws/{*rest}", any(ws_handler))
         .fallback(http_handler)
@@ -251,9 +315,52 @@ pub async fn spawn(config: DevRelayConfig) -> std::io::Result<RelayHandle> {
         url,
         addr,
         jwks,
+        state,
         stop: Some(stop_tx),
         task: Some(task),
     })
+}
+
+/// Which sockets of a room [`recheck`] asks about.
+#[derive(Clone, Copy)]
+enum Ask {
+    /// All.
+    All,
+    /// Those whose time is over.
+    Due,
+    /// One.
+    One(ConnId),
+}
+
+/// Asks again what the sockets of a room may do.
+async fn recheck(state: &AppState, ws: WorkspaceId, ask: Ask) {
+    let now = SystemClock.now_ms();
+    let key = RoomKey::Workspace(ws);
+    let (owner, sockets) = {
+        let Ok(rooms) = state.rooms.lock() else { return };
+        let Some(rs) = rooms.get(&key) else { return };
+        let sockets: Vec<_> = match ask {
+            Ask::Due => rs.room.due(now),
+            Ask::All => rs.room.connections().cloned().collect(),
+            Ask::One(conn) => rs.room.attachment(conn).cloned().into_iter().collect(),
+        };
+        (rs.room.owner_user().clone(), sockets)
+    };
+    if sockets.is_empty() {
+        return;
+    }
+    let plan = state.relay.config().plan.as_ref();
+    let Ok(next) = plan::recheck(state.relay.storage(), plan, ws, &owner, &sockets, now).await else {
+        return;
+    };
+    if let Ok(mut rooms) = state.rooms.lock()
+        && let Some(rs) = rooms.get_mut(&key)
+    {
+        for (conn, access) in next {
+            let effects = rs.room.set_access(conn, access);
+            rs.run(effects);
+        }
+    }
 }
 
 fn close_all_rooms(state: &AppState) {
@@ -317,7 +424,13 @@ async fn http_handler(
 ) -> axum::response::Response {
     let (parts, body) = req.into_parts();
     match to_core(&parts, body, peer).await {
-        Ok(r) => core_to_axum(state.relay.handle(&r).await),
+        Ok(r) => {
+            let res = state.relay.handle(&r).await;
+            for ws in &res.rooms {
+                recheck(&state, *ws, Ask::All).await;
+            }
+            core_to_axum(res)
+        }
         Err(r) => core_to_axum(r),
     }
 }
@@ -371,6 +484,7 @@ async fn prove_key(
             let _ = match e {
                 Effect::Send { frame, .. } => tx.try_send(Out::Frame(frame)),
                 Effect::Close { code, reason, .. } => tx.try_send(Out::Close(code, reason)),
+                Effect::Store(_) => Ok(()),
             };
         }
     };
@@ -438,7 +552,8 @@ async fn run_socket(state: Shared, admission: Admission, socket: WebSocket) {
             return;
         };
         let rs = rooms.entry(ws.clone()).or_insert_with(|| RoomState {
-            room: Room::new(admission.owner_user.clone()),
+            room: Room::new(admission.owner_user.clone())
+                .asking_for_members(!admission.own && state.relay.config().plan.is_some()),
             senders: HashMap::new(),
         });
         // Only the account of an own room enters it. The admission gives this already; checked again
@@ -457,9 +572,12 @@ async fn run_socket(state: Shared, admission: Admission, socket: WebSocket) {
             false
         } else {
             rs.senders.insert(conn, tx);
-            let c = rs
-                .room
-                .connect(conn, admission.account.user.clone(), admission.machine);
+            let c = rs.room.connect_as(
+                conn,
+                admission.account.user.clone(),
+                admission.machine,
+                admission.access.clone(),
+            );
             rs.run(c.effects);
             if c.accepted.is_none() {
                 rs.senders.remove(&conn);
@@ -469,6 +587,14 @@ async fn run_socket(state: Shared, admission: Admission, socket: WebSocket) {
     };
 
     if accepted {
+        // What it may do was asked before it proved its key; it may be different by now, and whoever
+        // changed it did not see this socket in the room.
+        if state.relay.config().plan.is_some()
+            && !admission.own
+            && admission.account.user != admission.owner_user
+        {
+            recheck(&state, admission.workspace, Ask::One(conn)).await;
+        }
         while let Some(msg) = stream.next().await {
             let effects_for = |f: &mut dyn FnMut(&mut Room) -> Vec<Effect>| {
                 if let Ok(mut rooms) = state.rooms.lock()

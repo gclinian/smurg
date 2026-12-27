@@ -407,6 +407,8 @@ impl Daemon {
             }
         }
         self.start_rooms();
+        let d = self.clone();
+        tokio::spawn(async move { d.flush_ended().await });
         Ok(LoginResult { account })
     }
 

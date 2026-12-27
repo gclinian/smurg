@@ -218,9 +218,17 @@ from any other. Anyone with an account at the relay who knows a workspace id can
 their own (each proven). Such an outsider then sees who is online in that room (machine ids and accounts), and can
 hold up to 8 of the room's 64 machine slots (8 per account), so the room is full only when 8 such accounts work
 together. They see no content: your machines refuse channels from keys their roster does not list. Shutting this out
-would need the relay to know the members' accounts, which 0.8.0 does not do. The room of your account's own
+needs a relay that knows the members' accounts, which only one with a plan does (next paragraph). The room of your account's own
 computers is different: nothing names it but your login, so another account cannot enter it, see who is in it or
 send into it.
+
+**A relay with a plan.** The relay can be set to charge for shared workspaces (`PLAN_STARTS_AT`, [RELEASING.md](RELEASING.md)).
+It is off everywhere, on `relay.smurg.ai` too, and then nothing in this paragraph happens. Such a relay asks the
+owner's computer who the members are and gets, for each account that is not the owner's, a hash of the account and the
+workspace, with the version of the roster: no name, address or computer. Only accounts on that list, and the owner's,
+are let into the room. Anyone else gets a short connection to join (2 minutes, 512 KiB, at most 4 of one account
+at once) that reaches the owner's computers only; they do not see who else is there, and the others do not see them. The owner's
+computer still decides who is a member; the relay only decides whether others may connect at all.
 
 ## Joining and removal
 
@@ -278,8 +286,9 @@ send into it.
   online then take that roster and show the workspace as ended; one offline then never learns it and shows the
   workspace offline until its person removes it. The workspace key is deleted with the rest of the state, so the
   workspace cannot be signed for again. The workspace's code is taken back at the relay when the relay answers (by
-  the page, and by the command since 0.11.1). The relay keeps the workspace's claim (it counts towards the account's
-  limit); the relay has no way yet to give a claim up.
+  the page, and by the command since 0.11.1). The relay is told that the workspace was
+  deleted (since 0.11.2; again later when it does not answer): its id stays taken, and it no longer counts towards the
+  account's limit.
 
 **What a dishonest relay could and could not do.** The relay is trusted to say who logged in, and only for that.
 
@@ -536,7 +545,7 @@ These caps keep one member or one agent from filling a machine:
 - The conversation of a registered session, read from another computer: the same answer as on this computer (at
   most 200 items and about 256 KiB of text), and at most 8 waiting prompts of at most 16 KiB each.
 - Another machine has at most 16 documents open on your machine, and its document messages are rate-limited.
-- The relay: 64 machines per room, 8 per account, 1 MiB per frame; 50 workspace ids per account; 120 identity tokens
+- The relay: 64 machines per room, 8 per account, 1 MiB per frame; 50 workspaces per account (deleted ones do not count); 120 identity tokens
   per account in 10 minutes.
 - Your own computers: at most 8 of one account online at once (the account's room); one computer keeps at most 16
   connections open on another; a computer remembers at most 64 others (one that waits is forgotten before one

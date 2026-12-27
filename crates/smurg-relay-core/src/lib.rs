@@ -15,6 +15,8 @@
 //! - [`memory`]: an in-memory [`platform::Storage`] (the dev relay, tests).
 //! - [`contacts`]: the addresses of the people who agreed to be written to, and how the mailing service
 //!   gets them.
+//! - [`plan`]: who may be in a workspace's room besides its owner, on a relay that charges for shared
+//!   workspaces.
 //! - [`stats`]: what the relay counts for the maintainer's statistics, and [`stats::Stats`], where a
 //!   shell keeps it.
 
@@ -29,6 +31,7 @@ pub mod http;
 pub mod memory;
 pub mod oidc;
 mod pages;
+pub mod plan;
 pub mod platform;
 pub mod room;
 pub mod router;
@@ -38,11 +41,12 @@ pub use admission::{PendingProof, ProofOutcome, SocketState};
 pub use auth::{Account, GoogleConfig, RelayConfig};
 pub use contacts::{ContactsConfig, MailService};
 pub use http::{Request, Response};
+pub use plan::PlanConfig;
 pub use platform::{
     Clock, MaybeSend, MaybeSync, NoOidc, OidcClient, OutboundRequest, OutboundResponse, Random, Storage,
     StorageError,
 };
-pub use room::{Attachment, ConnId, Connected, Effect, Frame, Room};
+pub use room::{Access, Attachment, ConnId, Connected, Effect, Frame, Room};
 pub use router::{Admission, Relay};
 pub use stats::Stats;
 

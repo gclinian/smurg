@@ -215,7 +215,9 @@ impl Daemon {
                 // The relay keeps the workspace's code until it is told: without this a person who types
                 // it would wait for a computer that is no more. Best effort: the relay may be away.
                 let _ = tokio::time::timeout(CODE_WAIT, self.code_off(id)).await;
-                self.end_workspace(&id).await?
+                let ended = self.end_workspace(&id).await?;
+                self.tell_ended(&id).await;
+                ended
             }
             None => (self.leave_workspace(&id).await, 0, 0),
         };

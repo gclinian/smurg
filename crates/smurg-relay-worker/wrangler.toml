@@ -66,6 +66,8 @@ WEB_ORIGINS = "https://web.smurg.ai"
 # page that says so, and the login page links to it. The secrets RESEND_API_KEY and RESEND_NEWS_SEGMENT hand them to
 # Resend. A relay of your own: delete it, or name a privacy policy of your own.
 CONTACTS_PRIVACY_URL = "https://smurg.ai/privacy/"
+# PLAN_STARTS_AT, PLAN_FREE_ACCOUNTS: the relay charges for shared workspaces. Not set: it does not
+# (docs/RELEASING.md, "The plan", says what has to be there first).
 
 # LOCAL development only (`wrangler dev --env dev`): the dev login and `?token=` on the room socket.
 [env.dev]
