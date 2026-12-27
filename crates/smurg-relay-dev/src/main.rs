@@ -1,12 +1,14 @@
 //! `smurg-relay-dev`: runs the native dev relay in the foreground.
 
+use smurg_proto::ids::UserId;
+use smurg_relay_core::plan::plan_id;
 use smurg_relay_dev::{DevRelayConfig, generate_signing_key, jwks_json, parse_signing_key, spawn};
 use std::net::IpAddr;
 use std::process::ExitCode;
 
 const USAGE: &str =
     "usage: smurg-relay-dev [--port <n>] [--host <ip>] [--issuer <url>] [--web-origin <url>] [--no-dev-login]
-                       [--print-keys]
+                       [--print-keys] [--plan-id]
 
   --port <n>        port to listen on (default 8787; 0 picks a free one)
   --host <ip>       address to bind (default 127.0.0.1)
@@ -15,6 +17,8 @@ const USAGE: &str =
   --no-dev-login    turn the dev login (POST /api/dev/login) off
   --print-keys      print a new signing key (hex, for SMURG_RELAY_SIGNING_KEY or the Worker's
                     RELAY_SIGNING_KEY secret) and its JWKS, then exit
+  --plan-id         read an account's id from the input and print its hash for the Worker's
+                    PLAN_FREE_ACCOUNTS secret, then exit
 
 The signing key comes from SMURG_RELAY_SIGNING_KEY (64 hex characters) when set, otherwise a new key
 is made at every start (tokens of an earlier run are then invalid).";
@@ -56,6 +60,21 @@ fn main() -> ExitCode {
                     Err(e) => {
                         eprintln!("error: random: {e}");
                         ExitCode::FAILURE
+                    }
+                };
+            }
+            // From the input, not as an argument: an account's id is not for the shell's history.
+            "--plan-id" => {
+                let mut id = String::new();
+                let read = std::io::stdin().read_line(&mut id);
+                return match read.ok().and_then(|_| UserId::new(id.trim()).ok()) {
+                    Some(user) => {
+                        println!("{}", plan_id(&user));
+                        ExitCode::SUCCESS
+                    }
+                    None => {
+                        eprintln!("error: usage: write the account's id to the input");
+                        ExitCode::from(2)
                     }
                 };
             }

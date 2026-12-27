@@ -2,7 +2,7 @@
 
 The product page of smurg at <https://smurg.ai> (English) and <https://smurg.ai/zh-TW/> (Traditional Chinese),
 with the entry to the page in the browser (<https://web.smurg.ai>: Log in, Sign up), the install line and the
-files of the command, and the privacy policy (`/privacy/`, `/zh-TW/privacy/`). The guides are not here: the
+files of the command, the prices (`/pricing/`), the terms of service (`/terms/`) and the privacy policy (`/privacy/`), each also under `/zh-TW/`. The guides are not here: the
 pages link them in the repository on GitHub.
 
 Three parts make it:
@@ -81,6 +81,9 @@ header has Log in (`https://web.smurg.ai/`) and Sign up (the same address as the
 - **The privacy policy** is `pages/partials/privacy-body.en.html` and `privacy-body.zh-TW.html`. Google's review
   of the login reads `https://smurg.ai/privacy/`: keep both addresses, change both languages together, and move
   the date at the top. Change the policy **before** the site or a relay starts handling data in a new way.
+- **The prices** are `pages/pricing.html` with the words `pr.*` of `strings/`, and the terms of service are
+  `pages/partials/terms-body.en.html` and `terms-body.zh-TW.html`. The amounts that are charged are the product's at Polar
+  and `price` in `crates/smurg-proto/src/relay.rs`: change all three together, and see what the terms promise about a higher price first.
 - **Addresses of the 0.7 site** that other pages may still name (`/docs/…`, `/license/`, `/github`) are answered
   by `public/_redirects`, without the Worker. `/install.sh` is the installer of the 0.8 command: the generator
   copies `scripts/install.sh` there, and `public/_headers` serves it as text. `/install.ps1`, the installer on

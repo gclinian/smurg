@@ -228,6 +228,7 @@ in-memory mock, and the address picks the screen:
 | `…/?mock=web` | the hosted page inside a workspace |
 | `…/?mock=web-empty` | the hosted page's home: the workspaces of the account's computers (one of them on two computers), and the computers; "Create a workspace" folded, with its three ways |
 | `…/?mock=web-new` | the home of a new account: no workspace, no computer; "Create a workspace" open, with two ways |
+| `…/?mock=web&plan=trial` | the same with a plan, for Settings → Plan and the home's line. The states: `new`, `trial`, `ending`, `paid`, `full` (somebody waits for a place), `cancelled`, `past_due`, `over`, `free` |
 | `…/?mock=login`, `…/?mock=signup` | the login card, and the same card from Sign up |
 
 The language follows the browser, or the choice in Settings. The build of the hosted page (`--mode web`) has none
@@ -280,6 +281,10 @@ which is a root dev dependency (`wrangler@4.176.0`).
    All the tests of `peers.rs` can run at a dev relay with a plan: `SMURG_TEST_PLAN=1 cargo test -p smurg-cli --test
    peers`. One fails there, and should: in `hostile_peer_is_refused_and_others_are_unaffected` a machine that connected before
    it was a member sends 7 MiB, and the relay closes it at 512 KiB.
+
+   To pay at it, use Polar's sandbox ([RELEASING.md](RELEASING.md), "The plan"): `--var POLAR_API:https://sandbox-api.polar.sh`,
+   `--var POLAR_PRODUCT_ID:…`, and the token and the webhook's secret in `.dev.vars`. The test card is 4242 4242 4242 4242. No webhook reaches
+   a relay on your computer, and it needs none: the page asks for the news itself when it comes back from the payment.
 
 The statistics page runs with `pnpm exec wrangler dev --env dev --port 8799` in `apps/stats`: it pretends that
 Cloudflare Access let you in, keeps its history locally, and reads the **real** numbers of the account, because

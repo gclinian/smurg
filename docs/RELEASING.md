@@ -138,18 +138,46 @@ One time, on the maintainer's computer:
    Resend, and delete the secret again (while it is there, that account is not kept). A run logs an error with
    counts and HTTP statuses, never an address.
 
-6. The plan (**off; do not set it before everything it needs is there**). With `PLAN_STARTS_AT` (a date such as
-   `2027-02-09T00:00:00Z`) the relay charges for shared workspaces from that moment on
-   (`crates/smurg-relay-core/src/plan.rs`). Before that moment it shuts nobody out, but it already asks the owners'
-   computers for the members, so that it knows them on the day: the privacy policy has to say so **before the
-   variable is set**, also when the date is far off. An owner whose smurg is older than 0.11.2 cannot share from that moment on.
-   A value that is no date counts as no plan, and the log says so. Beside it:
-   - `PLAN_FREE_ACCOUNTS`, a secret: the accounts without a limit, as hashes (`plan_id` in `plan.rs`), with commas
-     between them;
-   - `PLAN_TRIAL_DAYS` (7) and `PLAN_GRACE_DAYS` (7): only to try it out; fractions are allowed.
+6. The plan (optional). With `PLAN_STARTS_AT` (a date such as `2026-12-30T00:00:00Z`) the relay charges for shared
+   workspaces from that moment on (`crates/smurg-relay-core/src/plan.rs`). Before that moment it shuts nobody out, but
+   it already asks the owners' computers for the members, so that it knows them on the day: the privacy policy has to
+   say so **before the variable is set**, also when the date is far off. An owner whose smurg is older than 0.11.2 cannot
+   share from that moment on. A value that is no date counts as no plan, and the log says so.
 
-   To turn it off again, delete `PLAN_STARTS_AT` and deploy: the rooms start anew without it. Nobody can pay yet: there
-   is no code for the payment service.
+   Payments go through [Polar](https://polar.sh) (`billing.rs`), which is the seller, takes the card and handles the
+   tax. In Polar (try it at <https://sandbox.polar.sh> first; its API is `https://sandbox-api.polar.sh`, the variable `POLAR_API`):
+   - a product that renews monthly with two prices: a fixed one of US$20, and one per unit ("seats" are something
+     else), graduated, at least 5 units: US$0 for the first 5, US$5 from the 6th on. The units are the places;
+   - an access token of the organization with `checkouts:write`, `subscriptions:write` and
+     `customer_sessions:write`. It expires on the day you choose: note it, because after that nobody can pay;
+   - a webhook to `<the relay>/api/polar/webhook` in the format "Raw" with the events `subscription.*` and no others.
+     Polar switches a webhook off after ten events in a row that failed; the relay then still finds out by itself, later;
+   - in the settings of the organization: several subscriptions of one customer stay forbidden, the customer may not
+     change the plan or the units on Polar's own page (the relay's page does it), and Polar's own mails for receipts
+     and failed charges stay on.
+
+   ```sh
+   pnpm exec wrangler secret put POLAR_ACCESS_TOKEN
+   pnpm exec wrangler secret put POLAR_WEBHOOK_SECRET
+   pnpm exec wrangler secret put PLAN_FREE_ACCOUNTS     # optional: accounts without a limit
+   ```
+
+   and in `wrangler.toml`: `POLAR_PRODUCT_ID`, `MAIL_FROM` (`smurg <notice@smurg.ai>`; without it no reminder is sent)
+   and `MAIL_REPLY_TO`. The reminders go through Resend (step 5) to the address the relay keeps of the owner, so a plan without
+   `CONTACTS_PRIVACY_URL` reminds nobody. `PLAN_FREE_ACCOUNTS` holds hashes (`plan_id` in `plan.rs`) with commas between them;
+   `cargo run -q -p smurg-relay-dev -- --plan-id` reads an account's id from its input and prints the hash.
+   `PLAN_TRIAL_DAYS` (7) and `PLAN_GRACE_DAYS` (7) are only there to try it out; fractions are allowed.
+
+   To turn the plan off again, delete `PLAN_STARTS_AT` and deploy: the rooms start anew without it. **That does not end anybody's
+   subscription**: cancel those in Polar.
+
+   What a person does by hand, in Polar:
+   - **A refund** (the first payment, within 14 days): refund the order **and** end the subscription at once ("Revoke"). A
+     refund alone leaves the subscription, and with it the places.
+   - **Two subscriptions of one account** should not happen: the relay opens no payment page for whoever has one, and
+     Polar takes no second one with the setting above. If it does, the relay counts one of them: end the other and
+     refund it.
+   - **Somebody's data is to be deleted**: end the subscription first.
 
 Every deploy (from the commit of the release, in `crates/smurg-relay-worker`, with step 2's `PATH`):
 
