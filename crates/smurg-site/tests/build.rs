@@ -33,6 +33,10 @@ fn the_site_of_this_checkout_builds() {
         "zh-TW/index.html",
         "privacy/index.html",
         "zh-TW/privacy/index.html",
+        "pricing/index.html",
+        "zh-TW/pricing/index.html",
+        "terms/index.html",
+        "zh-TW/terms/index.html",
         "404.html",
         "zh-TW/404.html",
         "desktop/index.html",
@@ -192,6 +196,10 @@ fn the_site_of_this_checkout_builds() {
         "zh-TW/index.html",
         "privacy/index.html",
         "zh-TW/privacy/index.html",
+        "pricing/index.html",
+        "zh-TW/pricing/index.html",
+        "terms/index.html",
+        "zh-TW/terms/index.html",
         "desktop/index.html",
         "zh-TW/desktop/index.html",
         "404.html",
@@ -273,6 +281,7 @@ fn the_site_of_this_checkout_builds() {
             "email",
             "relay",
             "stored",
+            "plan",
             "statistics",
             "browser",
             "sharing",
@@ -291,7 +300,7 @@ fn the_site_of_this_checkout_builds() {
             "{file}"
         );
         // Who keeps the addresses is said by name, and the old promise to keep none is gone.
-        assert!(page.contains("Resend"), "{file}");
+        assert!(page.contains("Resend") && page.contains("Polar"), "{file}");
         assert!(
             !page.contains("keep no list of names, email") && !page.contains("中繼站不保存姓名"),
             "{file}"
@@ -316,10 +325,20 @@ fn the_site_of_this_checkout_builds() {
         );
     }
 
-    // The 404 pages are not for search results, and the sitemap lists the four pages that are.
+    // The price is said the same in the prices and in the terms, and so is the promise to pay back.
+    for prefix in ["", "zh-TW/"] {
+        for page in ["pricing", "terms"] {
+            let page = read(&out, &format!("{prefix}{page}/index.html"));
+            for words in ["US$20", "US$5", "14 ", "gclin@smurg.ai"] {
+                assert!(page.contains(words), "{prefix}: {words}");
+            }
+        }
+    }
+
+    // The 404 pages are not for search results, and the sitemap lists the eight pages that are.
     assert!(read(&out, "404.html").contains("<meta name=\"robots\" content=\"noindex\">"));
     let sitemap = read(&out, "sitemap.xml");
-    assert_eq!(sitemap.matches("<loc>").count(), 4);
+    assert_eq!(sitemap.matches("<loc>").count(), 8);
     assert!(sitemap.contains("<loc>https://smurg.ai/zh-TW/privacy/</loc>") && !sitemap.contains("404"));
     assert!(!sitemap.contains("desktop"));
 
@@ -356,6 +375,12 @@ impl Site {
             "pages/privacy.html",
             "<html><body><h2 id=\"who\">{{privacy.title}} {{description}}</h2></body></html>",
         );
+        for page in ["pricing", "terms"] {
+            site.write(
+                &format!("pages/{page}.html"),
+                "<html><body>{{title}} {{description}}</body></html>",
+            );
+        }
         site.write(
             "pages/desktop.html",
             "<html><head>{{head_links}}</head><body>{{title}} {{description}} <a href=\"{{other_path}}\">other</a></body></html>",
@@ -374,7 +399,8 @@ impl Site {
                 &format!("strings/{code}.json"),
                 &format!(
                     "{{\"home.title\":\"t\",\"home.description\":\"d\",\"privacy.title\":\"p\",\
-                     \"privacy.description\":\"d\",\"404.title\":\"n\",\"404.description\":\"d\",\
+                     \"privacy.description\":\"d\",\"pricing.title\":\"p\",\
+                     \"pricing.description\":\"d\",\"terms.title\":\"t\",\"terms.description\":\"d\",\"404.title\":\"n\",\"404.description\":\"d\",\
                      \"desktop.title\":\"e\",\"desktop.description\":\"d\",\"hello\":\"{hello}\"}}"
                 ),
             );
@@ -435,13 +461,17 @@ fn a_small_site_builds_in_every_language() {
             "_redirects",
             "desktop/index.html",
             "index.html",
+            "pricing/index.html",
             "privacy/index.html",
             "sitemap.xml",
             "style.css",
+            "terms/index.html",
             "zh-TW/404.html",
             "zh-TW/desktop/index.html",
             "zh-TW/index.html",
+            "zh-TW/pricing/index.html",
             "zh-TW/privacy/index.html",
+            "zh-TW/terms/index.html",
         ]
     );
     let en = read(&site.out(), "index.html");

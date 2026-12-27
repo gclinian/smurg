@@ -76,11 +76,15 @@ pub const ALLOW: &str = "GET, HEAD";
 
 /// The pages whose requests are counted. wrangler.toml's `run_worker_first` names the same paths
 /// (a test compares them); `smurg_site::build::PAGES` in each language, without the 404 page.
-pub const COUNTED_PAGES: [&str; 6] = [
+pub const COUNTED_PAGES: [&str; 10] = [
     "/",
     "/zh-TW/",
     "/privacy/",
     "/zh-TW/privacy/",
+    "/pricing/",
+    "/zh-TW/pricing/",
+    "/terms/",
+    "/zh-TW/terms/",
     "/desktop/",
     "/zh-TW/desktop/",
 ];

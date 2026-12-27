@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="{{html_lang}}">
+<head>
+{{>head}}
+</head>
+<body>
+{{>header}}
+<main id="main">
+
+<section class="hero prices">
+  <div class="wrap hero-text">
+    <h1>{{pr.h1}}</h1>
+    <p class="hero-sub">{{pr.sub}}</p>
+  </div>
+  <div class="wrap">
+    <ul class="price-cards">
+      <li class="price-card">
+        <h2>{{pr.a.h}}</h2>
+        <p class="price">US$0</p>
+        <p class="price-for">{{pr.a.p}}</p>
+        <ul>
+          <li>{{pr.a.1}}</li>
+          <li>{{pr.a.2}}</li>
+          <li>{{pr.a.3}}</li>
+        </ul>
+        <a class="btn" href="https://web.smurg.ai/?signup">{{cta.start}}</a>
+      </li>
+      <li class="price-card">
+        <h2>{{pr.b.h}}</h2>
+        <p class="price">{{pr.b.big}}</p>
+        <p class="price-for">{{pr.b.p}}</p>
+        <ul>
+          <li>{{pr.b.1}}</li>
+          <li>{{pr.b.2}}</li>
+          <li>{{pr.b.3}}</li>
+        </ul>
+        <a class="btn" href="https://web.smurg.ai/?signup">{{cta.start}}</a>
+      </li>
+      <li class="price-card price-main">
+        <h2>{{pr.c.h}}</h2>
+        <p class="price">US$20 <small>{{pr.month}}</small></p>
+        <p class="price-for">{{pr.c.p}}</p>
+        <ul>
+          <li>{{pr.c.1}}</li>
+          <li>{{pr.c.2}}</li>
+          <li>{{pr.c.3}}</li>
+          <li>{{pr.c.4}}</li>
+        </ul>
+        <a class="btn btn-primary" href="https://web.smurg.ai/?signup">{{pr.c.go}}</a>
+      </li>
+    </ul>
+    <p class="price-note">{{pr.note}}</p>
+  </div>
+</section>
+
+<section class="band band-sunk" id="questions">
+  <div class="wrap price-questions">
+    <h2 class="section-title">{{pr.q.title}}</h2>
+    <dl>
+      <dt>{{pr.q1}}</dt>
+      <dd>{{pr.a1}}</dd>
+      <dt>{{pr.q2}}</dt>
+      <dd>{{pr.a2}}</dd>
+      <dt>{{pr.q3}}</dt>
+      <dd>{{pr.a3}}</dd>
+      <dt>{{pr.q4}}</dt>
+      <dd>{{pr.a4}}</dd>
+      <dt>{{pr.q5}}</dt>
+      <dd>{{pr.a5}}</dd>
+      <dt>{{pr.q6}}</dt>
+      <dd>{{pr.a6}}</dd>
+    </dl>
+  </div>
+</section>
+
+</main>
+{{>footer}}
+</body>
+</html>
