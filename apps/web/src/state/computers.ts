@@ -8,7 +8,7 @@ import { ViaTransport } from '../api/via-transport.ts';
 import type { Key } from '../i18n/i18n.ts';
 import { AppModel, hasComputers, remoteWorkspaceKey } from './model.ts';
 import { createStore, type Store } from './store.ts';
-import { createUiStore, type UiState } from './ui.ts';
+import { createUiStore, toggleView, type UiState } from './ui.ts';
 
 const VIEWED_KEY = 'smurg.computer';
 
@@ -108,8 +108,12 @@ export class ComputerViews {
       this.remembered = null;
       this.unwatch?.();
       this.unwatch = null;
-      if (machine !== status.machine_id && canOpen(status, machine) && this.current.get().machine === null) this.open(machine);
-      else writeViewed(null);
+      if (machine !== status.machine_id && canOpen(status, machine) && this.current.get().machine === null) {
+        // Settings that were opened meanwhile (the page came back from paying) stay open.
+        const settings = this.current.get().ui.get().view === 'settings';
+        this.open(machine);
+        if (settings) this.current.get().ui.set((v) => toggleView(v, 'settings'));
+      } else writeViewed(null);
     };
     this.unwatch = this.local.status.subscribe(decide);
     decide();

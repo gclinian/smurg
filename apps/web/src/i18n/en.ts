@@ -411,6 +411,8 @@ export const en = {
   'inbox.machineJoinYou': 'You ({name}, {email}) ask to add the computer “{machine}” to this workspace.',
   'inbox.machineJoinKey': 'Key fingerprint',
   'inbox.machineJoinKeyHint': 'Compare it with what smurg status shows on that computer before you allow it.',
+  'inbox.viaCode': 'the workspace’s code',
+  'inbox.viaInvite': 'an invite link',
   'inbox.machineJoinVia': 'Arrived with: {via}',
   'inbox.machineJoinMeaning': 'If you allow it, this computer will count as one of {name}’s own: on {name}’s other computers it may do everything (the agent role, mail without asking), and everywhere else it gets what {name} was given.',
   'inbox.machineJoinDenyNote': 'Deny it if {name} did not just add a computer. smurg then remembers its key as removed; it can try again only after you let it join again in the workspace settings.',

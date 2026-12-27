@@ -539,7 +539,11 @@ impl Ws {
                     machine_id,
                     machine_name: machine_name.clone(),
                     key_fingerprint: machine_id.to_string().chars().take(16).collect(),
+                    // Somebody new with an invite waits only for a place in the owner's plan.
                     via: match new_member {
+                        true if self.invites.iter().any(|i| i.invite_id == *invite && !i.asks()) => {
+                            "an invite link".to_string()
+                        }
                         true => "the workspace's code".to_string(),
                         false => format!("invite {invite}"),
                     },

@@ -284,7 +284,7 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
             </dd>
           </dl>
           {!person && <p className="card-meta">{t('inbox.machineJoinKeyHint')}</p>}
-          <p className="card-meta">{t('inbox.machineJoinVia', { via: k.via })}</p>
+          <p className="card-meta">{t('inbox.machineJoinVia', { via: k.via === "the workspace's code" ? t('inbox.viaCode') : k.via === 'an invite link' ? t('inbox.viaInvite') : k.via })}</p>
           <p className="card-text-plain">{person ? t('inbox.personJoinMeaning', vars) : t('inbox.machineJoinMeaning', vars)}</p>
           {person && place !== 'free' ? (
             <PlaceNeeded room={place} name={k.name} busy={busy} onAllow={() => answer('allow')} onDeny={() => void answer('deny')} />

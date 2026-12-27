@@ -412,6 +412,8 @@ export const zhTW: Record<Key, string> = {
   'inbox.machineJoinYou': '你（{name}，{email}）要求把電腦「{machine}」加入這個工作區。',
   'inbox.machineJoinKey': '金鑰指紋',
   'inbox.machineJoinKeyHint': '允許之前，請和那台電腦上 smurg status 顯示的指紋比對。',
+  'inbox.viaCode': '工作區代碼',
+  'inbox.viaInvite': '邀請連結',
   'inbox.machineJoinVia': '來源：{via}',
   'inbox.machineJoinMeaning': '允許之後，這台電腦就算是 {name} 自己的電腦：在 {name} 的其他電腦上它什麼都能做（agent 權限，郵件不必詢問），在其他人的電腦上則享有 {name} 被給予的權限。',
   'inbox.machineJoinDenyNote': '如果 {name} 剛才沒有新增電腦，請拒絕。拒絕後 smurg 會把它的金鑰記為已移除；要等你在工作區設定裡讓它可以再加入，它才能再試一次。',
