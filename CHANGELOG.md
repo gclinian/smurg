@@ -8,6 +8,31 @@ at the tag `v0.7.0`.
 
 ## [Unreleased]
 
+### Changed
+
+- **Sharing a workspace on relay.smurg.ai now costs money.** Working alone stays free, on all your computers. A workspace
+  is shared once another account is a member: the first time that happens, 7 free days start, with up to 3 shared
+  workspaces and no card. After that it is US$20 a month for 5 shared workspaces and US$5 for each more; the people you invite
+  do not pay. When a trial or a subscription ends, the others can no longer connect; nothing is deleted, and
+  sharing comes back by itself. [Prices](https://smurg.ai/pricing/), [terms](https://smurg.ai/terms/). A relay of your
+  own has no such limit.
+- **To share a workspace there, its owner needs smurg 0.11.2 or later** on the computer that made it (`smurg update`).
+  The people they invited may keep an older one.
+
+### Added
+
+- **Settings → Plan** on the page: where you stand, what is shared, pay, add or give up places, stop sharing one workspace
+  for another, cancel. The payment and the card are on the page of [Polar](https://polar.sh), the seller.
+- `smurg plan` shows the same in a terminal, and only shows it: no command and no agent can spend money.
+- Whoever wants to join when no place is left waits in the owner's inbox, which says what one more costs. They are let in once it is paid.
+- Emails to the owner: when the trial starts, 3 days and 1 day before it ends, when somebody waits, and when a charge fails.
+- A member of a workspace that is not shared any more is told so, on the page and by the command.
+
+### Fixed
+
+- Settings that were opened while the page was still finding your computers no longer close by themselves.
+- The inbox says whether somebody came with an invite link or the workspace's code.
+
 ## [0.11.2] - 2026-12-27
 
 ### Fixed

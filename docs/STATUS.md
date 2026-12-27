@@ -108,15 +108,20 @@ Verified
   running in it, the file in the folder stays, a member's page says that it ended and clears it, and the old code is
   refused. That the command takes the code back is a test of the daemon (in 0.11.1). Not tried: a real
   account with two computers in one workspace, Firefox, Safari, a phone.
-- A relay that charges for shared workspaces (2026-12-27; **off everywhere**, and nobody can pay yet). Verified on Linux
-  with real daemons, at the dev relay and at the real Worker under `wrangler dev` with a trial of 25 seconds: a
+- A relay that charges for shared workspaces (built 2026-12-27; `relay.smurg.ai` does since 0.12.0, any other only when it
+  is set to). Verified on Linux with real daemons, at the dev relay and at the real Worker under `wrangler dev`: a
   workspace takes a place when the first other account comes in and gives it back when it is alone again or deleted;
   when the trial ends the others are out and the owner's own computers stay; a new person then waits in the owner's
-  inbox and the owner is told why; after a payment (written by the test) all of it is back. The tests with several machines
-  also pass at a relay with a plan, but for one that attacks it. A join of a small team exchanges less than 4 KiB with
-  the owner. With the released 0.9.5: without a plan it works with this version in both directions; with a plan it can
-  join, and as the owner's it cannot share and the reason is said. Not tried: a workspace with hundreds of computers,
-  hibernation of the room on Cloudflare with a plan, a Mac, Windows.
+  inbox and the owner is told why. The tests with several machines also pass at a relay with a plan, but for one that
+  attacks it. A join of a small team exchanges less than 4 KiB with the owner. With the released 0.9.5: with a plan it can
+  join, and as the owner's it cannot share and the reason is said.
+- Paying (2026-12-27), walked through at the same Worker with the page in a browser and Polar's sandbox: the trial, a fourth
+  workspace that waits, a payment with a test card and everybody let in after it, a sixth workspace for one more place (US$4.99
+  charged for the rest of the month), one fewer from the next month on, cancel, resume, a subscription that is revoked at Polar
+  (sharing falls back at once), and the mails of a trial, which went to a stand-in for Resend. Unit tests against a
+  stand-in for Polar cover what takes days: a charge that fails, the seven days after it, Polar out of reach, a lost,
+  repeated, late or forged message. Not tried: a charge of a real monthly renewal and its message from Polar to a deployed relay, a
+  workspace with hundreds of computers, hibernation of the room on Cloudflare with a plan, a Mac, Windows, Firefox, Safari.
 - A daemon whose state folder was deleted (0.11.1, 2026-12-26): it gives way to the one that is set up there next.
   Verified on Linux with the real executable: the first of two daemons on one folder ends within seconds, also by a
   signal, and the second keeps its socket and its state. The page's help for an older daemon left behind was run
