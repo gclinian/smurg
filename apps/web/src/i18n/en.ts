@@ -668,7 +668,8 @@ export const en = {
   'web.toSignup': 'Sign up',
   'web.haveAccount': 'Already have an account?',
   'web.toLogin': 'Log in',
-  'web.loginFine': 'smurg uses only your name and email address from your Google account.',
+  'web.loginFine':
+    'By continuing you agree to the privacy policy. smurg uses only your name and email address from your Google account, and keeps them to write to you about your account and with product news. You can unsubscribe from the news at any time.',
   'web.homeTitleNoName': 'Welcome',
   'web.homeLead': 'Create a workspace, join one with a code, or open one of yours.',
   'web.codeLead': 'The owner of a workspace gives you its code, and lets you in from their smurg.',

@@ -58,7 +58,8 @@ export function Login({ relay, joining, signup = false }: { relay: string; joini
     query.delete('signup');
     const search = query.toString();
     const back = `${window.location.origin}/${search ? `?${search}` : ''}`;
-    window.location.assign(`${relay}/auth/web?return_to=${encodeURIComponent(back)}`);
+    // `notice`: this page says that the address is kept (`web.loginFine`). The relay keeps none without it.
+    window.location.assign(`${relay}/auth/web?return_to=${encodeURIComponent(back)}&notice=1`);
   };
   return (
     <Front

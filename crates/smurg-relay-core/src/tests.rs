@@ -1673,3 +1673,328 @@ fn a_google_login_and_a_computers_login_are_counted() {
     let all = format!("{e:?}");
     assert!(!all.contains("g@example.com") && !all.contains("Gee"), "{all}");
 }
+
+// -------------------------------------------------------------------------------------------------
+// The addresses of the people who log in (crate::contacts)
+
+use crate::contacts::{
+    Contact, ContactsConfig, MailService, contact_id, country_of, forget, gets_news, language_of, sync,
+};
+use crate::platform::Storage;
+
+const POLICY: &str = "https://smurg.test/privacy/";
+
+/// A mailing service in memory: address to contact, with the requests it saw.
+#[derive(Default)]
+struct FakeMail {
+    people: Mutex<std::collections::BTreeMap<String, Value>>,
+    seen: Mutex<Vec<String>>,
+    /// Every request is answered with this status instead.
+    down: Mutex<Option<u16>>,
+}
+
+impl FakeMail {
+    fn answer(&self, method: &str, path: &str, body: Option<Value>) -> OutboundResponse {
+        self.seen.lock().unwrap().push(format!("{method} {path}"));
+        let ok = |status: u16, v: Value| OutboundResponse {
+            status,
+            body: serde_json::to_vec(&v).unwrap(),
+        };
+        if let Some(s) = *self.down.lock().unwrap() {
+            return ok(s, json!({}));
+        }
+        let mut people = self.people.lock().unwrap();
+        let who = crate::http::percent_decode(path.strip_prefix("/contacts/").unwrap_or(""));
+        match method {
+            "POST" => {
+                let b = body.unwrap();
+                let mail = b["email"].as_str().unwrap().to_string();
+                people.insert(mail, b);
+                ok(201, json!({"id": "c"}))
+            }
+            "DELETE" => ok(if people.remove(&who).is_some() { 200 } else { 404 }, json!({})),
+            _ => match people.get_mut(&who) {
+                None => ok(404, json!({})),
+                Some(p) => {
+                    for (k, v) in body.as_ref().and_then(Value::as_object).into_iter().flatten() {
+                        p[k] = v.clone();
+                    }
+                    ok(200, p.clone())
+                }
+            },
+        }
+    }
+    fn person(&self, email: &str) -> Option<Value> {
+        self.people.lock().unwrap().get(email).cloned()
+    }
+    fn requests(&self) -> usize {
+        self.seen.lock().unwrap().len()
+    }
+}
+
+impl MailService for FakeMail {
+    fn request(
+        &self,
+        method: &'static str,
+        path: String,
+        body: Option<Value>,
+    ) -> impl Future<Output = Result<OutboundResponse, String>> + MaybeSend {
+        let r = self.answer(method, &path, body);
+        async move { Ok(r) }
+    }
+}
+
+/// A relay with Google and the web app that keeps contacts (or, without `keeps`, none).
+fn contact_relay(keeps: bool, forget: Vec<String>) -> T {
+    let mut t = web_relay();
+    let mut c = t.relay.config().clone();
+    c.google = Some(GoogleConfig::new("cid", "csecret"));
+    c.dev_login = false;
+    c.contacts = keeps.then(|| ContactsConfig {
+        privacy_url: POLICY.into(),
+        forget,
+    });
+    let now = t.clock.clone();
+    t.relay = Relay::new(
+        c,
+        MemoryStorage::new(move || now.load(Ordering::SeqCst)),
+        t.oidc.clone(),
+        Box::new(FakeClock(t.clock.clone())),
+        Box::new(Counter(AtomicU64::new(1))),
+    );
+    t
+}
+
+/// A Google login of account `sub` that started at `start`.
+fn log_in(t: &T, start: &str, sub: &str, email: &str, headers: &[(&str, &str)]) {
+    let r = t.send(Request::new("GET", start));
+    assert_eq!(r.status, 302, "{}", r.text());
+    let p = location_params(&r);
+    let tx = r
+        .header_value("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let id_token = crate::oidc::tests::fake_id_token(&json!({
+        "iss": "https://accounts.google.com", "aud": "cid", "sub": sub, "exp": T0 / 1000 + 600,
+        "nonce": get(&p, "nonce"), "email": email, "email_verified": true, "name": "Gee"
+    }));
+    *t.oidc.answer.lock().unwrap() = Some(OutboundResponse {
+        status: 200,
+        body: serde_json::to_vec(&json!({"id_token": id_token})).unwrap(),
+    });
+    let mut req = Request::new(
+        "GET",
+        &format!("/auth/callback?code=c&state={}", get(&p, "state")),
+    )
+    .header("cookie", &tx);
+    for (n, v) in headers {
+        req = req.header(n, v);
+    }
+    assert_eq!(t.send(req).status, 303);
+}
+
+const TOLD: &str = "/auth/web?return_to=%2Fdevice&notice=1";
+
+fn kept(t: &T, sub: &str) -> Option<Contact> {
+    let key = format!("contact:{}", contact_id(&format!("google:{sub}")));
+    block_on(t.relay.storage().get(&key))
+        .unwrap()
+        .map(|v| serde_json::from_str(&v).unwrap())
+}
+
+fn run(t: &T, m: &FakeMail) -> crate::contacts::Synced {
+    let now = t.clock.load(Ordering::SeqCst);
+    block_on(sync(t.relay.storage(), m, Some("news"), now, 10)).unwrap()
+}
+
+#[test]
+fn an_address_is_kept_only_from_a_login_that_said_so() {
+    let t = contact_relay(true, vec![]);
+    log_in(&t, "/auth/web?return_to=%2Fdevice", "1", "a@example.com", &[]);
+    assert_eq!(kept(&t, "1"), None, "a page from before the notice");
+    log_in(
+        &t,
+        TOLD,
+        "1",
+        "a@example.com",
+        &[
+            ("accept-language", "zh-TW,zh;q=0.9,en;q=0.8"),
+            ("cf-ipcountry", "TW"),
+        ],
+    );
+    let c = kept(&t, "1").unwrap();
+    assert_eq!(
+        (
+            c.email.as_str(),
+            c.name.as_str(),
+            c.language.as_str(),
+            c.country.as_str()
+        ),
+        ("a@example.com", "Gee", "zh-TW", "TW")
+    );
+    assert_eq!(c.since, crate::stats::day_of(T0));
+    // no key names the person, and the id is not the one of the statistics
+    let keys = format!("{:?}", t.relay.storage().keys());
+    assert!(
+        !keys.contains("example.com") && !keys.contains(&subject("account", "google:1")),
+        "{keys}"
+    );
+
+    let none = contact_relay(false, vec![]);
+    log_in(&none, TOLD, "1", "a@example.com", &[]);
+    assert!(
+        !none
+            .relay
+            .storage()
+            .keys()
+            .iter()
+            .any(|k| k.starts_with("contact"))
+    );
+}
+
+#[test]
+fn the_login_page_says_that_the_address_is_kept() {
+    let t = contact_relay(true, vec![]);
+    let r = t.send(Request::new("GET", "/device"));
+    assert!(
+        r.text().contains(POLICY) && r.text().contains("We keep your email"),
+        "{}",
+        r.text()
+    );
+    assert!(
+        r.text().contains("return_to=%2Fdevice&amp;notice=1"),
+        "{}",
+        r.text()
+    );
+    let zh = t.send(Request::new("GET", "/device").header("accept-language", "zh-TW"));
+    assert!(zh.text().contains("登入即同意") && zh.text().contains(POLICY));
+    let none = contact_relay(false, vec![]).send(Request::new("GET", "/device"));
+    assert!(
+        !none.text().contains("notice=1") && !none.text().contains("email"),
+        "{}",
+        none.text()
+    );
+}
+
+#[test]
+fn contacts_reach_the_mailing_service_once_and_never_resubscribe() {
+    let t = contact_relay(true, vec![]);
+    let m = FakeMail::default();
+    // two people log in while no service is set up; the first sync takes both
+    log_in(&t, TOLD, "1", "a+b@example.com", &[("cf-ipcountry", "TW")]);
+    log_in(&t, TOLD, "2", "d@example.com", &[("cf-ipcountry", "DE")]);
+    assert_eq!(run(&t, &m).sent, 2);
+    let a = m.person("a+b@example.com").unwrap();
+    assert_eq!(a["segments"], json!([{"id": "news"}]));
+    assert_eq!(a["properties"]["account"], json!(contact_id("google:1")));
+    assert!(a.get("unsubscribed").is_none());
+    assert!(
+        m.person("d@example.com").unwrap().get("segments").is_none(),
+        "Germany: no news"
+    );
+    // nothing new: no request at all, also after another login
+    let n = m.requests();
+    log_in(&t, TOLD, "1", "a+b@example.com", &[("cf-ipcountry", "TW")]);
+    assert_eq!((run(&t, &m).sent, m.requests()), (0, n));
+    // they unsubscribe at the service, then change their language, then their address
+    m.people.lock().unwrap().get_mut("a+b@example.com").unwrap()["unsubscribed"] = json!(true);
+    log_in(&t, TOLD, "1", "a+b@example.com", &[("accept-language", "zh")]);
+    assert_eq!(run(&t, &m).sent, 1);
+    let a = m.person("a+b@example.com").unwrap();
+    assert_eq!(
+        (&a["unsubscribed"], &a["properties"]["language"]),
+        (&json!(true), &json!("zh-TW"))
+    );
+    assert_eq!(
+        a["properties"]["country"],
+        json!("TW"),
+        "an unknown country keeps the old one"
+    );
+    log_in(&t, TOLD, "1", "new@example.com", &[]);
+    assert_eq!(run(&t, &m).sent, 1);
+    assert_eq!(m.person("new@example.com").unwrap()["unsubscribed"], json!(true));
+    assert_eq!(m.person("a+b@example.com"), None);
+}
+
+#[test]
+fn a_service_that_is_down_loses_nobody_and_a_refusal_blocks_nobody() {
+    let t = contact_relay(true, vec![]);
+    let m = FakeMail::default();
+    log_in(&t, TOLD, "1", "a@example.com", &[]);
+    log_in(&t, TOLD, "2", "b@example.com", &[]);
+    for status in [401, 429, 500] {
+        *m.down.lock().unwrap() = Some(status);
+        let r = run(&t, &m);
+        assert_eq!((r.sent, r.refused), (0, 0));
+        let why = r.problem.unwrap();
+        assert!(
+            why.contains(&status.to_string()) && !why.contains("example.com"),
+            "{why}"
+        );
+    }
+    *m.down.lock().unwrap() = Some(422);
+    assert_eq!(run(&t, &m).refused, 2);
+    *m.down.lock().unwrap() = None;
+    assert_eq!(run(&t, &m).sent, 0, "refused ones wait for their next login");
+    log_in(&t, TOLD, "1", "a@example.com", &[]);
+    assert_eq!(run(&t, &m).sent, 1);
+}
+
+#[test]
+fn a_hole_in_the_log_is_waited_for_and_then_passed() {
+    let t = contact_relay(true, vec![]);
+    let m = FakeMail::default();
+    // a login that failed between the count and the entry
+    block_on(t.relay.storage().add("contact-log:count", 1)).unwrap();
+    log_in(&t, TOLD, "1", "a@example.com", &[]);
+    assert_eq!(run(&t, &m).sent, 0);
+    t.advance(60_000);
+    assert_eq!(run(&t, &m).sent, 0);
+    t.advance(600_000);
+    assert_eq!(run(&t, &m).sent, 1);
+}
+
+#[test]
+fn a_forgotten_contact_is_deleted_everywhere_and_stays_away() {
+    let id = contact_id("google:1");
+    let t = contact_relay(true, vec![]);
+    let m = FakeMail::default();
+    log_in(&t, TOLD, "1", "a@example.com", &[]);
+    run(&t, &m);
+    let ids = [id.clone()];
+    let store = t.relay.storage();
+    // not while the service cannot be asked
+    assert!(
+        block_on(forget::<_, FakeMail>(store, None, &ids))
+            .unwrap()
+            .problem
+            .is_some()
+    );
+    *m.down.lock().unwrap() = Some(500);
+    assert!(block_on(forget(store, Some(&m), &ids)).unwrap().problem.is_some());
+    assert!(kept(&t, "1").is_some());
+    *m.down.lock().unwrap() = None;
+    assert_eq!(block_on(forget(store, Some(&m), &ids)).unwrap().sent, 1);
+    assert_eq!((kept(&t, "1"), m.person("a@example.com")), (None, None));
+    assert_eq!(run(&t, &m).sent, 0);
+
+    let listed = contact_relay(true, vec![id]);
+    log_in(&listed, TOLD, "1", "a@example.com", &[]);
+    assert_eq!(kept(&listed, "1"), None);
+}
+
+#[test]
+fn languages_and_countries() {
+    assert_eq!(language_of(Some("zh-Hant-TW,en")), "zh-TW");
+    assert_eq!(language_of(Some("en-US,zh-TW")), "en");
+    assert_eq!(language_of(None), "en");
+    assert_eq!(country_of(Some("TW")), "TW");
+    for bad in [None, Some("XX"), Some("T1"), Some("tw"), Some("Taiwan")] {
+        assert_eq!(country_of(bad), "");
+    }
+    assert!(gets_news("TW") && gets_news("US"));
+    assert!(!gets_news("DE") && !gets_news("GB") && !gets_news(""));
+}

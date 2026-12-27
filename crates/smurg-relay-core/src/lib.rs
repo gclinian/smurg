@@ -13,6 +13,8 @@
 //! - [`platform`]: what a shell provides: [`platform::Storage`], [`platform::Clock`],
 //!   [`platform::Random`], [`platform::OidcClient`].
 //! - [`memory`]: an in-memory [`platform::Storage`] (the dev relay, tests).
+//! - [`contacts`]: the addresses of the people who agreed to be written to, and how the mailing service
+//!   gets them.
 //! - [`stats`]: what the relay counts for the maintainer's statistics, and [`stats::Stats`], where a
 //!   shell keeps it.
 
@@ -21,6 +23,7 @@
 
 pub mod admission;
 pub mod auth;
+pub mod contacts;
 pub mod device;
 pub mod http;
 pub mod memory;
@@ -33,6 +36,7 @@ pub mod stats;
 
 pub use admission::{PendingProof, ProofOutcome, SocketState};
 pub use auth::{Account, GoogleConfig, RelayConfig};
+pub use contacts::{ContactsConfig, MailService};
 pub use http::{Request, Response};
 pub use platform::{
     Clock, MaybeSend, MaybeSync, NoOidc, OidcClient, OutboundRequest, OutboundResponse, Random, Storage,

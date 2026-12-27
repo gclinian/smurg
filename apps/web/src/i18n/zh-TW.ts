@@ -669,7 +669,8 @@ export const zhTW: Record<Key, string> = {
   'web.toSignup': '註冊',
   'web.haveAccount': '已經有帳號？',
   'web.toLogin': '登入',
-  'web.loginFine': 'smurg 只使用你 Google 帳號的名稱和 email。',
+  'web.loginFine':
+    '繼續即同意隱私權政策。smurg 只使用你 Google 帳號的名稱和 email，並保存下來，用來寄送帳號通知和產品消息；產品消息可以隨時退訂。',
   'web.homeTitleNoName': '歡迎',
   'web.homeLead': '建立工作區、用代碼加入，或打開你已有的工作區。',
   'web.codeLead': '工作區的擁有者會給你代碼，並在他們的 smurg 上允許你加入。',

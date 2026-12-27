@@ -6,6 +6,15 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
+## [Unreleased]
+
+### Changed
+
+- **The shared relay keeps the name and email address of the people who log in**, so that the maintainer can write to
+  them: about their account, and with product news that can be unsubscribed from. The login pages say so, and only a
+  login from such a page is kept. The [privacy policy](https://smurg.ai/privacy/#email) says what, for how long and
+  who receives it. A relay of your own keeps none unless you set `CONTACTS_PRIVACY_URL`.
+
 ## [0.11.1] - 2026-12-26
 
 ### Fixed

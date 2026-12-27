@@ -42,8 +42,15 @@ pub fn join(workspace: &str) -> String {
     )
 }
 
-/// The login choice in front of `/device` (Google and/or the dev form).
-pub fn login(return_to: &str, google: bool, dev: bool, error: Option<&str>) -> String {
+/// The login choice in front of `/device` (Google and/or the dev form). `notice` (a language and the
+/// privacy policy's address) says that the relay keeps the email address of who logs in here.
+pub fn login(
+    return_to: &str,
+    google: bool,
+    dev: bool,
+    error: Option<&str>,
+    notice: Option<(&str, &str)>,
+) -> String {
     // A whole address is the web app's; a path is a page here, for a computer that logs in.
     let mut body = String::from(match return_to.starts_with('/') {
         true => "<p>Log in to connect smurg on your computer.</p>",
@@ -54,8 +61,9 @@ pub fn login(return_to: &str, google: bool, dev: bool, error: Option<&str>) -> S
     }
     if google {
         body.push_str(&format!(
-            "<p><a href=\"/auth/login?return_to={}\">Log in with Google</a></p>",
-            e(&percent_encode(return_to))
+            "<p><a href=\"/auth/login?return_to={}{}\">Log in with Google</a></p>",
+            e(&percent_encode(return_to)),
+            if notice.is_some() { "&amp;notice=1" } else { "" }
         ));
     }
     if dev {
@@ -70,6 +78,21 @@ pub fn login(return_to: &str, google: bool, dev: bool, error: Option<&str>) -> S
     }
     if !google && !dev {
         body.push_str("<p class=\"err\">No login is configured on this relay.</p>");
+    }
+    if let Some((language, privacy)) = notice {
+        body.push_str(&match language {
+            "zh-TW" => format!(
+                "<p lang=\"zh-Hant-TW\">登入即同意<a href=\"{}\">隱私權政策</a>。我們會保存你的 email，\
+                 用來寄送帳號通知和產品消息；產品消息可以隨時退訂。</p>",
+                e(privacy)
+            ),
+            _ => format!(
+                "<p>By logging in you agree to the <a href=\"{}\">privacy policy</a>. We keep your email \
+                 address to write to you about your account and with product news. You can unsubscribe from \
+                 the news at any time.</p>",
+                e(privacy)
+            ),
+        });
     }
     page("Log in to smurg", &body)
 }

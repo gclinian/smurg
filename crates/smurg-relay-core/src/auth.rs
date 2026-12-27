@@ -83,6 +83,8 @@ pub struct RelayConfig {
     /// The origins of the web app (`https://app.smurg.ai`): their pages may use the relay with the
     /// browser's login (its cookie), and a login may return to them. Every other origin may not.
     pub web_origins: Vec<String>,
+    /// Keep the email addresses of the people who log in ([`crate::contacts`]). `None`: keep none.
+    pub contacts: Option<crate::contacts::ContactsConfig>,
 }
 
 impl fmt::Debug for RelayConfig {
@@ -95,6 +97,7 @@ impl fmt::Debug for RelayConfig {
             .field("query_token", &self.query_token)
             .field("google", &self.google)
             .field("web_origins", &self.web_origins)
+            .field("contacts", &self.contacts)
             .finish()
     }
 }
@@ -119,6 +122,7 @@ impl RelayConfig {
             query_token: false,
             google: None,
             web_origins: Vec::new(),
+            contacts: None,
         }
     }
 
@@ -332,6 +336,9 @@ pub struct OAuthTx {
     pub nonce: String,
     /// Where to go after the login (a path on the relay).
     pub return_to: String,
+    /// The page this login started from said that the email address is kept, and for what.
+    #[serde(default)]
+    pub notice: bool,
 }
 
 /// Signs an OAuth transaction.
