@@ -17,8 +17,8 @@ use smurg_proto::ids::{MachineId, SessionId, WorkspaceId};
 use smurg_proto::peer::PeerMsg;
 use smurg_proto::relay::{
     BYE_ACCOUNT_FULL, BYE_GOING_AWAY, BYE_MACHINE_TAKEN, BYE_NOT_A_MEMBER, BYE_REPLACED, BYE_ROOM_FULL,
-    BYE_SHARING_STOPPED, BYE_UNAUTHORIZED, Bytes32, MachineMsg, PeerPresence, RelayMsg, admission_mac,
-    decode_frame, ws_path,
+    BYE_SHARING_STOPPED, BYE_UNAUTHORIZED, Bytes32, MachineMsg, NOT_SHARED, NOT_SHARED_TOO_OLD, PeerPresence,
+    RelayMsg, admission_mac, decode_frame, ws_path,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -175,6 +175,8 @@ pub(crate) struct RoomInner {
     pub actors: HashMap<MachineId, mpsc::Sender<ActorIn>>,
     /// The last problem, for the status view.
     pub last_error: Option<String>,
+    /// The relay said that the owner's plan does not share the workspace now.
+    pub unshared: bool,
     /// The relay asked this connection who the members are.
     pub reports: bool,
     /// The roster version the relay took on this connection.
@@ -400,6 +402,9 @@ async fn room_loop(d: Arc<Daemon>, shared: Arc<RoomShared>, mut stop: watch::Rec
                         }
                     }
                 } else {
+                    if status == 403 && [NOT_SHARED, NOT_SHARED_TOO_OLD].contains(&message.as_str()) {
+                        stopped_sharing(&d, &shared);
+                    }
                     shared.inner().last_error =
                         Some(format!("the relay refused the room ({status}): {message}"));
                 }
@@ -413,6 +418,12 @@ async fn room_loop(d: Arc<Daemon>, shared: Arc<RoomShared>, mut stop: watch::Rec
         backoff = (backoff * 2).min(MAX_BACKOFF);
     }
     went_offline(&d, &shared);
+}
+
+fn stopped_sharing(d: &Daemon, shared: &RoomShared) {
+    if !std::mem::replace(&mut shared.inner().unshared, true) {
+        d.publish_roster(&shared.ws);
+    }
 }
 
 fn went_offline(d: &Arc<Daemon>, shared: &Arc<RoomShared>) {
@@ -526,6 +537,7 @@ fn on_control(
                 i.reported = None;
                 i.online = true;
                 i.last_error = None;
+                i.unshared = false;
                 i.present = peers
                     .into_iter()
                     .filter(|p| p.machine != me)
@@ -575,6 +587,9 @@ fn on_control(
         RelayMsg::Bye { code, reason } => {
             let note = format!("the relay closed the room socket ({code}: {reason})");
             shared.inner().last_error = Some(note.clone());
+            if code == BYE_SHARING_STOPPED {
+                stopped_sharing(d, shared);
+            }
             return Some(match code {
                 // A refused admission proof is not a login problem: try again later.
                 BYE_UNAUTHORIZED if reason.contains("admission") => End::Retry(Duration::from_secs(60)),

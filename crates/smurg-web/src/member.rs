@@ -116,6 +116,7 @@ impl Space {
             },
             gone: self.gone,
             members: u32::try_from(self.roster.members.len()).ok(),
+            unshared: self.room.unshared && !self.room.online,
         }
     }
 

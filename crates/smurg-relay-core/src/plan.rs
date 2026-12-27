@@ -24,8 +24,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use smurg_proto::ids::{UserId, WorkspaceId};
 use smurg_proto::relay::{
-    BYE_NOT_A_MEMBER, BYE_SHARING_STOPPED, MembersReport, PlanResponse, PlanState, PlanSubscription,
-    SharedWorkspace, member_hash, no_place,
+    BYE_NOT_A_MEMBER, BYE_SHARING_STOPPED, MembersReport, NOT_SHARED, NOT_SHARED_TOO_OLD, PlanResponse,
+    PlanState, PlanSubscription, SharedWorkspace, member_hash, no_place,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -819,9 +819,6 @@ pub struct Gate {
     sharing: bool,
 }
 
-const TOO_OLD: &str = "the smurg of this workspace's owner is too old to share it: ask them to update it";
-const STOPPED: &str = "this workspace is not shared now: ask its owner to look at their plan";
-
 impl Gate {
     /// Reads the owner's plan and the workspace's members.
     pub async fn load<S: Storage>(
@@ -866,13 +863,13 @@ impl Gate {
             (_, PlanState::Later) => Access::Member { until },
             // An account without a limit needs no list; with one, it is kept to like every other.
             (None, PlanState::Free) => Access::Member { until },
-            (None, _) => stopped(TOO_OLD),
+            (None, _) => stopped(NOT_SHARED_TOO_OLD),
             (Some(m), _) if !m.members.contains(&member_hash(&self.workspace, user)) => Access::Joining {
                 until: now.saturating_add(JOIN_MS),
                 left: JOIN_BYTES,
             },
             (Some(_), _) if self.sharing => Access::Member { until },
-            (Some(_), _) => stopped(STOPPED),
+            (Some(_), _) => stopped(NOT_SHARED),
         }
     }
 

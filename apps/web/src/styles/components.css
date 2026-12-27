@@ -3618,3 +3618,365 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* The plan (web/plan): its tab in Settings, the home page's line, a card of the inbox. */
+.plan {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.plan .section-title {
+  margin: 0;
+}
+
+.plan-hero {
+  --tone-a: color-mix(in srgb, var(--brand-a) 38%, transparent);
+  --tone-b: rgb(238 96 96 / 0.12);
+  --tone-line: var(--brand-line);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 18px 28px;
+  align-items: center;
+  padding: 22px 24px;
+  border: 1px solid color-mix(in srgb, var(--tone-line) 45%, var(--line));
+  border-radius: 16px;
+  background:
+    radial-gradient(120% 160% at 0 0, var(--tone-a), transparent 58%),
+    radial-gradient(90% 140% at 70% 0, var(--tone-b), transparent 60%),
+    var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.plan-hero-paid {
+  --tone-a: color-mix(in srgb, var(--ok) 17%, transparent);
+  --tone-b: rgb(79 107 237 / 0.1);
+  --tone-line: var(--ok);
+}
+
+.plan-hero-stopped {
+  --tone-a: color-mix(in srgb, var(--text-3) 18%, transparent);
+  --tone-b: transparent;
+  --tone-line: var(--text-3);
+}
+
+.plan-hero-charge {
+  --tone-a: color-mix(in srgb, var(--danger) 18%, transparent);
+  --tone-b: color-mix(in srgb, var(--brand-a) 16%, transparent);
+  --tone-line: var(--danger);
+}
+
+.plan-kick {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 99px;
+  background: var(--brand-b);
+  color: var(--on-brand);
+  font-size: var(--text-xs);
+  font-weight: 700;
+}
+
+.plan-hero-paid .plan-kick {
+  background: var(--ok);
+  color: var(--surface);
+}
+
+.plan-hero-stopped .plan-kick {
+  background: var(--text-2);
+  color: var(--surface);
+}
+
+.plan-hero-charge .plan-kick {
+  background: var(--danger);
+  color: var(--surface);
+}
+
+.plan-big {
+  margin: 10px 0 2px;
+  font-size: 28px;
+  font-weight: 750;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.plan-big small {
+  color: var(--text-2);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.plan-sub {
+  color: var(--text-2);
+}
+
+.plan-cta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.plan-price {
+  max-width: 220px;
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  text-align: right;
+}
+
+.plan-days {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 5px;
+}
+
+.plan-days i {
+  height: 7px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--brand-line) 20%, var(--surface-2));
+}
+
+.plan-days i.on {
+  background: linear-gradient(90deg, var(--brand-a), var(--brand-b));
+}
+
+.plan-checking {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-2);
+}
+
+.plan-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.plan-card > header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 15px 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.plan-count {
+  margin-left: auto;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-none {
+  padding: 15px 18px;
+  color: var(--text-2);
+}
+
+.plan-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 11px 18px;
+}
+
+.plan-row + .plan-row {
+  border-top: 1px solid var(--line);
+}
+
+.plan-row .tile-icon {
+  width: 34px;
+  height: 34px;
+  font-size: 15px;
+}
+
+.plan-row-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.plan-row-text p,
+.plan-step p {
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+
+.plan-switch {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.plan-switch input {
+  position: relative;
+  width: 36px;
+  height: 21px;
+  margin: 0;
+  border-radius: 99px;
+  background: var(--line-strong);
+  appearance: none;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.plan-switch input::after {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  content: '';
+  transition: transform 0.15s;
+}
+
+.plan-switch input:checked {
+  background: var(--ok);
+}
+
+.plan-switch input:checked::after {
+  transform: translateX(15px);
+}
+
+.plan-switch input:disabled {
+  opacity: 0.5;
+}
+
+.plan-step {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+}
+
+.plan-step .plan-next {
+  color: var(--text);
+}
+
+.plan-step-ctl {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  margin-left: auto;
+}
+
+.plan-step-ctl b {
+  min-width: 1.4em;
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.plan-end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.plan-banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 16px;
+  border: 1px solid color-mix(in srgb, var(--brand-line) 45%, var(--line));
+  border-radius: 14px;
+  background: linear-gradient(100deg, color-mix(in srgb, var(--brand-a) 34%, var(--surface)), var(--surface) 70%);
+}
+
+.plan-banner p {
+  flex: 1;
+  min-width: 0;
+}
+
+.plan-banner .btn {
+  flex: none;
+}
+
+.tile-mark {
+  position: absolute;
+  top: -9px;
+  right: 12px;
+  padding: 2px 9px;
+  border-radius: 99px;
+  background: var(--text-2);
+  box-shadow: 0 0 0 3px var(--bg-sunk);
+  color: var(--surface);
+  font-size: var(--text-xs);
+  font-weight: 700;
+}
+
+.plan-sum {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 5px 12px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  font-size: var(--text-sm);
+}
+
+.plan-sum dd {
+  margin: 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.confirm-more {
+  margin-right: auto;
+}
+
+@media (max-width: 640px) {
+  .plan-hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .plan-cta {
+    align-items: flex-start;
+  }
+
+  .plan-price {
+    max-width: none;
+    text-align: left;
+  }
+
+  .plan-banner {
+    flex-wrap: wrap;
+  }
+
+  .plan-banner p {
+    flex-basis: 100%;
+  }
+
+  /* Settings on a phone (a mail about the plan is opened there): the list of its pages above the page. */
+  .settings {
+    display: block;
+    overflow-y: auto;
+  }
+
+  .settings-nav {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .settings-nav ul {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .settings-nav-note {
+    display: none;
+  }
+
+  .settings-body {
+    overflow: visible;
+    padding: var(--space-5) var(--space-4) 48px;
+  }
+}

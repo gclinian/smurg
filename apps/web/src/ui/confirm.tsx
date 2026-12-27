@@ -14,8 +14,12 @@ export interface ConfirmRequest {
   readonly body?: string;
   /** The words on the button that does it (a verb: "End session", "Remove"). */
   readonly confirm: string;
+  /** Other words for "Cancel", where that would be read as the thing asked about. */
+  readonly cancel?: string;
   /** Destructive: the button is red and the focus starts on Cancel. */
   readonly danger?: boolean;
+  /** A page that says more, opened beside this one. */
+  readonly more?: { readonly label: string; readonly url: string };
 }
 
 interface Pending {
@@ -51,8 +55,13 @@ export function ConfirmHost() {
       onClose={() => answer(false)}
       footer={
         <>
+          {request.more && (
+            <a className="btn btn-ghost confirm-more" href={request.more.url} target="_blank" rel="noreferrer">
+              <span>{request.more.label}</span>
+            </a>
+          )}
           <Button variant="ghost" onClick={() => answer(false)} data-autofocus={danger ? '' : undefined}>
-            {t('common.cancel')}
+            {request.cancel ?? t('common.cancel')}
           </Button>
           <Button variant={danger ? 'danger' : 'primary'} onClick={() => answer(true)} data-autofocus={danger ? undefined : ''}>
             {request.confirm}

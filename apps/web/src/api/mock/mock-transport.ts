@@ -1408,6 +1408,13 @@ export class MockTransport extends BaseTransport {
     if (k.kind === 'machine_join') {
       if (answer !== 'allow' && answer !== 'deny') throw new TransportError('bad_request', 'a machine join is allowed or denied');
       const member = this.roster.find((m) => m.user_id === k.user_id);
+      if (k.new_member) {
+        if (answer === 'allow') this.roster.push({ user_id: k.user_id, name: k.name, email: k.email, role: 'member', you: false, grant: { ...this.defaultGrant }, grant_is_default: true, machines: [{ machine_id: k.machine_id, name: k.machine_name, online: true, this_machine: false, grants_for_you: null }] });
+        this.emitRoster();
+        this.inbox = this.inbox.filter((i) => i.id !== itemId);
+        this.emitInbox();
+        return {};
+      }
       if (!member) throw new TransportError('conflict', 'that account is no longer a member');
       // As the daemon: allowed, the machine is added (its next join attempt gets the roster); denied, its key is
       // remembered as removed.

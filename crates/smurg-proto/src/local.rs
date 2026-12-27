@@ -658,6 +658,9 @@ pub struct WorkspaceInfo {
     /// workspace).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub members: Option<u32>,
+    /// The relay lets this account into the workspace's room no more: its owner's plan does not share it now.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unshared: bool,
 }
 
 /// A machine as the members view shows it.

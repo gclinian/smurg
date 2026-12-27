@@ -6,6 +6,9 @@ export const homeOpen = createStore(false);
 /** A code, a workspace id or an invite link the page was opened with: asked for as soon as the app runs. */
 export const pendingJoin = createStore<string | null>(null);
 
+/** The page was opened for the plan: its tab opens as soon as the plan is known. */
+export const pendingPlan = createStore<'show' | 'paid' | null>(null);
+
 /** Settings was opened from the home page: closing it goes back there. */
 let settingsOverHome = false;
 

@@ -39,3 +39,15 @@ export function examplePath(nav: { userAgent?: string; platform?: string } | und
   if (/Win/i.test(what)) return 'C:\\Users\\you\\src\\project';
   return '/home/you/src/project';
 }
+
+/** "March 9", without a time. */
+export function formatDay(ms: number): string {
+  const date = new Date(ms);
+  if (locale.get() === 'zh-TW') return `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+  return new Intl.DateTimeFormat('en', { month: 'long', day: 'numeric' }).format(date);
+}
+
+/** "US$20", "US$3.20": a price in US cents. */
+export function formatDollars(cents: number): string {
+  return `US$${cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2)}`;
+}

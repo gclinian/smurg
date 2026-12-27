@@ -24,6 +24,7 @@ import { AccountMenu } from './AccountMenu.tsx';
 import { useApp, useWeb } from './context.tsx';
 import { BackHome } from './BackHome.tsx';
 import { useNavigation } from './navigation.ts';
+import { usePlanAddress } from '../web/plan/actions.ts';
 import { Home, useWebJoins } from '../web/Home.tsx';
 import { homeOpen } from '../web/home-state.ts';
 import { LinkBanner, OtherComputersCard, ViewedComputer, WaitingComputerBanner } from './Computers.tsx';
@@ -137,6 +138,7 @@ export function App() {
 /** The joins the hosted page waits for (nothing to show: the home page lists them). */
 function WebJoins() {
   useWebJoins();
+  usePlanAddress();
   return null;
 }
 
@@ -328,6 +330,15 @@ export function ConnectionBanner() {
           <strong>{t(ended ? 'workspace.goneEndedTitle' : 'workspace.goneRemovedTitle', { name: workspace.name })}</strong>
           <span>{t(ended ? 'workspace.goneEndedBody' : 'workspace.goneRemovedBody')}</span>
           <RemoveWorkspaceButton workspace={workspace} />
+        </div>
+      );
+    }
+    // Its owner's plan does not share it now: said to the others without the reason, which is the owner's.
+    if (load.state !== 'error' && workspace?.unshared) {
+      return (
+        <div className="banner banner-warn" role="status">
+          <strong>{t('plan.guestTitle', { name: workspace.name })}</strong>
+          <span>{t('plan.guestBody')}</span>
         </div>
       );
     }

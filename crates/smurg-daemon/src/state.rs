@@ -601,6 +601,7 @@ impl Ws {
             problems: self.problems.clone(),
             gone: self.gone(me),
             members: Some(u32::try_from(self.roster.members.len()).unwrap_or(u32::MAX)),
+            unshared: false,
         }
     }
 
@@ -891,6 +892,7 @@ impl Damaged {
             problems: Vec::new(),
             gone: None,
             members: None,
+            unshared: false,
         }
     }
 }

@@ -16,6 +16,8 @@ import { useStore } from '../state/store.ts';
 import { hueClass, initialOf } from '../ui/hue.ts';
 import { Icon } from '../ui/icons.tsx';
 import { Button, Field, IconButton, OnlineGlyph, TextInput, cx, useInterval } from '../ui/kit.tsx';
+import { stoppedWorkspaces, plan } from '../state/plan.ts';
+import { PlanBanner } from './plan/PlanBanner.tsx';
 import { Command } from './Command.tsx';
 import { CreateWorkspace } from './CreateWorkspace.tsx';
 import { DeleteWorkspaceDialog } from './DeleteWorkspace.tsx';
@@ -99,6 +101,9 @@ export function Home() {
       .then(() => local.refreshStatus())
       .catch((e: unknown) => notify(explainError(e), 'error'));
   };
+  const account = useStore(plan);
+  // Not shared: the account's own (the plan says so), and the ones of others this browser is in (their relay said so).
+  const stopped = new Set([...stoppedWorkspaces(account), ...(status?.workspaces ?? []).filter((w) => w.unshared).map((w) => w.id)]);
   const joins = status?.joins ?? NO_JOINS;
   const name = status?.account?.name ?? '';
   // The system of the computer that gets smurg: one choice for every line of the page that depends on it.
@@ -110,6 +115,8 @@ export function Home() {
         <h1>{name ? t('web.homeTitle', { name }) : t('web.homeTitleNoName')}</h1>
         <p className="page-lead">{t('web.homeLead')}</p>
       </header>
+
+      <PlanBanner />
 
       {status !== null && <CreateWorkspace hasWorkspaces={list.length > 0} os={os} onOs={setOs} />}
 
@@ -194,6 +201,7 @@ export function Home() {
                       {why && <span className="tile-why">{t(why)}</span>}
                     </span>
                   </button>
+                  {stopped.has(w.id) && <span className="tile-mark">{t('plan.tileStopped')}</span>}
                   {/* Beside the tile, not in it: a button cannot hold a button. */}
                   <IconButton icon="trash" className="tile-delete" label={t(through.length > 0 ? 'deleteWs.tile' : 'deleteWs.tileLeave', { name: w.name })} onClick={() => setDeleting(w)} />
                 </li>

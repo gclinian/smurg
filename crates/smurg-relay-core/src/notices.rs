@@ -213,7 +213,7 @@ pub(crate) fn letter(n: Notice, zh: bool) -> Letter {
          subscribe everybody is back without a new invite."
     };
     let cost = if zh {
-        format!("每月 {base}，含 {included} 個多人 workspace，人數不限。稅金依地區計算。")
+        format!("每月 {base}，含 {included} 個多人工作區，人數不限。稅金依地區計算。")
     } else {
         format!(
             "It is {base} a month for {included} shared workspaces with any number of people. Tax depends on where you are."
@@ -223,9 +223,9 @@ pub(crate) fn letter(n: Notice, zh: bool) -> Letter {
         (Notice::TrialStarted { end }, true) => (
             "smurg 免費試用開始了".to_string(),
             vec![
-                format!("有人加入了你的 workspace，7 天免費試用從現在開始，到 {}為止。", on(end)),
-                format!("試用期間最多可以有 {TRIAL_PLACES} 個多人 workspace，不用信用卡，也不會自動扣款。"),
-                format!("只有你一個人的 workspace 永遠免費。試用結束後要繼續和其他人一起用，才需要付費：{cost}"),
+                format!("有人加入了你的工作區，7 天免費試用從現在開始，到 {}為止。", on(end)),
+                format!("試用期間最多可以有 {TRIAL_PLACES} 個多人工作區，不用信用卡，也不會自動扣款。"),
+                format!("只有你一個人的工作區永遠免費。試用結束後要繼續和其他人一起用，才需要付費：{cost}"),
             ],
             "看方案",
         ),
@@ -241,7 +241,7 @@ pub(crate) fn letter(n: Notice, zh: bool) -> Letter {
         (Notice::TrialSoon { days, end, shared }, true) => (
             format!("smurg 試用剩 {days} 天"),
             vec![
-                format!("你的免費試用到 {}結束。到時其他人會連不進你共用的 {} workspace。", on(end), count(shared)),
+                format!("你的免費試用到 {}結束。到時其他人會連不進你共用的 {}工作區。", on(end), count(shared)),
                 kept.to_string(),
                 cost,
             ],
@@ -259,7 +259,7 @@ pub(crate) fn letter(n: Notice, zh: bool) -> Letter {
         (Notice::TrialOver { shared }, true) => (
             "smurg 試用結束，已停止共用".to_string(),
             vec![
-                format!("你的免費試用結束了，其他人現在連不進你共用的 {} workspace。", count(shared)),
+                format!("你的免費試用結束了，其他人現在連不進你共用的 {}工作區。", count(shared)),
                 kept.to_string(),
                 cost,
             ],
@@ -275,15 +275,15 @@ pub(crate) fn letter(n: Notice, zh: bool) -> Letter {
             "Upgrade",
         ),
         (Notice::Waiting { state }, true) => (
-            "有人想加入你的 smurg workspace".to_string(),
+            "有人想加入你的 smurg 工作區".to_string(),
             vec![
                 match state {
-                    PlanState::Trial => format!("試用最多 {TRIAL_PLACES} 個多人 workspace，名額已經用完，所以對方正在等候。"),
+                    PlanState::Trial => format!("試用最多 {TRIAL_PLACES} 個多人工作區，名額已經用完，所以對方正在等候。"),
                     PlanState::Over => "你目前沒有可用的方案，所以對方正在等候。".to_string(),
                     _ => "你的名額已經用完，所以對方正在等候。".to_string(),
                 },
                 match state {
-                    PlanState::Paid | PlanState::PastDue => format!("你可以每月加 {extra} 多一個名額，或停止共用另一個 workspace。確認之前不會扣款。"),
+                    PlanState::Paid | PlanState::PastDue => format!("你可以每月加 {extra} 多一個名額，或停止共用另一個工作區。確認之前不會扣款。"),
                     _ => cost,
                 },
             ],
@@ -307,7 +307,7 @@ pub(crate) fn letter(n: Notice, zh: bool) -> Letter {
         (Notice::ChargeFailed { end }, true) => (
             "smurg 扣款失敗，即將停止共用".to_string(),
             vec![
-                format!("我們還是沒辦法向你的信用卡扣款。{}起，其他人會連不進你的 workspace。", on(end)),
+                format!("我們還是沒辦法向你的信用卡扣款。{}起，其他人會連不進你的工作區。", on(end)),
                 "請更新信用卡。扣款成功後一切照常，資料都會保留。".to_string(),
             ],
             "更新信用卡",
@@ -323,7 +323,7 @@ pub(crate) fn letter(n: Notice, zh: bool) -> Letter {
         (Notice::ChargeStopped, true) => (
             "smurg 已停止共用：扣款失敗".to_string(),
             vec![
-                "扣款一直沒有成功，所以其他人現在連不進你的 workspace。你自己的電腦照常使用，資料都會保留。".to_string(),
+                "扣款一直沒有成功，所以其他人現在連不進你的工作區。你自己的電腦照常使用，資料都會保留。".to_string(),
                 "更新信用卡並扣款成功後，其他人會自動恢復，不用重新邀請。".to_string(),
             ],
             "更新信用卡",
@@ -339,7 +339,7 @@ pub(crate) fn letter(n: Notice, zh: bool) -> Letter {
         (Notice::EndsSoon { end, shared }, true) => (
             "你的 smurg 訂閱即將結束".to_string(),
             vec![
-                format!("你取消的訂閱到 {}結束。到時其他人會連不進你共用的 {} workspace。", on(end), count(shared)),
+                format!("你取消的訂閱到 {}結束。到時其他人會連不進你共用的 {}工作區。", on(end), count(shared)),
                 kept.to_string(),
                 "想繼續的話，在那之前恢復訂閱就好，不會重複扣款。".to_string(),
             ],

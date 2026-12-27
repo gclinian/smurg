@@ -69,6 +69,12 @@ pub const BYE_GOING_AWAY: u16 = 4007;
 /// `bye` code: the workspace is not shared now. Its owner's plan allows no more, or its owner's smurg
 /// has not said who the members are (a relay with a plan only).
 pub const BYE_SHARING_STOPPED: u16 = 4008;
+/// The reasons that come with [`BYE_SHARING_STOPPED`] and, for a machine, with the refused upgrade
+/// ([`REASON_HEADER`]).
+pub const NOT_SHARED: &str = "this workspace is not shared now: ask its owner to look at their plan";
+/// See [`NOT_SHARED`]: nobody has told the relay who the members are.
+pub const NOT_SHARED_TOO_OLD: &str =
+    "the smurg of this workspace's owner is too old to share it: ask them to update it";
 /// `bye` code: the account is not a member. It may talk to the owner's machines for a short while, to
 /// join, and that is over (a relay with a plan only).
 pub const BYE_NOT_A_MEMBER: u16 = 4009;

@@ -4,7 +4,7 @@ import { useState, type ReactNode } from 'react';
 import { locale, useT } from '../i18n/i18n.ts';
 import { Button } from '../ui/kit.tsx';
 
-function siteAddress(): string {
+export function siteAddress(): string {
   return locale.get() === 'zh-TW' ? 'https://smurg.ai/zh-TW' : 'https://smurg.ai';
 }
 
