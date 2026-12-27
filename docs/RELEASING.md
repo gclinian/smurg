@@ -120,8 +120,9 @@ One time, on the maintainer's computer:
    who logs in from a page that says so (`crates/smurg-relay-core/src/contacts.rs`), and every five minutes it hands
    the new ones to [Resend](https://resend.com), whose page <https://resend.com/audience> lists them. Until the key is
    there they wait in the relay, and the first run takes everybody. In Resend:
-   - add the domain `smurg.ai` (Domains) and its records to the zone. They are on `send.` and `resend._domainkey.`; do
-     not touch the MX and SPF records of `smurg.ai` itself, which bring the mail to `gclin@smurg.ai`;
+   - add the domain `smurg.ai` (Domains) and the records it shows to the zone, "DNS only". They are on `send.`,
+     `rsend.`, `resend._domainkey.` and `_dmarc.`; do not touch the MX and SPF records of `smurg.ai` itself, which
+     bring the mail to `gclin@smurg.ai`;
    - under Audience, make the properties `account`, `language`, `country` and `since` (text), without which Resend refuses every
      contact, and a segment "Product news". New contacts from the EEA, the United Kingdom, Switzerland and unknown
      countries are not put into it: send news to this segment, not to everybody;
