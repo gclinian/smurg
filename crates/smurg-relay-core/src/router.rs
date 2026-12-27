@@ -1549,6 +1549,9 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             .await
             .map_err(|e| unavailable(&e))?;
         v.can_pay = self.billing().is_some() && !matches!(v.state, PlanState::None | PlanState::Later);
+        if v.can_pay && !self.page().is_empty() {
+            v.page = Some(format!("{}/?plan", self.page()));
+        }
         Ok(Response::json(200, &v))
     }
 

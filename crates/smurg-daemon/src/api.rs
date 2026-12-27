@@ -805,6 +805,7 @@ impl Daemon {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 ok(&self.code_off(ws).await?)
             }
+            Op::PlanGet(p) => ok(&self.plan_get(&p).await?),
             Op::MemberRemove(p) => {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 ok(&self.member_remove(ws, &p.member)?)

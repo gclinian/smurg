@@ -564,6 +564,7 @@ pub struct PlaceRequest {
 
 /// The answer to a [`PlaceRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlaceResponse {
     /// True: the workspace may be shared, and its place is kept for a few minutes.
     pub granted: bool,
@@ -589,6 +590,7 @@ pub mod no_place {
 /// Where an account stands ([`PlanResponse::state`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum PlanState {
     /// This relay has no plan: everything is allowed.
     None,
@@ -610,6 +612,7 @@ pub enum PlanState {
 
 /// The answer of [`paths::PLAN`]. Times are milliseconds since the epoch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlanResponse {
     /// Where the account stands.
     pub state: PlanState,
@@ -632,10 +635,14 @@ pub struct PlanResponse {
     /// The subscription, while there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription: Option<PlanSubscription>,
+    /// The web page where the plan is changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 /// The subscription of a [`PlanResponse`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PlanSubscription {
     /// How many workspaces it pays for.
     pub places: u32,
@@ -696,6 +703,7 @@ pub struct CancelRequest {
 
 /// A page to open: the answer of [`paths::PLAN_CHECKOUT`] and [`paths::PLAN_PORTAL`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct PageResponse {
     /// Its address.
     pub url: String,
@@ -703,6 +711,7 @@ pub struct PageResponse {
 
 /// A shared workspace of a [`PlanResponse`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SharedWorkspace {
     /// The workspace.
     pub workspace_id: WorkspaceId,

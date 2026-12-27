@@ -143,6 +143,8 @@ pub(crate) struct Net {
     pub views: Mutex<HashMap<ViewKey, broadcast::Sender<Arc<Chunk>>>>,
     /// Deleted workspaces the relay does not know of yet.
     pub ended: Mutex<Vec<crate::plan::Ended>>,
+    /// The relay's last answer about the account's plan, and when.
+    pub plan: Mutex<Option<crate::plan::Known>>,
 }
 
 struct RoomCtl {

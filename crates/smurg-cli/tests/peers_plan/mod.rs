@@ -162,6 +162,18 @@ async fn the_end_of_the_trial_stops_sharing_until_it_is_paid_for() {
         p.state == PlanState::Over && p.shared.len() == 1 && !p.shared[0].sharing,
         "{p:?}"
     );
+    // The command reads the same through the daemon; an older answer only when it is asked for one.
+    let asked = a.api(PlanGetParams::default()).await.unwrap();
+    assert_eq!((asked.state, asked.shared), (PlanState::Over, p.shared.clone()));
+    let kept = PlanGetParams {
+        max_age_secs: Some(3600),
+    };
+    assert_eq!(a.api(kept).await.unwrap().state, PlanState::Over);
+    assert_eq!(
+        b.api(PlanGetParams::default()).await.unwrap().state,
+        PlanState::New,
+        "Bob's own plan, not Alice's"
+    );
     assert!(a.channel_to(&a2), "the owner's own computers go on");
     assert!(a.online().await);
     let m = b.api(MembersParams::default()).await.unwrap();

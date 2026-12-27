@@ -14,13 +14,15 @@ use crate::{Daemon, lock, net};
 use serde::{Deserialize, Serialize};
 use smurg_proto::ErrorCode;
 use smurg_proto::ids::{UserId, WorkspaceId};
+use smurg_proto::local::PlanGetParams;
 use smurg_proto::relay::{
-    MembersReport, MembersReportResponse, PlaceRequest, PlaceResponse, member_hash, no_place, paths,
+    MembersReport, MembersReportResponse, PlaceRequest, PlaceResponse, PlanResponse, member_hash, no_place,
+    paths,
 };
 use smurg_proto::roster::Roster;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a join waits for the relay's word (a place, or that it took the new list).
 const RELAY_WAIT: Duration = Duration::from_secs(5);
@@ -66,19 +68,60 @@ pub(crate) fn comes_new(w: &Ws, user: &UserId) -> bool {
 fn no_place_text(reason: Option<&str>) -> &'static str {
     match reason {
         Some(no_place::TRIAL_FULL) => {
-            "your trial has no place for another shared workspace: subscribe, or stop sharing one"
+            "your trial has no place for another shared workspace: subscribe, or stop sharing one (smurg plan)"
         }
-        Some(no_place::TRIAL_OVER) => "your trial is over: subscribe to share a workspace again",
+        Some(no_place::TRIAL_OVER) => "your trial is over: subscribe to share a workspace again (smurg plan)",
         Some(no_place::PLAN_FULL) => {
-            "every shared workspace of your plan is in use: add one to your plan, or stop sharing one"
+            "every shared workspace of your plan is in use: add one to your plan, or stop sharing one (smurg plan)"
         }
-        Some(no_place::UNPAID) => "your plan is not paid for: subscribe to share a workspace again",
-        Some(no_place::STOPPED) => "you stopped sharing this workspace: share it again first",
+        Some(no_place::UNPAID) => {
+            "your plan is not paid for: subscribe to share a workspace again (smurg plan)"
+        }
+        Some(no_place::STOPPED) => "you stopped sharing this workspace: share it again first (smurg plan)",
         _ => "your plan has no place for another shared workspace",
     }
 }
 
+/// The relay's last answer about the plan of an account.
+pub(crate) struct Known {
+    account: UserId,
+    relay: String,
+    at: Instant,
+    plan: PlanResponse,
+}
+
 impl Daemon {
+    /// `plan.get`.
+    pub(crate) async fn plan_get(&self, p: &PlanGetParams) -> ApiResult<PlanResponse> {
+        let (c, o) = self.credentials()?;
+        if let Some(max) = p.max_age_secs {
+            let k = lock(&self.net.plan);
+            if let Some(k) = k.as_ref()
+                && k.account == c.account.user_id
+                && k.relay == c.account.relay
+                && k.at.elapsed() <= Duration::from_secs(max.into())
+            {
+                return Ok(k.plan.clone());
+            }
+        }
+        let ask = net::get_json_as::<PlanResponse>(&o, paths::PLAN, Some(&c.session_token));
+        let plan = match tokio::time::timeout(RELAY_WAIT, ask).await {
+            Ok(Ok(p)) => p,
+            Ok(Err(e)) if e.code == ErrorCode::NotFound => {
+                return Err(ApiError::not_found("this relay knows no plan"));
+            }
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err(ApiError::unavailable("the relay did not answer in time")),
+        };
+        *lock(&self.net.plan) = Some(Known {
+            account: c.account.user_id.clone(),
+            relay: c.account.relay.clone(),
+            at: Instant::now(),
+            plan: plan.clone(),
+        });
+        Ok(plan)
+    }
+
     /// The room of a workspace whose key this machine holds, when its relay asked for the members.
     fn reporting_room(&self, ws: &WorkspaceId) -> Option<Arc<RoomShared>> {
         self.room(ws).filter(|r| r.inner().reports)

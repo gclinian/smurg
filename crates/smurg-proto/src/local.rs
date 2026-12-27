@@ -24,6 +24,7 @@ use crate::b64::Base64Bytes;
 use crate::error::ErrorCode;
 use crate::ids::{InboxItemId, InviteId, MachineId, MailId, SessionId, TaskId, UserId, WorkspaceId};
 use crate::own::{OwnAccess, OwnWorkspace};
+use crate::relay::PlanResponse;
 use crate::roster::MemberRole;
 use crate::types::{
     AgentInfo, AgentKind, FileEntry, FileRef, Grant, GrantView, InboxAnswer, InboxItem, MailKind, MailPolicy,
@@ -391,6 +392,8 @@ macro_rules! ops {
             <OpAuth as TS>::export_all(cfg)?;
             <crate::types::InboxItemKind as TS>::export_all(cfg)?;
             <crate::types::Capability as TS>::export_all(cfg)?;
+            <crate::relay::PageResponse as TS>::export_all(cfg)?;
+            <crate::relay::PlaceResponse as TS>::export_all(cfg)?;
             <crate::types::Delivery as TS>::export_all(cfg)?;
             <Standing as TS>::export_all(cfg)?;
             Ok(())
@@ -426,11 +429,13 @@ pub const API_REMOVE: u32 = 6;
 pub const API_CODE: u32 = 7;
 /// [`LOCAL_API`] since `computer.forget`.
 pub const API_FORGET: u32 = 8;
+/// [`LOCAL_API`] since `plan.get`.
+pub const API_PLAN: u32 = 9;
 /// The local API's capability number, answered in [`StatusResult::api`]. A later change that adds ops
 /// the CLI must not call on an older daemon raises it. A caller asks for the number of the thing it
 /// needs ([`API_SETTINGS`], [`API_COMPUTERS`], [`API_TRANSCRIPT`], [`API_AGENTS`], [`API_SHARED`],
-/// [`API_REMOVE`], [`API_CODE`], [`API_FORGET`]), not for this one: a daemon that is one step behind still does everything it knows.
-pub const LOCAL_API: u32 = API_FORGET;
+/// [`API_REMOVE`], [`API_CODE`], [`API_FORGET`], [`API_PLAN`]), not for this one: a daemon that is one step behind still does everything it knows.
+pub const LOCAL_API: u32 = API_PLAN;
 
 /// The longest prompt `session.prompt` takes, in bytes.
 pub const PROMPT_MAX_BYTES: usize = 16 * 1024;
@@ -479,6 +484,8 @@ ops! {
     CodeNew = "code.new", Owner, CodeNewParams => CodeResult;
     /// Take the workspace's code away (owner's machine only).
     CodeOff = "code.off", Owner, CodeOffParams => CodeResult;
+    /// The account's plan, as its relay has it.
+    PlanGet = "plan.get", Owner, PlanGetParams => PlanResponse;
     /// Remove a member and all their machines from the roster (owner's machine only).
     MemberRemove = "member.remove", Owner, MemberRemoveParams => MembersResult;
     /// Remove one machine from the roster (owner's machine only).
@@ -1336,6 +1343,15 @@ pub struct CodeResult {
     /// The web page where it is typed, when the relay has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+}
+
+/// `plan.get`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlanGetParams {
+    /// An answer of the relay not older than this many seconds will do. Without it the relay is asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age_secs: Option<u32>,
 }
 
 /// `invite.revoke`.

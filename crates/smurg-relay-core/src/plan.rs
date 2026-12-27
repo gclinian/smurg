@@ -772,6 +772,7 @@ pub async fn view<S: Storage>(
         shared: Vec::new(),
         can_pay: false,
         subscription: None,
+        page: None,
     };
     let Some(cfg) = cfg else {
         return Ok(out);
