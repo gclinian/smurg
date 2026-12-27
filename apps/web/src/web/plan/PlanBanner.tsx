@@ -4,7 +4,7 @@ import { useT } from '../../i18n/i18n.ts';
 import { daysLeft, usePlan } from '../../state/plan.ts';
 import { formatDay } from '../../ui/format.ts';
 import { Button } from '../../ui/kit.tsx';
-import { PayButton } from './PlanSection.tsx';
+import { PayButton, usePayTo } from './PlanSection.tsx';
 import { useOpenPlan, useWorkspaceName } from './actions.ts';
 
 /** From how many days before its end on the trial is spoken of. */
@@ -26,6 +26,7 @@ export function PlanBanner() {
   const p = usePlan();
   const nameOf = useWorkspaceName();
   const open = useOpenPlan();
+  const pay = usePayTo(p);
   const what = bannerOf(p);
   if (!p || !what) return null;
   const named = p.shared.filter((w) => !w.off && (what !== 'places' || !w.sharing)).map((w) => nameOf(w.workspace_id));
@@ -38,7 +39,7 @@ export function PlanBanner() {
       : what === 'charge'
         ? [t('plan.bannerCharge'), t('plan.chargeSub', { date })]
         : what === 'over'
-          ? [t('plan.bannerOver'), t('plan.bannerOverBody', { names })]
+          ? [t(pay.to === 'portal' ? 'plan.bannerUnpaid' : 'plan.bannerOver'), t('plan.bannerOverBody', { names })]
           : [t('plan.bannerNoPlace'), t('plan.bannerOverBody', { names })];
   return (
     <div className="plan-banner" role="status">
@@ -46,14 +47,9 @@ export function PlanBanner() {
         <strong>{head}</strong> {body}
       </p>
       <Button onClick={open}>{t('plan.see')}</Button>
-      {p.can_pay && (what === 'trial' || what === 'over') && (
-        <PayButton to="checkout" primary>
-          {t('plan.upgrade')}
-        </PayButton>
-      )}
-      {p.can_pay && what === 'charge' && (
-        <PayButton to="portal" primary>
-          {t('plan.updateCard')}
+      {p.can_pay && what !== 'places' && (
+        <PayButton to={pay.to} primary>
+          {pay.label}
         </PayButton>
       )}
     </div>

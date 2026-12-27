@@ -19,6 +19,7 @@ import { homeWorkspaces } from '../workspaces.ts';
 export function planFailed(error: unknown): void {
   const status = error instanceof PlanError ? error.status : -1;
   if (status === 409) void refreshPlan();
+  if (status === 401) return void logInAgain();
   notify(
     status === 402
       ? t('plan.errCard')
@@ -31,6 +32,12 @@ export function planFailed(error: unknown): void {
             : t('plan.errOther', { message: error instanceof Error ? error.message : String(error) }),
     'error',
   );
+}
+
+/** This browser's login is over, or from before the relay told a browser's from a computer's: only a new one may pay. */
+async function logInAgain(): Promise<void> {
+  const yes = await confirmAction({ title: t('plan.errLoginTitle'), body: t('plan.errLogin'), confirm: t('plan.errLoginGo') });
+  if (yes) window.location.assign(planApi().loginAddress());
 }
 
 /** Goes to a page of the payment service. True while the browser is on its way there. */

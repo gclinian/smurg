@@ -228,7 +228,7 @@ in-memory mock, and the address picks the screen:
 | `…/?mock=web` | the hosted page inside a workspace |
 | `…/?mock=web-empty` | the hosted page's home: the workspaces of the account's computers (one of them on two computers), and the computers; "Create a workspace" folded, with its three ways |
 | `…/?mock=web-new` | the home of a new account: no workspace, no computer; "Create a workspace" open, with two ways |
-| `…/?mock=web&plan=trial` | the same with a plan, for Settings → Plan and the home's line. The states: `new`, `trial`, `ending`, `paid`, `full` (somebody waits for a place), `cancelled`, `past_due`, `over`, `free` |
+| `…/?mock=web&plan=trial` | the same with a plan, for Settings → Plan and the home's line. The states: `new`, `trial`, `ending`, `paid`, `full` (somebody waits for a place), `cancelled`, `past_due`, `unpaid`, `over`, `free` |
 | `…/?mock=login`, `…/?mock=signup` | the login card, and the same card from Sign up |
 
 The language follows the browser, or the choice in Settings. The build of the hosted page (`--mode web`) has none

@@ -56,6 +56,28 @@ describe('the plan’s tab', () => {
     expect(screen.getByRole('button', { name: 'Account' })).toBeTruthy();
   });
 
+  it('leads to the card, not to a second subscription, when the charge failed for good', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    const { app, user } = await openTab('unpaid');
+    expect(screen.queryByRole('button', { name: 'Upgrade' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Update card' }));
+    expect(assign).toHaveBeenCalledWith('#portal');
+    app.renderApp(<PlanBanner />);
+    expect(screen.getByText('The charge failed and sharing has stopped.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Upgrade' })).toBeNull();
+  });
+
+  it('asks for a new login when the relay does not take this one for paying', async () => {
+    const assign = vi.fn();
+    vi.stubGlobal('location', { ...window.location, assign });
+    const { api, user } = await openTab('trial');
+    api.failNext = 401;
+    await user.click(screen.getByRole('button', { name: 'Upgrade' }));
+    await user.click(await screen.findByRole('button', { name: 'Log in' }));
+    expect(assign).toHaveBeenCalledWith('#login');
+  });
+
   it('shows the trial and leads to the payment page', async () => {
     const assign = vi.fn();
     const { user } = await openTab('trial');
@@ -135,7 +157,7 @@ describe('the plan’s tab', () => {
 describe('the home page', () => {
   it('speaks of the plan only when something is about to stop or has stopped', () => {
     const of = (kind: MockPlanKind) => bannerOf(mockPlanOf(kind));
-    expect([of('new'), of('trial'), of('ending'), of('paid'), of('cancelled'), of('past_due'), of('over'), of('free')]).toEqual([null, null, 'trial', null, null, 'charge', 'over', null]);
+    expect([of('new'), of('trial'), of('ending'), of('paid'), of('cancelled'), of('past_due'), of('unpaid'), of('over'), of('free')]).toEqual([null, null, 'trial', null, null, 'charge', 'over', 'over', null]);
     expect(bannerOf(null)).toBeNull();
     // Nobody is stopped by the end of a trial with nothing shared.
     expect(bannerOf({ ...mockPlanOf('over'), shared: [] })).toBeNull();
@@ -269,7 +291,7 @@ describe('the relay', () => {
     expect(fetch.mock.calls[0]?.[0]).toBe('https://relay.example/api/plan/checkout');
     expect(fetch.mock.calls[0]?.[1]).toMatchObject({ method: 'POST', credentials: 'include', body: '{}' });
     fetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'conflict', message: 'cancelled' }), { status: 409 }));
-    await expect(relay.places(6)).rejects.toMatchObject({ status: 409, message: 'cancelled' });
+    await expect(relay.places(6, 5)).rejects.toMatchObject({ status: 409, message: 'cancelled' });
     fetch.mockRejectedValueOnce(new TypeError('offline'));
     await expect(relay.get()).rejects.toMatchObject({ status: 0 });
   });

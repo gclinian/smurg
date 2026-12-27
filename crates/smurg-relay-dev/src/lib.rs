@@ -126,7 +126,7 @@ impl RelayHandle {
         let now = SystemClock.now_ms();
         let storage = self.state.relay.storage();
         if let Ok(done) =
-            plan::set_subscription(storage, Some(cfg), &plan::plan_id(user), subscription, now).await
+            plan::set_subscription(storage, Some(cfg), &plan::plan_id(user), subscription, now, now).await
         {
             for ws in done.rooms {
                 recheck(&self.state, ws, Ask::All).await;

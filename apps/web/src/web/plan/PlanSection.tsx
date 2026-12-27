@@ -40,6 +40,16 @@ export function PlanSection() {
   );
 }
 
+/**
+ * What brings sharing back: a subscription; or, while there is one whose charge failed (also after the days it went
+ * on), another card. A second subscription would be refused.
+ */
+export function usePayTo(p: PlanResponse | null): { to: 'checkout' | 'portal'; label: string } {
+  const t = useT();
+  const unpaid = p?.state === 'past_due' || (p?.state === 'over' && !!p.subscription);
+  return unpaid ? { to: 'portal', label: t('plan.updateCard') } : { to: 'checkout', label: t('plan.upgrade') };
+}
+
 /** A button that leads to the payment service: busy until the browser has left. */
 export function PayButton({ to, primary, large, small, children }: { to: 'checkout' | 'portal'; primary?: boolean; large?: boolean; small?: boolean; children: ReactNode }) {
   const t = useT();
@@ -83,6 +93,14 @@ function Hero({ p }: { p: PlanResponse }) {
       {formatDollars(monthlyCents(s.places))} <small>{t('plan.perMonth')}</small>
     </>
   );
+  const card = p.can_pay && (
+    <>
+      <PayButton to="portal" primary large>
+        {t('plan.updateCard')}
+      </PayButton>
+      <span className="plan-price">{t('plan.portalHint')}</span>
+    </>
+  );
   switch (p.state) {
     case 'new':
       return <HeroBox kick={t('plan.kickTrial')} big={t('plan.newBig')} sub={t('plan.newSub', { n: p.places ?? 3 })} cta={upgrade} />;
@@ -99,31 +117,18 @@ function Hero({ p }: { p: PlanResponse }) {
       );
     }
     case 'over':
+      if (s) return <HeroBox tone="charge" kick={t('plan.kickCharge')} big={t('plan.overBig')} sub={t('plan.unpaidSub')} cta={card} />;
       return <HeroBox tone="stopped" kick={t('plan.kickOver')} big={t('plan.overBig')} sub={t('plan.overSub')} cta={upgrade} />;
     case 'paid':
       if (s?.cancelled) return <HeroBox tone="stopped" kick={t('plan.kickCancelled')} big={amount} sub={t('plan.cancelledSub', { date: formatDay(s.period_end) })} cta={p.can_pay && <Resume s={s} />} />;
       return <HeroBox tone="paid" kick={t('plan.kickPaid')} big={amount} sub={s && t('plan.paidSub', { date: formatDay(s.period_end), n: s.places })} cta={portal} />;
     case 'past_due':
       return (
-        <HeroBox
-          tone="charge"
-          kick={t('plan.kickCharge')}
-          big={amount}
-          sub={t('plan.chargeSub', { date: formatDay(p.until ?? 0) })}
-          cta={
-            p.can_pay && (
-              <>
-                <PayButton to="portal" primary large>
-                  {t('plan.updateCard')}
-                </PayButton>
-                <span className="plan-price">{t('plan.portalHint')}</span>
-              </>
-            )
-          }
-        />
+        <HeroBox tone="charge" kick={t('plan.kickCharge')} big={amount} sub={t('plan.chargeSub', { date: formatDay(p.until ?? 0) })} cta={card} />
       );
     default:
-      return <HeroBox tone="paid" kick={t('plan.kickFree')} big={t('plan.freeBig')} sub={t('plan.freeSub')} />;
+      // Somebody who paid before they were let off sees that, and can end it below.
+      return <HeroBox tone="paid" kick={t('plan.kickFree')} big={t('plan.freeBig')} sub={s && !s.cancelled ? t('plan.freePaysSub', { price: formatDollars(s.amount) }) : t('plan.freeSub')} cta={s && portal} />;
   }
 }
 
@@ -209,7 +214,7 @@ function Places({ p, s }: { p: PlanResponse; s: PlanSubscription }) {
     if (!yes) return;
     setBusy(true);
     try {
-      plan.set(await planApi().places(n));
+      plan.set(await planApi().places(n, s.places));
     } catch (error) {
       planFailed(error);
     } finally {

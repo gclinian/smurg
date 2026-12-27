@@ -134,7 +134,7 @@ One time, on the maintainer's computer:
    ```
 
    When somebody asks for their contact to be deleted: read the property `account` of the contact, store it as the
-   secret `CONTACTS_FORGET` (several: commas between them), wait for the next run, see that the contact is gone from
+   secret `CONTACTS_FORGET` (several: commas between them), wait for the next run (an hour, with a plan), see that the contact is gone from
    Resend, and delete the secret again (while it is there, that account is not kept). A run logs an error with
    counts and HTTP statuses, never an address.
 
@@ -149,7 +149,9 @@ One time, on the maintainer's computer:
    - a product that renews monthly with two prices: a fixed one of US$20, and one per unit ("seats" are something
      else), graduated, at least 5 units: US$0 for the first 5, US$5 from the 6th on. The units are the places;
    - an access token of the organization with `checkouts:write`, `subscriptions:write` and
-     `customer_sessions:write`. It expires on the day you choose: note it, because after that nobody can pay;
+     `customer_sessions:write`. It expires on the day you choose: **note that day**. After it nobody can pay or cancel, and whoever paid goes on
+     sharing for 7 days after the end of their month and is then shut out. The statistics count `unsaid` once for each
+     account Polar could not be asked about;
    - a webhook to `<the relay>/api/polar/webhook` in the format "Raw" with the events `subscription.*` and no others.
      Polar switches a webhook off after ten events in a row that failed; the relay then still finds out by itself, later;
    - in the settings of the organization: several subscriptions of one customer stay forbidden, the customer may not
@@ -164,9 +166,13 @@ One time, on the maintainer's computer:
 
    and in `wrangler.toml`: `POLAR_PRODUCT_ID`, `MAIL_FROM` (`smurg <notice@smurg.ai>`; without it no reminder is sent)
    and `MAIL_REPLY_TO`. The reminders go through Resend (step 5) to the address the relay keeps of the owner, so a plan without
-   `CONTACTS_PRIVACY_URL` reminds nobody. `PLAN_FREE_ACCOUNTS` holds hashes (`plan_id` in `plan.rs`) with commas between them;
+   `CONTACTS_PRIVACY_URL` reminds nobody. Of an owner who shares something and has not logged in from a page that keeps
+   the address, the relay takes it from their computer's login (`keep_address` in `plan.rs`). `PLAN_FREE_ACCOUNTS` holds hashes (`plan_id` in `plan.rs`) with commas between them;
    `cargo run -q -p smurg-relay-dev -- --plan-id` reads an account's id from its input and prints the hash.
    `PLAN_TRIAL_DAYS` (7) and `PLAN_GRACE_DAYS` (7) are only there to try it out; fractions are allowed.
+
+   Whoever logged in to the page before the relay could tell a browser's login from a computer's (0.12.0) is asked to log
+   in once more before they pay.
 
    To turn the plan off again, delete `PLAN_STARTS_AT` and deploy: the rooms start anew without it. **That does not end anybody's
    subscription**: cancel those in Polar.
@@ -177,7 +183,8 @@ One time, on the maintainer's computer:
    - **Two subscriptions of one account** should not happen: the relay opens no payment page for whoever has one, and
      Polar takes no second one with the setting above. If it does, the relay counts one of them: end the other and
      refund it.
-   - **Somebody's data is to be deleted**: end the subscription first.
+   - **Somebody's data is to be deleted**: end the subscription first. `CONTACTS_FORGET` (step 5) then deletes their plan
+     and the lists of members as well, within about an hour.
 
 Every deploy (from the commit of the release, in `crates/smurg-relay-worker`, with step 2's `PATH`):
 

@@ -88,7 +88,12 @@ fn lines(p: &PlanResponse, name: &dyn Fn(&WorkspaceId) -> String, now: u64) -> V
         (PlanState::Over, _) if p.shared.is_empty() => {
             format!("Free: no workspace is shared. Sharing is {base} a month")
         }
-        (PlanState::Over, _) => format!(
+        (PlanState::Over, Some(_)) => {
+            "Sharing has stopped: your card could not be charged. Everything is kept and \
+             comes back once the charge works"
+                .into()
+        }
+        (PlanState::Over, None) => format!(
             "Sharing has stopped: nobody else can connect. Everything is kept and comes back with a \
              subscription ({base} a month)"
         ),
@@ -120,8 +125,10 @@ fn lines(p: &PlanResponse, name: &dyn Fn(&WorkspaceId) -> String, now: u64) -> V
     }
     if let Some(page) = &p.page {
         let what = match p.state {
-            PlanState::Trial | PlanState::Over => "Upgrade",
             PlanState::PastDue => "Update your card",
+            PlanState::Over if p.subscription.is_some() => "Update your card",
+            PlanState::Trial | PlanState::Over => "Upgrade",
+            PlanState::New => "See it",
             _ => "Change it",
         };
         out.push(format!("{what}: {}", l(page)));
@@ -174,6 +181,9 @@ fn invite_line(p: &PlanResponse) -> Option<String> {
         PlanState::New => Some(format!(
             "7 free days start when the first person joins; after that sharing is {base} a month (smurg plan)"
         )),
+        PlanState::Over if p.subscription.is_some() => {
+            Some("nobody can join now: your card could not be charged (smurg plan)".to_string())
+        }
         PlanState::Over => Some("nobody can join now: sharing needs a subscription (smurg plan)".to_string()),
         _ => None,
     }
@@ -292,6 +302,22 @@ mod tests {
         assert!(text(&p).starts_with("Sharing has stopped"));
         assert!(status_line(&p, NOW).unwrap().contains("stopped"));
         assert!(invite_line(&p).unwrap().starts_with("nobody can join now"));
+        let mut unpaid = p.clone();
+        unpaid.page = Some("https://web.test/?plan".into());
+        unpaid.subscription = Some(PlanSubscription {
+            places: 5,
+            next_places: None,
+            amount: 2000,
+            period_start: NOW,
+            period_end: NOW,
+            cancelled: false,
+        });
+        assert!(
+            text(&unpaid).contains("Update your card: https"),
+            "{}",
+            text(&unpaid)
+        );
+        assert!(invite_line(&unpaid).unwrap().contains("card"));
         let p = plan(PlanState::PastDue, NOW + 4 * DAY_MS);
         assert!(status_line(&p, NOW).unwrap().contains("4 days left"));
         assert!(invite_line(&plan(PlanState::New, 0)).unwrap().contains("US$20"));

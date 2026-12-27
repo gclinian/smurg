@@ -245,8 +245,14 @@ pub fn dev_account(name: &str, email: &str) -> Option<Account> {
     })
 }
 
-/// Signs a session token for `account`, valid for [`SESSION_TOKEN_TTL_SECS`].
-pub fn issue_session(config: &RelayConfig, account: &Account, now_secs: u64) -> Result<String, ProtoError> {
+/// Signs a session token for `account`, valid for [`SESSION_TOKEN_TTL_SECS`]. `web`: for a browser's
+/// cookie, else for a computer.
+pub fn issue_session(
+    config: &RelayConfig,
+    account: &Account,
+    web: bool,
+    now_secs: u64,
+) -> Result<String, ProtoError> {
     let claims = SessionClaims {
         iss: config.issuer.clone(),
         sub: account.user.clone(),
@@ -255,6 +261,7 @@ pub fn issue_session(config: &RelayConfig, account: &Account, now_secs: u64) -> 
         aud: SESSION_AUDIENCE.to_string(),
         iat: now_secs,
         exp: now_secs + SESSION_TOKEN_TTL_SECS,
+        web,
     };
     jwt_sign(&claims, &config.signing_key, &config.kid)
 }
@@ -262,6 +269,11 @@ pub fn issue_session(config: &RelayConfig, account: &Account, now_secs: u64) -> 
 /// Verifies a session token: signature (current key only), audience, expiry, issuer, a sane `iat`,
 /// and that a dev account is only accepted while dev login is on.
 pub fn verify_session(config: &RelayConfig, token: &str, now_secs: u64) -> Result<Account, TokenError> {
+    verify_login(config, token, now_secs).map(|(account, _)| account)
+}
+
+/// [`verify_session`], and whether the token was made for a browser's cookie.
+pub fn verify_login(config: &RelayConfig, token: &str, now_secs: u64) -> Result<(Account, bool), TokenError> {
     let c: SessionClaims = jwt_verify(
         token,
         &config.signing_key.verifying_key(),
@@ -277,11 +289,12 @@ pub fn verify_session(config: &RelayConfig, token: &str, now_secs: u64) -> Resul
     if c.sub.as_str().starts_with(DEV_ACCOUNT_PREFIX) && !config.dev_login {
         return Err(TokenError::Invalid("dev account while dev login is off".into()));
     }
-    Ok(Account {
+    let account = Account {
         user: c.sub,
         name: c.name,
         email: c.email,
-    })
+    };
+    Ok((account, c.web))
 }
 
 /// Signs an identity token for `account` on `machine` in `workspace`, valid for
@@ -383,11 +396,14 @@ mod tests {
         assert_eq!(c.issuer, "https://relay.example");
         let a = dev_account("Ian", " Ian@Example.com ").unwrap();
         assert_eq!(a.user.as_str(), "dev:ian@example.com");
-        let t = issue_session(&c, &a, 1000).unwrap();
+        let t = issue_session(&c, &a, false, 1000).unwrap();
         // dev account refused while dev login is off
         assert!(verify_session(&c, &t, 1000).is_err());
         c.dev_login = true;
         assert_eq!(verify_session(&c, &t, 1000).unwrap(), a);
+        assert_eq!(verify_login(&c, &t, 1000).unwrap(), (a.clone(), false));
+        let web = issue_session(&c, &a, true, 1000).unwrap();
+        assert_eq!(verify_login(&c, &web, 1000).unwrap(), (a.clone(), true));
         assert_eq!(
             verify_session(&c, &t, 1000 + SESSION_TOKEN_TTL_SECS + CLOCK_LEEWAY_SECS),
             Err(TokenError::Expired)

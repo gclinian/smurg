@@ -1,10 +1,10 @@
-// The plan of the demo world: `?mock=web&plan=new|trial|ending|paid|full|cancelled|past_due|over|free`.
+// The plan of the demo world: `?mock=web&plan=new|trial|ending|paid|full|cancelled|past_due|unpaid|over|free`.
 import type { InboxItem, PlaceResponse, PlanResponse, SharedWorkspace, WorkspaceId } from '../generated/index.ts';
 import { PlanError, type PlanApi } from '../plan.ts';
 import * as fx from './fixtures.ts';
 
 const DAY = 86_400_000;
-export type MockPlanKind = 'new' | 'trial' | 'ending' | 'paid' | 'full' | 'cancelled' | 'past_due' | 'over' | 'free';
+export type MockPlanKind = 'new' | 'trial' | 'ending' | 'paid' | 'full' | 'cancelled' | 'past_due' | 'unpaid' | 'over' | 'free';
 
 const other = (n: number): WorkspaceId => `ws_${String(n).padStart(22, '0')}` as WorkspaceId;
 
@@ -35,6 +35,9 @@ export function mockPlanOf(kind: MockPlanKind, now = Date.now()): PlanResponse {
     }
     case 'past_due':
       return { ...subscribed(5, shared(2), now), state: 'past_due', until: now + 5 * DAY };
+    case 'unpaid':
+      // The days after the failed charge are over, and the subscription is still there.
+      return { ...subscribed(5, shared(2, false), now), state: 'over', places: 0, until: null };
     case 'over':
       return { state: 'over', places: 0, shared: shared(2, false), can_pay: true };
     case 'free':
@@ -75,10 +78,10 @@ export class MockPlan implements PlanApi {
     this.fail();
     return '#checkout';
   }
-  async places(places: number): Promise<PlanResponse> {
+  async places(places: number, from: number): Promise<PlanResponse> {
     this.fail();
     const s = this.value.subscription;
-    if (!s) throw new PlanError(409, 'there is no subscription');
+    if (!s || s.places !== from) throw new PlanError(409, 'the plan has changed');
     this.value =
       places < s.places
         ? { ...this.value, subscription: { ...s, next_places: places } }
@@ -102,5 +105,8 @@ export class MockPlan implements PlanApi {
   async portal(): Promise<string> {
     this.fail();
     return '#portal';
+  }
+  loginAddress(): string {
+    return '#login';
   }
 }

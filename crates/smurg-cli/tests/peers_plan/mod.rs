@@ -56,6 +56,7 @@ fn pays(places: u32) -> Subscription {
         next_places: None,
         modified: 0,
         checked: 0,
+        unsaid_since: None,
     }
 }
 

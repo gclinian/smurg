@@ -4,8 +4,8 @@
 
 use crate::auth::{
     Account, GOOGLE_ACCOUNT_PREFIX, OAUTH_TX_AUDIENCE, OAUTH_TX_TTL_SECS, OAuthTx, RelayConfig, TokenError,
-    clean_name, dev_account, issue_identity, issue_own_identity, issue_session, issue_tx, verify_session,
-    verify_tx,
+    clean_name, dev_account, issue_identity, issue_own_identity, issue_session, issue_tx, verify_login,
+    verify_session, verify_tx,
 };
 use crate::billing::{self, Billing, Fault};
 use crate::contacts;
@@ -971,7 +971,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                 {
                     return Err(Response::error(403, ErrorCode::Forbidden, "dev accounts are off"));
                 }
-                let token = issue_session(&self.config, &account, self.now_secs())
+                let token = issue_session(&self.config, &account, false, self.now_secs())
                     .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot sign the session"))?;
                 self.count(req, Kind::Device, &account.user, |e| e.client = "computer")
                     .await;
@@ -1192,7 +1192,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         let account = dev_account(&body.name, &body.email).ok_or_else(|| {
             Response::error(400, ErrorCode::BadRequest, "email must be a plain ASCII address")
         })?;
-        let token = issue_session(&self.config, &account, self.now_secs())
+        let token = issue_session(&self.config, &account, false, self.now_secs())
             .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot sign the session"))?;
         self.count(req, Kind::Login, &account.user, |e| e.detail = "dev")
             .await;
@@ -1203,7 +1203,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
     }
 
     fn session_cookie_for(&self, account: &Account) -> Result<String, Response> {
-        let token = issue_session(&self.config, account, self.now_secs())
+        let token = issue_session(&self.config, account, true, self.now_secs())
             .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot sign the session"))?;
         Ok(set_cookie(
             self.config.session_cookie(),
@@ -1515,6 +1515,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             },
         );
         r.rooms = done.rooms;
+        self.keep_plan_address(req, &account).await;
         if done.trial {
             self.count_plan(&plan::plan_id(&account.user), &["trial"]);
         }
@@ -1557,9 +1558,21 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
 
     /// The account of a page of the web app, within the limit of such requests.
     async fn payer(&self, req: &Request) -> Result<Account, Response> {
-        let account = self.web_account(req).ok_or_else(|| {
-            Response::error(401, ErrorCode::Unauthorized, "this needs a login on the web page")
-        })?;
+        let no = |why: &str| Response::error(401, ErrorCode::Unauthorized, why);
+        // A computer's login in the place of the cookie is no person's click (nor is a cookie from before
+        // the two were told apart).
+        let account = self
+            .web_origin(req)
+            .and_then(|_| read_cookie(req.header_value("cookie"), self.config.session_cookie()))
+            .and_then(|t| verify_login(&self.config, &t, self.now_secs()).ok())
+            .ok_or_else(|| no("this needs a login on the web page"))
+            .and_then(|(a, web)| {
+                if web {
+                    Ok(a)
+                } else {
+                    Err(no("log in on the web page again"))
+                }
+            })?;
         let now = self.now_ms();
         let k = limit_key("plan", account.user.as_str());
         let w: Option<Window> = self.get_json(&k).await?;
@@ -1571,7 +1584,30 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         Ok(account)
     }
 
-    /// The payment service, for an account that may have a subscription.
+    /// Keeps the address of an owner's login for the mails about the plan ([`crate::notices`]), when they
+    /// share something and never logged in from a page that keeps it ([`Relay::keep_contact`]). What a
+    /// storage error loses, the next report brings.
+    async fn keep_plan_address(&self, req: &Request, account: &Account) {
+        let Some(c) = &self.config.contacts else { return };
+        if account.email.is_empty() || c.forget.contains(&contacts::contact_id(account.user.as_str())) {
+            return;
+        }
+        let country = contacts::country_of(req.header_value("cf-ipcountry"));
+        let to = plan::Address {
+            email: account.email.clone(),
+            language: contacts::language_in(&country).into(),
+        };
+        let _ = plan::keep_address(&self.storage, &plan::plan_id(&account.user), to).await;
+    }
+
+    /// The payment service: whoever has a subscription can look after it and end it, also when nothing is
+    /// charged here (any more).
+    fn cashier(&self) -> Result<Billing<'_>, Response> {
+        self.billing()
+            .ok_or_else(|| Response::error(404, ErrorCode::NotFound, "this relay takes no payments"))
+    }
+
+    /// The payment service, for an account that may buy something.
     fn seller(&self, user: &UserId) -> Result<Billing<'_>, Response> {
         let none = || Response::error(404, ErrorCode::NotFound, "this relay takes no payments");
         let plan = self.config.plan.as_ref().ok_or_else(none)?;
@@ -1590,9 +1626,10 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         &self,
         id: &str,
         s: Option<plan::Subscription>,
+        asked: u64,
     ) -> Result<Vec<WorkspaceId>, Response> {
         let cfg = self.config.plan.as_ref();
-        let p = plan::set_subscription(&self.storage, cfg, id, s, self.now_ms())
+        let p = plan::set_subscription(&self.storage, cfg, id, s, asked, self.now_ms())
             .await
             .map_err(|e| unavailable(&e))?;
         self.count_plan(id, &p.events);
@@ -1605,8 +1642,9 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         b: &Billing<'_>,
         id: &str,
     ) -> Result<(Option<plan::Subscription>, Vec<WorkspaceId>), Response> {
+        let asked = self.now_ms();
         let s = b.current(id).await.map_err(|f| payment_error(&f))?;
-        let rooms = self.note_payment(id, s.clone()).await?;
+        let rooms = self.note_payment(id, s.clone(), asked).await?;
         Ok((s.filter(plan::Subscription::live), rooms))
     }
 
@@ -1657,7 +1695,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
     async fn plan_refresh(&self, req: &Request) -> Result<Response, Response> {
         let account = self.payer(req).await?;
         let mut rooms = Vec::new();
-        if let Ok(b) = self.seller(&account.user) {
+        if let Ok(b) = self.cashier() {
             rooms = self.running(&b, &plan::plan_id(&account.user)).await?.1;
         }
         self.plan_view(&account.user).await.map(|r| with_rooms(r, rooms))
@@ -1687,12 +1725,18 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             );
             return Err(with_rooms(r, rooms));
         }
+        if s.places != body.from {
+            // Another tab was quicker: what the person agreed to is not what this would do now.
+            let r = Response::error(409, ErrorCode::Conflict, "the plan has changed meanwhile");
+            return Err(with_rooms(r, rooms));
+        }
         if s.next_places.unwrap_or(s.places) != body.places {
+            let asked = self.now_ms();
             let s = b
                 .set_places(&s, body.places)
                 .await
                 .map_err(|f| with_rooms(payment_error(&f), rooms.clone()))?;
-            rooms.extend(self.note_payment(&id, Some(s)).await?);
+            rooms.extend(self.note_payment(&id, Some(s), asked).await?);
         }
         self.plan_view(&account.user).await.map(|r| with_rooms(r, rooms))
     }
@@ -1701,17 +1745,18 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
     async fn plan_cancel(&self, req: &Request) -> Result<Response, Response> {
         let body: CancelRequest = json_body(req)?;
         let account = self.payer(req).await?;
-        let b = self.seller(&account.user)?;
+        let b = self.cashier()?;
         let id = plan::plan_id(&account.user);
         let (now_has, mut rooms) = self.running(&b, &id).await?;
         let s =
             now_has.ok_or_else(|| Response::error(409, ErrorCode::Conflict, "there is no subscription"))?;
         if s.cancelled != body.cancel {
+            let asked = self.now_ms();
             let s = b
                 .set_cancelled(&s, body.cancel)
                 .await
                 .map_err(|f| with_rooms(payment_error(&f), rooms.clone()))?;
-            rooms.extend(self.note_payment(&id, Some(s)).await?);
+            rooms.extend(self.note_payment(&id, Some(s), asked).await?);
         }
         self.plan_view(&account.user).await.map(|r| with_rooms(r, rooms))
     }
@@ -1719,7 +1764,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
     /// `POST /api/plan/portal`.
     async fn plan_portal(&self, req: &Request) -> Result<Response, Response> {
         let account = self.payer(req).await?;
-        let b = self.seller(&account.user)?;
+        let b = self.cashier()?;
         let url = b
             .portal(&plan::plan_id(&account.user), &format!("{}/?plan", self.page()))
             .await

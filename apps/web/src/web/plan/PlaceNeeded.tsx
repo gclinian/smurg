@@ -5,7 +5,7 @@ import { useT, type Key } from '../../i18n/i18n.ts';
 import { EXTRA_CENTS, monthlyCents, plan, planApi, todayCents, usePlan, type Room } from '../../state/plan.ts';
 import { formatDay, formatDollars } from '../../ui/format.ts';
 import { Button } from '../../ui/kit.tsx';
-import { PayButton } from './PlanSection.tsx';
+import { PayButton, usePayTo } from './PlanSection.tsx';
 import { planFailed, useOpenPlan } from './actions.ts';
 
 const WHY: Record<Exclude<Room, 'free' | 'add'>, Key> = {
@@ -19,6 +19,7 @@ const WHY: Record<Exclude<Room, 'free' | 'add'>, Key> = {
 export function PlaceNeeded({ room, name, busy, onAllow, onDeny }: { room: Exclude<Room, 'free'>; name: string; busy: boolean; onAllow: () => Promise<unknown>; onDeny: () => void }) {
   const t = useT();
   const p = usePlan();
+  const pay = usePayTo(p);
   const open = useOpenPlan();
   const [paying, setPaying] = useState(false);
   if (!p) return null;
@@ -31,11 +32,11 @@ export function PlaceNeeded({ room, name, busy, onAllow, onDeny }: { room: Exclu
   if (room !== 'add' || !s) {
     return (
       <>
-        <p className="card-text-plain">{t(room === 'add' ? 'plan.cardTrial' : WHY[room], { name, n: p.places ?? 0 })}</p>
+        <p className="card-text-plain">{t(room === 'add' ? 'plan.cardTrial' : room === 'over' && pay.to === 'portal' ? 'plan.cardUnpaid' : WHY[room], { name, n: p.places ?? 0 })}</p>
         <div className="card-actions">
           {p.can_pay && (room === 'trial' || room === 'over') && (
-            <PayButton to="checkout" primary small>
-              {t('plan.upgrade')}
+            <PayButton to={pay.to} primary small>
+              {pay.label}
             </PayButton>
           )}
           <Button size="sm" onClick={open}>
@@ -50,7 +51,7 @@ export function PlaceNeeded({ room, name, busy, onAllow, onDeny }: { room: Exclu
   const add = async (): Promise<void> => {
     setPaying(true);
     try {
-      plan.set(await planApi().places(places));
+      plan.set(await planApi().places(places, s.places));
       await onAllow();
     } catch (error) {
       planFailed(error);

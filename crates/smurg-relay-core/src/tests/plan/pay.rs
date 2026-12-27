@@ -157,6 +157,13 @@ struct Shop {
     ann: String,
 }
 
+/// The cookie of a browser where that dev account is logged in.
+fn cookie(t: &T, email: &str) -> String {
+    let a = crate::auth::dev_account("X", email).unwrap();
+    let now = t.clock.load(Ordering::SeqCst) / 1000;
+    crate::auth::issue_session(t.relay.config(), &a, true, now).unwrap()
+}
+
 impl Shop {
     fn new(free: &[&str]) -> Shop {
         let mut t = T::with_plan(T0, free);
@@ -188,7 +195,8 @@ impl Shop {
     /// A click on the page.
     fn click(&self, path: &str, body: Value) -> Response {
         let r = Request::new("POST", path).json(&body);
-        self.t.send(with_cookie(r, &self.ann, PAGE))
+        self.t
+            .send(with_cookie(r, &cookie(&self.t, "ann@example.com"), PAGE))
     }
     fn ok(&self, path: &str, body: Value) -> Value {
         let r = self.click(path, body);
@@ -228,6 +236,11 @@ impl Shop {
             .collect()
     }
     fn round(&self) -> crate::notices::Round {
+        // As if an hour had gone by since the last one.
+        block_on(self.t.relay.storage().delete("plan-log:cursor")).unwrap();
+        self.next_round()
+    }
+    fn next_round(&self) -> crate::notices::Round {
         let cfg = self.t.relay.config().plan.clone().unwrap();
         let billing = Billing {
             api: &self.polar,
@@ -323,25 +336,46 @@ fn only_a_page_pays_and_only_when_there_is_something_to_pay() {
     let s = Shop::new(&["dev:free@example.com"]);
     for p in ["checkout", "refresh", "places", "sharing", "cancel", "portal"] {
         let path = format!("/api/plan/{p}");
-        let body = json!({ "places": 6, "workspace_id": w(1), "on": true, "cancel": true });
+        let body = json!({ "places": 6, "from": 5, "workspace_id": w(1), "on": true, "cancel": true });
         let r = Request::new("POST", &path).json(&body);
         assert_eq!(
             s.t.send(bearer(r.clone(), &s.ann)).status,
             401,
             "{p}: a computer's login does not pay"
         );
-        assert_eq!(s.t.send(with_cookie(r, &s.ann, "https://evil.test")).status, 401);
+        assert_eq!(
+            s.t.send(with_cookie(r.clone(), &s.ann, PAGE)).status,
+            401,
+            "{p}: nor does it in the place of a browser's cookie"
+        );
+        let web = cookie(&s.t, "ann@example.com");
+        assert_eq!(s.t.send(with_cookie(r, &web, "https://evil.test")).status, 401);
         assert_eq!(s.t.send(Request::new("GET", &path)).status, 405);
     }
     assert!(s.polar.0.lock().unwrap().seen.is_empty());
-    let free = s.t.dev_token("free@example.com");
-    let r = Request::new("POST", "/api/plan/checkout").json(&json!({}));
-    assert_eq!(s.t.send(with_cookie(r, &free, PAGE)).status, 409);
+    let free = cookie(&s.t, "free@example.com");
+    let post = |path: &str, body: Value| {
+        s.t.send(with_cookie(Request::new("POST", path).json(&body), &free, PAGE))
+    };
+    assert_eq!(post("/api/plan/checkout", json!({})).status, 409);
+    // Who paid before they were let off can still end it.
+    s.polar.pay(&plan_id(&user("dev:free@example.com")), 5);
+    assert_eq!(
+        T::json(&post("/api/plan/refresh", json!({})))["subscription"]["places"],
+        5
+    );
+    assert_eq!(post("/api/plan/portal", json!({})).status, 200);
+    let p = T::json(&post("/api/plan/cancel", json!({ "cancel": true })));
+    assert_eq!(
+        (&p["state"], &p["subscription"]["cancelled"]),
+        (&json!("free"), &json!(true))
+    );
     // A relay without a payment service has none of it.
     let t = T::with_plan(T0, &[]);
     let ann = t.dev_token("ann@example.com");
     let r = Request::new("POST", "/api/plan/checkout").json(&json!({}));
-    assert_eq!(t.send(with_cookie(r, &ann, PAGE)).status, 404);
+    let web = cookie(&t, "ann@example.com");
+    assert_eq!(t.send(with_cookie(r, &web, PAGE)).status, 404);
     assert_eq!(t.send(Request::new("POST", "/api/polar/webhook")).status, 404);
     assert_eq!(t.plan(&ann)["can_pay"], Value::Null);
 }
@@ -358,11 +392,15 @@ fn more_and_fewer_places() {
     assert_eq!(s.t.place(&s.ann, w(6))["reason"], "plan_full");
     // The card does not work: nothing changes.
     s.polar.0.lock().unwrap().card_works = false;
-    assert_eq!(s.click("/api/plan/places", json!({ "places": 6 })).status, 402);
+    assert_eq!(
+        s.click("/api/plan/places", json!({ "places": 6, "from": 5 }))
+            .status,
+        402
+    );
     assert_eq!(s.t.plan(&s.ann)["places"], 5);
     assert_eq!(s.t.place(&s.ann, w(6))["reason"], "plan_full");
     s.polar.0.lock().unwrap().card_works = true;
-    let p = s.ok("/api/plan/places", json!({ "places": 6 }));
+    let p = s.ok("/api/plan/places", json!({ "places": 6, "from": 5 }));
     assert_eq!(
         (&p["places"], &p["subscription"]["amount"]),
         (&json!(6), &json!(2500))
@@ -370,19 +408,25 @@ fn more_and_fewer_places() {
     s.share(6);
     // The same click twice charges once.
     let before = s.polar.0.lock().unwrap().seen.len();
-    s.ok("/api/plan/places", json!({ "places": 6 }));
+    let r = s.click("/api/plan/places", json!({ "places": 6, "from": 5 }));
+    assert_eq!(r.status, 409, "the page showed 5");
+    s.ok("/api/plan/places", json!({ "places": 6, "from": 6 }));
     let seen = s.polar.0.lock().unwrap().seen[before..].to_vec();
     assert!(seen.iter().all(|r| r.starts_with("GET")), "{seen:?}");
     // Fewer: from the next period on, and it can be taken back.
-    let p = s.ok("/api/plan/places", json!({ "places": 5 }));
+    let p = s.ok("/api/plan/places", json!({ "places": 5, "from": 6 }));
     assert_eq!(
         (&p["places"], &p["subscription"]["next_places"]),
         (&json!(6), &json!(5))
     );
-    let p = s.ok("/api/plan/places", json!({ "places": 6 }));
+    let p = s.ok("/api/plan/places", json!({ "places": 6, "from": 6 }));
     assert_eq!(p["subscription"]["next_places"], Value::Null);
     for bad in [4, 0, 101] {
-        assert_eq!(s.click("/api/plan/places", json!({ "places": bad })).status, 400);
+        assert_eq!(
+            s.click("/api/plan/places", json!({ "places": bad, "from": 6 }))
+                .status,
+            400
+        );
     }
     assert_eq!(
         s.events(),
@@ -400,7 +444,11 @@ fn cancel_and_take_it_back() {
         (&p["state"], &p["subscription"]["cancelled"]),
         (&json!("paid"), &json!(true))
     );
-    assert_eq!(s.click("/api/plan/places", json!({ "places": 7 })).status, 409);
+    assert_eq!(
+        s.click("/api/plan/places", json!({ "places": 7, "from": 5 }))
+            .status,
+        409
+    );
     let p = s.ok("/api/plan/cancel", json!({ "cancel": false }));
     assert_eq!(p["subscription"]["cancelled"], Value::Null);
     assert_eq!(s.events(), ["paid", "cancelled", "resumed"]);
@@ -440,9 +488,154 @@ fn a_webhook_only_makes_the_relay_ask() {
     s.polar.set(&sub, json!({ "status": "canceled" }));
     s.webhook(SECRET, &id());
     assert_eq!(s.t.plan(&s.ann)["subscription"], Value::Null);
-    block_on(plans::set_subscription(new, None, &id(), old, T0 + 2000)).unwrap();
+    block_on(plans::set_subscription(
+        new,
+        None,
+        &id(),
+        old,
+        T0 + 2000,
+        T0 + 2000,
+    ))
+    .unwrap();
     assert_eq!(s.t.plan(&s.ann)["subscription"], Value::Null);
     assert_eq!(s.events(), ["trial", "paid", "ended"]);
+}
+
+#[test]
+fn an_answer_to_an_older_question_changes_nothing() {
+    let s = Shop::new(&[]);
+    s.share(1);
+    let first = s.polar.pay(&id(), 5);
+    s.webhook(SECRET, &id());
+    let store = s.t.relay.storage();
+    let said = |v, asked: u64| {
+        block_on(plans::set_subscription(
+            store,
+            None,
+            &id(),
+            v,
+            asked,
+            s.polar.now(),
+        ))
+        .unwrap()
+    };
+    let now = || {
+        let b = Billing {
+            api: &s.polar,
+            product: PRODUCT,
+        };
+        block_on(b.current(&id())).unwrap()
+    };
+    // She ends it and pays anew. A request that asked in between hears of the end, and writes it last.
+    s.t.advance(1000);
+    s.polar.set(&first, json!({ "status": "canceled" }));
+    let (old, asked) = (now(), s.polar.now());
+    s.t.advance(1000);
+    s.polar.pay(&id(), 6);
+    s.webhook(SECRET, &id());
+    s.t.advance(1000);
+    said(old, asked);
+    said(None, asked);
+    assert_eq!(s.t.plan(&s.ann)["places"], 6);
+    // Even so, one that is over is asked about for some days: the news of a new start may be lost.
+    s.t.advance(1000);
+    said(None, s.polar.now());
+    assert_eq!(s.t.plan(&s.ann)["subscription"], Value::Null);
+    s.t.advance(NEWS_MS);
+    s.round();
+    assert_eq!(s.t.plan(&s.ann)["places"], 6);
+}
+
+#[test]
+fn nobody_who_paid_is_shut_out_while_the_service_cannot_say() {
+    let s = Shop::new(&[]);
+    s.share(1);
+    let sub = s.polar.pay(&id(), 5);
+    s.webhook(SECRET, &id());
+    s.t.advance(30 * DAY + 1);
+    let ann = s.t.dev_token("ann@example.com");
+    let s = Shop { ann, ..s };
+    s.polar.0.lock().unwrap().down = true;
+    let r = s.round();
+    assert_eq!(r.problem.as_deref(), Some("Later(\"read: HTTP 503\")"));
+    assert_eq!(r.events.iter().map(|e| e.detail).collect::<Vec<_>>(), ["unsaid"]);
+    s.t.advance(5 * DAY);
+    assert!(s.round().events.is_empty(), "said once");
+    assert_eq!(s.t.plan(&s.ann)["state"], "paid");
+    // It can say again, and there was no payment.
+    s.polar.0.lock().unwrap().down = false;
+    s.polar.set(&sub, json!({ "status": "canceled" }));
+    s.t.advance(DAY);
+    s.round();
+    assert_eq!(s.t.plan(&s.ann)["state"], "over");
+}
+
+#[test]
+fn the_list_is_gone_through_once_an_hour_and_what_is_urgent_at_once() {
+    let s = Shop::new(&[]);
+    s.has_address("en");
+    s.t.advance(1);
+    assert!(s.next_round().totals.is_some());
+    s.t.advance(5 * 60_000);
+    s.share(1);
+    let r = s.next_round();
+    assert_eq!((r.sent, r.totals), (1, None), "the trial started");
+    assert_eq!(s.next_round(), crate::notices::Round::default());
+    s.t.advance(60 * 60_000);
+    assert_eq!(s.next_round().totals.unwrap().trial, 1);
+}
+
+#[test]
+fn an_owner_whose_contact_is_not_kept_is_written_to_all_the_same() {
+    let mut s = Shop::new(&[]);
+    let mut c = s.t.relay.config().clone();
+    c.contacts = Some(crate::contacts::ContactsConfig {
+        privacy_url: "https://smurg.test/privacy/".into(),
+        forget: vec![],
+    });
+    let now = s.t.clock.clone();
+    s.t.relay = Relay::new(
+        c,
+        MemoryStorage::new(move || now.load(Ordering::SeqCst)),
+        s.t.oidc.clone(),
+        Box::new(FakeClock(s.t.clock.clone())),
+        Box::new(Counter(AtomicU64::new(1))),
+    );
+    s.t.claim_one(&s.ann, w(1));
+    s.t.report(&s.ann, w(1), 1, &[]);
+    let r = |s: &Shop| block_on(plans::record(s.t.relay.storage(), &id())).unwrap();
+    assert_eq!(r(&s).address, None, "she shares nothing");
+    s.t.report(&s.ann, w(1), 2, &[BOB]);
+    assert_eq!(r(&s).address.unwrap().email, "ann@example.com");
+    assert_eq!(s.round().sent, 1);
+    assert_eq!(
+        s.polar.0.lock().unwrap().mails[0].1["to"],
+        json!(["ann@example.com"])
+    );
+    // What is kept of her is deleted when she asks.
+    let mut cfg = s.t.relay.config().plan.clone().unwrap();
+    cfg.forget.insert(contact_id(ANN));
+    let most = Most {
+        accounts: 9,
+        mails: 5,
+        questions: 3,
+    };
+    s.t.advance(2 * 60 * 60_000);
+    let store = s.t.relay.storage();
+    block_on(round(store, &cfg, None, None, PAGE, s.polar.now(), most)).unwrap();
+    assert_eq!(r(&s), plans::PlanRecord::default());
+    assert_eq!(block_on(store.get(&format!("members:{}", w(1)))).unwrap(), None);
+}
+
+#[test]
+fn a_mail_the_service_has_already_does_not_hold_up_the_others() {
+    let s = Shop::new(&[]);
+    s.has_address("en");
+    s.share(1);
+    s.polar.0.lock().unwrap().mail_status = 409;
+    assert_eq!(s.round().problem, None);
+    let r = block_on(plans::record(s.t.relay.storage(), &id())).unwrap();
+    assert!(r.mailed.contains_key("trial-start"));
 }
 
 #[test]
@@ -647,7 +840,7 @@ fn workspaces_from_before_the_plan_start_their_trial_with_it() {
     let r = s.round();
     assert_eq!(r.sent, 1);
     let kinds: Vec<_> = r.events.iter().map(|e| (e.kind.name(), e.detail)).collect();
-    assert_eq!(kinds, [("plan", "trial"), ("mail", "trial_started")]);
+    assert_eq!(kinds, [("plan", "trial"), ("mail", "plan_started")]);
 }
 
 /// Every mail in both languages, to read them: `cargo test -p smurg-relay-core print_the_mails -- --nocapture`.
@@ -662,6 +855,7 @@ fn print_the_mails() {
     let end = T0 + TRIAL_MS;
     for n in [
         Notice::TrialStarted { end },
+        Notice::PlanStarted { end, shared: 2 },
         Notice::TrialSoon {
             days: 3,
             end,

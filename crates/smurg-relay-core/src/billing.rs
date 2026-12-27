@@ -216,6 +216,7 @@ fn parse(v: &Value) -> Option<Subscription> {
         next_places: number(&v["pending_update"]["units"]).filter(|n| *n != places),
         modified: time("modified_at").or_else(|| time("created_at")).unwrap_or(0),
         checked: 0,
+        unsaid_since: None,
     })
 }
 

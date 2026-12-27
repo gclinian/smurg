@@ -689,6 +689,8 @@ pub struct CheckoutRequest {
 pub struct PlacesRequest {
     /// How many shared workspaces altogether.
     pub places: u32,
+    /// How many the page showed as paid for: when it is another number by now, nothing is changed.
+    pub from: u32,
 }
 
 /// The body of [`paths::PLAN_SHARING`].
@@ -862,6 +864,10 @@ pub struct SessionClaims {
     pub iat: u64,
     /// Expiry, seconds since the epoch.
     pub exp: u64,
+    /// It was made for a browser's cookie. Only such a login may spend money; a computer's is where its
+    /// agents can read it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web: bool,
 }
 
 /// A JWK of an Ed25519 public key (RFC 8037).

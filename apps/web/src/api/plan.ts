@@ -8,12 +8,15 @@ export interface PlanApi {
   refresh(): Promise<PlanResponse>;
   /** The address of the page to pay on. */
   checkout(): Promise<string>;
-  /** Pays for `places` shared workspaces: more at once (charged now), fewer from the next period on. */
-  places(places: number): Promise<PlanResponse>;
+  /** Pays for `places` shared workspaces: more at once (charged now), fewer from the next period on. `from` is how many
+   * the page shows as paid for: when it is another number by now, nothing changes (409). */
+  places(places: number, from: number): Promise<PlanResponse>;
   sharing(workspace: WorkspaceId, on: boolean): Promise<PlaceResponse>;
   cancel(cancel: boolean): Promise<PlanResponse>;
   /** The address of the page with the bills and the card. */
   portal(): Promise<string>;
+  /** Where to log in again and come back to the plan. */
+  loginAddress(): string;
 }
 
 /** What went wrong, by the relay's HTTP status; 0 when it could not be reached. */
@@ -40,8 +43,8 @@ export class RelayPlan implements PlanApi {
   async checkout(): Promise<string> {
     return (await this.ask<PageResponse>('/api/plan/checkout', {})).url;
   }
-  places(places: number): Promise<PlanResponse> {
-    return this.ask('/api/plan/places', { places });
+  places(places: number, from: number): Promise<PlanResponse> {
+    return this.ask('/api/plan/places', { places, from });
   }
   sharing(workspace: WorkspaceId, on: boolean): Promise<PlaceResponse> {
     return this.ask('/api/plan/sharing', { workspace_id: workspace, on });
@@ -51,6 +54,10 @@ export class RelayPlan implements PlanApi {
   }
   async portal(): Promise<string> {
     return (await this.ask<PageResponse>('/api/plan/portal', {})).url;
+  }
+
+  loginAddress(): string {
+    return `${this.relay}/auth/web?return_to=${encodeURIComponent(`${window.location.origin}/?plan`)}`;
   }
 
   private async ask<T>(path: string, body?: object): Promise<T> {

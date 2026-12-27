@@ -234,7 +234,7 @@ It also keeps, for each owner and under another hash of the account, which works
 trial started, and the subscription's state, dates, number of places and price. It asks the payment service (Polar) for these: a
 message from there is checked for its signature and then only makes the relay ask, so a forged or repeated one changes nothing. The card is typed in on Polar's page and
 never reaches the relay. The plan is changed only by a click of the owner on the web page: the routes that pay, add, reduce, cancel or
-stop sharing take the browser's login and refuse a computer's, so neither an agent nor `smurg plan` can spend money.
+stop sharing take the browser's login and refuse a computer's (the token says which it is), so neither an agent nor `smurg plan` can spend money.
 Nobody but the owner learns about the plan; a member whose workspace is not shared any more is told only that.
 
 ## Joining and removal

@@ -342,6 +342,13 @@ fn plan_config(env: &Env) -> Option<PlanConfig> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect();
+    // The same list as the contacts': who is to be deleted.
+    plan.forget = env_text(env, "CONTACTS_FORGET")
+        .unwrap_or_default()
+        .split([',', ' ', '\n'])
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
     let days = |name: &str| env_text(env, name).and_then(|v| v.trim().parse::<f64>().ok());
     let ms = |d: f64| (d.max(0.0) * 86_400_000.0) as u64;
     if let Some(d) = days("PLAN_TRIAL_DAYS") {

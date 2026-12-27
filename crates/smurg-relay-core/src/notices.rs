@@ -6,9 +6,10 @@
 //! is true. The relay does not know the names of workspaces or members, so no mail has one.
 
 use crate::billing::Billing;
-use crate::contacts::{self, Contact};
+use crate::contacts;
 use crate::plan::{
-    self, NEWS_MS, PlanConfig, PlanRecord, RESERVE_MS, SubscriptionStatus, TRIAL_PLACES, edit, record,
+    self, Address, NEWS_MS, PlanConfig, PlanRecord, RESERVE_MS, Subscription, SubscriptionStatus,
+    TRIAL_PLACES, edit, record,
 };
 use crate::platform::{JsonApi, Storage, StorageError};
 use crate::stats::{Event, Kind};
@@ -22,7 +23,11 @@ const HOUR_MS: u64 = 3600 * 1000;
 const DAY_MS: u64 = 24 * HOUR_MS;
 /// What was sent is remembered this long; no mail is due for so long.
 const KEEP_MS: u64 = 90 * DAY_MS;
+/// In [`PlanRecord::mailed`]: a mail was due and there was no address.
+const NO_ADDRESS: &str = "no-address";
 const CURSOR: &str = "plan-log:cursor";
+/// Accounts whose mail should not wait that one round looks at.
+const MOST_SOON: u8 = 10;
 
 /// How the mails go out.
 pub struct Mailer<'a> {
@@ -37,10 +42,17 @@ pub struct Mailer<'a> {
 /// A mail about an account's plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Notice {
-    /// The trial started.
+    /// The trial started: somebody joined.
     TrialStarted {
         /// When it ends.
         end: u64,
+    },
+    /// The trial started because the relay charges from now on, for what was shared before.
+    PlanStarted {
+        /// When it ends.
+        end: u64,
+        /// How many workspaces are shared.
+        shared: usize,
     },
     /// The trial ends soon.
     TrialSoon {
@@ -82,6 +94,7 @@ impl Notice {
     pub fn name(self) -> &'static str {
         match self {
             Notice::TrialStarted { .. } => "trial_started",
+            Notice::PlanStarted { .. } => "plan_started",
             Notice::TrialSoon { days: 3, .. } => "trial_3_days",
             Notice::TrialSoon { .. } => "trial_1_day",
             Notice::TrialOver { .. } => "trial_over",
@@ -110,7 +123,13 @@ pub fn due(r: &PlanRecord, cfg: &PlanConfig, free: bool, now: u64) -> Vec<(Strin
             } else if left <= 3 * trial_day {
                 out.push(("trial-3".to_string(), Notice::TrialSoon { days: 3, end, shared }));
             } else if now < start + 2 * trial_day {
-                out.push(("trial-start".to_string(), Notice::TrialStarted { end }));
+                let before = r.shared().iter().any(|(_, p)| !p.off && p.from_before);
+                let n = if before {
+                    Notice::PlanStarted { end, shared }
+                } else {
+                    Notice::TrialStarted { end }
+                };
+                out.push(("trial-start".to_string(), n));
             }
         }
         (PlanState::Over, Some((_, end)), None) if shared > 0 && now < end + 3 * DAY_MS => {
@@ -213,10 +232,10 @@ pub(crate) fn letter(n: Notice, zh: bool) -> Letter {
          subscribe everybody is back without a new invite."
     };
     let cost = if zh {
-        format!("每月 {base}，含 {included} 個多人工作區，人數不限。稅金依地區計算。")
+        format!("每月 {base}，含 {included} 個多人工作區，不按人數收費。稅金依地區計算。")
     } else {
         format!(
-            "It is {base} a month for {included} shared workspaces with any number of people. Tax depends on where you are."
+            "It is {base} a month for {included} shared workspaces, however many people are in them. Tax depends on where you are."
         )
     };
     let (subject, lines, button) = match (n, zh) {
@@ -234,6 +253,24 @@ pub(crate) fn letter(n: Notice, zh: bool) -> Letter {
             vec![
                 format!("Somebody joined your workspace, so your 7 free days have started. They end on {}.", on(end)),
                 format!("You can share up to {TRIAL_PLACES} workspaces until then. There is no card to enter and nothing is charged by itself."),
+                format!("Workspaces with only you in them are always free. To go on sharing with others after the trial, you need a subscription. {cost}"),
+            ],
+            "See your plan",
+        ),
+        (Notice::PlanStarted { end, shared }, true) => (
+            "smurg 的多人工作區開始收費，你有 7 天免費試用".to_string(),
+            vec![
+                format!("從今天起，和其他人一起用的工作區要付費。你現在有 {}這樣的工作區，7 天免費試用從今天開始，到 {}為止。", count(shared), on(end)),
+                "試用期間一切照常，不用信用卡，也不會自動扣款。".to_string(),
+                format!("只有你一個人的工作區永遠免費。試用結束後要繼續和其他人一起用，才需要付費：{cost}"),
+            ],
+            "看方案",
+        ),
+        (Notice::PlanStarted { end, shared }, false) => (
+            "Sharing workspaces on smurg now costs money: you have 7 free days".to_string(),
+            vec![
+                format!("From today on, workspaces that you share with other people need a subscription. You have {}, and your 7 free days start today. They end on {}.", count(shared), on(end)),
+                "Everything goes on as before until then. There is no card to enter and nothing is charged by itself.".to_string(),
                 format!("Workspaces with only you in them are always free. To go on sharing with others after the trial, you need a subscription. {cost}"),
             ],
             "See your plan",
@@ -370,7 +407,7 @@ fn escape(s: &str) -> String {
 }
 
 /// The body of the mailing service's request. `page` is the web app.
-fn mail(m: &Mailer<'_>, to: &Contact, n: Notice, page: &str) -> serde_json::Value {
+fn mail(m: &Mailer<'_>, to: &Address, n: Notice, page: &str) -> serde_json::Value {
     let zh = to.language == "zh-TW";
     let l = letter(n, zh);
     let url = format!("{page}/?plan");
@@ -433,6 +470,9 @@ pub struct Round {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Cursor {
     done: u64,
+    /// When this pass through the list started, or the last one.
+    #[serde(default)]
+    started: u64,
     totals: Totals,
 }
 
@@ -447,7 +487,165 @@ pub struct Most {
     pub questions: u32,
 }
 
-/// Goes on through the accounts with a plan where the last round stopped. `page` is the web app.
+/// How often the whole list is gone through: every hour; more often with a short trial, to try it out.
+fn pass_ms(cfg: &PlanConfig) -> u64 {
+    HOUR_MS.min(cfg.trial_ms / 168).min(cfg.grace_ms / 168)
+}
+
+/// What a [`round`] works with.
+struct Desk<'a, S> {
+    storage: &'a S,
+    cfg: &'a PlanConfig,
+    billing: Option<&'a Billing<'a>>,
+    mailer: Option<&'a Mailer<'a>>,
+    page: &'a str,
+    now: u64,
+    /// Mails that may still go out; none any more when the mailing service does not answer.
+    mails: u32,
+    questions: u32,
+    out: Round,
+}
+
+impl<S: Storage> Desk<'_, S> {
+    fn count(&mut self, id: &str, what: &'static str) {
+        let mut e = Event::new(Kind::Plan, id.to_string());
+        e.detail = what;
+        self.out.events.push(e);
+    }
+
+    /// Looks at one account. False: a mail that is due did not go out, for a reason that passes.
+    async fn look(&mut self, id: &str, mut r: PlanRecord) -> Result<(PlanRecord, bool), StorageError> {
+        let (storage, cfg, now) = (self.storage, self.cfg, self.now);
+        let free = cfg.free.contains(id);
+        // It was shared before the plan started.
+        if r.trial_started.is_none() && r.trial_start(cfg).is_some() {
+            edit(storage, id, |r| r.start_trial(cfg, now)).await?;
+            r = record(storage, id).await?;
+            if !free {
+                self.count(id, "trial");
+            }
+        }
+        if self.questions > 0 && r.subscription.as_ref().is_some_and(|s| ask_again(s, now)) {
+            self.questions -= 1;
+            let said = match self.billing {
+                Some(b) => b.current(id).await.map_err(|f| format!("{f:?}")),
+                None => Err("there is no key for the payment service".into()),
+            };
+            match said {
+                Ok(s) => {
+                    let p = plan::set_subscription(storage, Some(cfg), id, s, now, now).await?;
+                    self.out.rooms.extend(p.rooms);
+                    for what in p.events {
+                        self.count(id, what);
+                    }
+                }
+                Err(why) => {
+                    self.out.problem = Some(why);
+                    let new = edit(storage, id, |r| {
+                        let s = r.subscription.as_mut().filter(|s| s.unsaid_since.is_none());
+                        s.map(|s| s.unsaid_since = Some(now)).is_some()
+                    })
+                    .await?;
+                    if new {
+                        self.count(id, "unsaid");
+                    }
+                }
+            }
+            r = record(storage, id).await?;
+        }
+        let sent = self.write(id, &r, free).await?;
+        Ok((r, sent))
+    }
+
+    /// Sends the mails that are due.
+    async fn write(&mut self, id: &str, r: &PlanRecord, free: bool) -> Result<bool, StorageError> {
+        let Some(m) = self.mailer else {
+            return Ok(true);
+        };
+        for (name, notice) in due(r, self.cfg, free, self.now) {
+            if self.mails == 0 {
+                return Ok(false);
+            }
+            let kept = match &r.contact {
+                Some(c) => contacts::get(self.storage, c).await?,
+                None => None,
+            };
+            let to = kept
+                .map(|c| Address {
+                    email: c.email,
+                    language: c.language,
+                })
+                .filter(|a| !a.email.is_empty())
+                .or_else(|| r.address.clone());
+            let mut e = Event::new(Kind::Mail, id.to_string());
+            e.detail = notice.name();
+            let Some(to) = to else {
+                // Nobody to write to (yet): said once, in the statistics.
+                if !r.mailed.contains_key(NO_ADDRESS) {
+                    e.client = "failed";
+                    self.out.events.push(e);
+                    self.out.problem = Some("mail: an owner without an address".into());
+                    self.sent(id, NO_ADDRESS).await?;
+                }
+                return Ok(true);
+            };
+            let (mut done, mut stop) = (true, false);
+            self.mails -= 1;
+            let once = Some(format!("{id}/{name}"));
+            let body = mail(m, &to, notice, self.page);
+            let answer = m.api.request("POST", "/emails".into(), Some(body), once).await;
+            match answer.map(|r| r.status) {
+                // 409: it has this mail already, in other words (its answer was lost).
+                Ok(200..=299 | 409) => self.out.sent += 1,
+                Ok(s) => {
+                    e.client = "failed";
+                    self.out.problem = Some(format!("mail: HTTP {s}"));
+                    // An address or a mail it will never take is not tried for ever.
+                    stop = matches!(s, 401 | 403 | 408 | 429 | 500..=599);
+                    done = !stop;
+                }
+                Err(_) => {
+                    e.client = "failed";
+                    self.out.problem = Some("mail: no answer".into());
+                    (done, stop) = (false, true);
+                }
+            }
+            self.out.events.push(e);
+            if stop {
+                // Not now: the next round tries this account and the rest again.
+                self.mails = 0;
+            }
+            if !done {
+                return Ok(false);
+            }
+            self.sent(id, &name).await?;
+        }
+        Ok(true)
+    }
+
+    async fn sent(&self, id: &str, name: &str) -> Result<(), StorageError> {
+        let now = self.now;
+        edit(self.storage, id, |r| {
+            r.mailed.retain(|_, t| now < t.saturating_add(KEEP_MS));
+            r.mailed.insert(name.to_string(), now);
+        })
+        .await
+    }
+}
+
+/// Whether the payment service is to be asked about a subscription: the word of the next period, of a
+/// charge that worked in the end, or of a new start may have been lost.
+fn ask_again(s: &Subscription, now: u64) -> bool {
+    let quiet = now.saturating_sub(s.checked);
+    match s.status {
+        SubscriptionStatus::Active => now >= s.period_end && quiet >= HOUR_MS / 2,
+        SubscriptionStatus::PastDue => quiet >= NEWS_MS / 4,
+        SubscriptionStatus::Ended => now < s.period_end + 3 * DAY_MS && quiet >= NEWS_MS / 4,
+    }
+}
+
+/// Looks at the accounts whose mail should not wait, and goes on through all the accounts with a plan
+/// where the last round stopped (the whole list once an hour). `page` is the web app.
 pub async fn round<S: Storage>(
     storage: &S,
     cfg: &PlanConfig,
@@ -457,66 +655,62 @@ pub async fn round<S: Storage>(
     now: u64,
     most: Most,
 ) -> Result<Round, StorageError> {
-    let mut out = Round::default();
     if now < cfg.starts_at {
-        return Ok(out);
+        return Ok(Round::default());
     }
-    let count = plan::accounts(storage).await?;
+    let mut desk = Desk {
+        storage,
+        cfg,
+        billing,
+        mailer,
+        page,
+        now,
+        mails: most.mails,
+        questions: most.questions,
+        out: Round::default(),
+    };
+    let mut seen = BTreeSet::new();
+    let mut looked = Vec::new();
+    for id in plan::soon(storage)
+        .await?
+        .into_iter()
+        .take(usize::from(MOST_SOON))
+    {
+        let r = record(storage, &id).await?;
+        if desk.look(&id, r).await?.1 {
+            looked.push(id);
+        }
+    }
+    plan::not_soon(storage, &looked).await?;
+
     let mut at: Cursor = storage
         .get(CURSOR)
         .await?
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or_default();
-    if at.done >= count {
-        at = Cursor::default();
+    if at.done == 0 && now < at.started.saturating_add(pass_ms(cfg)) {
+        return Ok(desk.out);
     }
-    let (mut mails, mut questions) = (most.mails, most.questions);
-    let mut seen = BTreeSet::new();
+    let count = plan::accounts(storage).await?;
+    if at.done == 0 {
+        at.started = now;
+    }
     let last = count.min(at.done.saturating_add(most.accounts));
     for n in at.done + 1..=last {
         at.done = n;
-        let Some((id, mut r)) = plan::account(storage, n).await? else {
+        let Some((id, r)) = plan::account(storage, n).await? else {
             continue;
         };
         if !seen.insert(id.clone()) {
             continue;
         }
+        let runs = r.subscription.as_ref().is_some_and(Subscription::live);
+        if r.contact.as_ref().is_some_and(|c| cfg.forget.contains(c)) && !runs {
+            plan::delete_account(storage, n, &id, &r).await?;
+            continue;
+        }
+        let r = desk.look(&id, r).await?.0;
         let free = cfg.free.contains(&id);
-        // It was shared before the plan started.
-        if r.trial_started.is_none() && r.trial_start(cfg).is_some() {
-            edit(storage, &id, |r| r.start_trial(cfg, now)).await?;
-            r = record(storage, &id).await?;
-            if !free {
-                let mut e = Event::new(Kind::Plan, id.clone());
-                e.detail = "trial";
-                out.events.push(e);
-            }
-        }
-        // The word of the next period, or of a charge that worked in the end, may have been lost.
-        let ask = r.subscription.as_ref().is_some_and(|s| match s.status {
-            SubscriptionStatus::Active => now >= s.period_end && now >= s.checked + HOUR_MS / 2,
-            SubscriptionStatus::PastDue => now >= s.checked + NEWS_MS / 4,
-            SubscriptionStatus::Ended => false,
-        });
-        if ask
-            && questions > 0
-            && let Some(b) = billing
-        {
-            questions -= 1;
-            match b.current(&id).await {
-                Ok(s) => {
-                    let p = plan::set_subscription(storage, Some(cfg), &id, s, now).await?;
-                    out.rooms.extend(p.rooms);
-                    for what in p.events {
-                        let mut e = Event::new(Kind::Plan, id.clone());
-                        e.detail = what;
-                        out.events.push(e);
-                    }
-                    r = record(storage, &id).await?;
-                }
-                Err(f) => out.problem = Some(format!("{f:?}")),
-            }
-        }
         if !free {
             match (r.standing(cfg, free, now).state, &r.subscription) {
                 (PlanState::Trial, _) => at.totals.trial += 1,
@@ -527,63 +721,15 @@ pub async fn round<S: Storage>(
                 _ => {}
             }
         }
-        let Some(m) = mailer else { continue };
-        for (name, notice) in due(&r, cfg, free, now) {
-            if mails == 0 {
-                break;
-            }
-            let Some(contact) = &r.contact else { break };
-            let Some(to) = contacts::get(storage, contact)
-                .await?
-                .filter(|c| !c.email.is_empty())
-            else {
-                break;
-            };
-            mails -= 1;
-            let once = Some(format!("{id}/{name}"));
-            let body = mail(m, &to, notice, page);
-            let status = m
-                .api
-                .request("POST", "/emails".into(), Some(body), once)
-                .await
-                .map(|r| r.status);
-            let mut e = Event::new(Kind::Mail, id.clone());
-            e.detail = notice.name();
-            let done = match status {
-                Ok(200..=299) => {
-                    out.sent += 1;
-                    true
-                }
-                Ok(s) => {
-                    e.client = "failed";
-                    out.problem = Some(format!("mail: HTTP {s}"));
-                    // An address or a mail it will never take is not tried for ever.
-                    !matches!(s, 401 | 403 | 408 | 409 | 429 | 500..=599)
-                }
-                Err(_) => {
-                    e.client = "failed";
-                    out.problem = Some("mail: no answer".into());
-                    false
-                }
-            };
-            out.events.push(e);
-            if !done {
-                // Not now: the next round tries this account and the rest again.
-                mails = 0;
-                break;
-            }
-            edit(storage, &id, |r| {
-                r.mailed.retain(|_, t| now < t.saturating_add(KEEP_MS));
-                r.mailed.insert(name.clone(), now);
-            })
-            .await?;
-        }
     }
     if at.done >= count {
-        out.totals = Some(at.totals);
-        at = Cursor::default();
+        desk.out.totals = Some(at.totals);
+        at = Cursor {
+            started: at.started,
+            ..Cursor::default()
+        };
     }
     let v = serde_json::to_string(&at).map_err(|_| StorageError("cannot encode a cursor".into()))?;
     storage.put(CURSOR, v, None).await?;
-    Ok(out)
+    Ok(desk.out)
 }

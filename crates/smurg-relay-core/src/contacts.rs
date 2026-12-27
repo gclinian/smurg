@@ -80,6 +80,15 @@ pub fn language_of(accept_language: Option<&str>) -> &'static str {
     }
 }
 
+/// The language to write in to somebody of whom only the country is known.
+pub fn language_in(country: &str) -> &'static str {
+    if matches!(country, "TW" | "HK" | "MO") {
+        "zh-TW"
+    } else {
+        "en"
+    }
+}
+
 /// The two capital letters of a country, or empty (also for Cloudflare's "unknown" and Tor).
 pub fn country_of(raw: Option<&str>) -> String {
     let c = raw.unwrap_or("").trim();
