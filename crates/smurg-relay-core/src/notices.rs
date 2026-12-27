@@ -132,7 +132,12 @@ pub fn due(r: &PlanRecord, cfg: &PlanConfig, free: bool, now: u64) -> Vec<(Strin
                 out.push(("trial-start".to_string(), n));
             }
         }
-        (PlanState::Over, Some((_, end)), None) if shared > 0 && now < end + 3 * DAY_MS => {
+        // Also with a subscription that was refunded during the trial.
+        (PlanState::Over, Some((_, end)), s)
+            if shared > 0
+                && now < end + 3 * DAY_MS
+                && s.as_ref().is_none_or(|s| s.status == SubscriptionStatus::Ended) =>
+        {
             out.push(("trial-over".to_string(), Notice::TrialOver { shared }));
         }
         (PlanState::PastDue, _, Some(s)) => {

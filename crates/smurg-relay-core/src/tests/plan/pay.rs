@@ -776,6 +776,22 @@ fn no_mail_to_whoever_paid_and_none_is_lost_while_the_service_is_down() {
 }
 
 #[test]
+fn whoever_is_refunded_during_the_trial_hears_that_it_ends() {
+    let s = Shop::new(&[]);
+    s.has_address("en");
+    s.share(1);
+    let sub = s.polar.pay(&id(), 5);
+    s.webhook(SECRET, &id());
+    s.t.advance(DAY);
+    s.polar.set(&sub, json!({ "status": "canceled" }));
+    s.webhook(SECRET, &id());
+    assert_eq!(s.t.plan(&s.ann)["state"], "trial");
+    s.t.advance(6 * DAY + 1);
+    s.round();
+    assert_eq!(s.mails(), ["trial-over"]);
+}
+
+#[test]
 fn somebody_waits() {
     let s = Shop::new(&[]);
     s.has_address("en");
