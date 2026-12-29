@@ -6,7 +6,7 @@ Every released version's changes are recorded here (the format follows
 section is not released. The entries of 0.7.0 and earlier link to documents that were removed in 0.8.0: read them
 at the tag `v0.7.0`.
 
-## [Unreleased]
+## [0.12.0] - 2026-12-29
 
 ### Changed
 
