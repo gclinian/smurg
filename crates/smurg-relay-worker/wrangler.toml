@@ -69,7 +69,7 @@ CONTACTS_PRIVACY_URL = "https://smurg.ai/privacy/"
 # From PLAN_STARTS_AT on the relay charges for shared workspaces; not set, it does not
 # (docs/RELEASING.md, "The plan", says what has to be there first). A relay of your own: delete it. It goes with POLAR_PRODUCT_ID, MAIL_FROM and
 # MAIL_REPLY_TO here, and the secrets POLAR_ACCESS_TOKEN, POLAR_WEBHOOK_SECRET and PLAN_FREE_ACCOUNTS.
-PLAN_STARTS_AT = "2026-12-29T14:00:00Z"
+PLAN_STARTS_AT = "2026-12-29T11:11:00Z"
 POLAR_PRODUCT_ID = "5489daaf-09f5-4b96-9370-f5286b384dd2"
 MAIL_FROM = "smurg <notice@smurg.ai>"
 MAIL_REPLY_TO = "gclin@smurg.ai"
