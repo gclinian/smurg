@@ -22,6 +22,10 @@ export const COUNTS = [
   'workspaces',
   'codes',
   'joins',
+  'trials',
+  'paid',
+  'ended',
+  'chargesFailed',
 ] as const;
 export type Count = (typeof COUNTS)[number];
 
@@ -38,7 +42,7 @@ export interface Row {
   n: number;
 }
 
-export type FeedKind = 'page' | 'install' | 'download' | 'new' | 'login' | 'device' | 'workspace' | 'code' | 'join';
+export type FeedKind = 'page' | 'install' | 'download' | 'new' | 'login' | 'device' | 'workspace' | 'code' | 'join' | 'plan' | 'mail';
 
 export interface FeedItem {
   at: string;
@@ -79,6 +83,14 @@ export interface GitHub {
   releases: Release[];
 }
 
+/** The plan now: the relay's last sums over all accounts. Null before the relay wrote any. */
+export interface PlanNow {
+  trial: number;
+  paying: number;
+  /** US cents a month, before tax and fees. */
+  cents: number;
+}
+
 export interface Rest {
   range: Range;
   now: string;
@@ -94,6 +106,10 @@ export interface Rest {
   installs: Row[] | null;
   downloads: Row[] | null;
   versions: Row[] | null;
+  plan: PlanNow | null;
+  /** What happened to plans in the range, and the mails about them (`<mail>` or `<mail> failed`). */
+  planEvents: Row[] | null;
+  planMails: Row[] | null;
   /** Cloudflare Web Analytics' page views, per hour or day. */
   views: Point[] | null;
   /** Worker requests of the whole account, per UTC day. */

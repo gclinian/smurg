@@ -12,14 +12,16 @@ import { SHORTCUTS, shortcutText } from '../../app/shortcuts.ts';
 import { setLocaleChoice, useT, localeChoice, type LocaleChoice } from '../../i18n/i18n.ts';
 import { notify } from '../../state/notices.ts';
 import { setThemeChoice, themeChoice, type ThemeChoice } from '../../state/prefs.ts';
-import { createStore, useStore } from '../../state/store.ts';
+import { settingsTab, type SettingsTab } from '../../state/settings-tab.ts';
+import { useStore } from '../../state/store.ts';
 import { examplePath } from '../../ui/format.ts';
 import { Icon } from '../../ui/icons.tsx';
 import { Button, Field, Select, TextArea, TextInput, cx } from '../../ui/kit.tsx';
+import { usePlan } from '../../state/plan.ts';
+import { PlanSection } from '../../web/plan/PlanSection.tsx';
 import { ComputersSection } from './ComputersSection.tsx';
 
-export type SettingsTab = 'join' | 'computers' | 'account' | 'preferences';
-export const settingsTab = createStore<SettingsTab>('account');
+export { settingsTab, type SettingsTab };
 
 export async function copyText(text: string): Promise<boolean> {
   try {
@@ -39,14 +41,16 @@ export function Settings() {
   const go = useNavigation();
   const chosen = useStore(settingsTab);
   const { web } = useWeb();
+  const plan = usePlan();
   const all: { id: SettingsTab; label: string }[] = [
     { id: 'account', label: t('settings.tabAccount') },
+    { id: 'plan', label: t('plan.tab') },
     { id: 'computers', label: t('settings.tabComputers') },
     { id: 'preferences', label: t('settings.tabPreferences') },
     { id: 'join', label: t('settings.tabJoin') },
   ];
-  // The hosted page joins from its home page.
-  const tabs = all.filter((item) => !(web && item.id === 'join'));
+  // The hosted page joins from its home page, and it alone has the account's plan (where the relay has one).
+  const tabs = all.filter((item) => (item.id === 'join' ? !web : item.id === 'plan' ? web && plan !== null : true));
   const tab = tabs.some((item) => item.id === chosen) ? chosen : 'account';
   return (
     <div className="settings">
@@ -72,6 +76,7 @@ export function Settings() {
         {tab === 'join' && <JoinSection />}
         {tab === 'computers' && <ComputersSection />}
         {tab === 'account' && <AccountSection />}
+        {tab === 'plan' && <PlanSection />}
         {tab === 'preferences' && <PreferencesSection />}
       </div>
     </div>

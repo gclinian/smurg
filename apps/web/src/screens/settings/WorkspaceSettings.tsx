@@ -17,6 +17,7 @@ import { createStore, useStore } from '../../state/store.ts';
 import { formatTime } from '../../ui/format.ts';
 import { hueClass, initialOf } from '../../ui/hue.ts';
 import { Icon } from '../../ui/icons.tsx';
+import { beforeInvite } from '../../web/plan/actions.ts';
 import { confirmAction } from '../../ui/confirm.tsx';
 import { Badge, Button, Field, IconButton, OnlineGlyph, Select, TextInput, cx } from '../../ui/kit.tsx';
 import { DefaultGrantForm, GrantsForm } from './GrantsForm.tsx';
@@ -481,6 +482,7 @@ function InvitesSection() {
   const daysN = Number(days);
   const valid = Number.isInteger(usesN) && usesN >= 1 && usesN <= INVITE_MAX_USES && Number.isInteger(daysN) && daysN >= 1 && daysN <= INVITE_MAX_DAYS;
   const create = async (): Promise<void> => {
+    if (!(await beforeInvite())) return;
     setBusy(true);
     try {
       const ws = model.workspaceId.get();

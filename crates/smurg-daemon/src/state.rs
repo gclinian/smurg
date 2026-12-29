@@ -539,7 +539,11 @@ impl Ws {
                     machine_id,
                     machine_name: machine_name.clone(),
                     key_fingerprint: machine_id.to_string().chars().take(16).collect(),
+                    // Somebody new with an invite waits only for a place in the owner's plan.
                     via: match new_member {
+                        true if self.invites.iter().any(|i| i.invite_id == *invite && !i.asks()) => {
+                            "an invite link".to_string()
+                        }
                         true => "the workspace's code".to_string(),
                         false => format!("invite {invite}"),
                     },
@@ -601,6 +605,7 @@ impl Ws {
             problems: self.problems.clone(),
             gone: self.gone(me),
             members: Some(u32::try_from(self.roster.members.len()).unwrap_or(u32::MAX)),
+            unshared: false,
         }
     }
 
@@ -891,6 +896,7 @@ impl Damaged {
             problems: Vec::new(),
             gone: None,
             members: None,
+            unshared: false,
         }
     }
 }

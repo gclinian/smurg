@@ -4,8 +4,10 @@ import { StrictMode, type ReactNode } from 'react';
 import type { Root } from 'react-dom/client';
 import init, { WebNode } from 'smurg-web-core';
 import { Login, OtherTab, Unreachable } from './Login.tsx';
-import { keepJoin, takeJoin } from './links.ts';
-import { pendingJoin } from './home-state.ts';
+import { keepJoin, keepPlan, takeJoin, takePlan } from './links.ts';
+import { RelayPlan } from '../api/plan.ts';
+import { startPlan } from '../state/plan.ts';
+import { pendingJoin, pendingPlan } from './home-state.ts';
 import { setAltShift } from '../app/shortcuts.ts';
 import { setOverlay } from '../i18n/i18n.ts';
 import { terminalFontReady } from '../terminal/fonts.ts';
@@ -39,6 +41,7 @@ export async function startWeb(root: Root, app: (transport: WebTransport) => Rea
   setOverlay(webWords);
   setAltShift(true);
   const relay = relayOrigin();
+  keepPlan();
   keepJoin(relay);
   const show = (what: ReactNode): void => root.render(<StrictMode>{what}</StrictMode>);
   // The site's "Sign up" names the page with ?signup: the same login, said as making an account.
@@ -56,12 +59,15 @@ export async function startWeb(root: Root, app: (transport: WebTransport) => Rea
   const key = KEPT + me.user_id;
   const node = new WebNode(relay, me.user_id, me.name, me.email, localStorage.getItem(key) ?? undefined, Date.now());
   pendingJoin.set(takeJoin());
+  pendingPlan.set(takePlan());
+  const endPlan = startPlan(new RelayPlan(relay));
   const transport = new WebTransport({
     relay,
     node,
     save: (text) => localStorage.setItem(key, text),
     onLoggedOut: (asked) => {
       transport.close();
+      endPlan();
       // The person logged out: the key and the workspaces go too, so the next one at this browser finds neither. A
       // login that only ran out keeps them.
       if (asked) localStorage.removeItem(key);
@@ -69,6 +75,7 @@ export async function startWeb(root: Root, app: (transport: WebTransport) => Rea
     },
     onReplaced: () => {
       transport.close();
+      endPlan();
       show(<OtherTab onUseHere={() => window.location.reload()} />);
     },
   });

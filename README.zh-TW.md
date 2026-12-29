@@ -113,7 +113,7 @@ irm https://smurg.ai/install.ps1 | iex
 
 **在網頁上。** 打開 [web.smurg.ai](https://web.smurg.ai) 並登入。網頁會列出你的工作區：每個工作區只列一次，
 並標出你帳號底下有哪些電腦在裡面。打開其中一個，它的 session 和終端機就在那裡。要加入別人的工作區，就輸入工作區代碼（擁有者用 `smurg code` 取得），擁有者在收件匣裡
-允許之後就能進去。**新的 session** 會在工作區裡啟動一個 agent（Claude Code、Codex 或 Antigravity）；點隊友的 session
+允許之後就能進去。一個人用免費；和別人共用工作區前 7 天免費，之後由擁有者每月付 US$20（[價格](https://smurg.ai/zh-TW/pricing/)）。**新的 session** 會在工作區裡啟動一個 agent（Claude Code、Codex 或 Antigravity）；點隊友的 session
 就能觀看或打字，他在自己終端機啟動的 agent 也一樣（你能閱讀它的對話、寫提示給它）。接著用白話交代 agent：
 
 > 問 bo-desktop/api，API 用的是哪個 port。
@@ -144,7 +144,7 @@ cd ~/code/project && claude         # 照平常的方式啟動；第一次設定
 
 ## 目前狀態
 
-**0.11.2 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
+**0.12.0 版。** smurg 還很新。0.8 是用 Rust 重寫的版本：0.7.0 的任何資料都不會讀取、升級，也不保持相容。共用的
 relay `https://relay.smurg.ai`（用 Google 登入）已經在運作；你也可以自己部署一個 relay，再用
 `smurg login --relay <origin>` 指定。指令可以在 macOS 和 Linux 上跑；也能在 Windows 上跑（從 0.9.1 起），
 但這是新加入的，只有自動測試驗證過。視窗就是網頁 [web.smurg.ai](https://web.smurg.ai)（從 0.10.0 起）；桌面版停在 0.10.0。

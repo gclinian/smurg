@@ -805,6 +805,7 @@ impl Daemon {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 ok(&self.code_off(ws).await?)
             }
+            Op::PlanGet(p) => ok(&self.plan_get(&p).await?),
             Op::MemberRemove(p) => {
                 let ws = self.resolve_ws(caller, p.workspace)?;
                 ok(&self.member_remove(ws, &p.member)?)
@@ -1151,6 +1152,11 @@ impl Daemon {
                     .map(|e| (*w, e))
             })
             .collect();
+        let unshared: Vec<WorkspaceId> = ids
+            .iter()
+            .filter(|w| self.room(w).is_some_and(|r| r.inner().unshared))
+            .copied()
+            .collect();
         let st = self.state();
         let mut v: Vec<WorkspaceInfo> = st
             .workspaces
@@ -1160,6 +1166,7 @@ impl Daemon {
                     online.get(&w.meta.id).copied().unwrap_or(false),
                     &self.machine_id(),
                 );
+                i.unshared = !i.online && unshared.contains(&w.meta.id);
                 if let Some(e) = last_errors.get(&w.meta.id)
                     && !i.online
                 {

@@ -194,7 +194,8 @@ async function relay(account) {
   const active = "blob1 IN ('connect', 'login', 'device')";
   const week = `timestamp >= toDateTime('${iso(new Date(today.getTime() - 6 * 86_400_000))} 00:00:00')`;
   const month = `timestamp >= toDateTime('${iso(new Date(today.getTime() - 29 * 86_400_000))} 00:00:00')`;
-  const [total, perDay, spans, pairs, clients, versions] = await Promise.all([
+  const ofPlans = "blob1 IN ('plan', 'mail', 'plan_totals')";
+  const [total, perDay, spans, pairs, clients, versions, plan, planEvents, mails] = await Promise.all([
     q('max(double1) AS accounts', '1 = 1'),
     q(
       `${DAY} AS day, count(DISTINCT index1) AS active,
@@ -205,7 +206,7 @@ async function relay(account) {
        sumIf(_sample_interval, blob1 = 'workspace') AS workspaces,
        sumIf(_sample_interval, blob1 = 'code') AS codes,
        sumIf(_sample_interval, blob1 = 'join') AS joins`,
-      `${since} GROUP BY day ORDER BY day`,
+      `${since} AND NOT ${ofPlans} GROUP BY day ORDER BY day`,
     ),
     Promise.all(
       [
@@ -226,6 +227,9 @@ async function relay(account) {
       'blob7 AS version, count(DISTINCT blob6) AS machines',
       `${week} AND blob1 = 'connect' AND blob7 != '' GROUP BY version ORDER BY machines DESC LIMIT 8`,
     ),
+    q('timestamp, double2 AS trial, double3 AS paying, double4 AS cents', "blob1 = 'plan_totals' ORDER BY timestamp DESC LIMIT 1"),
+    q(`blob2 AS what, ${N} AS n`, `${since} AND blob1 = 'plan' GROUP BY what ORDER BY n DESC LIMIT 12`),
+    q(`blob2 AS mail, blob3 AS client, ${N} AS n`, `${since} AND blob1 = 'mail' GROUP BY mail, client ORDER BY n DESC LIMIT 20`),
   ]);
   const members = new Map();
   for (const p of pairs) members.set(p.workspace, (members.get(p.workspace) ?? 0) + 1);
@@ -240,6 +244,15 @@ async function relay(account) {
     workspaces: { active: sizes.length, shared: sizes.filter((n) => n >= 2).length },
     clients,
     versions,
+    plan: plan[0]
+      ? {
+          trial: num(plan[0].trial),
+          paying: num(plan[0].paying),
+          cents: num(plan[0].cents),
+          events: planEvents,
+          mails: mails.map((m) => ({ what: m.client === 'failed' ? `${m.mail} (failed)` : m.mail, n: m.n })),
+        }
+      : null,
   };
 }
 
@@ -288,6 +301,12 @@ function print(r) {
       `  connected in 7 days: ${num(c.computer?.machines)} computers, ${num(c.browser?.machines)} browsers` +
         (x.versions.length ? `   versions: ${x.versions.map((v) => `${v.version} ×${v.machines}`).join(', ')}` : ''),
     );
+    if (x.plan) {
+      say(`  plan: ${x.plan.trial} in the trial, ${x.plan.paying} paying, US$${(x.plan.cents / 100).toFixed(2)} a month before tax and fees`);
+      const line = (rows) => rows.map((k) => `${k.what} ×${num(k.n)}`).join(', ') || '(nothing yet)';
+      say(`    what happened: ${line(x.plan.events)}`);
+      say(`    mails: ${line(x.plan.mails)}`);
+    }
     say();
     const d = byDay(x.days);
     say(

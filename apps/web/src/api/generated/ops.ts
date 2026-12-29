@@ -67,6 +67,8 @@ import type { MailSendResult } from "./MailSendResult";
 import type { MemberRemoveParams } from "./MemberRemoveParams";
 import type { MembersParams } from "./MembersParams";
 import type { MembersResult } from "./MembersResult";
+import type { PlanGetParams } from "./PlanGetParams";
+import type { PlanResponse } from "./PlanResponse";
 import type { SessionAttachParams } from "./SessionAttachParams";
 import type { SessionAttachResult } from "./SessionAttachResult";
 import type { SessionCloseParams } from "./SessionCloseParams";
@@ -132,6 +134,7 @@ export interface OpTypes {
   "code.get": { params: CodeGetParams; result: CodeResult; auth: "owner" };
   "code.new": { params: CodeNewParams; result: CodeResult; auth: "owner" };
   "code.off": { params: CodeOffParams; result: CodeResult; auth: "owner" };
+  "plan.get": { params: PlanGetParams; result: PlanResponse; auth: "owner" };
   "member.remove": { params: MemberRemoveParams; result: MembersResult; auth: "owner" };
   "machine.remove": { params: MachineRemoveParams; result: MembersResult; auth: "owner" };
   "machine.forgive": { params: MachineForgiveParams; result: MembersResult; auth: "owner" };

@@ -223,12 +223,19 @@ computers is different: nothing names it but your login, so another account cann
 send into it.
 
 **A relay with a plan.** The relay can be set to charge for shared workspaces (`PLAN_STARTS_AT`, [RELEASING.md](RELEASING.md)).
-It is off everywhere, on `relay.smurg.ai` too, and then nothing in this paragraph happens. Such a relay asks the
+`relay.smurg.ai` does, a relay of your own does not unless you set it, and then nothing in this paragraph happens. Such a relay asks the
 owner's computer who the members are and gets, for each account that is not the owner's, a hash of the account and the
 workspace, with the version of the roster: no name, address or computer. Only accounts on that list, and the owner's,
 are let into the room. Anyone else gets a short connection to join (2 minutes, 512 KiB, at most 4 of one account
 at once) that reaches the owner's computers only; they do not see who else is there, and the others do not see them. The owner's
 computer still decides who is a member; the relay only decides whether others may connect at all.
+
+It also keeps, for each owner and under another hash of the account, which workspaces are shared and since when, when the
+trial started, and the subscription's state, dates, number of places and price. It asks the payment service (Polar) for these: a
+message from there is checked for its signature and then only makes the relay ask, so a forged or repeated one changes nothing. The card is typed in on Polar's page and
+never reaches the relay. The plan is changed only by a click of the owner on the web page: the routes that pay, add, reduce, cancel or
+stop sharing take the browser's login and refuse a computer's (the token says which it is), so neither an agent nor `smurg plan` can spend money.
+Nobody but the owner learns about the plan; a member whose workspace is not shared any more is told only that.
 
 ## Joining and removal
 

@@ -85,7 +85,7 @@ pub struct Page {
 }
 
 /// The pages.
-pub const PAGES: [Page; 4] = [
+pub const PAGES: [Page; 6] = [
     Page {
         template: "home",
         path: "/",
@@ -94,6 +94,16 @@ pub const PAGES: [Page; 4] = [
     Page {
         template: "privacy",
         path: "/privacy/",
+        listed: true,
+    },
+    Page {
+        template: "pricing",
+        path: "/pricing/",
+        listed: true,
+    },
+    Page {
+        template: "terms",
+        path: "/terms/",
         listed: true,
     },
     // Where the addresses of the desktop app's files lead (it was removed in 0.11.0): what an app

@@ -17,6 +17,7 @@ mod hook;
 mod inside;
 #[macro_use]
 mod out;
+mod plan;
 mod render;
 mod sanitize;
 mod setup;
@@ -133,6 +134,9 @@ enum Cmd {
         #[arg(long)]
         off: bool,
     },
+    /// Your plan: the trial or the subscription, and the workspaces that are shared. Changing it is done
+    /// on the web page it names.
+    Plan,
     /// Remove a member (and all their machines) from the workspace (the owner's machine only).
     #[command(subcommand)]
     Member(MemberCmd),
@@ -1423,7 +1427,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
             ..
         } => run_daemon(ui_bridge, detached_child),
         Cmd::Status => {
-            let r = Client::connect()?.call(StatusParams {})?;
+            let mut c = Client::connect()?;
+            let r = c.call(StatusParams {})?;
             if json {
                 return print_json(&r);
             }
@@ -1443,6 +1448,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
             if !(r.workspaces.is_empty() && r.joins.iter().any(|j| j.waiting)) {
                 render::workspaces(&r.workspaces);
             }
+            plan::in_status(&mut c, &r);
             Ok(())
         }
         Cmd::Stop => {
@@ -1643,7 +1649,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
             uses,
             days,
         } => {
-            let r = Client::connect()?.call(InviteCreateParams {
+            let mut c = Client::connect()?;
+            let r = c.call(InviteCreateParams {
                 workspace: ws,
                 uses,
                 days,
@@ -1652,6 +1659,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 return print_json(&r);
             }
             say!("{}", render::l(&r.link));
+            plan::before_invite(&mut c);
             Ok(())
         }
         Cmd::Code { new, off } => {
@@ -1687,8 +1695,12 @@ fn run(cli: Cli) -> Result<(), CliError> {
                 }
                 (None, _) => say!("the workspace has no code now"),
             }
+            if r.code.is_some() {
+                plan::before_invite(&mut c);
+            }
             Ok(())
         }
+        Cmd::Plan => plan::run(json),
         Cmd::Member(MemberCmd::Remove { member }) => {
             let mut c = Client::connect()?;
             let r = c.call(MemberRemoveParams {

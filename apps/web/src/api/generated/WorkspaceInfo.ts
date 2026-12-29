@@ -50,4 +50,8 @@ gone?: WorkspaceGone | null,
  * How many members the roster lists (none from a daemon before [`API_REMOVE`], or for a damaged
  * workspace).
  */
-members?: number | null, };
+members?: number | null, 
+/**
+ * The relay lets this account into the workspace's room no more: its owner's plan does not share it now.
+ */
+unshared?: boolean, };

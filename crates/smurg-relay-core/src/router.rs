@@ -4,9 +4,10 @@
 
 use crate::auth::{
     Account, GOOGLE_ACCOUNT_PREFIX, OAUTH_TX_AUDIENCE, OAUTH_TX_TTL_SECS, OAuthTx, RelayConfig, TokenError,
-    clean_name, dev_account, issue_identity, issue_own_identity, issue_session, issue_tx, verify_session,
-    verify_tx,
+    clean_name, dev_account, issue_identity, issue_own_identity, issue_session, issue_tx, verify_login,
+    verify_session, verify_tx,
 };
+use crate::billing::{self, Billing, Fault};
 use crate::contacts;
 use crate::device::{
     DeviceRecord, DeviceStatus, POLL_SLACK_MS, SLOW_DOWN_SECS, Window, format_user_code, limit_key, limits,
@@ -18,7 +19,7 @@ use crate::http::{
 };
 use crate::pages;
 use crate::plan::{self, Gate};
-use crate::platform::{Clock, OidcClient, OutboundRequest, Random, Storage, StorageError};
+use crate::platform::{Clock, JsonApi, OidcClient, OutboundRequest, Random, Storage, StorageError};
 use crate::room::Access;
 use crate::stats::{ACCOUNTS_KEY, Event, Kind, Stats, account_key, client_version, day_of, subject};
 use base64::Engine;
@@ -30,12 +31,12 @@ use smurg_proto::ErrorCode;
 use smurg_proto::ids::{MachineId, UserId, WorkspaceId};
 use smurg_proto::invite::Invite;
 use smurg_proto::relay::{
-    Bytes32, CLOCK_LEEWAY_SECS, ClaimWorkspaceRequest, ClaimWorkspaceResponse, CodeCreateRequest,
-    CodeCreateResponse, CodeLookupResponse, CodeRemoveRequest, DEVICE_CODE_TTL_SECS,
-    DEVICE_POLL_INTERVAL_SECS, DevLoginRequest, DevicePollRequest, DevicePollResponse, DeviceStartResponse,
-    IdentityRequest, IdentityResponse, MAX_TOKEN_BYTES, MeResponse, MembersReport, MembersReportResponse,
-    OwnIdentityRequest, PlaceRequest, PlaceResponse, REASON_HEADER, SESSION_TOKEN_TTL_SECS,
-    SessionTokenResponse, paths,
+    Bytes32, CLOCK_LEEWAY_SECS, CancelRequest, CheckoutRequest, ClaimWorkspaceRequest,
+    ClaimWorkspaceResponse, CodeCreateRequest, CodeCreateResponse, CodeLookupResponse, CodeRemoveRequest,
+    DEVICE_CODE_TTL_SECS, DEVICE_POLL_INTERVAL_SECS, DevLoginRequest, DevicePollRequest, DevicePollResponse,
+    DeviceStartResponse, IdentityRequest, IdentityResponse, MAX_TOKEN_BYTES, MeResponse, MembersReport,
+    MembersReportResponse, OwnIdentityRequest, PageResponse, PlaceRequest, PlaceResponse, PlacesRequest,
+    PlanState, REASON_HEADER, SESSION_TOKEN_TTL_SECS, SessionTokenResponse, SharingRequest, paths, price,
 };
 use smurg_proto::roster::MAX_MEMBERS;
 use subtle::ConstantTimeEq;
@@ -112,6 +113,8 @@ pub mod account_limits {
     pub const CODES_PER_ACCOUNT: u32 = 60;
     /// Reports of members and requests for a place per account per window.
     pub const REPORTS_PER_ACCOUNT: u32 = 600;
+    /// Requests about the subscription per account per window.
+    pub const PLAN_REQUESTS_PER_ACCOUNT: u32 = 60;
     /// Wrong workspace codes one account may type per window.
     pub const WRONG_WORKSPACE_CODES_PER_ACCOUNT: u32 = 20;
 }
@@ -198,6 +201,7 @@ pub struct Relay<S, O> {
     clock: Box<dyn Clock>,
     random: Box<dyn Random>,
     stats: Option<Box<dyn Stats>>,
+    payments: Option<Box<dyn JsonApi>>,
 }
 
 fn unavailable(e: &StorageError) -> Response {
@@ -207,6 +211,33 @@ fn unavailable(e: &StorageError) -> Response {
         ErrorCode::Unavailable,
         &format!("relay storage is unavailable: {}", e.0),
     )
+}
+
+fn with_rooms(mut r: Response, rooms: Vec<WorkspaceId>) -> Response {
+    r.rooms.extend(rooms);
+    r.rooms.sort_unstable();
+    r.rooms.dedup();
+    r
+}
+
+/// What the page is told when the payment service did not do it: `402` when the card was not charged,
+/// `503` to try again.
+fn payment_error(f: &Fault) -> Response {
+    match f {
+        Fault::Payment => Response::error(
+            402,
+            ErrorCode::Conflict,
+            "the card was not charged; nothing changed",
+        ),
+        Fault::Later(why) => Response::error(
+            503,
+            ErrorCode::Unavailable,
+            &format!("the payment service: {why}"),
+        ),
+        Fault::Refused(why) => {
+            Response::error(409, ErrorCode::Conflict, &format!("the payment service: {why}"))
+        }
+    }
 }
 
 fn method_not_allowed() -> Response {
@@ -318,6 +349,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             clock,
             random,
             stats: None,
+            payments: None,
         }
     }
 
@@ -326,6 +358,13 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
     #[must_use]
     pub fn with_stats(mut self, stats: Box<dyn Stats>) -> Self {
         self.stats = Some(stats);
+        self
+    }
+
+    /// The same relay with the API of its payment service ([`crate::billing`]).
+    #[must_use]
+    pub fn with_payments(mut self, api: Box<dyn JsonApi>) -> Self {
+        self.payments = Some(api);
         self
     }
 
@@ -720,13 +759,17 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             paths::PLAN => match m {
                 "GET" => {
                     let a = self.authenticate(req)?;
-                    plan::view(&self.storage, self.config.plan.as_ref(), &a.user, self.now_ms())
-                        .await
-                        .map(|v| Response::json(200, &v))
-                        .map_err(|e| unavailable(&e))
+                    self.plan_view(&a.user).await
                 }
                 _ => Err(method_not_allowed()),
             },
+            paths::PLAN_CHECKOUT => self.post(m).map(|()| self.plan_checkout(req))?.await,
+            paths::PLAN_REFRESH => self.post(m).map(|()| self.plan_refresh(req))?.await,
+            paths::PLAN_PLACES => self.post(m).map(|()| self.plan_places(req))?.await,
+            paths::PLAN_SHARING => self.post(m).map(|()| self.plan_sharing(req))?.await,
+            paths::PLAN_CANCEL => self.post(m).map(|()| self.plan_cancel(req))?.await,
+            paths::PLAN_PORTAL => self.post(m).map(|()| self.plan_portal(req))?.await,
+            paths::POLAR_WEBHOOK => self.post(m).map(|()| self.polar_webhook(req))?.await,
             paths::ME => match m {
                 "GET" => {
                     let a = self.authenticate(req)?;
@@ -928,7 +971,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
                 {
                     return Err(Response::error(403, ErrorCode::Forbidden, "dev accounts are off"));
                 }
-                let token = issue_session(&self.config, &account, self.now_secs())
+                let token = issue_session(&self.config, &account, false, self.now_secs())
                     .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot sign the session"))?;
                 self.count(req, Kind::Device, &account.user, |e| e.client = "computer")
                     .await;
@@ -1149,7 +1192,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
         let account = dev_account(&body.name, &body.email).ok_or_else(|| {
             Response::error(400, ErrorCode::BadRequest, "email must be a plain ASCII address")
         })?;
-        let token = issue_session(&self.config, &account, self.now_secs())
+        let token = issue_session(&self.config, &account, false, self.now_secs())
             .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot sign the session"))?;
         self.count(req, Kind::Login, &account.user, |e| e.detail = "dev")
             .await;
@@ -1160,7 +1203,7 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
     }
 
     fn session_cookie_for(&self, account: &Account) -> Result<String, Response> {
-        let token = issue_session(&self.config, account, self.now_secs())
+        let token = issue_session(&self.config, account, true, self.now_secs())
             .map_err(|_| Response::error(500, ErrorCode::Internal, "cannot sign the session"))?;
         Ok(set_cookie(
             self.config.session_cookie(),
@@ -1472,7 +1515,326 @@ impl<S: Storage, O: OidcClient> Relay<S, O> {
             },
         );
         r.rooms = done.rooms;
+        self.keep_plan_address(req, &account).await;
+        if done.trial {
+            self.count_plan(&plan::plan_id(&account.user), &["trial"]);
+        }
         Ok(r)
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // The subscription. Only a page of the web app gets here: what costs money is a person's click, and
+    // no program with a computer's login can do it.
+
+    fn count_plan(&self, id: &str, what: &[&'static str]) {
+        if let Some(stats) = &self.stats {
+            for w in what {
+                let mut e = Event::new(Kind::Plan, id.to_string());
+                e.detail = w;
+                stats.record(&e);
+            }
+        }
+    }
+
+    /// The payment service, on a relay that has one.
+    fn billing(&self) -> Option<Billing<'_>> {
+        let c = self.config.billing.as_ref()?;
+        Some(Billing {
+            api: self.payments.as_deref()?,
+            product: &c.product,
+        })
+    }
+
+    async fn plan_view(&self, user: &UserId) -> Result<Response, Response> {
+        let mut v = plan::view(&self.storage, self.config.plan.as_ref(), user, self.now_ms())
+            .await
+            .map_err(|e| unavailable(&e))?;
+        v.can_pay = self.billing().is_some() && !matches!(v.state, PlanState::None | PlanState::Later);
+        if v.can_pay && !self.page().is_empty() {
+            v.page = Some(format!("{}/?plan", self.page()));
+        }
+        Ok(Response::json(200, &v))
+    }
+
+    /// The account of a page of the web app, within the limit of such requests.
+    async fn payer(&self, req: &Request) -> Result<Account, Response> {
+        let no = |why: &str| Response::error(401, ErrorCode::Unauthorized, why);
+        // A computer's login in the place of the cookie is no person's click (nor is a cookie from before
+        // the two were told apart).
+        let account = self
+            .web_origin(req)
+            .and_then(|_| read_cookie(req.header_value("cookie"), self.config.session_cookie()))
+            .and_then(|t| verify_login(&self.config, &t, self.now_secs()).ok())
+            .ok_or_else(|| no("this needs a login on the web page"))
+            .and_then(|(a, web)| {
+                if web {
+                    Ok(a)
+                } else {
+                    Err(no("log in on the web page again"))
+                }
+            })?;
+        let now = self.now_ms();
+        let k = limit_key("plan", account.user.as_str());
+        let w: Option<Window> = self.get_json(&k).await?;
+        if let Some(w) = w.filter(|w| w.blocks(account_limits::PLAN_REQUESTS_PER_ACCOUNT, now)) {
+            return Err(too_many(&w, now, "too many requests; try later"));
+        }
+        let w = Window::take(w, now);
+        self.put_json(&k, &w, Some(w.end)).await?;
+        Ok(account)
+    }
+
+    /// Keeps the address of an owner's login for the mails about the plan ([`crate::notices`]), when they
+    /// share something and never logged in from a page that keeps it ([`Relay::keep_contact`]). What a
+    /// storage error loses, the next report brings.
+    async fn keep_plan_address(&self, req: &Request, account: &Account) {
+        let Some(c) = &self.config.contacts else { return };
+        if account.email.is_empty() || c.forget.contains(&contacts::contact_id(account.user.as_str())) {
+            return;
+        }
+        let country = contacts::country_of(req.header_value("cf-ipcountry"));
+        let to = plan::Address {
+            email: account.email.clone(),
+            language: contacts::language_in(&country).into(),
+        };
+        let _ = plan::keep_address(&self.storage, &plan::plan_id(&account.user), to).await;
+    }
+
+    /// The payment service: whoever has a subscription can look after it and end it, also when nothing is
+    /// charged here (any more).
+    fn cashier(&self) -> Result<Billing<'_>, Response> {
+        self.billing()
+            .ok_or_else(|| Response::error(404, ErrorCode::NotFound, "this relay takes no payments"))
+    }
+
+    /// The payment service, for an account that may buy something.
+    fn seller(&self, user: &UserId) -> Result<Billing<'_>, Response> {
+        let none = || Response::error(404, ErrorCode::NotFound, "this relay takes no payments");
+        let plan = self.config.plan.as_ref().ok_or_else(none)?;
+        if self.now_ms() < plan.starts_at || plan.free.contains(&plan::plan_id(user)) {
+            return Err(Response::error(
+                409,
+                ErrorCode::Conflict,
+                "there is nothing to pay",
+            ));
+        }
+        self.billing().ok_or_else(none)
+    }
+
+    /// Writes down what the payment service said; answers the rooms to look at.
+    async fn note_payment(
+        &self,
+        id: &str,
+        s: Option<plan::Subscription>,
+        asked: u64,
+    ) -> Result<Vec<WorkspaceId>, Response> {
+        let cfg = self.config.plan.as_ref();
+        let p = plan::set_subscription(&self.storage, cfg, id, s, asked, self.now_ms())
+            .await
+            .map_err(|e| unavailable(&e))?;
+        self.count_plan(id, &p.events);
+        Ok(p.rooms)
+    }
+
+    /// The running subscription as the payment service has it now, and the rooms to look at.
+    async fn running(
+        &self,
+        b: &Billing<'_>,
+        id: &str,
+    ) -> Result<(Option<plan::Subscription>, Vec<WorkspaceId>), Response> {
+        let asked = self.now_ms();
+        let s = b.current(id).await.map_err(|f| payment_error(&f))?;
+        let rooms = self.note_payment(id, s.clone(), asked).await?;
+        Ok((s.filter(plan::Subscription::live), rooms))
+    }
+
+    /// The first address of the web app: where people come back to.
+    fn page(&self) -> &str {
+        self.config.web_origins.first().map_or("", String::as_str)
+    }
+
+    /// `POST /api/plan/checkout`.
+    async fn plan_checkout(&self, req: &Request) -> Result<Response, Response> {
+        let body: CheckoutRequest = json_body(req)?;
+        let account = self.payer(req).await?;
+        let b = self.seller(&account.user)?;
+        let id = plan::plan_id(&account.user);
+        let (now_has, rooms) = self.running(&b, &id).await?;
+        if now_has.is_some() {
+            let mut r = Response::error(409, ErrorCode::Conflict, "there is a subscription already");
+            r.rooms = rooms;
+            return Err(r);
+        }
+        let shared = plan::record(&self.storage, &id)
+            .await
+            .map_err(|e| unavailable(&e))?
+            .shared()
+            .iter()
+            .filter(|(_, p)| !p.off)
+            .count();
+        let places = body
+            .places
+            .unwrap_or_else(|| u32::try_from(shared).unwrap_or(u32::MAX))
+            .clamp(price::INCLUDED, billing::MAX_PLACES);
+        let page = self.page();
+        let url = b
+            .checkout(
+                &id,
+                &account.email,
+                places,
+                &format!("{page}/?plan=paid"),
+                &format!("{page}/?plan"),
+            )
+            .await
+            .map_err(|f| payment_error(&f))?;
+        self.count_plan(&id, &["checkout"]);
+        Ok(Response::json(200, &PageResponse { url }))
+    }
+
+    /// `POST /api/plan/refresh`: somebody is back from the payment page.
+    async fn plan_refresh(&self, req: &Request) -> Result<Response, Response> {
+        let account = self.payer(req).await?;
+        let mut rooms = Vec::new();
+        if let Ok(b) = self.cashier() {
+            rooms = self.running(&b, &plan::plan_id(&account.user)).await?.1;
+        }
+        self.plan_view(&account.user).await.map(|r| with_rooms(r, rooms))
+    }
+
+    /// `POST /api/plan/places`.
+    async fn plan_places(&self, req: &Request) -> Result<Response, Response> {
+        let body: PlacesRequest = json_body(req)?;
+        if !(price::INCLUDED..=billing::MAX_PLACES).contains(&body.places) {
+            return Err(Response::error(
+                400,
+                ErrorCode::BadRequest,
+                "not so many or so few",
+            ));
+        }
+        let account = self.payer(req).await?;
+        let b = self.seller(&account.user)?;
+        let id = plan::plan_id(&account.user);
+        let (now_has, mut rooms) = self.running(&b, &id).await?;
+        let s =
+            now_has.ok_or_else(|| Response::error(409, ErrorCode::Conflict, "there is no subscription"))?;
+        if s.cancelled {
+            let r = Response::error(
+                409,
+                ErrorCode::Conflict,
+                "the subscription is cancelled: resume it first",
+            );
+            return Err(with_rooms(r, rooms));
+        }
+        if s.places != body.from {
+            // Another tab was quicker: what the person agreed to is not what this would do now.
+            let r = Response::error(409, ErrorCode::Conflict, "the plan has changed meanwhile");
+            return Err(with_rooms(r, rooms));
+        }
+        if s.next_places.unwrap_or(s.places) != body.places {
+            let asked = self.now_ms();
+            let s = b
+                .set_places(&s, body.places)
+                .await
+                .map_err(|f| with_rooms(payment_error(&f), rooms.clone()))?;
+            rooms.extend(self.note_payment(&id, Some(s), asked).await?);
+        }
+        self.plan_view(&account.user).await.map(|r| with_rooms(r, rooms))
+    }
+
+    /// `POST /api/plan/cancel`.
+    async fn plan_cancel(&self, req: &Request) -> Result<Response, Response> {
+        let body: CancelRequest = json_body(req)?;
+        let account = self.payer(req).await?;
+        let b = self.cashier()?;
+        let id = plan::plan_id(&account.user);
+        let (now_has, mut rooms) = self.running(&b, &id).await?;
+        let s =
+            now_has.ok_or_else(|| Response::error(409, ErrorCode::Conflict, "there is no subscription"))?;
+        if s.cancelled != body.cancel {
+            let asked = self.now_ms();
+            let s = b
+                .set_cancelled(&s, body.cancel)
+                .await
+                .map_err(|f| with_rooms(payment_error(&f), rooms.clone()))?;
+            rooms.extend(self.note_payment(&id, Some(s), asked).await?);
+        }
+        self.plan_view(&account.user).await.map(|r| with_rooms(r, rooms))
+    }
+
+    /// `POST /api/plan/portal`.
+    async fn plan_portal(&self, req: &Request) -> Result<Response, Response> {
+        let account = self.payer(req).await?;
+        let b = self.cashier()?;
+        let url = b
+            .portal(&plan::plan_id(&account.user), &format!("{}/?plan", self.page()))
+            .await
+            .map_err(|f| payment_error(&f))?;
+        Ok(Response::json(200, &PageResponse { url }))
+    }
+
+    /// `POST /api/plan/sharing`: also when the workspace's own machine is off.
+    async fn plan_sharing(&self, req: &Request) -> Result<Response, Response> {
+        let body: SharingRequest = json_body(req)?;
+        let account = self.payer(req).await?;
+        let cfg = self
+            .config
+            .plan
+            .as_ref()
+            .ok_or_else(|| Response::error(404, ErrorCode::NotFound, "this relay has no plan"))?;
+        // Only the account's own list is looked at, so a workspace of somebody else changes nothing.
+        let done = plan::set_sharing(
+            &self.storage,
+            cfg,
+            &account.user,
+            &body.workspace_id,
+            body.on,
+            self.now_ms(),
+        )
+        .await
+        .map_err(|e| unavailable(&e))?;
+        let r = Response::json(
+            200,
+            &PlaceResponse {
+                granted: done.is_ok(),
+                reason: done.as_ref().err().map(|r| (*r).to_string()),
+            },
+        );
+        Ok(with_rooms(r, done.unwrap_or_default()))
+    }
+
+    /// `POST /api/polar/webhook`: only says that it is time to ask.
+    async fn polar_webhook(&self, req: &Request) -> Result<Response, Response> {
+        let (Some(c), Some(b)) = (&self.config.billing, self.billing()) else {
+            return Err(not_found());
+        };
+        if req.body.len() > billing::MAX_WEBHOOK_BYTES {
+            return Err(Response::error(
+                413,
+                ErrorCode::TooLarge,
+                "request body too large",
+            ));
+        }
+        let h = |n: &str| req.header_value(n).unwrap_or("");
+        if !billing::webhook_is_genuine(
+            &c.webhook_secret,
+            h("webhook-id"),
+            h("webhook-timestamp"),
+            h("webhook-signature"),
+            &req.body,
+            self.now_secs(),
+        ) {
+            return Err(Response::error(
+                403,
+                ErrorCode::BadSignature,
+                "the signature is wrong or old",
+            ));
+        }
+        let mut rooms = Vec::new();
+        if let Some(id) = billing::webhook_account(&req.body) {
+            // Not answered with success while the service cannot be asked: then it says it again.
+            rooms = self.running(&b, &id).await?.1;
+        }
+        Ok(with_rooms(Response::json(200, &serde_json::json!({})), rooms))
     }
 
     /// The owner deleted a workspace: its claim no longer counts. The claim says so first and says when

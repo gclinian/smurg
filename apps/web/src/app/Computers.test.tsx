@@ -9,6 +9,7 @@ import { MockTransport } from '../api/mock/mock-transport.ts';
 import { ViaTransport } from '../api/via-transport.ts';
 import { ComputersSection } from '../screens/settings/ComputersSection.tsx';
 import { settingsTab } from '../screens/settings/Settings.tsx';
+import { toggleView } from '../state/ui.ts';
 import { ComputerViews } from '../state/computers.ts';
 import { loaded, withApp } from '../testing/render.tsx';
 import { App } from './App.tsx';
@@ -255,6 +256,16 @@ describe('the computer shown when the app was closed', () => {
     local.start();
     await loaded(local);
     expect(views.current.get().machine).toBe(SERVER);
+    views.dispose();
+  });
+
+  it('keeps the settings that were opened while it waited', async () => {
+    remember(SERVER);
+    const { views } = await withApp(account(), fast);
+    views.current.get().ui.set((v) => toggleView(v, 'settings'));
+    views.restore();
+    expect(views.current.get().machine).toBe(SERVER);
+    expect(views.current.get().ui.get()).toMatchObject({ view: 'settings', under: 'terminals' });
     views.dispose();
   });
 });

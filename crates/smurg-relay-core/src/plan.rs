@@ -12,10 +12,11 @@
 //! - [`Gate::access`] says what an account may do in the room: be in it (until a time after which it is
 //!   asked again), only talk to the owner's machines to join, or nothing.
 //!
-//! What is stored: `plan:<hash of the account>` ([`PlanRecord`]) and `members:<workspace>`
-//! ([`MembersRecord`]). Every change goes through [`Storage::swap`], so two workspaces that take the
+//! What is stored: `plan:<hash of the account>` ([`PlanRecord`]), `members:<workspace>`
+//! ([`MembersRecord`]) and a list of the accounts that have a plan ([`accounts`]). Every change goes through [`Storage::swap`], so two workspaces that take the
 //! last place at once cannot both have it.
 
+use crate::contacts::contact_id;
 use crate::platform::{Storage, StorageError};
 use crate::room::{Access, Attachment, ConnId};
 use crate::stats::subject;
@@ -23,8 +24,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use smurg_proto::ids::{UserId, WorkspaceId};
 use smurg_proto::relay::{
-    BYE_NOT_A_MEMBER, BYE_SHARING_STOPPED, MembersReport, PlanResponse, PlanState, SharedWorkspace,
-    member_hash, no_place,
+    BYE_NOT_A_MEMBER, BYE_SHARING_STOPPED, MembersReport, NOT_SHARED, NOT_SHARED_TOO_OLD, PlanResponse,
+    PlanState, PlanSubscription, SharedWorkspace, member_hash, no_place,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,6 +39,9 @@ pub const GRACE_MS: u64 = 7 * DAY_MS;
 /// How long sharing goes on after a paid period when no news of the next one came (the payment service
 /// may be down).
 pub const NEWS_MS: u64 = DAY_MS;
+/// How long it goes on when the payment service was asked and could not say: nobody who paid is shut out
+/// for its fault, or for a key of this relay that ran out.
+pub const UNSAID_MS: u64 = 7 * DAY_MS;
 /// How long a place is kept for a workspace that asked and has not reported its first member yet.
 pub const RESERVE_MS: u64 = 10 * 60 * 1000;
 /// An account in a room is asked about again at least this often.
@@ -61,6 +65,9 @@ pub struct PlanConfig {
     pub trial_ms: u64,
     /// How long sharing goes on after a failed charge ([`GRACE_MS`]).
     pub grace_ms: u64,
+    /// Accounts ([`contact_id`]) that want what is kept of them deleted: their plan goes too, unless a
+    /// subscription runs.
+    pub forget: BTreeSet<String>,
 }
 
 impl PlanConfig {
@@ -69,6 +76,7 @@ impl PlanConfig {
         PlanConfig {
             starts_at,
             free: BTreeSet::new(),
+            forget: BTreeSet::new(),
             trial_ms: TRIAL_MS,
             grace_ms: GRACE_MS,
         }
@@ -80,9 +88,18 @@ pub fn plan_id(user: &UserId) -> String {
     subject("plan", user.as_str())
 }
 
-fn plan_key(user: &UserId) -> String {
-    format!("plan:{}", plan_id(user))
+fn plan_key(id: &str) -> String {
+    format!("plan:{id}")
 }
+
+fn list_key(n: u64) -> String {
+    format!("plan-log:{n}")
+}
+
+const LIST_COUNT: &str = "plan-log:count";
+const SOON: &str = "plan-log:soon";
+/// More than these wait for the round.
+const MOST_SOON: usize = 100;
 
 fn members_key(ws: &WorkspaceId) -> String {
     format!("members:{ws}")
@@ -102,6 +119,34 @@ pub struct Subscription {
     /// When the first charge that failed was seen; gone once one worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub past_due_since: Option<u64>,
+    /// The start of the paid period.
+    #[serde(default)]
+    pub period_start: u64,
+    /// The price of a period in US cents.
+    #[serde(default)]
+    pub amount: u32,
+    /// It ends with the period.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
+    /// How many it pays for from the next period on, when that changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_places: Option<u32>,
+    /// When the payment service changed it: an answer older than the one here is not taken.
+    #[serde(default)]
+    pub modified: u64,
+    /// When the relay asked the question whose answer this is: the answer to an earlier one is not taken.
+    #[serde(default)]
+    pub checked: u64,
+    /// Since when the payment service was asked and could not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaid_since: Option<u64>,
+}
+
+impl Subscription {
+    /// Whether it still gives places (perhaps only for the days after a failed charge).
+    pub fn live(&self) -> bool {
+        self.status != SubscriptionStatus::Ended
+    }
 }
 
 /// The states of a subscription that matter here.
@@ -145,6 +190,39 @@ pub struct PlanRecord {
     /// The workspaces that take a place.
     #[serde(default)]
     pub places: BTreeMap<WorkspaceId, Place>,
+    /// The owner's contact ([`crate::contacts::contact_id`]), for the mails about the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact: Option<String>,
+    /// It is in the list of [`accounts`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listed: bool,
+    /// Where to write to an owner whose contact is not kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<Address>,
+    /// The mails that were sent ([`crate::notices`]), and when.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mailed: BTreeMap<String, u64>,
+    /// Somebody wanted to join a workspace that got no place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Waiting>,
+}
+
+/// Where to write to an owner, from the login of their computer: only about the plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Address {
+    /// The verified email address.
+    pub email: String,
+    /// `en` or `zh-TW`.
+    pub language: String,
+}
+
+/// The workspace that last got no place ([`PlanRecord::waiting`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// When it asked.
+    pub at: u64,
 }
 
 /// Where an owner stands at one moment.
@@ -187,7 +265,10 @@ impl PlanRecord {
         }
         if let Some(s) = &self.subscription {
             let (state, until) = match s.status {
-                SubscriptionStatus::Active => (PlanState::Paid, s.period_end.saturating_add(NEWS_MS)),
+                SubscriptionStatus::Active => {
+                    let more = s.unsaid_since.map_or(NEWS_MS, |_| UNSAID_MS);
+                    (PlanState::Paid, s.period_end.saturating_add(more))
+                }
                 SubscriptionStatus::PastDue => (
                     PlanState::PastDue,
                     s.past_due_since
@@ -237,6 +318,97 @@ impl PlanRecord {
         }
         self.places
             .retain(|_, p| p.reserved_until.is_none_or(|t| now < t));
+    }
+
+    /// The first call after the plan started writes down that the trial did.
+    pub(crate) fn start_trial(&mut self, cfg: &PlanConfig, now: u64) {
+        self.settle(cfg, now);
+    }
+
+    /// The owner stops sharing `ws`, or goes on with it. More than there are places for cannot go on;
+    /// while nothing may be shared at all, it only says which are to go on once there are places.
+    pub fn set_sharing(
+        &mut self,
+        cfg: &PlanConfig,
+        free: bool,
+        ws: &WorkspaceId,
+        on: bool,
+        now: u64,
+    ) -> Result<(), &'static str> {
+        self.settle(cfg, now);
+        let st = self.standing(cfg, free, now);
+        let besides = self.taken_besides(ws, now);
+        let Some(p) = self.places.get_mut(ws).filter(|p| p.reserved_until.is_none()) else {
+            return Ok(());
+        };
+        let room = match st.places {
+            None | Some(0) => true,
+            Some(n) => besides < n as usize || (st.state == PlanState::Trial && p.from_before),
+        };
+        if on && p.off && !room {
+            return Err(if st.state == PlanState::Trial {
+                no_place::TRIAL_FULL
+            } else {
+                no_place::PLAN_FULL
+            });
+        }
+        p.off = !on;
+        Ok(())
+    }
+
+    /// Takes the payment service's word, the answer to a question of the moment `asked`; answers what
+    /// changed, for the statistics.
+    fn take(&mut self, new: Option<Subscription>, asked: u64, now: u64) -> Vec<&'static str> {
+        let old = self.subscription.clone();
+        // Two requests asked, and the one that asked first writes last.
+        if old.as_ref().is_some_and(|o| asked < o.checked) {
+            return Vec::new();
+        }
+        let Some(mut new) = new else {
+            // The service does not know it (any more).
+            if let Some(s) = self.subscription.as_mut() {
+                s.status = SubscriptionStatus::Ended;
+                s.checked = asked;
+                s.unsaid_since = None;
+            }
+            return Vec::from_iter(old.filter(Subscription::live).map(|_| "ended"));
+        };
+        let same = old.as_ref().filter(|o| o.id == new.id);
+        if same.is_some_and(|o| new.modified < o.modified) {
+            return Vec::new();
+        }
+        if new.status == SubscriptionStatus::PastDue {
+            let known = same.and_then(|o| o.past_due_since);
+            new.past_due_since = Some(new.past_due_since.or(known).unwrap_or(now));
+        } else {
+            new.past_due_since = None;
+        }
+        new.checked = asked;
+        new.unsaid_since = None;
+        let was = same.filter(|o| o.live());
+        let mut out = Vec::new();
+        match (was.map(|o| o.status), new.status) {
+            (None, SubscriptionStatus::Active | SubscriptionStatus::PastDue) => out.push("paid"),
+            (Some(SubscriptionStatus::Active), SubscriptionStatus::PastDue) => out.push("charge_failed"),
+            (Some(SubscriptionStatus::PastDue), SubscriptionStatus::Active) => out.push("charge_made_good"),
+            (Some(_), SubscriptionStatus::Ended) => out.push("ended"),
+            _ => {}
+        }
+        if let Some(o) = was.filter(|_| new.live()) {
+            match (o.cancelled, new.cancelled) {
+                (false, true) => out.push("cancelled"),
+                (true, false) => out.push("resumed"),
+                _ => {}
+            }
+            let next = |s: &Subscription| s.next_places.unwrap_or(s.places);
+            match next(&new).cmp(&next(o)) {
+                std::cmp::Ordering::Greater => out.push("more_places"),
+                std::cmp::Ordering::Less => out.push("fewer_places"),
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+        self.subscription = Some(new);
+        out
     }
 
     /// A place for `ws`, before its first other account comes in: kept for [`RESERVE_MS`].
@@ -346,6 +518,123 @@ where
     Err(StorageError("too many changes of a plan at once".into()))
 }
 
+/// Changes the plan of the account `id` ([`plan_id`]) like [`change`], and puts it into the list of
+/// [`accounts`] once there is something to look at. `owner` is known when the owner asks, not when the
+/// payment service does.
+async fn change_plan<S: Storage, R>(
+    storage: &S,
+    id: &str,
+    owner: Option<&UserId>,
+    f: impl Fn(&mut PlanRecord) -> R,
+) -> Result<R, StorageError> {
+    let contact = owner.map(|u| contact_id(u.as_str()));
+    let key = plan_key(id);
+    let (r, list, news) = change(storage, &key, |r: &mut PlanRecord| {
+        let (waited, tried) = (r.waiting.clone(), r.trial_started);
+        let answer = f(r);
+        let news = (r.waiting.is_some() && r.waiting != waited) || r.trial_started != tried;
+        let used = !r.places.is_empty() || r.subscription.is_some() || r.trial_started.is_some();
+        if used && let Some(c) = &contact {
+            r.contact = Some(c.clone());
+        }
+        (answer, used && !r.listed, news)
+    })
+    .await?;
+    if list {
+        // One that is counted and not written, or written twice, does no harm.
+        let n = storage.add(LIST_COUNT, 1).await?;
+        let v = serde_json::to_string(id).map_err(|_| StorageError("cannot encode a plan".into()))?;
+        storage.put(&list_key(n), v, None).await?;
+        change(storage, &key, |r: &mut PlanRecord| r.listed = true).await?;
+    }
+    if news {
+        change(storage, SOON, |s: &mut Vec<String>| {
+            if s.len() < MOST_SOON && !s.iter().any(|i| i == id) {
+                s.push(id.to_string());
+            }
+        })
+        .await?;
+    }
+    Ok(r)
+}
+
+/// The accounts with a mail that should not wait until the round comes to them.
+pub(crate) async fn soon<S: Storage>(storage: &S) -> Result<Vec<String>, StorageError> {
+    Ok(read(storage, SOON).await?.1.unwrap_or_default())
+}
+
+/// These accounts were looked at.
+pub(crate) async fn not_soon<S: Storage>(storage: &S, done: &[String]) -> Result<(), StorageError> {
+    if done.is_empty() {
+        return Ok(());
+    }
+    change(storage, SOON, |s: &mut Vec<String>| {
+        s.retain(|i| !done.contains(i))
+    })
+    .await
+}
+
+/// Keeps where to write to an owner who shares something and whose contact is not kept.
+pub async fn keep_address<S: Storage>(storage: &S, id: &str, to: Address) -> Result<(), StorageError> {
+    let r = record(storage, id).await?;
+    if r.places.is_empty() || r.address.as_ref() == Some(&to) {
+        return Ok(());
+    }
+    if let Some(c) = &r.contact
+        && crate::contacts::get(storage, c).await?.is_some()
+    {
+        return Ok(());
+    }
+    change(storage, &plan_key(id), |r: &mut PlanRecord| {
+        r.address = Some(to.clone());
+    })
+    .await
+}
+
+/// Deletes what is kept of the account of entry `n`: its plan, and the lists of the members of its
+/// workspaces. A smurg of theirs that goes on reporting starts anew.
+pub(crate) async fn delete_account<S: Storage>(
+    storage: &S,
+    n: u64,
+    id: &str,
+    r: &PlanRecord,
+) -> Result<(), StorageError> {
+    for ws in r.places.keys() {
+        storage.delete(&members_key(ws)).await?;
+    }
+    storage.delete(&plan_key(id)).await?;
+    storage.delete(&list_key(n)).await
+}
+
+/// How many entries the list of the accounts with a plan has.
+pub async fn accounts<S: Storage>(storage: &S) -> Result<u64, StorageError> {
+    let n = storage.get(LIST_COUNT).await?;
+    Ok(n.and_then(|v| v.parse().ok()).unwrap_or(0))
+}
+
+/// The account of entry `n` (from 1), and its plan. An account can be there twice.
+pub async fn account<S: Storage>(storage: &S, n: u64) -> Result<Option<(String, PlanRecord)>, StorageError> {
+    let Some(id) = read::<S, String>(storage, &list_key(n)).await?.1 else {
+        return Ok(None);
+    };
+    let r = record(storage, &id).await?;
+    Ok(Some((id, r)))
+}
+
+/// The plan of an account ([`plan_id`]).
+pub async fn record<S: Storage>(storage: &S, id: &str) -> Result<PlanRecord, StorageError> {
+    Ok(read(storage, &plan_key(id)).await?.1.unwrap_or_default())
+}
+
+/// Changes the plan of an account for [`crate::notices`].
+pub(crate) async fn edit<S: Storage, R>(
+    storage: &S,
+    id: &str,
+    f: impl Fn(&mut PlanRecord) -> R,
+) -> Result<R, StorageError> {
+    change_plan(storage, id, None, f).await
+}
+
 /// Keeps a place for a workspace of `owner`; the error is one of the [`no_place`] words.
 pub async fn reserve<S: Storage>(
     storage: &S,
@@ -354,9 +643,48 @@ pub async fn reserve<S: Storage>(
     ws: &WorkspaceId,
     now: u64,
 ) -> Result<Result<(), &'static str>, StorageError> {
-    let free = cfg.free.contains(&plan_id(owner));
-    change(storage, &plan_key(owner), |r: &mut PlanRecord| {
-        r.reserve(cfg, free, ws, now)
+    let id = plan_id(owner);
+    let free = cfg.free.contains(&id);
+    change_plan(storage, &id, Some(owner), |r| {
+        let got = r.reserve(cfg, free, ws, now);
+        let here = r.waiting.as_ref().is_some_and(|w| w.workspace == *ws);
+        match got {
+            Ok(()) if here => r.waiting = None,
+            // The machine asks again and again while somebody waits.
+            Err(why) if why != no_place::STOPPED => {
+                let new = r
+                    .waiting
+                    .as_ref()
+                    .is_none_or(|w| !here || now >= w.at + RESERVE_MS);
+                if new {
+                    r.waiting = Some(Waiting {
+                        workspace: *ws,
+                        at: now,
+                    });
+                }
+            }
+            _ => {}
+        }
+        got
+    })
+    .await
+}
+
+/// Stops or goes on sharing a workspace ([`PlanRecord::set_sharing`]); the rooms where somebody's access
+/// may have changed, or one of the [`no_place`] words.
+pub async fn set_sharing<S: Storage>(
+    storage: &S,
+    cfg: &PlanConfig,
+    owner: &UserId,
+    ws: &WorkspaceId,
+    on: bool,
+    now: u64,
+) -> Result<Result<Vec<WorkspaceId>, &'static str>, StorageError> {
+    let id = plan_id(owner);
+    let free = cfg.free.contains(&id);
+    change_plan(storage, &id, Some(owner), |r| {
+        r.set_sharing(cfg, free, ws, on, now)
+            .map(|()| r.shared().into_iter().map(|(id, _)| *id).collect())
     })
     .await
 }
@@ -368,6 +696,8 @@ pub struct Reported {
     pub sharing: bool,
     /// The rooms where somebody's access may have changed.
     pub rooms: Vec<WorkspaceId>,
+    /// It started the owner's trial.
+    pub trial: bool,
 }
 
 /// Takes the owner's word of who the members of a workspace are. `None`: it is older than what the
@@ -403,7 +733,8 @@ pub async fn report<S: Storage>(
     }
     // The first word about a workspace that was there before the plan (its owner updated later).
     let from_before = known.is_none() && claimed_at < cfg.starts_at;
-    let free = cfg.free.contains(&plan_id(owner));
+    let id = plan_id(owner);
+    let free = cfg.free.contains(&id);
     let ws = rep.workspace_id;
     let on = |r: &PlanRecord| {
         let st = r.standing(cfg, free, now);
@@ -415,13 +746,13 @@ pub async fn report<S: Storage>(
     };
     let set = |others: bool| {
         move |r: &mut PlanRecord| {
-            let before = on(r);
+            let (before, tried) = (on(r), r.trial_started.is_some());
             r.set_shared(cfg, &ws, others, from_before, now);
-            (before, on(r))
+            (before, on(r), !tried && r.trial_started.is_some() && !free)
         }
     };
     // The place first: whoever is on the list below may be let in at once.
-    let (before, mut after) = change(storage, &plan_key(owner), set(others)).await?;
+    let (before, mut after, trial) = change_plan(storage, &id, Some(owner), set(others)).await?;
     let stored = change(storage, &key, |r: &mut MembersRecord| {
         let new = !old(r);
         if new {
@@ -435,7 +766,7 @@ pub async fn report<S: Storage>(
     // leaves the two alike.
     let mut others = has_members(storage, &key).await?;
     for _ in 0..TRIES {
-        after = change(storage, &plan_key(owner), set(others)).await?.1;
+        after = change_plan(storage, &id, Some(owner), set(others)).await?.1;
         let now_has = has_members(storage, &key).await?;
         if now_has == others {
             break;
@@ -451,6 +782,7 @@ pub async fn report<S: Storage>(
     Ok(Some(Reported {
         sharing: after.contains(&ws),
         rooms: rooms.into_iter().collect(),
+        trial,
     }))
 }
 
@@ -469,8 +801,9 @@ pub async fn forget<S: Storage>(storage: &S, owner: &UserId, ws: &WorkspaceId) -
         })
         .await?;
     }
-    if storage.get(&plan_key(owner)).await?.is_some() {
-        change(storage, &plan_key(owner), |r: &mut PlanRecord| {
+    let key = plan_key(&plan_id(owner));
+    if storage.get(&key).await?.is_some() {
+        change(storage, &key, |r: &mut PlanRecord| {
             r.places.remove(ws);
         })
         .await?;
@@ -478,56 +811,98 @@ pub async fn forget<S: Storage>(storage: &S, owner: &UserId, ws: &WorkspaceId) -
     Ok(())
 }
 
-/// Writes down what the payment service says of the owner's subscription; answers the rooms where
-/// somebody's access may have changed.
+/// What the payment service's word changed ([`set_subscription`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Paid {
+    /// The rooms where somebody's access may have changed.
+    pub rooms: Vec<WorkspaceId>,
+    /// What happened, for the statistics.
+    pub events: Vec<&'static str>,
+}
+
+/// Writes down what the payment service says of the subscription of the account `id` ([`plan_id`]);
+/// `None`: it knows none. `asked` is when it was asked: an answer older than the last one, or to an older
+/// question, changes nothing. Without a plan (it was
+/// turned off for a while) it is written down all the same.
 pub async fn set_subscription<S: Storage>(
     storage: &S,
-    cfg: &PlanConfig,
-    owner: &UserId,
+    cfg: Option<&PlanConfig>,
+    id: &str,
     subscription: Option<Subscription>,
+    asked: u64,
     now: u64,
-) -> Result<Vec<WorkspaceId>, StorageError> {
-    change(storage, &plan_key(owner), |r: &mut PlanRecord| {
-        r.settle(cfg, now);
-        r.subscription = subscription.clone();
-        r.shared().into_iter().map(|(id, _)| *id).collect()
+) -> Result<Paid, StorageError> {
+    if subscription.is_none() && storage.get(&plan_key(id)).await?.is_none() {
+        return Ok(Paid::default());
+    }
+    change_plan(storage, id, None, |r| {
+        if let Some(cfg) = cfg {
+            r.settle(cfg, now);
+        }
+        let free = cfg.is_some_and(|c| c.free.contains(id));
+        let st = |r: &PlanRecord| cfg.map(|c| r.standing(c, free, now));
+        let before = st(r);
+        let events = r.take(subscription.clone(), asked, now);
+        let rooms = if before == st(r) {
+            Vec::new()
+        } else {
+            r.shared().into_iter().map(|(id, _)| *id).collect()
+        };
+        Paid { rooms, events }
     })
     .await
 }
 
-/// The answer of `GET /api/plan`.
+/// The answer of `GET /api/plan` ([`PlanResponse::can_pay`] is the router's).
 pub async fn view<S: Storage>(
     storage: &S,
     cfg: Option<&PlanConfig>,
     owner: &UserId,
     now: u64,
 ) -> Result<PlanResponse, StorageError> {
-    let Some(cfg) = cfg else {
-        return Ok(PlanResponse {
-            state: PlanState::None,
-            starts_at: None,
-            until: None,
-            places: None,
-            shared: Vec::new(),
-        });
+    let mut out = PlanResponse {
+        state: PlanState::None,
+        starts_at: None,
+        until: None,
+        places: None,
+        shared: Vec::new(),
+        can_pay: false,
+        subscription: None,
+        page: None,
     };
-    let r: PlanRecord = read(storage, &plan_key(owner)).await?.1.unwrap_or_default();
-    let st = r.standing(cfg, cfg.free.contains(&plan_id(owner)), now);
-    Ok(PlanResponse {
-        state: st.state,
-        starts_at: Some(cfg.starts_at),
-        until: st.until,
-        places: st.places,
-        shared: r
-            .shared()
-            .into_iter()
-            .map(|(id, p)| SharedWorkspace {
-                workspace_id: *id,
-                since: p.since,
-                sharing: r.sharing(id, &st),
-            })
-            .collect(),
-    })
+    let Some(cfg) = cfg else {
+        return Ok(out);
+    };
+    let id = plan_id(owner);
+    let r = record(storage, &id).await?;
+    let st = r.standing(cfg, cfg.free.contains(&id), now);
+    for (ws, p) in r.shared() {
+        let m: Option<MembersRecord> = read(storage, &members_key(ws)).await?.1;
+        out.shared.push(SharedWorkspace {
+            workspace_id: *ws,
+            since: p.since,
+            sharing: r.sharing(ws, &st),
+            people: m.map_or(0, |m| u32::try_from(m.members.len()).unwrap_or(u32::MAX)),
+            off: p.off,
+        });
+    }
+    out.state = st.state;
+    out.starts_at = Some(cfg.starts_at);
+    out.until = st.until;
+    out.places = st.places;
+    out.subscription = r
+        .subscription
+        .as_ref()
+        .filter(|s| s.live())
+        .map(|s| PlanSubscription {
+            places: s.places,
+            next_places: s.next_places,
+            amount: s.amount,
+            period_start: s.period_start,
+            period_end: s.period_end,
+            cancelled: s.cancelled,
+        });
+    Ok(out)
 }
 
 /// What decides who may be in one workspace's room, read once for any number of accounts.
@@ -539,9 +914,6 @@ pub struct Gate {
     standing: Standing,
     sharing: bool,
 }
-
-const TOO_OLD: &str = "the smurg of this workspace's owner is too old to share it: ask them to update it";
-const STOPPED: &str = "this workspace is not shared now: ask its owner to look at their plan";
 
 impl Gate {
     /// Reads the owner's plan and the workspace's members.
@@ -558,7 +930,7 @@ impl Gate {
         } else {
             (
                 read(storage, &members_key(&workspace)).await?.1,
-                read::<S, PlanRecord>(storage, &plan_key(&owner)).await?.1,
+                Some(record(storage, &plan_id(&owner)).await?),
             )
         };
         let plan = plan.unwrap_or_default();
@@ -587,13 +959,13 @@ impl Gate {
             (_, PlanState::Later) => Access::Member { until },
             // An account without a limit needs no list; with one, it is kept to like every other.
             (None, PlanState::Free) => Access::Member { until },
-            (None, _) => stopped(TOO_OLD),
+            (None, _) => stopped(NOT_SHARED_TOO_OLD),
             (Some(m), _) if !m.members.contains(&member_hash(&self.workspace, user)) => Access::Joining {
                 until: now.saturating_add(JOIN_MS),
                 left: JOIN_BYTES,
             },
             (Some(_), _) if self.sharing => Access::Member { until },
-            (Some(_), _) => stopped(STOPPED),
+            (Some(_), _) => stopped(NOT_SHARED),
         }
     }
 
@@ -672,6 +1044,13 @@ mod tests {
             places,
             period_end: end,
             past_due_since: None,
+            period_start: 0,
+            amount: 2000,
+            cancelled: false,
+            next_places: None,
+            modified: 0,
+            checked: 0,
+            unsaid_since: None,
         }
     }
     fn shared(n: u8) -> PlanRecord {
@@ -825,12 +1204,16 @@ mod tests {
         three.reserve(&cfg, false, &w(3), T0 + 9).unwrap();
         let s = Race {
             inner: MemoryStorage::without_expiry(),
-            first: Mutex::new(Some((plan_key(&ann), serde_json::to_string(&three).unwrap()))),
+            first: Mutex::new(Some((
+                plan_key(&plan_id(&ann)),
+                serde_json::to_string(&three).unwrap(),
+            ))),
         };
-        block_on(
-            s.inner
-                .put(&plan_key(&ann), serde_json::to_string(&two).unwrap(), None),
-        )
+        block_on(s.inner.put(
+            &plan_key(&plan_id(&ann)),
+            serde_json::to_string(&two).unwrap(),
+            None,
+        ))
         .unwrap();
         let got = block_on(reserve(&s, &cfg, &ann, &w(4), T0 + 9)).unwrap();
         assert_eq!(got, Err(no_place::TRIAL_FULL));

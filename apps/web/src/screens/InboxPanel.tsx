@@ -10,6 +10,8 @@ import { explainError } from '../api/refusals.ts';
 import { toTransportError } from '../api/transport.ts';
 import { useApp } from '../app/context.tsx';
 import { useT } from '../i18n/i18n.ts';
+import { PlaceNeeded } from '../web/plan/PlaceNeeded.tsx';
+import { plan, refreshPlanSoon, roomFor } from '../state/plan.ts';
 import { olderDaemon } from '../state/model.ts';
 import { notify } from '../state/notices.ts';
 import { useStore } from '../state/store.ts';
@@ -54,6 +56,9 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
   const sessionsHere = useStore(model.sessions, (all) => (here ? all[here] : undefined));
   // A daemon of an older smurg cannot "always" allow a held task (it refuses it): the button is not offered.
   const older = useStore(model.status, olderDaemon);
+  const workspace = useStore(model.workspaceId);
+  const owned = useStore(model.status, (s) => s?.workspaces.find((w) => w.id === workspace)?.owner ?? false);
+  const place = useStore(plan, (p) => (owned ? roomFor(p, workspace) : 'free'));
   const [busy, setBusy] = useState(false);
   const [whole, setWhole] = useState<InboxItem | null>(null);
   const [loadingWhole, setLoadingWhole] = useState(false);
@@ -86,6 +91,7 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
     setBusy(true);
     try {
       await model.answerInbox(item.id, value);
+      if (item.item.kind === 'machine_join' && value === 'allow') refreshPlanSoon();
       return true;
     } catch (error) {
       notify(t('inbox.answerFailed', { message: explainError(error) }), 'error');
@@ -278,17 +284,23 @@ export function InboxCard({ item: preview }: { item: InboxItem }) {
             </dd>
           </dl>
           {!person && <p className="card-meta">{t('inbox.machineJoinKeyHint')}</p>}
-          <p className="card-meta">{t('inbox.machineJoinVia', { via: k.via })}</p>
+          <p className="card-meta">{t('inbox.machineJoinVia', { via: k.via === "the workspace's code" ? t('inbox.viaCode') : k.via === 'an invite link' ? t('inbox.viaInvite') : k.via })}</p>
           <p className="card-text-plain">{person ? t('inbox.personJoinMeaning', vars) : t('inbox.machineJoinMeaning', vars)}</p>
-          <div className="card-actions">
-            <Button variant="primary" size="sm" disabled={busy} onClick={() => void answer('allow')}>
-              {person ? t('computers.allow') : t('inbox.allowOnce')}
-            </Button>
-            <Button variant="danger" size="sm" disabled={busy} onClick={() => void answer('deny')}>
-              {t('inbox.deny')}
-            </Button>
-          </div>
-          <p className="card-note">{person ? t('inbox.personJoinDenyNote', vars) : t('inbox.machineJoinDenyNote', vars)}</p>
+          {person && place !== 'free' ? (
+            <PlaceNeeded room={place} name={k.name} busy={busy} onAllow={() => answer('allow')} onDeny={() => void answer('deny')} />
+          ) : (
+            <>
+              <div className="card-actions">
+                <Button variant="primary" size="sm" disabled={busy} onClick={() => void answer('allow')}>
+                  {person ? t('computers.allow') : t('inbox.allowOnce')}
+                </Button>
+                <Button variant="danger" size="sm" disabled={busy} onClick={() => void answer('deny')}>
+                  {t('inbox.deny')}
+                </Button>
+              </div>
+              <p className="card-note">{person ? t('inbox.personJoinDenyNote', vars) : t('inbox.machineJoinDenyNote', vars)}</p>
+            </>
+          )}
         </article>
       );
     }

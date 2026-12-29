@@ -36,7 +36,7 @@ directory = "../../apps/site/dist"
 binding = "ASSETS"
 not_found_handling = "404-page"
 html_handling = "auto-trailing-slash"
-run_worker_first = ["/download", "/download/*", "/", "/zh-TW/", "/privacy/", "/zh-TW/privacy/", "/desktop/", "/zh-TW/desktop/", "/install.sh", "/install.ps1"]
+run_worker_first = ["/download", "/download/*", "/", "/zh-TW/", "/privacy/", "/zh-TW/privacy/", "/pricing/", "/zh-TW/pricing/", "/terms/", "/zh-TW/terms/", "/desktop/", "/zh-TW/desktop/", "/install.sh", "/install.ps1"]
 
 # Where the Worker writes what it counts (docs/STATISTICS.md): a Workers Analytics Engine dataset, made by the
 # first write. Without this binding the Worker counts nothing and answers the same.

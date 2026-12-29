@@ -133,6 +133,16 @@ describe('rest', () => {
     expect(JSON.stringify(answer)).not.toMatch(/"(w1|a1|a2)"/);
   });
 
+  it('has the last sums of the plan, and none before there is a plan', async () => {
+    const { e, asked } = env([[/plan_totals' ORDER/, [{ timestamp: '2027-01-05 09:00:00', double2: 3, double3: '2', double4: 4500 }]], [/AS mail/, [{ mail: 'trial_over', client: 'failed', n: 1 }]]], { github });
+    expect(await rest(e, '7d', NOW)).toMatchObject({ plan: { trial: 3, paying: 2, cents: 4500 }, planMails: [{ what: 'trial_over failed', n: 1 }] });
+    expect((await rest(env([], { github }).e, '7d', NOW)).plan).toBeNull();
+    // Plans have another hash of the account: they are not among the active ones.
+    await live(e, '7d', NOW);
+    expect(asked.find((a) => /AS fresh/.test(a.query))?.query).toMatch(/NOT blob1 IN \('plan', 'mail', 'plan_totals'\)/);
+    expect(asked.find((a) => /blob4 = 'new'\) ORDER/.test(a.query))?.query).toMatch(/blob1 != 'plan_totals'/);
+  });
+
   it('asks for at most 31 days of requests, and takes the older ones from the history', async () => {
     const { e, asked } = env([[/workersInvocations/, [{ t: '2027-01-05 00:00:00', n: 70 }]]], {
       github,

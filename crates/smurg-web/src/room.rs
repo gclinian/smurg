@@ -4,7 +4,8 @@ use crate::chan::{Chan, Step};
 use crate::node::{Cx, Out};
 use smurg_proto::ids::{MachineId, WorkspaceId};
 use smurg_proto::relay::{
-    BYE_REPLACED, BYE_UNAUTHORIZED, Bytes32, MachineMsg, RelayMsg, admission_mac, decode_frame, encode_frame,
+    BYE_NOT_A_MEMBER, BYE_REPLACED, BYE_SHARING_STOPPED, BYE_UNAUTHORIZED, Bytes32, MachineMsg, RelayMsg,
+    admission_mac, decode_frame, encode_frame,
 };
 use std::collections::BTreeMap;
 
@@ -44,6 +45,8 @@ pub(crate) struct Room<P> {
     sock: Option<u32>,
     pub online: bool,
     pub error: Option<String>,
+    /// The relay said that the owner's plan does not share the workspace now.
+    pub unshared: bool,
     /// The machines there, and whether each is of the account that claimed the workspace.
     pub present: BTreeMap<MachineId, bool>,
     pub peers: BTreeMap<MachineId, Peer<P>>,
@@ -64,6 +67,7 @@ impl<P> Room<P> {
             sock: None,
             online: false,
             error: None,
+            unshared: false,
             present: BTreeMap::new(),
             peers: BTreeMap::new(),
             backoff: 1000,
@@ -169,6 +173,7 @@ impl<P> Room<P> {
             RelayMsg::Hello { peers, .. } => {
                 self.online = true;
                 self.error = None;
+                self.unshared = false;
                 self.present = peers
                     .into_iter()
                     .filter(|p| p.machine != cx.me)
@@ -192,6 +197,11 @@ impl<P> Room<P> {
                     BYE_UNAUTHORIZED => {
                         self.retry_at = cx.now + 30_000;
                         Some(RoomEv::Login)
+                    }
+                    BYE_SHARING_STOPPED | BYE_NOT_A_MEMBER => {
+                        self.unshared = code == BYE_SHARING_STOPPED;
+                        self.retry_at = cx.now + 60_000;
+                        None
                     }
                     _ => {
                         self.retry_at = cx.now + 5_000;

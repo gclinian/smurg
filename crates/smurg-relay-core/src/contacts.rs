@@ -12,11 +12,10 @@
 //! here ever sends that field for a contact the service has.
 
 use crate::http::percent_encode;
-use crate::platform::{MaybeSend, MaybeSync, OutboundResponse, Storage, StorageError};
+use crate::platform::{JsonApi, OutboundResponse, Storage, StorageError};
 use crate::stats::subject;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::future::Future;
 
 /// How a relay keeps contacts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +80,15 @@ pub fn language_of(accept_language: Option<&str>) -> &'static str {
     }
 }
 
+/// The language to write in to somebody of whom only the country is known.
+pub fn language_in(country: &str) -> &'static str {
+    if matches!(country, "TW" | "HK" | "MO") {
+        "zh-TW"
+    } else {
+        "en"
+    }
+}
+
 /// The two capital letters of a country, or empty (also for Cloudflare's "unknown" and Tor).
 pub fn country_of(raw: Option<&str>) -> String {
     let c = raw.unwrap_or("").trim();
@@ -101,6 +109,11 @@ const ASK_FIRST: &[&str] = &[
 /// yes first, and not where the country is unknown. Mail about the account itself does not ask this.
 pub fn gets_news(country: &str) -> bool {
     !country.is_empty() && !ASK_FIRST.contains(&country)
+}
+
+/// The contact of an account, when one is kept.
+pub async fn get<S: Storage>(storage: &S, id: &str) -> Result<Option<Contact>, StorageError> {
+    read(storage, &contact_key(id)).await
 }
 
 async fn read<S: Storage, T: serde::de::DeserializeOwned>(
@@ -132,18 +145,6 @@ pub async fn keep<S: Storage>(storage: &S, id: &str, mut c: Contact) -> Result<(
     write(storage, &contact_key(id), &c).await?;
     let n = storage.add(LOG_COUNT, 1).await?;
     write(storage, &log_key(n), &id).await
-}
-
-/// The mailing service's API (Resend), as the shell reaches it.
-pub trait MailService: MaybeSync {
-    /// Sends one request: `path` is below the service's origin and already encoded. `Err` when no answer
-    /// came. A shell adds the key and never logs the request: it holds a person's address.
-    fn request(
-        &self,
-        method: &'static str,
-        path: String,
-        body: Option<Value>,
-    ) -> impl Future<Output = Result<OutboundResponse, String>> + MaybeSend;
 }
 
 /// What a [`sync`] did. Holds no address, so a shell may log it.
@@ -185,8 +186,8 @@ fn contact_path(email: &str) -> String {
     format!("/contacts/{}", percent_encode(email))
 }
 
-async fn push<M: MailService>(
-    mail: &M,
+async fn push(
+    mail: &dyn JsonApi,
     id: &str,
     c: &Contact,
     before: Option<&Contact>,
@@ -196,7 +197,7 @@ async fn push<M: MailService>(
     // Somebody who unsubscribed stays so under a new address.
     let mut unsubscribed = false;
     if let Some(old) = moved {
-        let r = check("read", mail.request("GET", contact_path(old), None).await)?;
+        let r = check("read", mail.request("GET", contact_path(old), None, None).await)?;
         unsubscribed = serde_json::from_slice::<Value>(&r.body)
             .ok()
             .and_then(|v| v.get("unsubscribed").and_then(Value::as_bool))
@@ -213,7 +214,7 @@ async fn push<M: MailService>(
     }
     let r = check(
         "update",
-        mail.request("PATCH", contact_path(&c.email), Some(body.clone()))
+        mail.request("PATCH", contact_path(&c.email), Some(body.clone()), None)
             .await,
     )?;
     if r.status == 404 {
@@ -223,23 +224,26 @@ async fn push<M: MailService>(
         }
         let r = check(
             "create",
-            mail.request("POST", "/contacts".into(), Some(body)).await,
+            mail.request("POST", "/contacts".into(), Some(body), None).await,
         )?;
         if r.status == 404 {
             return Err(Fault::Later("create: HTTP 404".into()));
         }
     }
     if let Some(old) = moved {
-        check("delete", mail.request("DELETE", contact_path(old), None).await)?;
+        check(
+            "delete",
+            mail.request("DELETE", contact_path(old), None, None).await,
+        )?;
     }
     Ok(())
 }
 
 /// Hands at most `max` changed contacts to the mailing service, in the order they changed, and
 /// remembers how far it came. Two syncs at once only do the same work twice.
-pub async fn sync<S: Storage, M: MailService>(
+pub async fn sync<S: Storage>(
     storage: &S,
-    mail: &M,
+    mail: &dyn JsonApi,
     news_segment: Option<&str>,
     now_ms: u64,
     max: u64,
@@ -297,9 +301,9 @@ pub async fn sync<S: Storage, M: MailService>(
 
 /// Deletes the contacts of `ids` at the mailing service (when there is one) and then here. An address
 /// the service still has stays here too, for the next try.
-pub async fn forget<S: Storage, M: MailService>(
+pub async fn forget<S: Storage>(
     storage: &S,
-    mail: Option<&M>,
+    mail: Option<&dyn JsonApi>,
     ids: &[String],
 ) -> Result<Synced, StorageError> {
     let mut out = Synced::default();
@@ -315,9 +319,10 @@ pub async fn forget<S: Storage, M: MailService>(
             addresses.extend(c.as_ref().map(|c| c.email.as_str()).filter(|e| *e != b.email));
             let mut gone = true;
             for a in addresses {
-                if let Err(Fault::Later(why) | Fault::Refused(why)) =
-                    check("delete", mail.request("DELETE", contact_path(a), None).await)
-                {
+                if let Err(Fault::Later(why) | Fault::Refused(why)) = check(
+                    "delete",
+                    mail.request("DELETE", contact_path(a), None, None).await,
+                ) {
                     out.problem = Some(why);
                     gone = false;
                 }

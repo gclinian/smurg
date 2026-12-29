@@ -8,6 +8,7 @@ import { useApp } from '../../app/context.tsx';
 import { useT } from '../../i18n/i18n.ts';
 import { notify } from '../../state/notices.ts';
 import { useStore } from '../../state/store.ts';
+import { beforeInvite } from '../../web/plan/actions.ts';
 import { confirmAction } from '../../ui/confirm.tsx';
 import { Button, IconButton } from '../../ui/kit.tsx';
 
@@ -44,7 +45,7 @@ export function CodeSection() {
           : { title: t('code.offConfirm'), body: t('code.offConfirmBody'), confirm: t('code.off'), danger: true },
       );
       if (!yes) return;
-    }
+    } else if (op === 'code.new' && !(await beforeInvite())) return;
     setBusy(true);
     setError(null);
     try {

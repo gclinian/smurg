@@ -19,7 +19,7 @@ const live = (over: Partial<Live> = {}): Live => ({
 });
 const rest = (over: Partial<Rest> = {}): Rest => ({
   range: '7d', now: '2027-01-05T09:20:00.000Z', active7: 6, active30: 7, computers: 9, browsers: 3, workspaces: { active: 6, shared: 2 }, pages: [], referrers: [], sources: [],
-  countries: [{ what: 'TW', n: 3 }, { what: '', n: 1 }], installs: [], downloads: [], versions: [], views: [], requests: [{ t: '2027-01-04T00:00:00.000Z', n: 700 }], github: null, failed: [], ...over,
+  countries: [{ what: 'TW', n: 3 }, { what: '', n: 1 }], installs: [], downloads: [], versions: [], plan: null, planEvents: [], planMails: [], views: [], requests: [{ t: '2027-01-04T00:00:00.000Z', n: 700 }], github: null, failed: [], ...over,
 });
 const state = (over: Partial<State> = {}): State => ({ lang: 'en', range: '7d', live: live(), rest: rest(), trouble: false, open: false, width: 480, ...over });
 const actions = { range: vi.fn(), lang: vi.fn(), reload: vi.fn(), open: vi.fn() };
@@ -53,6 +53,17 @@ describe('the page', () => {
     page.querySelector<HTMLElement>('.again')?.click();
     expect(actions.reload).toHaveBeenCalled();
     expect(page.querySelector('.steps .value')?.textContent).toBe('1,234');
+  });
+
+  it('shows the plan once the relay has one, in words', () => {
+    expect(draw().textContent).not.toContain('Paying accounts');
+    const page = draw({
+      live: live({ feed: [{ at: '2027-01-05T09:00:00.000Z', kind: 'plan', what: 'charge_failed', client: '', country: '' }] }),
+      rest: rest({ plan: { trial: 3, paying: 2, cents: 4500 }, planEvents: [{ what: 'paid', n: 2 }], planMails: [{ what: 'trial_over failed', n: 1 }] }),
+    });
+    expect([...page.querySelectorAll('.tiles')].map((s) => [...s.querySelectorAll('.value')].map((e) => e.textContent))[1]).toEqual(['3', '2', '45', '0']);
+    expect(page.textContent).toContain('PlanCharge failed');
+    expect(page.textContent).toContain('trial over · failed');
   });
 
   it('draws before anything is loaded', () => {

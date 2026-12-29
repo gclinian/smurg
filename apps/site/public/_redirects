@@ -3,6 +3,10 @@
 /zh-tw /zh-TW/ 301
 /zh-tw/privacy /zh-TW/privacy/ 301
 /zh-tw/privacy/ /zh-TW/privacy/ 301
+/zh-tw/pricing /zh-TW/pricing/ 301
+/zh-tw/pricing/ /zh-TW/pricing/ 301
+/zh-tw/terms /zh-TW/terms/ 301
+/zh-tw/terms/ /zh-TW/terms/ 301
 # Addresses of the site of smurg 0.7 and earlier, which other pages and old programs may still name.
 # The guides of 0.8 are in the repository. The old site answered each address with and without the last slash.
 /github https://github.com/gclinian/smurg 302

@@ -434,6 +434,14 @@ Only one tab at a time is connected. Logging out forgets the key and the workspa
 Opening your own computer needs no code, and smurg 0.8.6 or later there. A code needs 0.10.0 on the owner's
 computer.
 
+**What it costs.** At relay.smurg.ai a workspace of your own is free, on as many computers of yours as you like. A workspace is
+*shared* once another account is a member. The first time that happens a free trial of 7 days starts, with up to 3 shared
+workspaces and no card; after it, sharing costs US$20 a month for 5 shared workspaces and US$5 for each more
+([smurg.ai/pricing](https://smurg.ai/pricing/)). The owner pays, the people they invite never do. **Settings → Plan** shows where you stand and
+is where you pay, add places, choose which workspaces to go on sharing, and cancel; `smurg plan` shows the same in a terminal. When the
+trial or a subscription ends, the others can no longer connect to your workspaces; nothing is deleted, your own computers go
+on as before, and sharing comes back by itself when you subscribe. You get an email three days and one day before.
+
 ## The relay
 
 The relay connects machines. A machine logs in (Google in production, a dev login on a development relay), joins

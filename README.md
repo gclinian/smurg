@@ -119,7 +119,8 @@ Set up smurg on this computer: run smurg setup (in ~/.local/bin if the command i
 
 **On the page.** Open [web.smurg.ai](https://web.smurg.ai) and log in. It lists your workspaces: each one once, with
 the computers of your account that are in it. Open one, and its sessions and terminals are there. To join someone else's workspace,
-type its code, which the owner sees with `smurg code`; they let you in from their inbox. **New session** starts an
+type its code, which the owner sees with `smurg code`; they let you in from their inbox. Working alone is free;
+sharing a workspace is free for 7 days and then costs its owner US$20 a month ([Pricing](https://smurg.ai/pricing/)). **New session** starts an
 agent (Claude Code, Codex or Antigravity) in the workspace; click a teammate's session to watch it or type into it,
 also one they started in their own terminal (you read its conversation and write it prompts). Then ask an agent in
 plain words:
@@ -153,7 +154,7 @@ Every command: [docs/COMMANDS.md](docs/COMMANDS.md). What agents can do, with ex
 
 ## Status
 
-**Version 0.11.2.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
+**Version 0.12.0.** smurg is young. 0.8 is a rewrite in Rust: nothing of 0.7.0 is read, upgraded or kept
 compatible. The shared relay `https://relay.smurg.ai` (login with Google) is running; you can also deploy a relay
 of your own and name it with `smurg login --relay <origin>`. The command runs on macOS and Linux, and, new and
 tested only by automated tests, on Windows (since 0.9.1). The window is the page
