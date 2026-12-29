@@ -69,6 +69,9 @@ CONTACTS_PRIVACY_URL = "https://smurg.ai/privacy/"
 # With PLAN_STARTS_AT the relay charges for shared workspaces from that moment on; not set, it does not
 # (docs/RELEASING.md, "The plan", says what has to be there first). It goes with POLAR_PRODUCT_ID, MAIL_FROM and
 # MAIL_REPLY_TO here, and the secrets POLAR_ACCESS_TOKEN, POLAR_WEBHOOK_SECRET and PLAN_FREE_ACCOUNTS.
+POLAR_PRODUCT_ID = "5489daaf-09f5-4b96-9370-f5286b384dd2"
+MAIL_FROM = "smurg <notice@smurg.ai>"
+MAIL_REPLY_TO = "gclin@smurg.ai"
 
 # LOCAL development only (`wrangler dev --env dev`): the dev login and `?token=` on the room socket.
 [env.dev]

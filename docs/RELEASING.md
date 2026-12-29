@@ -145,11 +145,16 @@ One time, on the maintainer's computer:
    share from that moment on. A value that is no date counts as no plan, and the log says so.
 
    Payments go through [Polar](https://polar.sh) (`billing.rs`), which is the seller, takes the card and handles the
-   tax. In Polar (try it at <https://sandbox.polar.sh> first; its API is `https://sandbox-api.polar.sh`, the variable `POLAR_API`):
+   tax. The relay asks for one version of its API (`POLAR_VERSION` in `wasm.rs`): raise it only after reading what
+   changed, and the webhook's version with it. Most of the settings below can be made with Polar's own command
+   (`polar products create`, `polar webhooks create_webhook_endpoint`, `polar auth token`), whose answers go straight
+   into `wrangler secret put`, so that no key is shown or kept in a file.
+   In Polar (try it at <https://sandbox.polar.sh> first; its API is `https://sandbox-api.polar.sh`, the variable `POLAR_API`):
    - a product that renews monthly with two prices: a fixed one of US$20, and one per unit ("seats" are something
      else), graduated, at least 5 units: US$0 for the first 5, US$5 from the 6th on. The units are the places;
    - an access token of the organization with `checkouts:write`, `subscriptions:write` and
-     `customer_sessions:write`. It expires on the day you choose: **note that day**. After it nobody can pay or cancel, and whoever paid goes on
+     `customer_sessions:write`. It expires on the day you choose: **note that day** (the one of the shared relay, "smurg
+     relay", was made on 2026-12-29 for 365 days: replace it before **2027-12-29**). After it nobody can pay or cancel, and whoever paid goes on
      sharing for 7 days after the end of their month and is then shut out. The statistics count `unsaid` once for each
      account Polar could not be asked about;
    - a webhook to `<the relay>/api/polar/webhook` in the format "Raw" with the events `subscription.*` and no others.
@@ -157,6 +162,11 @@ One time, on the maintainer's computer:
    - in the settings of the organization: several subscriptions of one customer stay forbidden, the customer may not
      change the plan or the units on Polar's own page (the relay's page does it), and Polar's own mails for receipts
      and failed charges stay on.
+
+   Before it takes money, Polar reviews the organization (Finance, Account): the owner's identity, a payout account in the
+   owner's country, a product, a website that says what is sold. Put the pricing page and the terms online first. **Never
+   try the live payment with a real card**: Polar treats that as card testing, and it may block the account. Try it in the
+   sandbox, or live with a discount of 100%.
 
    ```sh
    pnpm exec wrangler secret put POLAR_ACCESS_TOKEN

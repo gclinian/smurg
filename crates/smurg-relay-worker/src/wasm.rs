@@ -30,6 +30,9 @@ const OIDC_TIMEOUT: Duration = Duration::from_secs(10);
 const RESEND: &str = "https://api.resend.com";
 /// The payment service (docs/RELEASING.md, "The plan"); `POLAR_API` names another origin (its sandbox).
 const POLAR: &str = "https://api.polar.sh";
+/// The version of Polar's API that `billing.rs` is written for. A request that names none gets Polar's current
+/// one, which changes over time.
+const POLAR_VERSION: &str = "2026-10";
 /// Contacts per run of the cron trigger: each takes up to four requests, and a Worker on the Free plan
 /// may make 50 per run.
 const CONTACTS_PER_RUN: u64 = 10;
@@ -204,9 +207,18 @@ impl OidcClient for FetchOidc {
 struct KeyedApi {
     origin: String,
     key: String,
+    polar_version: Option<&'static str>,
 }
 
 impl KeyedApi {
+    fn polar(env: &Env) -> Option<KeyedApi> {
+        let api = KeyedApi::of(env, "POLAR_ACCESS_TOKEN", "POLAR_API", POLAR)?;
+        Some(KeyedApi {
+            polar_version: Some(POLAR_VERSION),
+            ..api
+        })
+    }
+
     /// The service whose key is the secret `key`; `None` without one.
     fn of(env: &Env, key: &str, origin: &str, default: &str) -> Option<KeyedApi> {
         let key = env_text(env, key).map(|k| k.trim().to_string())?;
@@ -215,6 +227,7 @@ impl KeyedApi {
                 .filter(|o| !o.trim().is_empty())
                 .unwrap_or_else(|| default.to_string()),
             key,
+            polar_version: None,
         })
     }
 
@@ -232,6 +245,9 @@ impl KeyedApi {
             .map_err(text)?;
         // Resend refuses requests that name no program.
         headers.set("user-agent", "smurg-relay").map_err(text)?;
+        if let Some(v) = self.polar_version {
+            headers.set("polar-version", v).map_err(text)?;
+        }
         if let Some(once) = once {
             headers.set("idempotency-key", &once).map_err(text)?;
         }
@@ -458,7 +474,7 @@ async fn fetch(mut req: Request, env: Env, _ctx: worker::Context) -> Result<Resp
         Ok(dataset) => relay.with_stats(Box::new(EngineStats(dataset))),
         Err(_) => relay,
     };
-    let relay = match KeyedApi::of(&env, "POLAR_ACCESS_TOKEN", "POLAR_API", POLAR) {
+    let relay = match KeyedApi::polar(&env) {
         Some(polar) => relay.with_payments(Box::new(polar)),
         None => relay,
     };
@@ -554,7 +570,7 @@ async fn sync_contacts(env: &Env, storage: &CellStorage, cfg: &ContactsConfig, m
 async fn look_after_plans(env: &Env, storage: &CellStorage, cfg: &RelayConfig, mail: Option<&KeyedApi>) {
     let Some(plan) = &cfg.plan else { return };
     let text = |name: &str| env_text(env, name).filter(|v| !v.trim().is_empty());
-    let polar = KeyedApi::of(env, "POLAR_ACCESS_TOKEN", "POLAR_API", POLAR);
+    let polar = KeyedApi::polar(env);
     let billing = polar.as_ref().zip(cfg.billing.as_ref()).map(|(api, c)| Billing {
         api,
         product: &c.product,
